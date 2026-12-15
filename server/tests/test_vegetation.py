@@ -2,6 +2,7 @@
 deterministic; tiles of items in the anchor frame."""
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -354,13 +355,39 @@ class RegionalTest(unittest.TestCase):
         self.assertEqual(self.g(veg.G_SHRUB, 1, 35.0, -116.0, 20, u=0.3), veg.G_CREOSOTE, "the Mojave")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 38.6, -109.5, 20, u=0.3), veg.G_DESERT_SHRUB, "Moab: cold desert")
 
+    def test_conifer_share_from_the_leaf_type_maps(self):
+        """The measured forests' conifer share (leaftype.conifer_share) over the climate rule wherever the maps have a
+        say: the rule gave every forest beyond 45 degrees 60 % conifers, Normandy's and England's oak woods spruce."""
+        self.assertLess(float(veg._conifer_share(49.2, 0.5)), 0.3, "Normandy's broadleaf woods")
+        self.assertGreater(float(veg._conifer_share(48.0, 8.2)), 0.8, "the Black Forest")
+        self.assertGreater(float(veg._conifer_share(44.5, -122.5)), 0.8, "Oregon's Douglas firs")
+        lat, lon = np.array([[49.2, 48.0], [61.0, 30.9]]), np.array([[0.5, 8.2], [10.0, 75.8]])
+        got = veg._conifer_share(lat, lon)
+        self.assertEqual(got.shape, (2, 2))
+        for k in np.ndindex(2, 2):
+            self.assertEqual(float(got[k]), float(veg._conifer_share(lat[k], lon[k])), "per point as one")
+        self.assertEqual(veg._conifer_share(np.zeros(0), np.zeros(0)).shape, (0,))
+
+    def test_conifer_share_falls_back_to_the_rule(self):
+        """No say from the maps (NaN): the climate rule, unchanged."""
+        lat, lon = np.array([49.2, 61.0, 30.9, 39.3]), np.array([0.5, 10.0, 75.8, -76.6])
+        with unittest.mock.patch.object(veg.leaftype, "conifer_share", lambda la, lo: np.full(np.shape(la), np.nan)):
+            got = veg._conifer_share(lat, lon)
+        np.testing.assert_array_equal(got, veg._climate_conifer_share(lat, lon))
+        part = np.array([0.25, np.nan, np.nan, 0.0])
+        with unittest.mock.patch.object(veg.leaftype, "conifer_share", lambda la, lo: part.copy()):
+            got = veg._conifer_share(lat, lon)
+        rule = veg._climate_conifer_share(lat, lon)
+        np.testing.assert_array_equal(got, [0.25, rule[1], rule[2], 0.0], "each point by its own say")
+
     def test_beyond_north_america(self):
         """2026-10-15: Douglas firs in Punjab's fields; the Sahara's bushes were the East's."""
         self.assertLess(float(veg._conifer_share(30.9, 75.8)), 0.1, "Punjab: hardly any conifers")
         self.assertLess(float(veg._conifer_share(-1.3, 36.8)), 0.05, "Nairobi")
-        self.assertGreaterEqual(float(veg._conifer_share(43.0, 12.0)), 0.3, "Italy's pines")
+        # (the climate rule, where the leaf type maps have no say)
+        self.assertGreaterEqual(float(veg._climate_conifer_share(43.0, 12.0)), 0.3, "Italy's pines")
         self.assertGreaterEqual(float(veg._conifer_share(61.0, 10.0)), 0.6, "Norway")
-        self.assertEqual(float(veg._conifer_share(39.3, -76.6)), 0.2, "Maryland as before")
+        self.assertEqual(float(veg._climate_conifer_share(39.3, -76.6)), 0.2, "Maryland's rule as before")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 22.3, -4.6, 60), veg.G_DESERT_SHRUB, "the Sahara")
         self.assertEqual(self.g(veg.G_ROCK, 1, -25.0, 133.0, 20), veg.G_DESERT_ROCK, "inner Australia")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 52.0, 5.0, 20), veg.G_SHRUB, "Dutch shrubland: no desert")
