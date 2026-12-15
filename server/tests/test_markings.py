@@ -87,6 +87,36 @@ class LanePlanTest(unittest.TestCase):
         self.assertEqual(sorted(set(lk)), [("centre", -0.12), ("centre", 0.12)], "a double solid yellow line")
 
 
+class UnmarkedLanesTest(unittest.TestCase):
+    """OpenStreetMap's lane_markings=no: no centre or lane lines, the edge lines kept (it was read in France only)."""
+    LINE = np.array([[0.0, 0, 0], [100.0, 0, 0]])
+
+    def kinds(self, spec, country, lon, osm):
+        return [lk.get("kind") for lk, _, _ in roads.extras(spec, self.LINE, lon, country=country, osm=osm)]
+
+    def test_no_centre_or_lane_lines(self):
+        for country, lon in (("US", -76.0), ("GB", -1.2), ("DE", 9.0), ("NL", 4.67), ("SE", 15.0)):
+            for spec, osm in ((roads.Spec(10.0, "paved", False, "primary", False), {}),
+                              (roads.Spec(14.0, "paved", False, "primary", False)._replace(lanes=4), {}),
+                              (roads.Spec(10.0, "paved", False, "primary", False),
+                               {"lanes:forward": "1", "lanes:backward": "1", "overtaking": "no"}),
+                              (roads.Spec(11.0, "paved", False, "primary", True)._replace(lanes=3), {})):
+                with self.subTest(country=country, spec=spec, osm=osm):
+                    marked = self.kinds(spec, country, lon, osm)
+                    self.assertTrue({"centre", "lane"} & set(marked), "(the case paints centre or lane lines)")
+                    bare = self.kinds(spec, country, lon, {**osm, "lane_markings": "no"})
+                    self.assertFalse({"centre", "lane"} & set(bare), "lane_markings=no: none")
+                    self.assertEqual(bare.count("edge"), marked.count("edge"), "its edge lines kept")
+
+    def test_other_values_change_nothing(self):
+        spec = roads.Spec(10.0, "paved", False, "primary", False)
+        base = self.kinds(spec, "US", -76.0, {})
+        for v in ("yes", "", None, "unknown"):
+            self.assertEqual(self.kinds(spec, "US", -76.0, {"lane_markings": v}), base, repr(v))
+        self.assertEqual(self.kinds(spec, "US", -76.0, None), base)
+        self.assertTrue(roads.unmarked_lanes({"lane_markings": " No "}))
+        self.assertFalse(roads.unmarked_lanes(None))
+
 class BuswayStripeTest(unittest.TestCase):
     LINE = np.array([[0.0, 0, 0], [80.0, 0, 0]])
 
