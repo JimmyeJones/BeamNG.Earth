@@ -7239,6 +7239,11 @@ def section_lines(ex, feats, i, spec, pts, frame, lon, left_hand, country, ws):
         e for e in lines if e[0].get("kind") == "lane"]
 
 
+def unmarked_lanes(osm):
+    """Does the way's OpenStreetMap lane data say lane_markings=no (no centre or lane lines painted)?"""
+    return str((osm or {}).get("lane_markings") or "").strip().lower() == "no"
+
+
 def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shift=None, defer_dashes=False, phase=0.,
            lane_growth=None):
     """The sidewalk / gutter / marking polylines of one road: [(look dict with m / tl / p, width, pts)].
@@ -7338,10 +7343,13 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     drive, lanes = lane_layout(spec)
     # (tapered: the lanes' lines spread with the driving width)
     scale = 1.0 if ws is None else np.maximum(drive + (wv - w), 0.5) / max(drive, 0.5)
+    # OpenStreetMap's lane_markings=no: a road without centre or lane lines (a residential street, a narrow rural road
+    # wide enough for our rule's centre line); its edge lines kept, as franceroads.paint does. Was read in France only.
+    no_lane_lines = unmarked_lanes(osm)
     if not spec.oneway and spec.lanes and lanes >= 3 and lanes % 2:
         osm = {**(osm or {}), "lanes": lanes}    # keep odd mapped totals in the paint as well as the AI
     plan = markings.lane_plan(osm, not spec.oneway, drive, lanes, left_hand) \
-        if kind == "paved" and (cls in CENTRE_CLASSES or cls in LANE_CLASSES) else None
+        if kind == "paved" and (cls in CENTRE_CLASSES or cls in LANE_CLASSES) and not no_lane_lines else None
     if plan is not None and not spec.oneway and w - parking_width(spec) < st.min_centre_m:
         plan = None                     # (the map's lanes do not widen it: as the count's, too narrow a road has none)
     if plan is not None:
@@ -7390,7 +7398,7 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                 mark("centre", st.centre, lw_, at(off - sd * d), cpat)
             else:
                 mark("centre", st.centre, lw_, at(off), cpat)
-    if plan is None and kind == "paved" and cls in CENTRE_CLASSES \
+    if plan is None and kind == "paved" and cls in CENTRE_CLASSES and not no_lane_lines \
             and w - parking_width(spec) >= st.min_centre_m \
             and not spec.oneway and not getattr(spec, "mountain", False):     # (a pass road: none, _mountain_roads)   # no paint on cobbles (the width between the parking lanes, edge strips included)
         # the centre line (MUTCD 3B.01-02, TSRGD / RMS / IISR centre lines): too narrow a road has none; four lanes or
@@ -7404,7 +7412,7 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             mark("centre", st.centre, lw_, pts.copy())
         else:
             mark("centre", st.centre, lw_, pts.copy(), st.centre_urban if urban else st.centre_rural)
-    if plan is None and kind == "paved" and cls in LANE_CLASSES:
+    if plan is None and kind == "paved" and cls in LANE_CLASSES and not no_lane_lines:
         # lane lines between the lanes of one direction, broken in the country's pattern
         pat = st.lane_motorway if motorway else (st.lane_urban if urban else st.lane_rural)
         if spec.oneway and lanes >= 2:
