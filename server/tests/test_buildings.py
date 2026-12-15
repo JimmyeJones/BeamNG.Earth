@@ -2979,6 +2979,12 @@ class MappedRoofAttributesTest(unittest.TestCase):
         s = bld.plan(rect(0, 0, 12, 8), {"class": "house", "roof_shape": "half_hipped"}, 0, 48.1, 11.5)
         self.assertEqual(s.roof, "half-hipped")
 
+    def test_overtures_spherical_is_a_dome(self):
+        ring = np.array([(8.0 * math.cos(a), 8.0 * math.sin(a))
+                         for a in np.linspace(0, 2 * math.pi, 24, endpoint=False)])
+        s = bld.plan(bld.clean_ring(ring), {"class": "", "height": 14.0, "roof_shape": "spherical"}, 0, 48.1, 11.5)
+        self.assertEqual(s.roof, "dome", "(was the prediction's flat roof)")
+
     def test_a_mapped_roof_height_sets_the_roof_top(self):
         # 12 x 8 m house, 12 m tall with a 6 m roof: walls 6 m, the ridge at 12 m (was: the region's pitch on 6 m walls)
         attrs = {"class": "house", "height": 12.0, "roof_shape": "gabled", "roof_height": 6.0}

@@ -260,6 +260,30 @@ class PartRulesTest(unittest.TestCase):
         self.assertEqual(bld._part_heights(a, 1), (1.0, 141.0), "a 1 m cornice band")
         self.assertIsNone(bld._part_heights(a, 2), "no thickness: no height of its own")
 
+    def test_a_parts_mapped_storeys_set_its_window_rows(self):
+        """A part's own storeys (num_floors less min_floor) are its floors, not its height / FLOOR_M: a 40 m tower part
+        mapped 10 storeys from level 2 has 8 of 5 m (was 13 of 3.08 m)."""
+        parts = [(-20, -20, 40, 40, {"height": 10.0, "num_floors": 2}),
+                 (-10, -10, 20, 20, {"height": 50.0, "min_height": 10.0, "num_floors": 10, "min_floor": 2})]
+        items = tile(*self._building(parts, height=50.0))
+        by_top = {round(top(s)): s for s, _, _ in items}
+        self.assertEqual(by_top[50].floors, 8)
+        self.assertAlmostEqual(by_top[50].floor_h, 5.0, delta=0.01)
+        self.assertEqual(by_top[10].floors, 2)
+
+    def test_part_floors_rules(self):
+        self.assertEqual(bld.part_floors({"num_floors": 10.0, "min_floor": 2.0}, 40.0), 8)
+        self.assertEqual(bld.part_floors({"num_floors": 10.0, "min_floor": np.nan}, 30.0), 10, "no min_floor: 0")
+        self.assertIsNone(bld.part_floors({"num_floors": np.nan, "min_floor": 2.0}, 30.0), "no floors mapped")
+        self.assertIsNone(bld.part_floors({}, 30.0))
+        # levels counted from the ground with min_level unmapped: 40 floors on a 12 m part is no storey
+        self.assertIsNone(bld.part_floors({"num_floors": 40.0}, 12.0), "a 0.3 m storey: not its own floors")
+        self.assertIsNone(bld.part_floors({"num_floors": 1.0}, 30.0), "a 30 m storey: not its own floors")
+        self.assertIsNone(bld.part_floors({"num_floors": 2.0, "min_floor": 2.0}, 10.0), "no storey of its own")
+        # the range's ends kept
+        self.assertEqual(bld.part_floors({"num_floors": 5.0}, 5 * bld.PART_FLOOR_M[0]), 5)
+        self.assertEqual(bld.part_floors({"num_floors": 5.0}, 5 * bld.PART_FLOOR_M[1]), 5)
+
     def test_a_tall_buildings_crown_is_metal(self):
         ring = bld.clean_ring(np.array([(0, 0), (6, 0), (6, 12), (0, 12)], np.float64))
         s = bld.plan(ring, {"class": "", "height": 10.0, "roof_shape": "round", "roof_height": 4.0,

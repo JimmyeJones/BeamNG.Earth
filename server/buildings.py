@@ -2613,7 +2613,10 @@ def _slope_floors(m, spec, walls, z_eave, fac):
 # the roof shapes as Overture spells some (OSM's spellings kept)
 ROOF_ALIASES = {"half_hipped": "half-hipped", "halfhipped": "half-hipped", "double_saltbox": "saltbox",
                 "quadruple_saltbox": "saltbox", "lean_to": "skillion", "monopitch": "skillion", "pitched": "gabled",
-                "side_hipped": "hipped"}
+                "side_hipped": "hipped",
+                # (Overture's spherical, OSM's roof:shape=spherical: a ball's top, drawn as a dome; it fell to the
+                # prediction branch, flat on anything but a house)
+                "spherical": "dome"}
 MAPPED_PITCH = (8.0, 62.0)      # degrees: a mapped roof height's pitch kept in this range (slips: 30 m roofs)
 # ... but a pyramidal roof on a small footprint rising several times its half span is a spire (One World Trade
 # Center's mast: a 5 x 5 m part, roof:height 80 m, drawn 5 m tall at 62 degrees; mapped church steeples): its own
@@ -4551,7 +4554,28 @@ CENTRE_PREFILTER_M = 1.0       # m of slack for Features.outer_centres (cumulati
 
 
 PART_OWN = ("roof_shape", "facade_color", "roof_color", "roof_height", "facade_material", "roof_material",
-            "roof_direction", "roof_orientation")
+            "roof_direction", "roof_orientation", "num_floors", "min_floor")
+PART_FLOOR_M = (2.2, 6.0)   # m: a part's mapped storeys kept only where its height gives a storey in this range
+
+
+def part_floors(pat, ph):
+    """A building part's own storeys from its mapped floors (OSM building:levels less building:min_level, Overture's
+    num_floors and min_floor), or None: none mapped, or a storey height (ph, the part's own height) outside
+    PART_FLOOR_M (a part's levels counted from the ground but its min_level unmapped). Its window rows were
+    height / FLOOR_M before, whatever its mapped storeys (a tower's 4 m office floors drawn as 3 m ones)."""
+    nf, f0 = pat.get("num_floors"), pat.get("min_floor")
+    try:
+        nf = float(nf) if nf is not None else float("nan")
+        f0 = float(f0) if f0 is not None else 0.0
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(nf) or nf <= 0:
+        return None
+    f0 = f0 if np.isfinite(f0) and f0 > 0 else 0.0
+    own = int(round(nf - f0))
+    if own < 1 or not (ph > 0 and PART_FLOOR_M[0] <= ph / own <= PART_FLOOR_M[1]):
+        return None
+    return own
 
 
 def _parts_index(f):
@@ -5288,7 +5312,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                     p_finh = not p_fcol and bool(sib["facade_color"])
                     p_fcol = p_fcol or sib["facade_color"]
                     p_rcol = pat.get("roof_color") or at.get("roof_color")
-                    attrs.append({"class": at["class"], "height": ph, "num_floors": None,
+                    attrs.append({"class": at["class"], "height": ph, "num_floors": part_floors(pat, ph),
                                   "roof_shape": p_rshape,
                                   "building_height": top, "_part_min": pmh, "_masonry_colour": masonry_c,
                                   "_facade_color_inherited": p_finh,
