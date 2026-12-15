@@ -34,6 +34,7 @@ import numpy as np
 
 import beaches
 import fast
+import leaftype
 import natural
 import dmath
 import dnp
@@ -45,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 35          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -63,7 +64,8 @@ VERSION = 35          #(the cached cells hold their groups: 14 for the regional 
                       # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
-                      # _leaf_typed)
+                      # _leaf_typed; 36: the conifers' share from the measured leaf type maps where they have a
+                      # say, _conifer_share)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -380,8 +382,21 @@ def _north_america(lat, lon):
 
 
 def _conifer_share(lat, lon):
-    """The regional share of conifers (a coarse climate stand-in until a species map). Beyond North America
-    (2026-10-15: Douglas firs stood in Punjab's fields): few in the tropics and subtropics, the pines of the
+    """The share of conifers: the measured forests' (leaftype.conifer_share: LC100's leaf type, with ForestPaths'
+    genus map in Europe) wherever the maps have a say, else the coarse climate rule (_climate_conifer_share). The
+    rule alone gave every forest beyond 45 degrees 60 % conifers: England's are about a third (leaftype's inventory
+    check), its oak and beech woods drawn as spruce."""
+    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    rule = _climate_conifer_share(lat, lon)
+    if not np.size(lat):
+        return rule
+    measured = np.reshape(leaftype.conifer_share(lat, lon), np.shape(rule))
+    return np.where(np.isnan(measured), rule, measured)
+
+
+def _climate_conifer_share(lat, lon):
+    """The regional share of conifers by climate band (the stand-in where the leaf type maps have no say). Beyond North
+    America (2026-10-15: Douglas firs stood in Punjab's fields): few in the tropics and subtropics, the pines of the
     Mediterranean, the boreal north."""
     lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
     west = lon < -100.0
