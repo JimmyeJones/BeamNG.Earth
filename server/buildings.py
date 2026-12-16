@@ -740,6 +740,16 @@ TANK_MAX_M2 = 20000.0       # (the largest oil tanks: ~110 m across)
 TANK_H, TANK_SILO_H = 0.6, 1.6      # height over the diameter when not mapped
 TANK_RISE, TANK_SILO_RISE = 0.12, 0.2   # the dome's rise over the diameter
 TANK_PAINTS = ((0.92, 0.92, 0.90), (0.84, 0.85, 0.86), (0.90, 0.88, 0.80), (0.72, 0.76, 0.72))
+# Structures, not buildings people live or work in, that the round tank form does not take (a square silo battery, a
+# tank with a mapped roof shape, a tank too big to be round): plain windowless walls of their own material, a flat top
+# unless the map gives a roof, their height by STRUCTURE_H when not mapped (or mapped past STRUCTURE_MAX_H, a slip).
+# Overture's class silo came out a brick block with sash windows on every 3.3 m "storey" (a 30 m silo: ten floors of
+# them), a storage tank a siding shed under a gable, as the map's other buildings. (A mapped material is kept, plain.)
+STRUCTURE_CLASSES = set(TANK_CLASSES)
+STRUCTURE_SILOS = ("silo", "grain_silo")
+STRUCTURE_MAX_H = {"silo": 120.0, "grain_silo": 120.0}     # m: a mapped height over this is a slip (tanks: TANK_MAX_H)
+TANK_MAX_H = 120.0
+STRUCTURE_ROOF = {}         # a class's roof when none is mapped (else flat)
 # A greenhouse (Westland, NL: 52.010 4.260, the aerial photo 2026-11-10): hectares of pale glass in aluminium bars, a
 # Venlo block 5-7 m to the gutter under a near-flat ridged roof; a garden one a small glass gable. Drawn in glazing
 # (GLASSHOUSE), clear, whitewashed (summer shading) or with the shade screens drawn (dark), or as the aerial shows it.
@@ -811,6 +821,29 @@ GARAGE_MIN_M2 = 400.0       # a "parking" building this big is a parking structu
 INDUSTRIAL_CLASSES = {"industrial", "warehouse", "manufacture", "factory", "hangar"}
 INDUSTRIAL_LAND = {"industrial", "port", "depot"}     # land-use classes whose plain buildings are industrial ...
 INDUSTRIAL_LAND_CLASSES = {"", "yes", "industrial", "commercial", "service", "warehouse", "office"}   # ... these
+
+
+def structure_height(cls, h, nf, hw):
+    """(height, floors) of a STRUCTURE_CLASSES footprint of half width hw: its mapped height (None past
+    STRUCTURE_MAX_H or under 1 m: a slip), else its mapped floors' (FLOOR_M each), else the class's default (a silo
+    TANK_SILO_H times its short side, a tank TANK_H times it, within the round ones' bounds); one storey. Pure."""
+    top = STRUCTURE_MAX_H.get(cls, TANK_MAX_H)
+    if h is not None and not 1.0 <= h <= top:
+        h = None
+    if h is None and nf is not None and FLOOR_M * nf <= top:
+        h = FLOOR_M * nf
+    if h is None:
+        d = 2.0 * max(float(hw), 0.0)
+        h = float(np.clip(TANK_SILO_H * d, 8.0, 45.0)) if cls in STRUCTURE_SILOS else float(np.clip(TANK_H * d, 4.0, 25.0))
+    return float(h), 1
+
+
+def structure_look(cls, seed):
+    """A STRUCTURE_CLASSES footprint's plain walls with nothing mapped: a silo's precast concrete (the round silos'),
+    a tank's paint (the round tanks')."""
+    if cls in STRUCTURE_SILOS:
+        return f"{PANEL}|0"
+    return custom_look(METALWALL, TANK_PAINTS[int(_hash01(seed, "tank") * len(TANK_PAINTS))])
 
 
 def _hash01(*vals):
@@ -1143,6 +1176,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             and circularity(ring) >= TANK_ROUND:
         diam = 2.0 * math.sqrt(area / math.pi)
         silo = cls in ("silo", "grain_silo")
+        if h is not None and h > STRUCTURE_MAX_H.get(cls, TANK_MAX_H):
+            h = None            # (a slip: a 500 m tank)
         if h is None or not np.isfinite(h) or h <= 0:
             h = float(np.clip((TANK_SILO_H if silo else TANK_H) * diam, 4.0, 45.0 if silo else 25.0))
         rise = min((TANK_SILO_RISE if silo else TANK_RISE) * diam, 0.4 * h)
@@ -1172,6 +1207,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                     roof_mat=look, facade=look, band=None, shop=False, plain=True, seed=seed, min_h=0.0, wall=None,
                     windows=False, steeple=False, porch=False, cls="greenhouse", deck=False,
                     pitch=GREENHOUSE_PITCH if small else None)
+    # (a structure the round form did not take: plain walls, no windows, never a shed, a row house or a house)
+    structure = cls in STRUCTURE_CLASSES and not (church or terminal or garage)
+    if structure:
+        shed = row = False
+        h, nf = structure_height(cls, h, nf, hw)
     # a mast or a spire's shaft: a very slender part or building of steel (One World Trade Center's 5 x 5 m, 121 m mast
     # was siding with 14 storeys of windows): plain steel, no windows, its mapped roof kept (mapped_pitch: a spire)
     # (not a slender part the map gives a sloped roof: a tower's crown fins, Manhattan's 133 mapped skillions drawn as
@@ -1278,6 +1318,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             # under tiled pitched roofs, predicted flat as a block before)
             roof = "flat" if measured_rise < RISE_FLAT_M else \
                 ("gabled" if seed < 1.0 - style.hipped else "hipped")
+        elif structure:
+            roof = STRUCTURE_ROOF.get(cls, "flat")
         elif church and neighbours == 0:
             roof = "gabled"
         elif neighbours >= 1:
@@ -1439,7 +1481,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         plain = False
     wall = None
     house = (cls in HOUSE_CLASSES or (area < 260 and not shop and not industrial)) and not row and not shed \
-        and not part and not inst \
+        and not part and not inst and not structure \
         and neighbours == 0 and area < 300         # a long "residential" block is not a house (Fells Point)
     if house and band is not BAND_BRICK and nf <= 3:
         # detached houses: siding in the East and South, stucco in the West; windows laid over the wall
@@ -1475,6 +1517,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         smat = stone_kind(style, seed)
         wall = f"{smat}|{int(_hash01(seed, 'stc') * len(WALL_TINTS[smat]))}"
         facade = wall
+    if structure:
+        wall = None             # (a structure's wall from here on is its mapped material's only)
     # the mapped facade material (OSM building:material, Overture facade_material) over the guesses (Tower Bridge's
     # stone towers came out as glass towers, 2026-10-18)
     fm = str(attrs.get("facade_material") or "").lower()
@@ -1549,6 +1593,14 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         kind = METALWALL if industrial else PANEL
         wall = f"{kind}|{int(_hash01(seed, 'wc') * len(WALL_TINTS[kind]))}"
         facade, windows = wall, False
+    if structure:
+        # plain walls of the mapped material (its colour on it), else the class's own (structure_look) in the mapped
+        # colour; no windows, no shopfront, no door
+        if wall is None:
+            wall = "bne_brick_red" if fm == "brick" else structure_look(cls, seed)
+            if fc is not None:
+                wall = custom_look(LOOKS[wall][0], fc)
+        facade, wall, band, plain, windows, shop = wall, None, None, True, False, False
     rmat = str(attrs.get("roof_material") or "").lower()
     # a dome with no roof material, or "slate" over stone walls (Overture's roof_material has no stone or marble: the
     # US Capitol's marble dome, OSM roof:material=marble, comes as slate; a flat "slate" roof there too, its drum's and
@@ -2874,7 +2926,8 @@ def _roof(m, spec, ring, z_eave, mat_idx, lite=False):
     _bld.bld_roof(m, str(spec.roof), float(c[0]), float(c[1]), float(u[0]), float(u[1]), float(hl), float(hw),
                   bool(getattr(spec, "across", False)), float(z_eave), float(roof_pitch(spec)),
                   float(rh) if rh else None, float(hi), bool(lite), rm, mat_idx[spec.facade], repr(spec.seed),
-                  spec.cls not in SHED_CLASSES and spec.cls not in BARN_CLASSES, float(spec.floors or 1),
+                  spec.cls not in SHED_CLASSES and spec.cls not in BARN_CLASSES and spec.cls not in STRUCTURE_CLASSES,
+                  float(spec.floors or 1),
                   [float(v) for v in (EAVE_M, ROOF_UV_M, SKILLION_PITCH, ROUND_RISE, ROUND_SEGS, *GAMBREL_PITCHES,
                                       GAMBREL_BREAK, *MANSARD_PITCHES, MANSARD_INSET_M, HALF_HIP, CHIMNEY_SHARE,
                                       *CHIMNEY_HALF_M, CHIMNEY_OVER_M, CHIMNEY_MAX_M2, 0.0)])
