@@ -16191,6 +16191,15 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     corners, jcuts, crosswalks, jramps, jlines, jinternal = ({}, {}, [], {}, {}, set()) if walks is None else \
         junctions.find(roads, has_sidewalks, None, left_hand=left_hand,
                        single_lane=_single_lane_fn(line_country, roads[0][3] if roads else None))
+    if walks is not None and str(country or "").upper() != "SE":
+        # junctions.find's stop lines only where traffic must stop (markings.controlled_stops): at signals and stop
+        # signs as the signs stand (furniture.stop_controls); the map's stop / give-way / stop=all signs in their place
+        # with BNE_NODE_MARKINGS (drive's marks; Germany's junctions then repaint theirs: designs.junction_paint)
+        import markings as _sl
+        mapped_ = drive["marks"] if drive is not None and drive.get("marks") is not None else None
+        crosswalks = _sl.controlled_stops(crosswalks, roads, signals, country,
+                                          None if mapped_ is None else mapped_.get("priority"),
+                                          None if mapped_ is None else mapped_.get("all_way"))
     teeth = []                                  # Sweden's give-way lines (markings.give_way_lines), M16's squares;
                                                 # Germany's Wartelinie (markings.wait_lines)
     zebras = []                                 # ... and its crossings, which a road's lines stop at (secrossings.place)

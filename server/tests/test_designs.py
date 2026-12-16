@@ -1161,6 +1161,12 @@ TODAY_PAINT = {
                 ("line_white", 0.45, 6.4, [[119.8, 136.78], [115.0, 136.78]]),
                 ("line_white", 0.45, 6.4, [[103.97, 119.8], [103.97, 114.25]])],
 }
+# ... and with no signal: the stop lines only where the signs stop traffic (markings.controlled_stops): the
+# residential all-way stop's on every arm, the stretch's on its residential north and south arms, none across the
+# secondary road with priority
+UNSIGNALLED_PAINT = {"residential": TODAY_PAINT["residential"],
+                     "stretch": [p for p in TODAY_PAINT["stretch"]
+                                 if p[0] != "line_white" or abs(p[3][0][0] - 120.0) < 6]}
 
 
 def _flat(la, lo):
@@ -1370,7 +1376,7 @@ class MarkingsTest(unittest.TestCase):
         for name, classes in (("residential", self.RES), ("stretch", self.STRETCH)):
             feats = self.layer(classes)
             off, walks = self.build(feats, False)
-            self.assertEqual(self.paint(off), TODAY_PAINT[name], name)
+            self.assertEqual(self.paint(off), UNSIGNALLED_PAINT[name], name)
             self.assertEqual(self.ramps(walks), 8, name)
             self.assertFalse(self.z341(off))
             default = roads.build_tile(self.FRAME, 0, 0, [feats], _flat, _everywhere, walks=[], signals=self.NO_SIGNALS,
