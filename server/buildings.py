@@ -879,7 +879,8 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "skel_break", "tank", "street", "slope_dir", "ml", "eave",
+                 "pp")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -1416,9 +1417,15 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # pitched roof with its mapped height, is drawn over its own outline (heightfield_roof) whatever its box
     mapped_hf = (roof == roof_given and roof in HF_FORMS and len(ring) <= HF_MAX_VERTS and hw >= 0.5
                  and (roof == "skillion" or mapped_roof_h(roof, attrs.get("roof_height")) is not None))
+    # a mapped mansard the box-frame form does not fit (Paris's deep, irregular Haussmann blocks, a block round its
+    # yard): its two slopes over its own outline by the skeleton (_skel_mansard), not a flat lid
+    mansard_skel = (roof == "mansard" and roof_given == "mansard" and not church and len(ring) <= HF_MAX_VERTS
+                    and (shw < 2.0 or shw > 14.0 or box_fill < HF_BOX_FILL or holed))
     if roof in DOME_ROOFS:
         if hw < DOME_MIN_HW or hw > DOME_MAX_HW:
             roof = "flat"
+    elif mansard_skel:
+        pass
     elif roof != "flat" and (shw < 2.0 or shw > (18.0 if barn else 20.0 if church else 14.0)) \
             and not (holed and roof in SKEL_FORMS) and not mapped_hf:
         roof = "flat"           # (a block round a yard: its wings' width counts, the skeleton's, not its box's)
@@ -1433,7 +1440,14 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         hf = True               # (its box's span says nothing of it: the slopes over the outline itself)
     # (a hipped-style roof over the outline and its yards by the straight skeleton: its rise from the skeleton itself,
     # so the walls stop where the roof starts; a mapped roof height its slope; else the region's pitch, capped)
-    skel, skel_cap, skel_pitch = False, None, None
+    skel, skel_cap, skel_pitch, skel_break, skel_rise = False, None, None, None, None
+    if mansard_skel:
+        skel, skel_pitch, skel_cap, skel_break, skel_rise = mansard_frame(
+            skeleton_rise(ring, attrs.get("_holes") if holed else ()), attrs.get("roof_height"))
+        if skel:
+            hf = True           # (its walls on the outline, as a skeleton hipped roof's: drawn_ring)
+        else:
+            roof = "flat"
     if hf and roof in SKEL_FORMS:
         s1 = skeleton_rise(ring, attrs.get("_holes") if holed else ())
         if s1 > 0.3:
@@ -1460,7 +1474,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         elif attrs.get("roof_height") and np.isfinite(attrs["roof_height"]) and roof != "flat":
             h = max(2.5, h - float(attrs["roof_height"]))
         elif roof != "flat" and h_src != "ign_bdtopo_eave":     # (BD TOPO's height without a rise: the eaves')
-            h = max(2.5, h - roof_rise(roof, shw, style.pitch or PITCH.get(roof, PITCH["gabled"])))
+            h = max(2.5, h - (skel_rise if skel_rise is not None else
+                              roof_rise(roof, shw, style.pitch or PITCH.get(roof, PITCH["gabled"]))))
         elif roof == "flat" and h_src == "ign_bdtopo" and measured_rise is not None \
                 and measured_rise >= RISE_FLAT_M:
             # a measured rise the outline cannot carry as a pitched roof (flattened above), or a block's lift housing:
@@ -1767,7 +1782,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 pitch=math.degrees(dmath.atan2(dome_rise(roof, hw, rh), max(float(hw), 0.1))) if roof in DOME_ROOFS
                 else (mapped_pitch(roof, shw, attrs.get("roof_height")) or style.pitch),
                 across=across, hi=hi, roof_h=mapped_roof_h(roof, attrs.get("roof_height")), hf=hf, skel=skel,
-                skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave)
+                skel_cap=skel_cap, skel_break=skel_break, slope_dir=_slope_dir(roof, attrs.get("roof_direction")),
+                eave=eave)
     if skel:
         spec.pitch = skel_pitch
     return francehouses.adapt(spec, attrs, lat, lon)
@@ -2728,14 +2744,129 @@ def _outline_eaves(m, spec, pts, z_eave, k, rm, soffit, up=None):
         _soffit(m, p, outer, soffit)
 
 
+MANSARD_SKEL_MIN_M = 1.5       # m: a mapped mansard's skeleton half span under this is drawn flat (a sliver)
+MANSARD_LOWER_MAX = 0.7         # of a mapped roof height, the steep lower slope's rise at most
+
+
+def mansard_frame(s1, roof_height):
+    """(skel, upper pitch (degrees), upper cap (m over the break, None: none), (break distance from the walls m, lower
+    slope), rise m) of a mapped mansard drawn over its outline's skeleton of half span s1 (skeleton_rise): the steep
+    lower slope (MANSARD_PITCHES[0]) in from the walls as roof_rise's box mansard (0.3 of the half span, at most
+    MANSARD_INSET_M), the shallow top (MANSARD_PITCHES[1]) over the rest, capped SKEL_CAP_M over the break (a wide
+    block's flat terrace); a mapped roof height its rise (the top slope to reach it). (False, ...) under
+    MANSARD_SKEL_MIN_M: the caller's flat lid. Pure."""
+    if not s1 or s1 < MANSARD_SKEL_MIN_M:
+        return False, None, None, None, None
+    tan = lambda deg: dmath.tan(math.radians(deg))
+    k1 = tan(MANSARD_PITCHES[0])
+    d_b = min(0.3 * s1, MANSARD_INSET_M)
+    rh = mapped_roof_h("mansard", roof_height)
+    if rh:
+        lower = min(d_b * k1, MANSARD_LOWER_MAX * rh)
+        d_b = lower / k1
+        k2 = min((rh - lower) / max(s1 - d_b, 0.5), tan(MAPPED_PITCH[1]))
+        cap = None
+        rise = lower + k2 * (s1 - d_b)
+    else:
+        lower = d_b * k1
+        k2 = tan(MANSARD_PITCHES[1])
+        cap = SKEL_CAP_M
+        rise = lower + min(k2 * (s1 - d_b), cap)
+    return True, math.degrees(dmath.atan(k2)), cap, (d_b, k1), rise
+
+
+def clip_above(tri, z):
+    """The parts of triangles tri (n * 3, 3), counter-clockwise from above, planar each, at or over height z: (m * 3,
+    3) and, per kept triangle, the index of the triangle it came from (m,). The cut points sit at exactly z. Pure."""
+    t = np.asarray(tri, np.float64).reshape(-1, 3, 3)
+    up = t[:, :, 2] >= z
+    n_up = up.sum(1)
+    out, src = [], []
+    keep = np.nonzero(n_up == 3)[0]
+    out.append(t[keep])
+    src.append(keep)
+
+    def cut(a, b):              # (the point on a -> b at height z)
+        f = ((z - a[:, 2]) / (b[:, 2] - a[:, 2]))[:, None]
+        p = a + (b - a) * f
+        p[:, 2] = z
+        return p
+
+    for n_odd, odd_up in ((1, True), (2, False)):
+        idx = np.nonzero(n_up == n_odd)[0]
+        if not len(idx):
+            continue
+        u = up[idx] if odd_up else ~up[idx]
+        i0 = np.argmax(u, axis=1)                   # the odd corner; the other two follow it counter-clockwise
+        rows = np.arange(len(idx))[:, None]
+        r = t[idx][rows, (i0[:, None] + np.arange(3)[None, :]) % 3]
+        a, b, c = r[:, 0], r[:, 1], r[:, 2]
+        pab, pca = cut(a, b), cut(c, a)
+        if odd_up:              # a over: (a, ab, ca)
+            out.append(np.stack([a, pab, pca], 1))
+            src.append(idx)
+        else:                   # a under: the quad ab, b, c, ca
+            out.append(np.stack([pab, b, c], 1))
+            out.append(np.stack([pab, c, pca], 1))
+            src.extend([idx, idx])
+    o = np.concatenate(out, 0) if out else np.zeros((0, 3, 3))
+    return o.reshape(-1, 3), np.concatenate(src) if src else np.zeros(0, np.int64)
+
+
+def _skel_mansard(m, spec, ring, z_eave, rm, holes):
+    """A mansard over ring and its holes by the skeleton (Spec.skel_break: its break line's distance in from the walls
+    and the lower slope; Spec.pitch the top's; Spec.skel_cap the top's cap over the break): the steep lower slope, the
+    skeleton at its slope capped at the break (its flat lid left out), and over the break the skeleton at the top's
+    slope, raised to meet it there and cut below it (clip_above); overhanging its walls by EAVE_M as a hipped one.
+    False when the skeleton failed."""
+    d_b, k1 = spec.skel_break
+    k2 = dmath.tan(math.radians(roof_pitch(spec)))
+    zb = z_eave + d_b * k1                       # the break line's height
+    eave = eave_ring(ring, EAVE_M)
+    for r0, off in (((eave, EAVE_M),) if eave is not None else ()) + ((np.asarray(ring, np.float64)[:, :2], 0.0),):
+        r0 = np.ascontiguousarray(r0)
+        lo, glo, _g = fast._ef.skeleton_roof(r0, holes, float(k1), float(z_eave - off * k1), float((d_b + off) * k1),
+                                             False)
+        if len(glo):
+            break
+    if not len(glo):
+        return False
+    glo = np.asarray(glo, np.float64)
+    lo = np.asarray(lo, np.float64)[:3 * len(glo), :3]
+    up_tri = np.zeros((0, 3))
+    if k2 > 1e-3:
+        e_b = zb - k2 * (d_b + off)
+        cap = (k2 * (d_b + off) + spec.skel_cap) if spec.skel_cap else 0.0
+        hi, ghi, _g = fast._ef.skeleton_roof(r0, holes, float(k2), float(e_b), float(cap), False)
+        if len(ghi):
+            up_tri, src = clip_above(np.asarray(hi, np.float64)[:3 * len(ghi), :3], zb - 1e-9)
+            up_grad = np.asarray(ghi, np.float64)[src]
+    if len(up_tri):
+        steep = (glo[:, 0] * glo[:, 0] + glo[:, 1] * glo[:, 1]) > 1e-12     # (the lower pass's lid left out)
+        lo = lo.reshape(-1, 3, 3)[steep].reshape(-1, 3)
+        glo = glo[steep]
+        tri = np.concatenate([lo, up_tri], 0)
+        grad = np.concatenate([glo, up_grad], 0)
+    else:                       # (the top failed: the lower slope and its flat lid, a flat-topped mansard)
+        tri, grad = lo, glo
+    tri = np.ascontiguousarray(tri)
+    fast.require(242, "skeleton_roof_uv")
+    m.tris(tri, fast._ef.skeleton_roof_uv(tri, np.ascontiguousarray(grad, np.float64), float(ROOF_UV_M)), rm)
+    return True
+
+
 def _skel_roof(m, spec, ring, z_eave, rm, fac, soffit=None):
     """A skeleton roof (Spec.skel) over ring and Spec.holes; False when the skeleton failed (the caller's other roof). A
     gabled one's hip ends are gables (the skeleton's gable: each end's top moved onto its wall, the wall in the
     facade's plain colour, as a box house's gable). A hipped one overhangs its walls by EAVE_M, or a house's own wide
     eaves (Spec.eave), as the box roofs do (eave_ring: the slopes carried on down and out to an eave line outside the
     walls, the same top). Wide eaves a gabled one or one eave_ring cannot take gets from _outline_eaves; soffit, their
-    underside's material (None: not drawn, the far meshes; the eaves themselves are)."""
+    underside's material (None: not drawn, the far meshes; the eaves themselves are). A mansard (Spec.skel_break):
+    _skel_mansard (no wide eaves: EAVE_ROOFS)."""
     fast.require(180, "skeleton_roof")
+    if spec.roof == "mansard" and getattr(spec, "skel_break", None):
+        return _skel_mansard(m, spec, ring, z_eave, rm,
+                             [np.ascontiguousarray(np.asarray(h, np.float64)[:, :2]) for h in spec.holes or ()])
     k = dmath.tan(math.radians(roof_pitch(spec)))
     holes = [np.ascontiguousarray(np.asarray(h, np.float64)[:, :2]) for h in spec.holes or ()]
     d = spec.eave or EAVE_M
