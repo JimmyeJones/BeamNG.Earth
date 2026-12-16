@@ -4002,6 +4002,54 @@ def _specs_from(data, n):
 # OpenStreetMap's sidewalk tag (osmtags.py) -> walk_sides' sides; "separate" (a footway mapped on its own beside the
 # road) and "no" give none. Other values (or none) leave the class and land-cover rule.
 SIDEWALK_TAG = {"both": (1, -1), "left": (1,), "right": (-1,), "no": (), "none": (), "separate": ()}
+# OpenStreetMap's per-side form (sidewalk:left / :right / :both = yes / no / none / separate), which Layercake's
+# highways (osmtags) leave out: read from the lane shards' street tags (railtags.XSEC_ATTR, joined only with
+# BNE_ROADSYS_XSEC=on), as native/roadsys xsec.rs reads them. "separate": the sidewalk is its own footway (drawn as one:
+# genground's footway lines), so none is made on the road's side.
+SIDE_WALK_YES = ("yes",)
+SIDE_WALK_NO = ("no", "none", "separate")
+
+
+def _side_walk_states(xsec, plain):
+    """{+1 left, -1 right: True (a sidewalk), False (none) or None (not mapped)} of a road from its street tags (xsec:
+    {key: value}) and OpenStreetMap's plain sidewalk tag (plain): sidewalk:<side>, else sidewalk:both, else the plain
+    tag (both / left / right / no / none / separate; yes says no side), as xsec.rs's. None where xsec maps neither side
+    nor both (the plain tag alone: the spec kernel's SIDEWALK_TAG). Pure."""
+    def val(k):
+        v = xsec.get(k)
+        return str(v).strip().lower() if v is not None else None
+    if all(val(f"sidewalk:{s}") is None for s in ("left", "right", "both")):
+        return None
+    p = str(plain).strip().lower() if plain is not None else ""
+    out = {}
+    for sd, name in ((1, "left"), (-1, "right")):
+        v = val(f"sidewalk:{name}") or val("sidewalk:both")
+        if v is None:
+            v = "yes" if p == "both" or p == name else "no" if p in SIDE_WALK_NO or p in ("left", "right") else None
+        out[sd] = True if v in SIDE_WALK_YES else False if v in SIDE_WALK_NO else None
+    return out
+
+
+def _side_sidewalks(feats, specs, left_hand=False):
+    """specs (road_specs' list, changed in place) with the sides OpenStreetMap's per-side sidewalk tags give
+    (_side_walk_states): a side mapped yes has one, a side mapped no / none / separate none, a side not mapped what the
+    class and land-cover rule gives it (has_sidewalks, walk_sides). Only built roads (the kernel's _osm_sidewalks
+    rule); roads without per-side tags as they were (a layer without XSEC_ATTR: all of them)."""
+    import railtags
+    col = feats.attrs.get(railtags.XSEC_ATTR)
+    if col is None:
+        return specs
+    plain = feats.attrs.get("osm_sidewalk")
+    for i, sp in enumerate(specs):
+        t = col[i] if i < len(col) else None
+        if sp is None or not t or sp.kind not in BUILT:
+            continue
+        st = _side_walk_states(t, plain[i] if plain is not None else None)
+        if st is None:
+            continue
+        guess = walk_sides(sp, left_hand) if has_sidewalks(sp) else ()
+        specs[i] = sp._replace(sides=tuple(sd for sd in (1, -1) if st[sd] or (st[sd] is None and sd in guess)))
+    return specs
 
 
 
@@ -4069,6 +4117,7 @@ def _road_specs(feats, urban_fn, left_hand, towns=None):
                                  lambda: sorted(regional_unpaved(feats)), uf, _spec_prm(), european, bool(left_hand),
                                  _width_table() if WIDTH_MODEL_ON else None)
     out = _specs_of(d, inp, _marking_states(feats))
+    _side_sidewalks(feats, out, left_hand)
     if towns is not None:
         towns[:] = d["towns"].tolist()
     import germanroads          # (Germany's surveyed widths, lanes and surfaces where the map has none)
