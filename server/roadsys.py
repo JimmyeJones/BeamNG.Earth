@@ -78,7 +78,8 @@ product declares and hands them over.
       xsec.rs): each segment's OSM street tags (railtags.XSEC_ATTR, the lane shards' "xsec" table: parking, cycle lanes,
       bus lanes, shoulders, sidewalks, width:carriageway / est_width, with OSM width and sidewalk) handed to the kernels
       as one text per segment (_xsec_text); every stroke gets strips for parking, cycle lanes and their buffers, its
-      lanes from a mapped carriageway width where that is plausible. Keyed as every BNE_ setting is (revisit.keyed_env,
+      lanes from a mapped carriageway width where that is plausible. The road specs take their sidewalk sides from
+      the same per-side sidewalk tags (roads._side_sidewalks). Keyed as every BNE_ setting is (revisit.keyed_env,
       SWITCH_VERSIONS); the segments' digests (the read lists' keys) hold the texts.
 
   Both on (BNE_ROADSYS_AREAS=on and BNE_ROADSYS_XSEC=on, earthfast 617): the areas fit acts as a mapped width, setting
