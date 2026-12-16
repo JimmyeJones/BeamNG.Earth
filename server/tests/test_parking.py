@@ -305,6 +305,23 @@ class MarkTest(unittest.TestCase):
             mx = (c["n"][0][0] + c["n"][1][0]) / 2
             self.assertGreater(mx, 29.0)
 
+    def test_no_stall_lines_on_a_road_through_the_lot(self):
+        # (a parking polygon drawn over a road: lot_spots kept its cars off the lanes, the stall lines stayed on them)
+        road = np.array([(-50.0, 20.0), (120.0, 20.0)])
+        whole = parking.lot_markings([self.LOT], (0, 0, 256, 256), _z)
+        chunks = parking.lot_markings([self.LOT], (0, 0, 256, 256), _z, roads_xy=[road])
+        self.assertTrue(chunks, "the rows away from it stay")
+        self.assertLess(len(chunks), len(whole))
+        spots = parking.lot_spots([self.LOT], (0, 0, 256, 256), _z, roads_xy=[road])
+        divs = self._dividers(chunks)
+        for c in divs:          # each divider still borders a stall a car parks in
+            mx, my = c["n"][0][0], (c["n"][0][1] + c["n"][1][1]) / 2
+            self.assertTrue(any(abs(s[0] - mx) < parking.LOT_SPOT_W_M / 2 + 0.05 and abs(s[1] - my) < 0.05
+                                for s in spots), (mx, my))
+        for c in chunks:
+            for x, y, _zz in c["n"]:
+                self.assertFalse(abs(y - 20.0) < 1.0, "no line across the lanes")
+
     def test_neighbouring_tiles_share_no_divider(self):
         a = parking.lot_markings([self.LOT], (0, 0, 30, 256), _z)
         b = parking.lot_markings([self.LOT], (30, 0, 256, 256), _z)

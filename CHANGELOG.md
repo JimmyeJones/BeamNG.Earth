@@ -11,6 +11,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - A setting "Borrow game cores when behind" (Performance page; on by default, as before) lets players stop the world server from borrowing the game's CPU cores on top of its own core count, after a teleport or while driving with the world behind (GitHub #1643). Turning it off may keep the game smoother on busy CPUs but may make the world load more slowly, mostly at high speed; it takes effect when the world server restarts. Full priority loading is a separate setting and works as before. Not yet tested in a game.
 
 ### Improved
+- Parking: where a mapped parking lot is drawn over a public road, its stall lines now leave the road's lanes clear, as the parked cars already did. Not yet checked in a game.
 - Parking: the holes OpenStreetMap leaves in a parking lot's outline (a planted island, a kiosk, a plot that is not part of the lot) no longer get stall lines or parked cars; the asphalt under them is unchanged. Not yet checked in a game.
 - Parking: a car park that OpenStreetMap maps under the ground (parking=underground, location=underground or indoor, or only basement levels) no longer paints asphalt, stall lines, bays or parked cars on the park, square or courtyard above it. Not yet checked in a game.
 - Buildings: a mapped mansard roof on an outline its box form does not fit (an L, a deep block, a block round its yard) keeps its steep lower and shallow upper slopes over its own outline, a wide one with a flat terrace on top, instead of a flat lid. Not yet checked in a game.
