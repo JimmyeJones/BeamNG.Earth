@@ -4113,6 +4113,35 @@ class TankTest(unittest.TestCase):
         bld.build([(sp, 0.0, 0.0)])
 
 
+class TransformerTowerTest(unittest.TestCase):
+    """A transformer tower (class transformer_tower): one tall plain storey of brick or render, not a siding shed."""
+
+    def test_a_tower_not_a_shed(self):
+        square = np.array([[0, 0], [5, 0], [5, 5], [0, 5]], float)
+        looks = set()
+        for k in range(12):
+            sp = bld.plan(square + k * 0.37, {"class": "transformer_tower"}, 0, 51.0, 10.0)
+            self.assertEqual((sp.plain, sp.windows, sp.porch, sp.shop, sp.floors, sp.roof),
+                             (True, False, False, False, 1, "hipped"))
+            self.assertFalse(sp.facade.startswith(bld.SIDING), sp.facade)
+            P = np.asarray(bld.build([(sp, 0.0, 0.0)])[0])
+            self.assertAlmostEqual(float(P[:, 2].max()), bld.TRANSFORMER_H, delta=0.3, msg="no house chimney over it")
+            looks.add(bld.LOOKS[sp.facade][0])
+        self.assertEqual(looks, {bld.BRICK_WALL, bld.STUCCO}, "brick and render")
+
+    def test_its_heights(self):
+        narrow = np.array([[0, 0], [3, 0], [3, 4], [0, 4]], float)
+        sp = bld.plan(narrow, {"class": "transformer_tower"}, 0, 51.0, 10.0)
+        self.assertEqual((sp.height, sp.roof), (bld.TRANSFORMER_H, "flat"), "too narrow for a roof: flat, still tall")
+        self.assertEqual(bld.plan(narrow, {"class": "transformer_tower", "height": 12.0}, 0, 51.0, 10.0).height, 12.0)
+        self.assertEqual(bld.plan(narrow, {"class": "transformer_tower", "height": 95.0}, 0, 51.0, 10.0).height,
+                         bld.TRANSFORMER_H, "a 95 m transformer tower is a slip")
+        self.assertEqual(bld.plan(narrow, {"class": "transformer_tower", "num_floors": 3}, 0, 51.0, 10.0).height,
+                         3 * bld.FLOOR_M)
+        self.assertEqual(bld.plan(narrow, {"class": "transformer_tower", "facade_material": "brick"},
+                                  0, 51.0, 10.0).facade, "bne_brick_red")
+
+
 class ChimneyTest(unittest.TestCase):
     """Pitched-roof houses: CHIMNEY_SHARE of them have a stack over the ridge; never sheds or barns."""
 

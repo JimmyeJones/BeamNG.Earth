@@ -768,7 +768,7 @@ TANK_RISE, TANK_SILO_RISE = 0.12, 0.2   # the dome's rise over the diameter
 TANK_PAINTS = ((0.92, 0.92, 0.90), (0.84, 0.85, 0.86), (0.90, 0.88, 0.80), (0.72, 0.76, 0.72))
 # Structures, not buildings people live or work in, that the round tank form does not take (a square silo battery, a
 # tank with a mapped roof shape, a tank too big to be round): plain windowless walls of their own material, a flat top
-# unless the map gives a roof, their height by STRUCTURE_H when not mapped (or mapped past STRUCTURE_MAX_H, a slip).
+# unless the map gives a roof, their height by structure_height when not mapped (or mapped past STRUCTURE_MAX_H, a slip).
 # Overture's class silo came out a brick block with sash windows on every 3.3 m "storey" (a 30 m silo: ten floors of
 # them), a storage tank a siding shed under a gable, as the map's other buildings. (A mapped material is kept, plain.)
 STRUCTURE_CLASSES = set(TANK_CLASSES)
@@ -776,6 +776,17 @@ STRUCTURE_SILOS = ("silo", "grain_silo")
 STRUCTURE_MAX_H = {"silo": 120.0, "grain_silo": 120.0}     # m: a mapped height over this is a slip (tanks: TANK_MAX_H)
 TANK_MAX_H = 120.0
 STRUCTURE_ROOF = {}         # a class's roof when none is mapped (else flat)
+# A transformer tower (OSM building=transformer_tower, Overture's class: Central Europe's brick or rendered
+# Turmstationen, a 3-5 m square tower 8-12 m tall under a hipped or pyramidal roof, the line coming in at the top) was
+# a 3.6 m siding shed under 40 m2 (or, mapped 10 m, three storeys of siding): one tall plain storey of brick or
+# render under a hipped roof (flat where the footprint is too narrow for one, as any roof).
+TRANSFORMER = "transformer_tower"
+STRUCTURE_CLASSES.add(TRANSFORMER)
+STRUCTURE_MAX_H[TRANSFORMER] = 30.0
+STRUCTURE_ROOF[TRANSFORMER] = "hipped"
+TRANSFORMER_H = 9.0         # m to the roof's top when not mapped
+TRANSFORMER_BRICK = 0.6     # this share brick (BRICK_PLAIN), the others render (STUCCO's first, plain tints)
+BRICK_PLAIN = ("bne_brick_red", "bne_brick_dark", "bne_brick_tan")
 # A greenhouse (Westland, NL: 52.010 4.260, the aerial photo 2026-11-10): hectares of pale glass in aluminium bars, a
 # Venlo block 5-7 m to the gutter under a near-flat ridged roof; a garden one a small glass gable. Drawn in glazing
 # (GLASSHOUSE), clear, whitewashed (summer shading) or with the shade screens drawn (dark), or as the aerial shows it.
@@ -838,6 +849,8 @@ def structure_height(cls, h, nf, hw):
         h = None
     if h is None and nf is not None and FLOOR_M * nf <= top:
         h = FLOOR_M * nf
+    if h is None and cls == TRANSFORMER:
+        h = TRANSFORMER_H
     if h is None:
         d = 2.0 * max(float(hw), 0.0)
         h = float(np.clip(TANK_SILO_H * d, 8.0, 45.0)) if cls in STRUCTURE_SILOS else float(np.clip(TANK_H * d, 4.0, 25.0))
@@ -846,9 +859,13 @@ def structure_height(cls, h, nf, hw):
 
 def structure_look(cls, seed):
     """A STRUCTURE_CLASSES footprint's plain walls with nothing mapped: a silo's precast concrete (the round silos'),
-    a tank's paint (the round tanks')."""
+    a tank's paint (the round tanks'), a transformer tower's brick or render."""
     if cls in STRUCTURE_SILOS:
         return f"{PANEL}|0"
+    if cls == TRANSFORMER:
+        if _hash01(seed, "transformer") < TRANSFORMER_BRICK:
+            return BRICK_PLAIN[int(_hash01(seed, "brick") * len(BRICK_PLAIN))]
+        return f"{STUCCO}|{int(_hash01(seed, 'wc') * 5)}"
     return custom_look(METALWALL, TANK_PAINTS[int(_hash01(seed, "tank") * len(TANK_PAINTS))])
 
 
