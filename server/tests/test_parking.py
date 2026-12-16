@@ -210,6 +210,49 @@ class BelowTest(unittest.TestCase):
         self.assertEqual([k for k, *_ in got], ["space"])
 
 
+class HoleTest(unittest.TestCase):
+    """A multipolygon lot's inner rings (a planted island, a kiosk's plot) are not lot: no stall, car or stall line
+    on them."""
+    LOT = np.array([(0.0, 0.0), (60.0, 0.0), (60.0, 40.0), (0.0, 40.0)])
+    ISLAND = np.array([(20.0, 10.0), (40.0, 10.0), (40.0, 30.0), (20.0, 30.0)])
+    TREE_PIT = np.array([(9.6, 1.5), (10.2, 1.5), (10.2, 2.5), (9.6, 2.5)])    # (between a stall's probes)
+
+    def _in(self, x, y, ring):
+        return ring[:, 0].min() <= x <= ring[:, 0].max() and ring[:, 1].min() <= y <= ring[:, 1].max()
+
+    def test_no_stalls_in_the_holes(self):
+        whole = parking.lot_spots([self.LOT], (0, 0, 256, 256), _z)
+        self.assertTrue([s for s in whole if self._in(s[0], s[1], self.ISLAND)], "(the island would take stalls)")
+        spots = parking.lot_spots([self.LOT], (0, 0, 256, 256), _z, holes=[[self.ISLAND, self.TREE_PIT]])
+        self.assertTrue(spots)
+        hu, hv = parking.LOT_SPOT_W_M / 2, parking.LOT_SPOT_D_M / 2
+        for x, y, *_ in spots:
+            for ring in (self.ISLAND, self.TREE_PIT):     # every stall's rectangle clear of both (axis-aligned rows)
+                self.assertFalse(x - hu < ring[:, 0].max() and ring[:, 0].min() < x + hu
+                                 and y - hv < ring[:, 1].max() and ring[:, 1].min() < y + hv, (x, y))
+        self.assertGreater(len(spots), len(whole) // 3, "the rest of the lot kept")
+
+    def test_no_stall_lines_in_the_holes(self):
+        whole = parking.lot_markings([self.LOT], (0, 0, 256, 256), _z)
+        chunks = parking.lot_markings([self.LOT], (0, 0, 256, 256), _z, holes=[[self.ISLAND]])
+        self.assertTrue(chunks)
+        self.assertLess(len(chunks), len(whole))
+        for c in chunks:
+            mx, my = (c["n"][0][0] + c["n"][1][0]) / 2, (c["n"][0][1] + c["n"][1][1]) / 2
+            self.assertFalse(20.5 < mx < 39.5 and 10.5 < my < 29.5, (mx, my))
+
+    def test_lot_rings_give_each_lot_its_holes(self):
+        import geodesy
+        frame = geodesy.EnuFrame(40.0, -76.0)
+        other = np.array([(100.0, 0.0), (130.0, 0.0), (130.0, 30.0), (100.0, 30.0)])
+        f = _Lots(frame, [[self.LOT, self.ISLAND], [other]], ["{}", "{}"])
+        holes = []
+        rings = parking.lot_rings(frame, [f], holes=holes)
+        self.assertEqual(len(rings), 2)
+        self.assertEqual([len(h) for h in holes], [1, 0])
+        self.assertTrue(np.allclose(holes[0][0], self.ISLAND, atol=1e-3))
+
+
 class AisleTest(unittest.TestCase):
     def test_stalls_both_sides_nose_out(self):
         aisle = ("a", roads.Spec(6.0, "paved", True, "service", False), np.array([(0.0, 50.0, 0.0), (80.0, 50.0, 0.0)]), 0.0)
