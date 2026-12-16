@@ -744,6 +744,98 @@ class StreetTreesOffBuildings(unittest.TestCase):
         self.assertEqual([(r[0], r[1], r[2]) for r in out],
                          [(furniture.G_STREET_TREE, 145.0, 205.0), (furniture.G_LAMP, 115.0, 215.0)])
 
+    def test_every_street_tree_kind_is_kept_off_houses(self):
+        """A palm or a Mediterranean street tree in a house goes too (off_buildings' groups: STREET_TREE_GROUPS)."""
+        ring = np.array([[110.0, 210.0], [130.0, 210.0], [130.0, 225.0], [110.0, 225.0]])
+        for g in furniture.STREET_TREE_GROUPS:
+            with self.subTest(group=g):
+                rows = [[g, 120.0, 211.0, 0.0, 0.0, 1.0, 7.0, 0.5], [g, 145.0, 205.0, 0.0, 0.0, 1.0, 7.0, 0.5]]
+                self.assertEqual([r[1] for r in furniture.off_buildings(rows, [ring])], [145.0])
+
+
+class StreetTreeKindTest(unittest.TestCase):
+    """A street tree's kind follows the place (furniture.STREET_TREE_GROUPS: the vegetation tiles' climate rule for a
+    broadleaf in built-up land), one kind a street; no frame: the broadleaf, as before."""
+    PLACES = {"miami": (25.77, -80.19), "rome": (41.9, 12.5), "sydney": (-33.87, 151.2), "berlin": (52.5, 13.4),
+              "helsinki": (60.17, 24.94)}
+
+    def street(self, want):
+        """A town street with a row of trees whose hashed kind draw satisfies want(u)."""
+        fid = next(f"kind{k}" for k in range(1000) if furniture._h01(f"kind{k}", "trees") < furniture.STREET_TREE_SHARE
+                   and want(furniture._h01(f"kind{k}", "tkind")))
+        r = road(fid, "tertiary", True, x1=2000.)
+        return r, [wk for side in (1, -1) for wk in LampTest.walks(None, r, side)]
+
+    def trees(self, rows):
+        return [row for row in rows if row[0] in furniture.STREET_TREE_GROUPS]
+
+    def place(self, place, want=lambda u: True, box=(0, 0, 512, 256)):
+        import geodesy
+        r, walks = self.street(want)
+        return furniture.place([r], walks, box, development=ConstantDevelopment(),
+                               pole_frame=geodesy.EnuFrame(*self.PLACES[place]))
+
+    def test_palms_where_the_town_rule_has_palms(self):
+        """South Florida's streets: most rows palms (the rule's 0.6 in town), the rest broadleaves."""
+        palms = self.trees(self.place("miami", lambda u: u < 0.5))
+        self.assertTrue(palms)
+        self.assertEqual({row[0] for row in palms}, {"palm"})
+        broad = self.trees(self.place("miami", lambda u: u > 0.7))
+        self.assertEqual({row[0] for row in broad}, {furniture.G_STREET_TREE})
+
+    def test_mediterranean_and_australian_streets(self):
+        self.assertEqual({row[0] for row in self.trees(self.place("rome", lambda u: u < 0.8))}, {"mediterranean"})
+        self.assertEqual({row[0] for row in self.trees(self.place("sydney", lambda u: u < 0.5))}, {"eucalyptus"})
+
+    def test_broadleaves_in_conifer_country(self):
+        """Not the forests' conifer share: Helsinki's and Berlin's street trees stay broadleaves, whatever the draw."""
+        for place in ("helsinki", "berlin"):
+            for want in (lambda u: u < 0.1, lambda u: u > 0.9):
+                with self.subTest(place=place):
+                    trees = self.trees(self.place(place, want))
+                    self.assertTrue(trees)
+                    self.assertEqual({row[0] for row in trees}, {furniture.G_STREET_TREE})
+
+    def test_one_kind_a_street_and_the_same_from_every_tile(self):
+        """Both sides of a street one kind; the rows (kinds too) of a tile the same whether drawn whole or in parts."""
+        import geodesy
+        frame = geodesy.EnuFrame(*self.PLACES["miami"])
+        for want in (lambda u: u < 0.5, lambda u: 0.6 < u < 0.9):
+            r, walks = self.street(want)
+            whole = self.trees(furniture.place([r], walks, (0, 0, 512, 256), development=ConstantDevelopment(),
+                                               pole_frame=frame))
+            parts = self.trees(furniture.place([r], walks, (0, 0, 256, 256), development=ConstantDevelopment(),
+                                               pole_frame=frame)
+                               + furniture.place([r], walks, (256, 0, 512, 256), development=ConstantDevelopment(),
+                                                 pole_frame=frame))
+            self.assertEqual(len({row[0] for row in whole}), 1)
+            self.assertEqual({row[2] > 50.0 for row in whole}, {False, True}, "both sides")
+            self.assertEqual(sorted(map(tuple, whole)), sorted(map(tuple, parts)))
+
+    def test_without_a_frame_the_broadleaf(self):
+        r, walks = self.street(lambda u: u < 0.5)
+        trees = self.trees(furniture.place([r], walks, (0, 0, 512, 256), development=ConstantDevelopment()))
+        self.assertTrue(trees)
+        self.assertEqual({row[0] for row in trees}, {furniture.G_STREET_TREE})
+
+    def test_the_rule_gives_only_street_tree_groups(self):
+        """Over the globe, every draw and street tree height: the rule's own output is one of STREET_TREE_GROUPS (the
+        filters' list is complete; the fallback to the broadleaf is never needed)."""
+        import vegetation
+        lat, lon, u, h = np.meshgrid(np.arange(-55.0, 70.1, 2.5), np.arange(-180.0, 180.0, 5.0),
+                                     np.arange(0.01, 1.0, 0.07), (6.5, 8.0, 10.0), indexing="ij")
+        lat, lon, u, h = lat.ravel(), lon.ravel(), u.ravel(), h.ravel()
+        n = len(lat)
+        got = vegetation.regional(np.full(n, vegetation.G_DECIDUOUS, np.uint8), h, lat, lon,
+                                  np.full(n, vegetation.WC["built"], np.uint8), u)
+        names = {vegetation.GROUPS[int(i)] for i in np.unique(got)}
+        self.assertLessEqual(names, set(furniture.STREET_TREE_GROUPS))
+        self.assertLessEqual({"palm", "mediterranean", "eucalyptus", "oak_west", furniture.G_STREET_TREE}, names)
+
+    def test_sign_clearing_takes_every_kind(self):
+        import townentry
+        self.assertLessEqual(set(furniture.STREET_TREE_GROUPS), townentry.CLEAR_GROUPS)
+
 
 class MappedPolesTest(unittest.TestCase):
     """A road with mapped utility poles along it (mappedpoles.road_points) guesses none of its own; the others keep

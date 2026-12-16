@@ -3022,7 +3022,7 @@ def write_face(out_dir, vfs_dir, name, group, local="", country="FR", nxt="", km
 # Street furniture taken away around a sign so drivers see it (in-game 2026-10-28, Boisset-et-Gaujac: a row of street
 # trees hid two signs out of three where the road has a sidewalk): furniture.place's street trees, benches, bins and
 # hydrants within CLEAR_M of a sign. The lamps and poles stay (thin, and their wires span to the next).
-CLEAR_GROUPS = {furniture.G_STREET_TREE, furniture.G_BENCH, furniture.G_BIN, furniture.G_HYDRANT}
+CLEAR_GROUPS = {*furniture.STREET_TREE_GROUPS, furniture.G_BENCH, furniture.G_BIN, furniture.G_HYDRANT}
 CLEAR_M = 8.0
 
 
