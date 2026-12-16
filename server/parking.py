@@ -147,16 +147,40 @@ LOT_ROAD_CLEAR_M = 5.0      # a lot stall whose centre is this close to a public
                             # lanes, Tann2019 on I-94 / I-90 in Montana, 2026-11-05)
 
 
-def lot_spots(rings, box, z_at, blockers=(), roads_xy=()):
+def _clear_of_holes(centres, u, v, holes):
+    """Per stall (centres (n, 2), its width along u and depth along v): True when it meets none of its lot's holes
+    (holes: (k, 2) rings, a multipolygon's inner rings: a planted island, a kiosk, a plot that is not the lot). A
+    stall meets one when its centre, a corner or a side's middle lies in it, or one of its vertices lies in the
+    stall."""
+    ok = np.ones(len(centres), bool)
+    if not len(centres):
+        return ok
+    hu, hv = LOT_SPOT_W_M / 2 - 0.1, LOT_SPOT_D_M / 2 - 0.1
+    probes = [(0.0, 0.0), (-1, -1), (1, -1), (1, 1), (-1, 1), (0, -1), (1, 0), (0, 1), (-1, 0)]
+    pts = np.concatenate([centres + (sx * hu) * u[None] + (sy * hv) * v[None] for sx, sy in probes])
+    for hole in holes:
+        hole = np.asarray(hole, np.float64)
+        if len(hole) < 3:
+            continue
+        inside = np.asarray(Path(hole).contains_points(pts), bool).reshape(len(probes), len(centres))
+        ok &= ~inside.any(0)
+        d = hole[None, :, :2] - centres[:, None, :]                    # (n, k, 2)
+        a = d[..., 0] * u[0] + d[..., 1] * u[1]
+        b = d[..., 0] * v[0] + d[..., 1] * v[1]
+        ok &= ~((np.abs(a) < LOT_SPOT_W_M / 2) & (np.abs(b) < LOT_SPOT_D_M / 2)).any(1)
+    return ok
+
+
+def lot_spots(rings, box, z_at, blockers=(), roads_xy=(), holes=None):
     """Rows [x, y, z, heading, 1] of the stalls of parking lots (rings: (k, 2) arrays in the anchor frame)
-    whose centres are in the tile box: rows along each lot's long side, every stall wholly inside the lot and
-    its centre in none of the blockers (building footprints: a garage's ground floor) nor within LOT_ROAD_CLEAR_M of
-    a public road (roads_xy: buildings.road_lines in the anchor frame). z_at(x, y) -> the ground (arrays).
-    Deterministic."""
+    whose centres are in the tile box: rows along each lot's long side, every stall wholly inside the lot, clear of
+    its holes (holes: per ring, its inner rings; _clear_of_holes) and its centre in none of the blockers (building
+    footprints: a garage's ground floor) nor within LOT_ROAD_CLEAR_M of a public road (roads_xy: buildings.road_lines
+    in the anchor frame). z_at(x, y) -> the ground (arrays). Deterministic."""
     import buildings
     x0, y0, x1, y1 = box
     cand = []
-    for ring in rings:
+    for k, ring in enumerate(rings):
         ring = np.asarray(ring, np.float64)
         if len(ring) < 3:
             continue
@@ -177,6 +201,8 @@ def lot_spots(rings, box, z_at, blockers=(), roads_xy=()):
             ok = np.ones(len(centres), bool)
             for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
                 ok &= path.contains_points(centres + sx * hx + sy * hy)
+            if holes and holes[k]:
+                ok &= _clear_of_holes(centres, u, v, holes[k])
             heading = math.degrees(dmath.atan2(nose * v[1], nose * v[0])) % 360.0
             for q in centres[ok]:
                 if _owns(box, q[0], q[1]):
@@ -265,8 +291,9 @@ def lot_unpaved(feats, i):
     return str(surf[i] or "").strip().lower() in LOT_UNPAVED
 
 
-def lot_rings(frame, feats_list, paved_only=False, bay_rings=None):
-    """The parking lot polygons (outer rings) of Overture infrastructure Features, in the anchor frame.
+def lot_rings(frame, feats_list, paved_only=False, bay_rings=None, holes=None):
+    """The parking lot polygons (outer rings) of Overture infrastructure Features, in the anchor frame. holes: a
+    list that gets, per ring returned, the list of its inner rings (a multipolygon lot's holes).
     paved_only: grass and gravel lots left out (the stall lines). Car parks under the ground (lot_below) are no lot at
     the surface: left out."""
     out, seen = [], set()
@@ -295,6 +322,14 @@ def lot_rings(frame, feats_list, paved_only=False, bay_rings=None):
                     ll = np.asarray(part[0], np.float64)
                     e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
                     destination.append(np.stack([e, n], 1))
+                    if holes is not None and destination is out:
+                        inner = []
+                        for h in part[1:]:
+                            if h is not None and len(h) >= 3:
+                                hh = np.asarray(h, np.float64)
+                                he, hn, _ = frame.geodetic_to_enu(hh[:, 1], hh[:, 0], 0.0)
+                                inner.append(np.stack([he, hn], 1))
+                        holes.append(inner)
     return out
 
 
@@ -309,10 +344,11 @@ def tile_lot_spots(frame, tx, ty, md, elev, items=None, existing=None, separate_
     blockers = [spec.ring + np.array(box[:2]) for spec, *_ in (items or ())]
     roads_xy = []
     bays = [] if separate_bays else None
+    holes = []
     try:
         cells = [md.cell(k, layers=("infrastructure", "roads"), kind="demand")
                  for k in roads.cells_of_tile(frame, tx, ty, margin=0.0)]
-        rings = lot_rings(frame, [c.layers.get("infrastructure") for c in cells], bay_rings=bays)
+        rings = lot_rings(frame, [c.layers.get("infrastructure") for c in cells], bay_rings=bays, holes=holes)
         if rings:
             import buildings
             roads_xy = [ln + np.array(box[:2]) for ln in
@@ -335,7 +371,7 @@ def tile_lot_spots(frame, tx, ty, md, elev, items=None, existing=None, separate_
     def z_at(x, y):                 # the anchor frame's up, as the ground drawn (the Earth's curve: raw heights stood a
         la, lo, _ = frame.enu_to_geodetic(x, y, 0.0)    # spot ~6 m up 10 km from the anchor, 18 m at 15 km)
         return frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2]
-    return existing + lot_spots(rings, box, z_at, blockers, roads_xy)
+    return existing + lot_spots(rings, box, z_at, blockers, roads_xy, holes if len(holes) == len(rings) else None)
 
 
 AISLE_END_M = 6.0           # stalls kept this far from an aisle's ends (its junctions)
@@ -520,18 +556,18 @@ def _row_segs(c, u, v, along, off, hw, nose, ok, back):
     return segs
 
 
-def lot_markings(rings, box, z_at, blockers=()):
+def lot_markings(rings, box, z_at, blockers=(), holes=None):
     """line_white chunks of the stall lines of parking lots (the rows lot_spots parks cars in): a divider
-    between stalls and a line across their heads, each stall wholly inside its lot and its centre in none of
-    the blockers (a garage). A back-to-back pair shares one head line. Clipped to the tile box. z_at(x, y)
-    the ground. Deterministic."""
+    between stalls and a line across their heads, each stall wholly inside its lot, clear of its holes (holes: per
+    ring, its inner rings) and its centre in none of the blockers (a garage). A back-to-back pair shares one head
+    line. Clipped to the tile box. z_at(x, y) the ground. Deterministic."""
     import buildings
     x0, y0, x1, y1 = box
     pad = LOT_SPOT_D_M
     ex0, ey0, ex1, ey1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
     segs, n_stalls = [], 0
     blocks = [Path(np.asarray(b, np.float64)) for b in blockers if len(np.asarray(b)) >= 3]
-    for ring in rings:
+    for k, ring in enumerate(rings):
         if n_stalls >= LOT_MAX_PER_TILE:
             break
         ring = np.asarray(ring, np.float64)
@@ -561,6 +597,8 @@ def lot_markings(rings, box, z_at, blockers=()):
             ok &= (centres[:, 0] >= ex0) & (centres[:, 0] < ex1) & (centres[:, 1] >= ey0) & (centres[:, 1] < ey1)
             for pa in blocks:
                 ok &= ~pa.contains_points(centres)
+            if holes and holes[k] and ok.any():
+                ok &= _clear_of_holes(centres, u, v, holes[k])
             room = LOT_MAX_PER_TILE - n_stalls
             if int(ok.sum()) > room:
                 idx = np.flatnonzero(ok)
@@ -677,10 +715,11 @@ def finish_markings(frame, tx, ty, md, elev, items=None, marks=(), separate_bays
     box = roads.tile_bbox(tx, ty)
     blockers = [spec.ring + np.array(box[:2]) for spec, *_ in (items or ()) if getattr(spec, "ring", None) is not None]
     bays = [] if separate_bays else None
+    holes = []
     try:
         feats = [md.cell(k, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
                  for k in roads.cells_of_tile(frame, tx, ty, margin=0.0)]
-        rings = lot_rings(frame, feats, paved_only=True, bay_rings=bays)
+        rings = lot_rings(frame, feats, paved_only=True, bay_rings=bays, holes=holes)
     except Exception:
         rings = []
     blockers.extend(bays or [])
@@ -689,4 +728,5 @@ def finish_markings(frame, tx, ty, md, elev, items=None, marks=(), separate_bays
         la, lo, _ = frame.enu_to_geodetic(np.asarray(x, np.float64), np.asarray(y, np.float64), 0.0)
         return frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2]
 
-    return drop_covered(marks, blockers + rings) + lot_markings(rings, box, z_at, blockers)
+    return drop_covered(marks, blockers + rings) + lot_markings(rings, box, z_at, blockers,
+                                                                holes if len(holes) == len(rings) else None)
