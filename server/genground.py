@@ -140,6 +140,11 @@ RAIL_HALF_M = 1.8               # a track's ballast
 WATERWAY_HALF = {"stream": 1.5, "ditch": 0.8, "drain": 0.8, "canal": 3.0, "river": 4.0, "brook": 1.0}
 # Overture infrastructure class -> kind, drawn over the water (a pier's deck is not water)
 INFRA_KIND = {"pier": BUILT, "dock": BUILT, "breakwater": BARE, "groyne": BARE}
+# A rocket launch pad or landing pad (Overture infrastructure airport / launchpad: OSM aeroway=launchpad, or
+# aeroway=landingpad) is a concrete hardstand: its mapped surface, else concrete (Kennedy's and Cape Canaveral's pads,
+# OSM 2026-12: drawn as the land cover round them, grass and scrub). An apron (aeroway=apron) by its mapped surface
+# only (the launch complexes' hardstands are mapped as surface=concrete aprons); an apron without one as before.
+PAD_CLASSES = {"launchpad", "landingpad"}
 PIER_HALF_M = 1.5               # man_made=pier lines (floating piers, boardwalks over the water)
 HEDGE_HALF_M = 1.2              # barrier=hedge
 TREE_ROW_HALF_M = 3.0           # natural=tree_row
@@ -528,6 +533,11 @@ def polygon_kind(layer, f, i):
     if layer == "infrastructure":
         if cls in INFRA_KIND:
             return INFRA_KIND[cls], 3
+        aeroway = str(tags.get("aeroway") or "").strip().lower()
+        if cls in PAD_CLASSES or aeroway in PAD_CLASSES:
+            return SURFACE_KIND.get(surf, CONCRETE), 1
+        if (cls == "apron" or aeroway == "apron") and surf in SURFACE_KIND:
+            return SURFACE_KIND[surf], 1
         if (cls == "parking" or tags.get("amenity") == "parking") and surf in UNPAVED:
             return GRAVEL, 1        # (a paved lot is painted asphalt: surface.paint_square's lots)
         return 255, 0
