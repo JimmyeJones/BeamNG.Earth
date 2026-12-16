@@ -761,6 +761,15 @@ STRUCTURE_ROOF[TRANSFORMER] = "hipped"
 TRANSFORMER_H = 9.0         # m to the roof's top when not mapped
 TRANSFORMER_BRICK = 0.6     # this share brick (BRICK_PLAIN), the others render (STUCCO's first, plain tints)
 BRICK_PLAIN = ("bne_brick_red", "bne_brick_dark", "bne_brick_tan")
+# A bunker (OSM building=bunker, Overture's class: the coasts' and borders' pillboxes and casemates, air-raid shelters)
+# was a house: plaster with rows of windows under a hipped roof, two predicted storeys (6 m). A low windowless block of
+# weathered concrete, flat-topped, BUNKER_H tall when no height or floors are mapped; a mapped height (a flak tower's
+# 40 m, a mapped air-raid tower's floors) kept up to 80 m.
+BUNKER = "bunker"
+STRUCTURE_CLASSES.add(BUNKER)
+STRUCTURE_MAX_H[BUNKER] = 80.0
+BUNKER_H = 3.0
+BUNKER_RGB = (0.78, 0.78, 0.75)
 # A greenhouse (Westland, NL: 52.010 4.260, the aerial photo 2026-11-10): hectares of pale glass in aluminium bars, a
 # Venlo block 5-7 m to the gutter under a near-flat ridged roof; a garden one a small glass gable. Drawn in glazing
 # (GLASSHOUSE), clear, whitewashed (summer shading) or with the shade screens drawn (dark), or as the aerial shows it.
@@ -825,6 +834,8 @@ def structure_height(cls, h, nf, hw):
         h = FLOOR_M * nf
     if h is None and cls == TRANSFORMER:
         h = TRANSFORMER_H
+    if h is None and cls == BUNKER:
+        h = BUNKER_H
     if h is None:
         d = 2.0 * max(float(hw), 0.0)
         h = float(np.clip(TANK_SILO_H * d, 8.0, 45.0)) if cls in STRUCTURE_SILOS else float(np.clip(TANK_H * d, 4.0, 25.0))
@@ -833,7 +844,9 @@ def structure_height(cls, h, nf, hw):
 
 def structure_look(cls, seed):
     """A STRUCTURE_CLASSES footprint's plain walls with nothing mapped: a silo's precast concrete (the round silos'),
-    a tank's paint (the round tanks'), a transformer tower's brick or render."""
+    a tank's paint (the round tanks'), a transformer tower's brick or render, a bunker's weathered concrete."""
+    if cls == BUNKER:
+        return custom_look(CONCRETE, BUNKER_RGB)
     if cls in STRUCTURE_SILOS:
         return f"{PANEL}|0"
     if cls == TRANSFORMER:
