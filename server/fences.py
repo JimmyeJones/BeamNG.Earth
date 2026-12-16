@@ -96,11 +96,29 @@ def _tags(feats, i):
     return {str(k).strip().lower(): str(v).strip().lower() for k, v in values.items()}
 
 
+# A barrier mapped aloft (its min_height= this far over the ground or more) does not stand on the ground: the catenary
+# wires between a launch pad's lightning towers are mapped as barrier=wall + wall=noise_barrier from min_height=146.4
+# to height=183 (Kennedy's Launch Complex 39B, OSM, 2026-12): drawn as noise-wall panels on the ground across the pad.
+# No panel, stone wall or French boundary is drawn for one.
+ALOFT_MIN_M = 3.0
+
+
+def aloft(tags):
+    """Is a barrier with these source tags (lower-case dict) mapped off the ground (min_height >= ALOFT_MIN_M)?"""
+    v = str(tags.get("min_height") or "").replace("m", "").strip()
+    try:
+        return float(v) >= ALOFT_MIN_M
+    except ValueError:
+        return False
+
+
 def kind_of(feats, i, tags=None):
-    """'chainlink' or 'noisewall' when the mapped line is one, else None."""
+    """'chainlink' or 'noisewall' when the mapped line is one, else None (one mapped aloft: None)."""
     classes = feats.attrs.get("class")
     cls = str(classes[i]).strip().lower() if classes is not None else ""
     tags = _tags(feats, i) if tags is None else tags
+    if aloft(tags):
+        return None
     barrier = tags.get("barrier", "")
     fence_type = tags.get("fence_type") or tags.get("fence:type") or ""
     wall = tags.get("wall") or ""
@@ -563,6 +581,8 @@ def french_rows(frame, infra_fn, box, elev, carriageways=()):
             tags = _tags(feats, i)
             if not (cls in {"fence", "wall", "hedge", *CHAIN_TYPES} or tags.get("barrier") in {"fence", "wall", "hedge"}):
                 continue
+            if aloft(tags):
+                continue
             if kind_of(feats, i, tags) == G_WALL or (STONE_ON and stone_height(feats, i) is not None):
                 continue
             if _deck_level_hint(feats, i):
@@ -1022,7 +1042,7 @@ def stone_height(feats, i):
     classes = feats.attrs.get("class")
     cls = str(classes[i]).strip().lower() if classes is not None else ""
     tags = _tags(feats, i)
-    if tags.get("barrier", cls) != "wall" and cls != "wall":
+    if tags.get("barrier", cls) != "wall" and cls != "wall" or aloft(tags):
         return None
     wall = tags.get("wall", "")
     if not (wall in STONE_TYPES or (not wall and tags.get("material", "") in STONE_MATERIALS)):

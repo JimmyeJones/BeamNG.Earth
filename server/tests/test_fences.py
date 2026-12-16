@@ -74,6 +74,18 @@ class PlaceTest(unittest.TestCase):
         self.assertAlmostEqual(float(np.median(np.diff(xs))), fences.WALL_LEN, delta=0.05)
         self.assertTrue(all(abs(r[4] - 270.0) < 0.5 for r in got))
 
+    def test_a_wall_mapped_aloft_is_not_drawn_on_the_ground(self):
+        # the catenary wires between Launch Complex 39B's lightning towers (OSM: tower:type=lightning_protection,
+        # barrier=wall, wall=noise_barrier, min_height=146.4, height=183) stood as noise-wall panels across the pad
+        wire = {"barrier": "wall", "wall": "noise_barrier", "min_height": "146.4", "height": "183",
+                "tower:type": "lightning_protection"}
+        self.assertEqual(self.rows(self.line("lightning_protection", wire, [[10.0, 20.0], [90.0, 20.0]])), [])
+        self.assertEqual(self.rows(self.line("fence", {"fence_type": "chain_link", "min_height": "12 m"},
+                                             [[10.0, 50.0], [90.0, 50.0]])), [])
+        # a wall mapped from just off the ground (a footing gap) still stands there
+        self.assertTrue(self.rows(self.line("wall", {"wall": "noise_barrier", "min_height": "0.5"},
+                                            [[10.0, 20.0], [90.0, 20.0]])))
+
     # GitHub #775: the B 29's noise wall on its bridge (layer=1) stood on the road under the bridge
     DECK = [{"n": np.array([[0.0, 22.0, 13.0], [100.0, 22.0, 13.0]]), "w": 8.0}]     # 8 m over the ground (5 m)
 

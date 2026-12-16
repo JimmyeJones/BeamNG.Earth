@@ -74,6 +74,10 @@ class StoneWallTest(unittest.TestCase):
         finally:
             fences.STONE_ON = old
 
+    def test_a_wall_mapped_aloft_is_left_out(self):
+        feats = self.line({"barrier": "wall", "wall": "dry_stone", "min_height": "20"}, [[10.0, 50.0], [90.0, 50.0]])
+        self.assertEqual(self.walls(feats), [])
+
     def test_a_wall_on_a_bridge_is_left_out(self):
         for tags, level in (({"bridge": "yes"}, None), ({"layer": "1"}, None), ({}, 1.0)):
             feats = self.line(dict({"barrier": "wall", "wall": "dry_stone"}, **tags), [[10.0, 50.0], [90.0, 50.0]],
