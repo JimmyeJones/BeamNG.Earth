@@ -3587,6 +3587,51 @@ class TankTest(unittest.TestCase):
         self.assertNotEqual(bld.plan(self.ring(), {"class": "storage_tank", "roof_shape": "flat"}).cls, "tank",
                             "a mapped roof shape: as mapped")
 
+    def test_a_square_silo_is_plain_concrete_not_a_block_of_flats(self):
+        # (Overture's class silo on a silo battery's rectangle: a brick block with sash windows on ten 3 m storeys)
+        battery = np.array([[0, 0], [12, 0], [12, 30], [0, 30]], float)
+        sp = bld.plan(battery, {"class": "silo", "height": 30.0}, 0, 52.0, 9.0)
+        self.assertEqual((sp.plain, sp.windows, sp.band, sp.shop, sp.porch), (True, False, None, False, False))
+        self.assertEqual((sp.facade, sp.roof, sp.height, sp.floors), (f"{bld.PANEL}|0", "flat", 30.0, 1))
+        guessed = bld.plan(battery, {"class": "silo"}, 0, 52.0, 9.0)
+        self.assertGreaterEqual(guessed.height, 15.0, "a silo is tall, not two storeys")
+        self.assertEqual(bld.plan(battery, {"class": "silo", "height": 900.0}, 0, 52.0, 9.0).height, guessed.height,
+                         "a mapped height past STRUCTURE_MAX_H is a slip")
+        self.assertEqual(bld.plan(battery, {"class": "silo", "num_floors": 8}, 0, 52.0, 9.0).height, 8 * bld.FLOOR_M)
+        P, UV, T, M, mats, C = bld.build([(sp, 0.0, 0.0)])
+        self.assertAlmostEqual(float(np.asarray(P)[:, 2].max()), 30.0, delta=0.6)
+
+    def test_a_tank_the_round_form_does_not_take_is_plain_paint(self):
+        square = np.array([[0, 0], [20, 0], [20, 20], [0, 20]], float)
+        sp = bld.plan(square, {"class": "storage_tank"}, 0, 52.0, 9.0)
+        self.assertEqual((sp.plain, sp.windows, sp.roof), (True, False, "flat"), "not a siding shed under a gable")
+        self.assertTrue(sp.facade.startswith(bld.METALWALL + "|c_"), sp.facade)
+        self.assertEqual(sp.height, 0.6 * 20.0)
+        flat = bld.plan(self.ring(), {"class": "storage_tank", "roof_shape": "flat"}, 0, 52.0, 9.0)
+        self.assertEqual((flat.roof, flat.plain, flat.windows), ("flat", True, False))
+        dome = bld.plan(self.ring(4.0), {"class": "silo", "roof_shape": "dome", "height": 20.0}, 0, 52.0, 9.0)
+        self.assertEqual((dome.roof, dome.plain, dome.windows, dome.floors), ("dome", True, False, 1),
+                         "a mapped dome kept, over plain concrete")
+
+    def test_a_structure_keeps_its_mapped_material_and_colour_plain(self):
+        battery = np.array([[0, 0], [12, 0], [12, 30], [0, 30]], float)
+        brick = bld.plan(battery, {"class": "silo", "facade_material": "brick"}, 0, 52.0, 9.0)
+        self.assertEqual((brick.facade, brick.plain, brick.windows), ("bne_brick_red", True, False))
+        red = bld.plan(battery, {"class": "silo", "facade_color": "#aa2222"}, 0, 52.0, 9.0)
+        self.assertTrue(red.facade.startswith(bld.PANEL + "|c_"), red.facade)
+        wood = bld.plan(battery, {"class": "silo", "facade_material": "wood"}, 0, 52.0, 9.0)
+        self.assertTrue(wood.facade.startswith(bld.SIDING + "|w"), wood.facade)
+        self.assertEqual((wood.plain, wood.windows), (True, False))
+
+    def test_a_tank_of_an_absurd_mapped_height_or_a_sliver(self):
+        sp = bld.plan(self.ring(), {"class": "storage_tank", "height": 500.0})
+        self.assertEqual(sp.cls, "tank")
+        self.assertLess(sp.height, 30.0, "a 500 m tank is a slip")
+        sliver = np.array([[0, 0], [30, 0], [30, 0.3], [0, 0.3]], float)
+        sp = bld.plan(sliver, {"class": "silo"}, 0, 52.0, 9.0)
+        self.assertEqual((sp.height, sp.plain), (8.0, True))
+        bld.build([(sp, 0.0, 0.0)])
+
 
 class ChimneyTest(unittest.TestCase):
     """Pitched-roof houses: CHIMNEY_SHARE of them have a stack over the ridge; never sheds or barns."""
