@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Improved
+- **Per-side sidewalk tags are followed with the road system's cross-sections on (BNE_ROADSYS_XSEC=on).** Where OpenStreetMap maps a street's sidewalk on one side or both as `sidewalk:left`, `sidewalk:right` or `sidewalk:both`, the generated sidewalks should now follow it: `separate` (the sidewalk is mapped as its own footway) and `no` leave that side without a generated sidewalk, `yes` gives it one, and a side the map does not mention keeps the usual guess. The plain `sidewalk` tag was already followed. Not yet checked in a game.
+
 ## 1.11.3 beta (2026-12-09)
 
 **TLDR: which file do I need?**
