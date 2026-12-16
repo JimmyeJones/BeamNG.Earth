@@ -140,6 +140,76 @@ class LotTest(unittest.TestCase):
         self.assertLess(len(spots), len(parking.lot_spots([self.LOT], (0, 0, 256, 256), z)))
 
 
+class _Lots:
+    """Overture infrastructure Features of parking polygons (lon, lat rings round a frame's origin)."""
+
+    def __init__(self, frame, rings, tags, cls="parking"):
+        self.frame, self.rings = frame, rings
+        self.kind = np.full(len(rings), 3, np.uint8)
+        self.ids = [f"lot{i}" for i in range(len(rings))]
+        self.attrs = {"class": np.array([cls] * len(rings), object), "tags": np.array(tags, object)}
+
+    def __len__(self):
+        return len(self.rings)
+
+    def parts(self, i):
+        out = []
+        for ring in self.rings[i]:
+            r = np.asarray(ring, np.float64)
+            la, lo, _ = self.frame.enu_to_geodetic(r[:, 0], r[:, 1], np.zeros(len(r)))
+            out.append(np.stack([lo, la], 1))
+        return [out]
+
+
+class BelowTest(unittest.TestCase):
+    """A car park under the ground (OSM parking=underground ...) is no lot at the surface: no stalls, cars or
+    asphalt over it."""
+
+    def test_tags(self):
+        self.assertTrue(parking.lot_below({"amenity": "parking", "parking": "underground"}))
+        self.assertTrue(parking.lot_below({"amenity": "parking", "location": "underground"}))
+        self.assertTrue(parking.lot_below({"amenity": "parking", "level": "-2;-1"}))
+        self.assertFalse(parking.lot_below({"amenity": "parking", "level": "0;-1"}))
+        self.assertFalse(parking.lot_below({"amenity": "parking", "parking": "surface"}))
+        self.assertFalse(parking.lot_below({"amenity": "parking", "layer": "-1"}), "a lot under a viaduct")
+        self.assertFalse(parking.lot_below({}))
+
+    def _feats(self):
+        import geodesy
+        import json
+        frame = geodesy.EnuFrame(40.0, -76.0)
+        a = [(0.0, 0.0), (60.0, 0.0), (60.0, 40.0), (0.0, 40.0)]
+        b = [(100.0, 0.0), (160.0, 0.0), (160.0, 40.0), (100.0, 40.0)]
+        tags = [json.dumps({"amenity": "parking", "parking": "surface"}),
+                json.dumps({"amenity": "parking", "parking": "underground"})]
+        return frame, _Lots(frame, [[a], [b]], tags)
+
+    def test_no_stalls_or_lines_over_an_underground_car_park(self):
+        frame, f = self._feats()
+        rings = parking.lot_rings(frame, [f])
+        self.assertEqual(len(rings), 1)
+        self.assertLess(float(np.asarray(rings[0])[:, 0].max()), 61.0, "the surface lot only")
+        self.assertEqual(len(parking.lot_rings(frame, [f], paved_only=True)), 1)
+
+    def test_no_asphalt_over_an_underground_car_park(self):
+        import surface
+        _, f = self._feats()
+        self.assertEqual(surface._parking(f).tolist(), [True, False])
+
+    def test_no_bays_over_underground_spaces(self):
+        import json
+        import streetparking
+        frame, f = self._feats()
+        space = [(10.0, 60.0), (12.5, 60.0), (12.5, 65.0), (10.0, 65.0)]
+        g = _Lots(frame, [[space], [space]], [json.dumps({"amenity": "parking_space"}),
+                                             json.dumps({"amenity": "parking_space", "level": "-1"})],
+                  cls="parking_space")
+        g.ids = ["s0", "s1"]
+        g.boxes = lambda fr: np.array([[10.0, 60.0, 12.5, 65.0]] * 2)
+        got = list(streetparking.areas(frame, (0.0, 0.0, 256.0, 256.0), [g]))
+        self.assertEqual([k for k, *_ in got], ["space"])
+
+
 class AisleTest(unittest.TestCase):
     def test_stalls_both_sides_nose_out(self):
         aisle = ("a", roads.Spec(6.0, "paved", True, "service", False), np.array([(0.0, 50.0, 0.0), (80.0, 50.0, 0.0)]), 0.0)
