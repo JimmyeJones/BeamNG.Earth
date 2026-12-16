@@ -207,6 +207,55 @@ def lot_spots(rings, box, z_at, blockers=(), roads_xy=()):
     return [[round(x, 2), round(y, 2), round(float(zz), 2), round(h, 1), 1] for (x, y, h), zz in zip(cand, z)]
 
 
+LOT_BELOW_PARKING = {"underground"}        # OSM parking= of a car park under the ground
+LOT_BELOW_LOCATION = {"underground", "indoor"}
+
+
+def _negative_levels(value):
+    """Whether an OSM level= value ("-1", "-2;-1", "-1.5") names only floors below the ground."""
+    got = []
+    for part in str(value or "").replace(",", ";").split(";"):
+        try:
+            got.append(float(part.strip()))
+        except ValueError:
+            return False
+    return bool(got) and all(v < 0 for v in got)
+
+
+def lot_below(tags):
+    """A parking polygon (amenity=parking, a parking_space) whose OSM tags put it under the ground (parking=underground,
+    location=underground or indoor, or level= below 0 only): the surface over it is a park, a square or a building's
+    courtyard, not a lot. (Not layer=: a lot under a viaduct is mapped layer=-1 and is at the ground.)"""
+    if not tags:
+        return False
+    if str(tags.get("parking", "")).strip().lower() in LOT_BELOW_PARKING:
+        return True
+    if str(tags.get("location", "")).strip().lower() in LOT_BELOW_LOCATION:
+        return True
+    return _negative_levels(tags["level"]) if "level" in tags else False
+
+
+def lots_below(feats):
+    """Per feature of feats: a parking polygon (class parking or parking_space) lot_below its tags; False without
+    tags."""
+    n = len(feats)
+    out = np.zeros(n, bool)
+    cls, tags = feats.attrs.get("class"), feats.attrs.get("tags")
+    if cls is None or tags is None:
+        return out
+    import json
+    for i in np.flatnonzero(np.isin(np.asarray(cls).astype(str), ("parking", "parking_space"))):
+        t = str(tags[i] or "")
+        if "underground" not in t and "indoor" not in t and '"level"' not in t:
+            continue                        # (most lots: no JSON read)
+        try:
+            d = json.loads(t)
+        except ValueError:
+            continue
+        out[i] = isinstance(d, dict) and lot_below(d)
+    return out
+
+
 def lot_unpaved(feats, i):
     """A parking polygon whose mapped surface is not a hard lot (grass, gravel, dirt): no asphalt, no stall
     lines. No surface mapped: a paved lot, as the ones the map leaves blank."""
@@ -218,7 +267,8 @@ def lot_unpaved(feats, i):
 
 def lot_rings(frame, feats_list, paved_only=False, bay_rings=None):
     """The parking lot polygons (outer rings) of Overture infrastructure Features, in the anchor frame.
-    paved_only: grass and gravel lots left out (the stall lines)."""
+    paved_only: grass and gravel lots left out (the stall lines). Car parks under the ground (lot_below) are no lot at
+    the surface: left out."""
     out, seen = [], set()
     for f in feats_list:
         if f is None or len(f) == 0:
@@ -226,7 +276,8 @@ def lot_rings(frame, feats_list, paved_only=False, bay_rings=None):
         cls = f.attrs.get("class")
         if cls is None:
             continue
-        for i in np.flatnonzero(np.isin(cls.astype(str), list(LOT_CLASSES)) & (f.kind == 3)):
+        below = lots_below(f)
+        for i in np.flatnonzero(np.isin(cls.astype(str), list(LOT_CLASSES)) & (f.kind == 3) & ~below):
             if paved_only and lot_unpaved(f, i):
                 continue
             destination = out
