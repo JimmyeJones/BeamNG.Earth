@@ -85,6 +85,15 @@ class KindsTest(unittest.TestCase):
                     (3, "parking", {}, {"amenity": "parking"}, sq)])
         self.assertEqual([gg.polygon_kind("infrastructure", infra, i)[0] for i in range(2)], [gg.GRAVEL, 255],
                          "a paved lot is painted by the photo's own steps")
+        # a rocket launch pad (aeroway=launchpad, Overture airport / launchpad) is a concrete hardstand; an apron by its
+        # mapped surface only (Kennedy's LC-39A / 39B hardstands are surface=concrete aprons)
+        pads = _F([(3, "launchpad", {}, {"aeroway": "launchpad"}, sq),
+                   (3, "launchpad", {"surface": "asphalt"}, {"aeroway": "launchpad"}, sq),
+                   (3, "", {}, {"aeroway": "landingpad"}, sq),
+                   (3, "apron", {"surface": "concrete"}, {"aeroway": "apron"}, sq),
+                   (3, "apron", {}, {"aeroway": "apron"}, sq)])
+        self.assertEqual([gg.polygon_kind("infrastructure", pads, i) for i in range(len(pads))],
+                         [(gg.CONCRETE, 1), (gg.PAVED, 1), (gg.CONCRETE, 1), (gg.CONCRETE, 1), (255, 0)])
 
     def test_line_items(self):
         ln = [(0, 0), (50, 0)]
