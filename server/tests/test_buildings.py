@@ -3204,6 +3204,94 @@ class SkeletonRoofTest(unittest.TestCase):
         self.assertFalse(((np.abs(P[:, 0] - 40.0) < 5) & (np.abs(P[:, 1] - 35.0) < 3)).any())     # (the yard open)
 
 
+class SkeletonMansardTest(unittest.TestCase):
+    """A mapped mansard the box-frame form does not fit (an L, a wide block, a block round its yard) keeps its two
+    slopes over its own outline (_skel_mansard), not a flat lid."""
+    L = np.array([[0, 0], [30, 0], [30, 12], [12, 12], [12, 30], [0, 30]], float)
+
+    @staticmethod
+    def _roof_tris(s):
+        m = bld.Mesh()
+        bld._roof(m, s, np.asarray(s.ring, np.float64), s.height, bld._Looks(s.seed))
+        P = np.asarray(m.P, np.float64).reshape(-1, 3)
+        return P[np.asarray(m.T, np.int64).reshape(-1, 3)]
+
+    @staticmethod
+    def _slopes(T):
+        a, b, c = T[:, 0], T[:, 1], T[:, 2]
+        n = np.cross(b - a, c - a)
+        return np.hypot(n[:, 0], n[:, 1]) / np.abs(n[:, 2]), np.abs(n[:, 2]) / 2.0     # (rise per metre, plan area)
+
+    def test_an_l_block_keeps_its_mansard(self):
+        s = bld.plan(self.L, {"class": "apartments", "roof_shape": "mansard", "height": 20.0}, 0, 48.85, 2.35)
+        self.assertEqual(s.roof, "mansard")             # (was flat: an L's box is too empty for the box form)
+        self.assertTrue(s.skel and s.hf and s.skel_break)
+        T = self._roof_tris(s)
+        self.assertAlmostEqual(T[:, :, 2].max(), 20.0, delta=0.01)       # (its top at the mapped height)
+        k, area = self._slopes(T)
+        k1, k2 = s.skel_break[1], math.tan(math.radians(bld.MANSARD_PITCHES[1]))
+        steep, shallow = np.abs(k - k1) < 1e-3, np.abs(k - k2) < 1e-3
+        self.assertTrue(steep.any() and shallow.any())
+        self.assertTrue((steep | shallow).all(), "every face is the steep or the shallow slope")
+        # (the two slopes cover the eave line's outline once: no gap, no overlap at the break)
+        e = bld.eave_ring(self.L, bld.EAVE_M)
+        want = 0.5 * abs(float((e[:, 0] * np.roll(e[:, 1], -1) - np.roll(e[:, 0], -1) * e[:, 1]).sum()))
+        self.assertAlmostEqual(float(area.sum()), want, delta=0.01 * want)
+        # (the break: the steep slope ends, the shallow one begins, at one height)
+        zb = s.height + s.skel_break[0] * k1
+        self.assertAlmostEqual(float(T[steep][:, :, 2].max()), zb, delta=1e-6)
+        self.assertAlmostEqual(float(T[shallow][:, :, 2].min()), zb, delta=1e-6)
+
+    def test_a_wide_block_gets_a_flat_terrace_over_its_top(self):
+        W = np.array([[0, 0], [60, 0], [60, 50], [0, 50]], float)      # (25 m half span: 7.7 m of top slope)
+        s = bld.plan(W, {"class": "apartments", "roof_shape": "mansard", "height": 20.0}, 0, 48.85, 2.35)
+        self.assertTrue(s.skel)
+        T = self._roof_tris(s)
+        k, _a = self._slopes(T)
+        self.assertTrue((k < 1e-6).any())                # (the cap's terrace)
+        self.assertAlmostEqual(T[:, :, 2].max(), 20.0, delta=0.01)
+
+    def test_a_mapped_roof_height_is_its_rise(self):
+        s = bld.plan(self.L, {"class": "apartments", "roof_shape": "mansard", "height": 20.0, "roof_height": 4.0},
+                     0, 48.85, 2.35)
+        self.assertAlmostEqual(s.height, 16.0, delta=1e-6)
+        self.assertAlmostEqual(self._roof_tris(s)[:, :, 2].max(), 20.0, delta=0.05)
+
+    def test_a_box_mansard_keeps_the_box_form(self):
+        s = bld.plan(rect(0, 0, 20, 10), {"class": "apartments", "roof_shape": "mansard", "height": 20.0}, 0, 48.85,
+                     2.35)
+        self.assertEqual(s.roof, "mansard")
+        self.assertFalse(s.skel)
+
+    def test_mansard_frame(self):
+        self.assertFalse(bld.mansard_frame(1.0, None)[0])               # (a sliver: flat)
+        ok, pitch, cap, (d_b, k1), rise = bld.mansard_frame(10.0, None)
+        self.assertTrue(ok)
+        self.assertEqual((pitch, cap, d_b), (bld.MANSARD_PITCHES[1], bld.SKEL_CAP_M, bld.MANSARD_INSET_M))
+        self.assertAlmostEqual(rise, roof_rise := bld.roof_rise("mansard", 10.0, 0.0))     # (as the box form's)
+        self.assertLess(roof_rise, d_b * k1 + bld.SKEL_CAP_M)
+        self.assertAlmostEqual(bld.mansard_frame(30.0, None)[4], d_b * k1 + bld.SKEL_CAP_M)    # (a wide one: capped)
+        ok, pitch, cap, (d_b, k1), rise = bld.mansard_frame(10.0, 2.0)
+        self.assertIsNone(cap)
+        self.assertAlmostEqual(d_b * k1, 0.7 * 2.0)                     # (a low mapped roof: its lower slope shorter)
+        self.assertAlmostEqual(rise, 2.0)
+
+    def test_clip_above(self):
+        tri = np.array([[0, 0, 0], [2, 0, 2], [0, 2, 2],         # two corners over 1: a quad
+                        [0, 0, 2], [2, 0, 0], [0, 2, 0],         # one over: a triangle
+                        [0, 0, 3], [1, 0, 3], [0, 1, 3],         # all over: kept
+                        [0, 0, 0], [1, 0, 0], [0, 1, 0]], float)  # none: dropped
+        out, src = bld.clip_above(tri, 1.0)
+        self.assertEqual(list(src), [2, 1, 0, 0])
+        T = out.reshape(-1, 3, 3)
+        self.assertTrue((T[:, :, 2] >= 1.0 - 1e-12).all())
+        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        self.assertTrue((n[:, 2] > 0).all())                     # (counter-clockwise from above, as given)
+        area = np.abs(n[:, 2]) / 2.0
+        self.assertAlmostEqual(float(area[src == 0].sum()), 2.0 - 0.5)   # (the 2 x 2 corner over the cut)
+        self.assertAlmostEqual(float(area[src == 1].sum()), 0.5)
+
+
 class SkeletonGableTest(unittest.TestCase):
     def test_an_l_house_mapped_gabled_has_gables(self):
         L = np.array([[0, 0], [12, 0], [12, 8], [5, 8], [5, 14], [0, 14]], float)
