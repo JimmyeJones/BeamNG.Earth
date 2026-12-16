@@ -587,6 +587,58 @@ def give_way_arms(roads, signals=None, country=None, priority=None, stops=False)
     return out
 
 
+def all_way_at(arms, all_way):
+    """Is a mapped all-way stop (stop=all on a highway=stop node: secrossings.nodes' "all_way") at the junction of
+    arms: within its widest arm's half width + MAPPED_ARM_M of its point."""
+    if all_way is None or not len(all_way):
+        return False
+    c = np.asarray(arms[0][3][:2], np.float64)
+    reach = max(a[1].width for a in arms) / 2 + MAPPED_ARM_M
+    return bool((dnp.hypot(all_way[:, 0] - c[0], all_way[:, 1] - c[1]) <= reach).any())
+
+
+def mapped_controls(arms, put, priority=None, all_way=None):
+    """put (junction_controls' [(arm, what)]) as the map has the junction: a signalled one as it is; where the map
+    has a stop or give-way sign on an arm (_mapped_priority) or an all-way stop at it (all_way_at), exactly those
+    arms (every arm coming in at an all-way stop), the roads it leaves unsigned the ones with priority; else put."""
+    if any(w == G_SIGNAL for _a, w in put):
+        return put
+    if all_way_at(arms, all_way):
+        return [(a, G_STOP) for a in arms if not _outbound(a)]
+    mapped = [(a, w) for a in arms if not _outbound(a) for w in (_mapped_priority(a, priority),) if w is not None]
+    return mapped if mapped else put
+
+
+def stop_controls(roads, signals=None, country=None, priority=None, all_way=None):
+    """[(fid, spec, centreline from the junction (k, 3), what)] of every arm of the junctions of three arms or more
+    among roads [(fid, spec, pts, lon)]: what G_SIGNAL / G_STOP / G_YIELD as the signs stand (junction_props' rule,
+    junction_controls where it puts signs at all: in town, at a mapped signal, on a roundabout, by the road classes'
+    right of way), None on an arm with no sign. priority / all_way (secrossings.nodes', the map's signs; None: not
+    read): the map's controls in place of the guessed ones (mapped_controls). The junction paint's (markings
+    .controlled_stops: a stop line only where traffic must stop)."""
+    import islands
+    ring, lines, out = islands.ring_fids(roads), {fid: pts for fid, _, pts, _ in roads}, []
+    junctions = _arms(roads)
+    link_ok = _link_check(junctions, signals)
+    nordic = str(country or "").upper() in GIVE_WAY_COUNTRIES
+    for k, arms in junctions.items():
+        if len(arms) < 3:
+            continue
+        here = _controlled_here(arms, signals)
+        put = []
+        if sum(1 for a in arms if a[0] in ring) >= 2 or here or nordic or priority_stop_arms(arms, ring):
+            put = junction_controls(arms, k, link_ok, ring, signals, country, priority)
+            if nordic and not here:
+                put = [c for c in put if c[1] != G_SIGNAL]      # (no signals guessed out of town: junction_props)
+        if priority is not None or all_way is not None:
+            put = mapped_controls(arms, put, priority, all_way)
+        what = {(a[0], a[4]): w for a, w in put}
+        for a in arms:
+            line = np.asarray(lines[a[0]] if a[4] else lines[a[0]][::-1], np.float64)
+            out.append((a[0], a[1], line, what.get((a[0], a[4]))))
+    return out
+
+
 def _vertex_half(half, k):
     """A deck's half width for the pavement outline: a scalar as a float, k-1 segment widths (RoadClearance's
     other form) as k vertex widths, the wider of the segments at a vertex (never narrower than the ribbon)."""

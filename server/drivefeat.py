@@ -33,8 +33,9 @@ RAIL_PROPS = os.environ.get("BNE_RAIL_PROPS", "off").strip().lower() in _ON
 LAMP_TAGS = os.environ.get("BNE_LAMP_TAGS", "off").strip().lower() in _ON
 # the switches that read the drive shards (their build in MapData.versions() only then)
 SHARDS = CALMING or UNPAVED or ENDS or RAIL_PROPS
-VERSION = 2                 # the rules' version (MapData.versions()' "drive" entry): bumped when one changes output
+VERSION = 3                 # the rules' version (MapData.versions()' "drive" entry): bumped when one changes output
                             # (2: BNE_NODE_MARKINGS restyles or drops the junctions' crosswalks by the mapped crossings)
+                            # (3: BNE_NODE_MARKINGS' stop lines only on the arms the map's signs stop, stop=all)
 
 SWITCHES = ("BNE_CALMING", "BNE_UNPAVED", "BNE_ROAD_BARRIERS", "BNE_ROAD_ENDS", "BNE_NODE_MARKINGS", "BNE_RAIL_PROPS",
             "BNE_LAMP_TAGS")
@@ -156,7 +157,8 @@ def mapped_marks(roads, found, crosswalks, jlines, signals, country, left_hand):
     """(crosswalks, teeth, jlines, the zebras added) with the mapped nodes' paint added (found: secrossings.nodes of the tile's cells),
     every crosswalk restyled (or dropped where unmarked) by its mapped crossing (restyle):
     a zebra at each mapped striped crossing (secrossings.marked) not already drawn (SAME_CROSSWALK_M), a stop line on
-    each junction arm with a mapped stop node that has none, give-way paint on each arm with a mapped give-way node
+    each junction arm with a mapped stop node (every arm coming in at a stop=all one: furniture.all_way_at) that has
+    none, give-way paint on each arm with a mapped give-way node
     (shark's teeth, markings.give_way_lines; TSRGD 1003's double broken line in DOUBLE_DASH countries) in place of a
     drawn stop line there. The other arms and crosswalks as before."""
     import dnp
@@ -192,10 +194,11 @@ def mapped_marks(roads, found, crosswalks, jlines, signals, country, left_hand):
         if len(arms) < 3:
             continue
         wide = max(a[1].width for a in arms) / 2
+        all_way = furniture.all_way_at(arms, found.get("all_way"))     # (stop=all: every arm coming in stops)
         for a in arms:
             if a[1].kind != "paved" or furniture._outbound(a):
                 continue
-            what = furniture._mapped_priority(a, pr)
+            what = furniture.G_STOP if all_way else furniture._mapped_priority(a, pr)
             if what is None:
                 continue
             arm = (a[0], a[1], np.asarray(lines[a[0]] if a[4] else lines[a[0]][::-1], np.float64), wide)

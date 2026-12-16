@@ -411,6 +411,43 @@ def stop_lines(arms, crosswalks, mapped=None, left_hand=False, w=M13_W):
     return out, cuts
 
 
+STOP_ARM_M = 30.0       # m along a junction arm (at most half its road) a drawn stop line is that arm's
+STOP_ARM_OFF_M = 3.0    # m off the arm's half width its middle may lie
+
+
+def controlled_stops(crosswalks, roads, signals=None, country=None, priority=None, all_way=None):
+    """crosswalks (junctions.find's: crosswalks and stop lines, {"stop": True}) with a stop line only where traffic
+    must stop: each stop line is its nearest junction arm's (within STOP_ARM_M along it, at most half its road, and
+    its half width + STOP_ARM_OFF_M off it) and stays where that arm has a signal or a stop sign
+    (furniture.stop_controls: the signs' own decision, the map's with priority / all_way), not on the road with
+    priority, an uncontrolled junction's or a give-way arm (MUTCD 3B.16: a stop line where a stop sign or a signal
+    tells traffic to stop). A stop line no junction arm owns stays as it was. The crosswalks as they were."""
+    import furniture
+    if not any(cw.get("stop") for cw in crosswalks):
+        return crosswalks
+    arms = []
+    for _fid, spec, line, what in furniture.stop_controls(roads, signals, country, priority, all_way):
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
+        st = np.arange(0.0, min(float(s[-1]) / 2, STOP_ARM_M) + 1e-9, 1.0)
+        along = np.stack([dnp.interp(st, s, line[:, k]) for k in range(2)], 1)
+        arms.append((along, spec.width / 2 + STOP_ARM_OFF_M, what in (furniture.G_STOP, furniture.G_SIGNAL)))
+    if not arms:
+        return crosswalks
+    out = []
+    for cw in crosswalks:
+        if cw.get("stop"):
+            m = 0.5 * (np.asarray(cw["a"], np.float64)[:2] + np.asarray(cw["b"], np.float64)[:2])
+            best, keep = None, True
+            for along, reach, stops in arms:        # (the nearest arm; the first of a tie)
+                d = float(dnp.hypot(along[:, 0] - m[0], along[:, 1] - m[1]).min())
+                if d <= reach and (best is None or d < best):
+                    best, keep = d, stops
+            if not keep:
+                continue
+        out.append(cw)
+    return out
+
+
 def wait_lines(arms, crosswalks, left_hand=False):
     """(dashes [(4, 3) quads], line cuts {fid: [(junction point, u, m along)]}) of Germany's Wartelinie Z 341 on arms
     [(fid, spec, centreline from the junction, half the crossing road's width)] (designs.line_arms: the 205 arms and a
