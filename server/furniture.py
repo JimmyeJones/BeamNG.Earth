@@ -736,6 +736,16 @@ SIGN_KMH = (30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150)
 
 G_HYDRANT, G_BENCH, G_BIN = "hydrant", "bench", "bin"
 G_STREET_TREE = "deciduous"     # trees.lua's broadleaf group (the variant nearest each tree's height)
+# A street tree's kind (its trees.lua group) was this broadleaf everywhere: Miami's and Singapore's streets had oaks and
+# beeches. It is now the vegetation tiles' own climate rule for a tree in built-up land (vegetation.regional with
+# WorldCover's built class, earthfast.regional_groups) applied to a broadleaf: palms where that rule makes most town trees
+# palms (South Florida, the Rio Grande Valley, coastal Southern California, the tropics; a few on the Gulf Coast),
+# the Mediterranean basin's own trees there, eucalypts in Australia, West Coast USA's oaks on the West Coast; else the
+# broadleaf. Not the forests' conifer share (leaftype.py measures forests: a boreal town's street trees are birches
+# and limes, not its forests' spruces). One kind a street (hashed per road): rows are planted alike.
+# STREET_TREE_GROUPS: every kind a street tree can take (the rule's outputs from a broadleaf in town; anything else
+# stays G_STREET_TREE), what the filters of the street trees (off_buildings, natural.off_mapped, townentry) look for.
+STREET_TREE_GROUPS = (G_STREET_TREE, "oak_west", "palm", "eucalyptus", "mediterranean", "tropical")
 STREET_TREE_CLASSES = {"residential", "tertiary", "secondary", "living_street"}
 STREET_TREE_SHARE = 0.5         # streets with a row of trees (hashed per street)
 STREET_TREE_SPACING = 11.0
@@ -759,6 +769,34 @@ G_POLELAMP = "polelamp"     # a cobra-head arm on a utility pole (East Coast USA
 # halves give 0.080 and 0.081.
 BURIED_LV = {"NL": 1.0, "HK": 0.92, "CH": 0.86, "GB": 0.81, "DE": 0.75, "DK": 0.65, "BE": 0.44, "NO": 0.38, "IT": 0.30,
              "FR": 0.27, "PT": 0.19, "AT": 0.15, "ES": 0.14}
+
+
+def street_tree_groups(lat, lon, height, u):
+    """Per street tree: its group (STREET_TREE_GROUPS) at lat, lon (degrees), height (m), u (a hashed [0, 1)): the
+    vegetation tiles' rule for a broadleaf in built-up land (see STREET_TREE_GROUPS)."""
+    n = len(lat)
+    if not n:
+        return []
+    import vegetation
+    f64 = np.float64
+    g = vegetation.regional(np.full(n, vegetation.G_DECIDUOUS, np.uint8), np.asarray(height, f64),
+                            np.asarray(lat, f64), np.asarray(lon, f64),
+                            np.full(n, vegetation.WC["built"], np.uint8), np.asarray(u, f64))
+    names = [vegetation.GROUPS[int(i)] for i in g]
+    return [v if v in STREET_TREE_GROUPS else G_STREET_TREE for v in names]
+
+
+def _street_tree_kinds(trees, frame):
+    """Set each street tree row's group (in place) by street_tree_groups at its point: trees [(row, u)]; frame: the
+    rows' ENU frame (enu_to_geodetic). Without a frame they stay G_STREET_TREE."""
+    if not trees or frame is None:
+        return
+    xy = np.array([(r[1], r[2]) for r, _ in trees], np.float64)
+    lat, lon, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+    groups = street_tree_groups(np.atleast_1d(lat), np.atleast_1d(lon), [r[6] for r, _ in trees],
+                                [u for _, u in trees])
+    for (r, _), g in zip(trees, groups):
+        r[0] = g
 
 
 def buried_share(country):
@@ -1235,7 +1273,7 @@ def under_decks(rows, decks, wires=None):
     return out
 
 
-def off_buildings(rows, rings, groups=(G_STREET_TREE,), clear=STREET_TREE_WALL_M):
+def off_buildings(rows, rings, groups=STREET_TREE_GROUPS, clear=STREET_TREE_WALL_M):
     """rows (place's) without the ones of groups whose spot is in a building's footprint or within clear m of its
     wall. rings: footprints (k, 2) in the rows' frame (buildings.near_rings: every building near the tile, its own
     and its neighbours': a tree by the tile's edge in a house the next tile owns)."""
@@ -1322,6 +1360,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
         return bed is not None and not bed.clear(np.array([q[0], q[1]]), None, CLEAR_OTHER_M)
     rows = []
     lit = set()
+    street_trees = []           # [(row, u)]: their kinds set after the runs (_street_tree_kinds)
     for wk in walks:
         fid = wk.get("fid")
         if fid is None or "pts" not in wk or fid not in by_fid:
@@ -1413,7 +1452,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
         if (development is not None or spec.urban) and spec.cls in STREET_TREE_CLASSES \
                 and _h01(fid, "trees") < STREET_TREE_SHARE:
             # street trees in pits along the curb (the photos' dense streets have rows of them; the canopy
-            # model has few there): small broadleaves, both sides, clear of the junctions
+            # model has few there): small trees of the place's kind (STREET_TREE_GROUPS), both sides, clear of the
+            # junctions
             tph = _h01(fid, side, "tph") * STREET_TREE_SPACING
             for p, out, s_line in _stations(run, line, STREET_TREE_SPACING, tph, END_CLEAR_M + 4.0, side):
                 q = p[:2] - out * (w / 2 - STREET_TREE_CURB_M)
@@ -1427,6 +1467,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                     rows.append([G_STREET_TREE, round(float(q[0]), 2), round(float(q[1]), 2), round(float(p[2] + curb_h), 2),
                                  round(_h01(fid, side, k, "ty") * 360.0, 1), 1.0, round(h, 1),
                                  round(_h01(fid, side, k, "tr"), 3)])
+                    street_trees.append((rows[-1], _h01(fid, "tkind")))     # (one kind a street)
         if development is not None or spec.urban:
             # fire hydrants at the curb (US practice ~90-150 m apart), alternating sides
             put(G_HYDRANT, HYDRANT_SPACING, _h01(fid, "hyd") * HYDRANT_SPACING + (HYDRANT_SPACING / 2 if side < 0 else 0),
@@ -1437,6 +1478,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                 lambda out: _yaw(-out[0], -out[1]) + BENCH_YAW, optional=True)
             put(G_BIN, BIN_SPACING, _h01(fid, side, "bin") * BIN_SPACING, 0.7, 1.1,
                 lambda out: _yaw(-out[0], -out[1]), optional=True)
+    _street_tree_kinds(street_trees, pole_frame)     # (each street tree's kind at its place: STREET_TREE_GROUPS)
     rows.extend(junction_props(roads, box, curb_h, left_hand, decks, signals, country, priority, ground, clearance,
                                 sign_obstacles=sign_obstacles, de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl))
     for fid, spec, line, _ in roads:
