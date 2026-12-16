@@ -4142,6 +4142,35 @@ class TransformerTowerTest(unittest.TestCase):
                                   0, 51.0, 10.0).facade, "bne_brick_red")
 
 
+class BunkerTest(unittest.TestCase):
+    """A bunker (class bunker): a low windowless block of concrete, not a house with windows under a hipped roof."""
+
+    def test_a_pillbox(self):
+        box = np.array([[0, 0], [8, 0], [8, 10], [0, 10]], float)
+        sp = bld.plan(box, {"class": "bunker"}, 0, 51.0, 2.5)
+        self.assertEqual((sp.plain, sp.windows, sp.porch, sp.shop, sp.roof, sp.height, sp.floors),
+                         (True, False, False, False, "flat", bld.BUNKER_H, 1))
+        self.assertEqual(bld.LOOKS[sp.facade], (bld.CONCRETE, bld.BUNKER_RGB))
+        P = np.asarray(bld.build([(sp, 0.0, 0.0)])[0])
+        self.assertLess(float(P[:, 2].max()), bld.BUNKER_H + 0.6)
+        self.assertIsNotNone(bld.collision_mesh([(sp, 0.0, 0.0)]))
+
+    def test_mapped_heights_and_roofs(self):
+        tower = np.array([[0, 0], [40, 0], [40, 40], [0, 40]], float)
+        self.assertEqual(bld.plan(tower, {"class": "bunker", "height": 40.0}, 0, 53.55, 9.97).height, 40.0,
+                         "a flak tower keeps its 40 m")
+        self.assertEqual(bld.plan(tower, {"class": "bunker", "num_floors": 6}, 0, 53.55, 9.97).height,
+                         6 * bld.FLOOR_M)
+        self.assertEqual(bld.plan(tower, {"class": "bunker", "height": 400.0}, 0, 53.55, 9.97).height, bld.BUNKER_H)
+        small = np.array([[0, 0], [8, 0], [8, 10], [0, 10]], float)
+        gabled = bld.plan(small, {"class": "bunker", "roof_shape": "gabled", "height": 6.0}, 0, 51.0, 2.5)
+        self.assertEqual((gabled.roof, gabled.plain, gabled.windows), ("gabled", True, False), "a mapped roof kept")
+        tiny = np.array([[0, 0], [1.5, 0], [1.5, 1.5], [0, 1.5]], float)
+        sp = bld.plan(tiny, {"class": "bunker"}, 0, 51.0, 2.5)
+        self.assertEqual((sp.height, sp.plain), (bld.BUNKER_H, True))
+        bld.build([(sp, 0.0, 0.0)])
+
+
 class ChimneyTest(unittest.TestCase):
     """Pitched-roof houses: CHIMNEY_SHARE of them have a stack over the ridge; never sheds or barns."""
 
