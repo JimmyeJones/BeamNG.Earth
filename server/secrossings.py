@@ -126,7 +126,8 @@ def nodes(frame, infra_list):
     "styles": [(x, y, mapped_style)] of the crossings whose tags say how they are painted (signals' too),
     "de_crossings": [(x, y, de_paint)] Germany's reading of the same crossings, M15 none within SIGNALS_NEAR_M of a
     mapped signal (designs.junction_paint), "stop_lines": (n, 2) xy of the mapped stop lines (road_marking=stop_line on
-    a signal or stop node), "priority": (n, 3) x, y, 1 at a stop sign and 0 at a give-way sign} of infrastructure
+    a signal or stop node), "priority": (n, 3) x, y, 1 at a stop sign and 0 at a give-way sign, "all_way": (n, 2) xy
+    of the stop signs tagged stop=all (an all-way stop: furniture.all_way_at)} of infrastructure
     Features of map cells, each node once; None when none could be read or they have no tags (the road tiles then
     guess, as elsewhere)."""
     if not infra_list or all(f is None for f in infra_list):
@@ -160,7 +161,7 @@ def nodes(frame, infra_list):
         ll = np.array([q[1] for q in found], np.float64)
         e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
         xy = np.column_stack([np.asarray(e), np.asarray(n)])
-    crossings, lines, priority, zebras, signals, de, refuges, striped, styles = [], [], [], [], [], [], [], [], []
+    crossings, lines, priority, zebras, signals, de, refuges, striped, styles, all_way = ([] for _ in range(10))
     for (cls, _, tag), p in zip(found, xy if found else ()):
         if cls == "crossing":
             crossings.append((float(p[0]), float(p[1]), paint(tag)))
@@ -177,6 +178,8 @@ def nodes(frame, infra_list):
             signals.append((float(p[0]), float(p[1])))
         elif cls in ("give_way", "stop"):
             priority.append((float(p[0]), float(p[1]), float(cls == "stop")))
+            if cls == "stop" and str(tag.get("stop", "")).lower() == "all":
+                all_way.append((float(p[0]), float(p[1])))
         if cls != "crossing" and tag.get("road_marking") == "stop_line":
             lines.append((float(p[0]), float(p[1])))
 
@@ -187,7 +190,8 @@ def nodes(frame, infra_list):
     return {"crossings": crossings, "zebras": zebras, "de_crossings": de, "islands": refuges, "striped": striped,
             "styles": styles,
             "stop_lines": np.array(lines, np.float64).reshape(-1, 2),
-            "priority": np.array(priority, np.float64).reshape(-1, 3)}
+            "priority": np.array(priority, np.float64).reshape(-1, 3),
+            "all_way": np.array(all_way, np.float64).reshape(-1, 2)}
 
 
 def read(md, frame, keys):
