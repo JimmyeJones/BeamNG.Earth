@@ -786,6 +786,13 @@ TOWER_SHOP_FLOORS = 6       # a building this tall in a dense core: a shop / lob
 SHOP_CLASSES = {"retail", "commercial", "supermarket", "kiosk", "office", "hotel", "civic", "restaurant"}
 HOUSE_CLASSES = {"house", "detached", "semidetached_house", "bungalow", "residential", "farm", "static_caravan",
                  "cabin", "dormitory"}
+# Institutional buildings by their class (OSM building=*, Overture's class): schools, colleges, hospitals, town halls,
+# fire and police stations, places of worship other than the churches (CHURCH_CLASSES: their own rules). Never a house
+# (siding, a porch, a driveway), a windowless big box with a store's sign, or a shopfront: a small kindergarten or
+# mosque came out as a sided house with a porch, a 1,500 m2 school or a 3,200 m2 hospital of one or two storeys as a
+# blank precast box with a big-box sign, a town hall ("civic") with shop windows and sign bands
+INSTITUTION_CLASSES = {"school", "kindergarten", "college", "university", "hospital", "civic", "public", "government",
+                       "townhall", "fire_station", "police", "religious", "mosque", "temple", "synagogue", "monastery"}
 ROW_CLASSES = {"terrace"}
 GARAGE_MIN_M2 = 400.0       # a "parking" building this big is a parking structure
 INDUSTRIAL_CLASSES = {"industrial", "warehouse", "manufacture", "factory", "hangar"}
@@ -1073,7 +1080,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     row = cls in ROW_CLASSES or (not west_town and not part and ((narrow and (neighbours >= 1 or dense)) or (
         dense and area < 260 and cls not in SHOP_CLASSES)))
     shed = (cls in SHED_CLASSES and not garage) or (area < 40 and not row and not part)
-    shop = cls in SHOP_CLASSES
+    inst = cls in INSTITUTION_CLASSES and not shed
+    shop = cls in SHOP_CLASSES and not inst
     industrial = cls in INDUSTRIAL_CLASSES or (area > 2500 and cls in ("", "commercial"))
     # (on industrial land, industrial_rings: a refinery's or a port's control rooms and stores, not houses with porches
     # and chimneys; Pernis, Rotterdam, against its aerial photo, 2026-11-10)
@@ -1322,7 +1330,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # a city tower's ground floor is shops or a lobby (Midtown, 2026-10-14: most towers have no class, and their
     # curtain wall came down to the pavement)
     tall = (nf or (h or 0) / FLOOR_M) >= TOWER_SHOP_FLOORS
-    if dense and tall and cls not in HOUSE_CLASSES and not (shed or barn or garage or terminal or church):
+    if dense and tall and cls not in HOUSE_CLASSES and not (shed or barn or garage or terminal or church or inst):
         shop = True
     if church:
         shop = False                                # (no shopfronts on a church, Cluj 2026-10-15)
@@ -1391,7 +1399,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             band = (BAND_OFFICE if seed < 0.5 else BAND_OFFICE2) if tall else BAND_PANEL
         else:
             u_brick = _hash01(seed, "brick")
-            detached = (cls in HOUSE_CLASSES or (area < 260 and not shop)) and not row and neighbours == 0
+            detached = (cls in HOUSE_CLASSES or (area < 260 and not shop and not inst)) and not row and neighbours == 0
             brick = u_brick < brick_share(lat, lon) * (1.15 if row else 0.35 if detached else 1.0) * ERA_BRICK.get(ep, 1.0)
             if brick:
                 band = BAND_BRICK
@@ -1410,7 +1418,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         plain = False
     wall = None
     house = (cls in HOUSE_CLASSES or (area < 260 and not shop and not industrial)) and not row and not shed \
-        and not part \
+        and not part and not inst \
         and neighbours == 0 and area < 300         # a long "residential" block is not a house (Fells Point)
     if house and band is not BAND_BRICK and nf <= 3:
         # detached houses: siding in the East and South, stucco in the West; windows laid over the wall
@@ -1514,7 +1522,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     elif garage:
         facade, band, plain = FACADE_TINTS[3], BAND_PANEL, False
     windows = True
-    if not (shed or barn or row or house or terminal or garage or church) and nf <= 2 and roof == "flat" \
+    if not (shed or barn or row or house or terminal or garage or church or inst) and nf <= 2 and roof == "flat" \
             and (area >= BIG_BOX_M2 or industrial) \
             and cls not in HOUSE_CLASSES and cls != "apartments":
         kind = METALWALL if industrial else PANEL
@@ -6103,6 +6111,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         if no_door:
             continue
         if on_main and not spec.wall and spec.roof == "flat" and spec.cls not in CHURCH_CLASSES \
+                and spec.cls not in INSTITUTION_CLASSES \
                 and _hash01(spec.seed, "shop") < MAIN_STREET_SHOPS:
             spec.shop = True                    # a main street's ground floor: a shopfront, no house door
             if not spec.plain:
