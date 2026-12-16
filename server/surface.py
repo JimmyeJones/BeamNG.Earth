@@ -1448,13 +1448,14 @@ def _parking(feats):
     cls = feats.attrs.get("class")
     if cls is None:
         return None
+    import parking
     sel = np.isin(cls.astype(str), list(PARKING_CLASSES))
     surf = feats.attrs.get("surface")
     if surf is not None:
-        import parking
         bare = np.array([str(v or "").strip().lower() in parking.LOT_UNPAVED for v in surf], bool)
         sel = sel & ~bare
-    return sel
+    # (a car park under the ground, parking=underground: the park or courtyard over it is no asphalt)
+    return sel & ~parking.lots_below(feats) if sel.any() else sel
 
 
 def _yards(feats):

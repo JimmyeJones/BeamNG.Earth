@@ -189,6 +189,8 @@ def areas(frame, box, features):
                 continue
             seen.add(fid)
             tags = streetfront.tags_of(feats, i)
+            if parking.lot_below(tags):     # (under the ground: no bays painted on the surface over it)
+                continue
             kind = bay_kind(feats, i, tags)
             for part in feats.parts(i):
                 if not part or len(part[0]) < 4:
