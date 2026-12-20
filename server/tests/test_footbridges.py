@@ -1,4 +1,5 @@
 """Footbridges on the walkways' bridge pieces (footbridges.py, GitHub #905)."""
+import contextlib
 import os
 import sys
 import unittest
@@ -20,6 +21,16 @@ def valley(xy):
 
 def flat(xy):
     return np.full(len(np.asarray(xy).reshape(-1, 2)), 10.0)
+
+
+def under_slab(mesh, x, half):
+    """The lowest vertex of a tile mesh within half m of x across the span's line (y = 128): the slab's underside over
+    a street there; -inf with no mesh, or nothing there."""
+    if mesh is None:
+        return -np.inf
+    P = np.asarray(mesh[0])
+    m = (np.abs(P[:, 0] - x) < half) & (np.abs(P[:, 1] - 128.0) < 1.5)
+    return float(P[m, 2].min()) if m.any() else -np.inf
 
 
 def bridge(cls="footway", line=((100.0, 128.0), (160.0, 128.0)), extra=()):
@@ -292,15 +303,38 @@ class FootbridgeTest(unittest.TestCase):
         footbridges.add(mesh, parts, valley, [], (-10.0, -10.0, 266.0, 266.0), mesh.mat(railways.CONCRETE), small)
         self.assertTrue(small, "a pier where the deck stands high over the river")
 
-    def test_an_overpass_over_a_street_at_grade_is_left_out(self):
-        # a footbridge across a street with both its ends at the street's level: a slab there would block it
+    def test_an_overpass_over_a_street_at_grade_clears_it(self):
+        """A footbridge across a street with both its ends at the street's level (its stairs or ramps other ways): the
+        deck rises over the street to CLEAR_ROAD_M under it (RAISE_ON); it was left out, and with a railway in the tile
+        (its crossers the rail's) lay across the lanes (Roanoke's footbridges by the Market Street station, 2026-12-20)."""
         street = (((130.0, 0.0), (130.0, 256.0)), "residential")
-        self.assertIsNone(railways.tile_mesh(FRAME, 0, 0, [bridge(extra=[street])], flat))
+        for name, extra in (("alone", [street]), ("a railway nearby", [street, (((0.0, 230.0), (256.0, 230.0)),
+                                                                                "standard_gauge")])):
+            with self.subTest(name):
+                f = bridge(extra=extra)
+                f.attrs["subtype"] = np.array(["road", "road"] + ["rail"] * (len(extra) - 1))
+                self.assertGreaterEqual(under_slab(railways.tile_mesh(FRAME, 0, 0, [f], flat), 130.0, 3.0) - 10.0,
+                                        footbridges.CLEAR_ROAD_M - 0.05, "the street's headroom")
+        with unittest.mock.patch.object(footbridges, "RAISE_ON", False):
+            self.assertIsNone(railways.tile_mesh(FRAME, 0, 0, [bridge(extra=[street])], flat), "(off: left out)")
+
+    def test_a_raise_past_raise_max_is_left_out(self):
+        xy = np.c_[np.arange(0.0, 61.0, 2.0), np.zeros(31)]
+        road = [(np.array([[30.0, -20.0], [30.0, 20.0]]), 4.0, None)]
+        ok = footbridges.deck(xy, flat(xy), road)
+        self.assertGreaterEqual(float(ok[15]) - footbridges.DECK_D - 10.0, footbridges.CLEAR_ROAD_M - 1e-6)
+        self.assertLessEqual(float(np.abs(np.diff(ok)).max()) / 2.0, footbridges.RAISE_GRADE + 1e-6, "its ramps")
+        deep = flat(xy)
+        deep[[0, -1]] = 8.0         # (its ends 2 m down: the street 6.95 m over the line between them)
+        self.assertIsNone(footbridges.deck(xy, deep, road), "more than RAISE_MAX_M up: left out")
+        with unittest.mock.patch.object(footbridges, "RAISE_MAX_M", 8.0):
+            self.assertIsNotNone(footbridges.deck(xy, deep, road))
 
     def test_a_railway_nearby_does_not_hide_the_street(self):
-        """The road revamp's R1 (BNE_FOOT_CLEAR): with a ground railway in the tile the rail's crossers were cut to the
-        roads crossing it at grade, so the footbridge saw no street under it and its slab lay across the lanes
-        (Brisbane's Ipswich Motorway). With the switch it is tested against every carriageway: left out."""
+        """The road revamp's R1 (BNE_FOOT_CLEAR, on by default since 2026-12-20): with a ground railway in the tile the
+        rail's crossers were cut to the roads crossing it at grade, so the footbridge saw no street under it and its
+        slab lay across the lanes (Brisbane's Ipswich Motorway; Roanoke). Tested against every carriageway it rises over
+        the street (RAISE_ON)."""
         # (a street on the valley's side, 3 m down: 2.5 m under the deck; the deck clears the river)
         f = features([[(100.0, 128.0), (160.0, 128.0)], [(145.0, 0.0), (145.0, 200.0)], [(0.0, 230.0), (256.0, 230.0)]],
                      ["footway", "residential", "standard_gauge"], ids=["id000", "id001", "id002"],
@@ -311,13 +345,19 @@ class FootbridgeTest(unittest.TestCase):
                 return False
             P = mesh[0]
             return bool(((P[:, 0] > 105) & (P[:, 0] < 155) & (np.abs(P[:, 1] - 128.0) < 3.0)).any())
+        street = float(valley(np.array([[145.0, 128.0]]))[0])
         with unittest.mock.patch.object(railways, "FOOT_CLEAR", False):
             self.assertTrue(slab(railways.tile_mesh(FRAME, 0, 0, [f], valley)), "as before: the slab over the street")
-        with unittest.mock.patch.object(railways, "FOOT_CLEAR", True):
-            self.assertFalse(slab(railways.tile_mesh(FRAME, 0, 0, [f], valley)), "left out")
+            self.assertLess(under_slab(railways.tile_mesh(FRAME, 0, 0, [f], valley), 145.0, 3.0) - street,
+                            footbridges.CLEAR_ROAD_M - 1.0, "(off: 2.5 m over the lanes)")
+        for on in (True, None):
+            with (unittest.mock.patch.object(railways, "FOOT_CLEAR", True) if on else contextlib.nullcontext()):
+                self.assertGreaterEqual(under_slab(railways.tile_mesh(FRAME, 0, 0, [f], valley), 145.0, 3.0) - street,
+                                        footbridges.CLEAR_ROAD_M - 0.05, "the street's headroom (default: on)")
         g = features([[(100.0, 128.0), (160.0, 128.0)], [(145.0, 0.0), (145.0, 200.0)]], ["footway", "residential"],
                      ids=["id000", "id001"], subtypes=["road", "road"], flags=[(0, "is_bridge")])
-        self.assertFalse(slab(railways.tile_mesh(FRAME, 0, 0, [g], valley)), "no railway: left out, as before")
+        self.assertGreaterEqual(under_slab(railways.tile_mesh(FRAME, 0, 0, [g], valley), 145.0, 3.0) - street,
+                                footbridges.CLEAR_ROAD_M - 0.05, "no railway: the same")
 
     def test_under_a_model_bridge_left_out(self):
         """GitHub #1071: Perth's Elizabeth Quay footbridge is a 3dmr model; the walkway's own deck stood in it."""

@@ -13575,7 +13575,18 @@ class Connection:
                             # this thread plans no cells itself: lower Manhattan's 2 km round the player, every cell
                             # planned for it, held it 46 s on a first visit)
                             z = dem.sample(la, lo, seatilesmod.LAKE_DEM_ZOOM)
-                            return grader.apply(la, lo, z, planned_only=True) if grader is not None else z
+                            if grader is None:
+                                return z
+                            e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
+                            near = dnp.hypot(np.asarray(e, np.float64).reshape(-1) - x,
+                                             np.asarray(n, np.float64).reshape(-1) - y) <= seatilesmod.LOW_ROAD_WAIT_M
+                            if near.any() and not grader.planned_at(np.asarray(la).reshape(-1)[near],
+                                                                 np.asarray(lo).reshape(-1)[near]):
+                                # (a cell near the player not planned yet: its roads as the raw DEM, a cutting dug
+                                # since not low. The plan is not complete then, so made again after SEA_CHECK_S:
+                                # kept, a dug road stayed under its tile till the player entered another PLAN_SQUARE)
+                                missing[0] = True
+                            return grader.apply(la, lo, z, planned_only=True)
                         return seatilesmod.low_points(frame, x, y, pts, low_ground, sea_at, raw)
                     except Exception as e:      # none: the tiles as before
                         log.debug("sea tiles' low roads: %s", e)

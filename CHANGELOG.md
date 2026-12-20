@@ -7,6 +7,11 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Changed
 - Driving fast, the ground and roads near the car should keep up better and the world server should use less memory: when the world falls behind the car, the server now lends the borrowed cores to the ground and roads near the car only, no longer to the distant land too (which started six extra distant-land processes, about 0.6 GB each, for the rest of the drive). In a test drive without the game (I-81 in Virginia at 200 km/h, Max RAM 12 GB) the server's peak memory went from about 12.6 GB to 10.1 GB and far fewer road tiles arrived after the car had passed; distant land may fill in more slowly while you drive fast. Not tested in a game yet.
 
+### Fixed
+- Long railway viaducts in cities should no longer lie across the streets under them: a rail bridge longer than 120 m is now raised to about 3.6 m of headroom over each road that passes under it (away from its ends), with its ramps, where it was lower. Offline at Richmond's Main Street Station 8 of 21 roads under rail bridges had less than 2 m (the lowest 0.24 m, a wall across the road); the decks over all 8 now leave 3.8-4.6 m, and the decks that were already high enough keep their height. Not tested in game yet. Places you have visited should be planned once more (road plans format 115).
+- Streets under those raised railway viaducts are no longer dug down under them as well: on fine (lidar) elevation a road under a long rail bridge, away from its ends, keeps its own ground, as the bridge already rises over it. Offline at Richmond's Main Street Station the 21 roads under rail bridges had been dug down up to 1.4 m (19 of them more than 0.1 m); now 11 by more than 0.1 m and none more than 0.34 m, with 3.3-4.5 m of headroom under the decks. Short rail bridges, and roads with a height-limit sign above the 3.6 m the bridge rises to, are still dug for what they need. Not tested in game yet (road plans format 118).
+- Footbridges over streets should no longer lie across the lanes: a footbridge is now checked against every road under it, even with a railway nearby, and rises to 4.5 m of headroom over the road (with ramps no steeper than 1 in 8; where the ramps cannot reach its ends, the ends stand up as at stairs). It used to be left out, or, with a railway in the tile, lay 0.6-2.1 m over the road (Roanoke's footbridges by Market Street). A footbridge that would have to rise more than 6 m is still left out. Not tested in game yet.
+
 ## 1.11.5 beta (2026-12-20)
 
 **TLDR: which file do I need?**
@@ -33,6 +38,20 @@ Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and to
 - The first visit to each place after updating should be slower than usual, once (see the re-plan entry above): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
 - Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
 - Three of our automated checks (the Lua tree-drawing garbage count, a 5 s far-tile timeout and a late far-ground terrain_ready in a long test drive) failed once each on a fully loaded test machine and passed on every rerun alone. We believe they are timing flakes in the checks, not game bugs; we have not seen either in a game.
+## Unreleased
+
+### Fixed
+
+- Reduced the chance of a dip or a bump in a street where a highway ramp ends at it (a player's report from Rocky Mount,
+  Virginia: up to about a foot on North Main Street at US 220's ramps): the ramp now meets the street's height instead of
+  the street bending to the ramp's. Off by default: start the server with `BNE_LINK_YIELD=on` to try it (it is not on the
+  settings page yet). Not yet checked in a game.
+- A building over a tunnel's mouth should no longer close the tunnel with its walls where part of it reaches down into the
+  road's cut (a player's report: the building over I-664 at the north end of the Monitor-Merrimac tunnel, Newport News).
+  Not yet checked in a game.
+- With "More undersea tunnels" on, a tunnel whose portal island drops off too steeply for the usual 8 % ramp should now be
+  built with a ramp of up to 15 % instead of being left out (both tubes of the Monitor-Merrimac tunnel). Not yet checked in
+  a game.
 
 ## 1.11.4 beta (2026-12-16)
 

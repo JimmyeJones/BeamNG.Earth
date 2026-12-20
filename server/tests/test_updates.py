@@ -117,7 +117,7 @@ class OpenPageTest(unittest.TestCase):
     def test_the_about_page_links(self):
         """The settings page's About buttons and contributors (the game's openWebBrowser refuses other sites): the
         Discord, Ko-fi, the project and a user's profile; nothing after a profile, nothing else on those sites."""
-        for ok in ("https://discord.gg/tgf", "https://ko-fi.com/tecnagamer", "https://www.patreon.com/tecnagamer", "https://github.com/TecnaGamer/BeamNG.Earth",
+        for ok in ("https://discord.gg/tgf", "https://ko-fi.com/tecnagamer", "https://www.patreon.com/tecnagamer", f"https://github.com/{updates.REPO}",
                    "https://github.com/brechtknecht", "https://github.com/wyo-backroads"):
             self.assertTrue(updates.openable(ok), ok)
         for bad in ("https://discord.gg/other", "https://ko-fi.com/someoneelse", "https://www.patreon.com/someoneelse", "https://www.patreon.com/tecnagamer/x", "https://patreon.com/tecnagamer", "https://github.com/someone/repo",
@@ -127,6 +127,6 @@ class OpenPageTest(unittest.TestCase):
 
     def test_downloads_stay_on_upstream(self):
         import selfupdate
-        self.assertEqual(updates.REPO, "TecnaGamer/BeamNG.Earth")
+        self.assertEqual(updates.REPO, "JimmyeJones/BeamNG.Earth")    # (the tester build)
         self.assertEqual(selfupdate.API_URL, updates.LATEST_API)
-        self.assertEqual(selfupdate.ASSET_PREFIX, "https://github.com/TecnaGamer/BeamNG.Earth/releases/download/")
+        self.assertEqual(selfupdate.ASSET_PREFIX, "https://github.com/JimmyeJones/BeamNG.Earth/releases/download/")

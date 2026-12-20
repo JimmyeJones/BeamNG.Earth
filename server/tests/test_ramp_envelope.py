@@ -93,5 +93,49 @@ class DippedSlipRoadTest(unittest.TestCase):
         np.testing.assert_array_equal(got[1], [1.0, 2.0, 3.0], "another length: as it was")
 
 
+class NaturalHillTest(unittest.TestCase):
+    """A raised approach (3 m over its ground at a bridge's end) on a road whose natural ground then falls into a
+    valley and climbs a hill steeper than RAMP_GRADE (I-81 over a creek road near Buchanan VA: the road's 6 % sweep
+    ran down from a hilltop 690 m along it, filled the valley 25 m and the interstate's bridge over it humped 16 m).
+    The sweep eases the raised end's ramp only; the natural hill stays as it is."""
+
+    def setUp(self):
+        self.xs = np.arange(0.0, 700.0 + 1e-9, 10.0)
+        valley = np.where(self.xs <= 80.0, 10.0 - 10.0 * self.xs / 80.0, 0.10 * (self.xs - 80.0))   # 10 % up the hill
+        self.floor = np.minimum(valley, 60.0)
+        self.raised = self.floor.copy()
+        self.raised[0] += 3.0                       # (the abutment end the passes raised)
+
+    def run_envelope(self, on):
+        old = getattr(grading, "RAMP_SWEEP_RAISED", None)
+        grading.RAMP_SWEEP_RAISED = on
+        try:
+            plans = [("road", plan(np.c_[self.xs, np.zeros(len(self.xs))], self.raised))]
+            grading.ramp_envelope(plans, [STREET], [0], (), [self.floor.copy()])
+        finally:
+            if old is None:
+                del grading.RAMP_SWEEP_RAISED
+            else:
+                grading.RAMP_SWEEP_RAISED = old
+        return np.asarray(plans[0][1].z, np.float64)
+
+    def test_the_valley_is_not_filled_from_the_hilltop(self):
+        z = self.run_envelope(True)
+        # (at most what the raised end's own ramp asks at the valley's floor: 13 - 0.06 x 80 = 8.2 m, not the hill's 24 m)
+        self.assertLess(float((z - self.floor).max()), 8.2 + 1e-6)
+        far = self.xs >= 250.0
+        np.testing.assert_allclose(z[far], self.floor[far], atol=1e-9)
+
+    def test_the_raised_end_still_ramps_down_at_ramp_grade(self):
+        z = self.run_envelope(True)
+        self.assertAlmostEqual(float(z[0]), 13.0)
+        want = np.maximum(self.floor, 13.0 - grading.RAMP_GRADE * self.xs)
+        np.testing.assert_allclose(z, want, atol=1e-9)
+
+    def test_swept_from_every_vertex_it_filled_the_valley(self):
+        z = self.run_envelope(False)
+        self.assertGreater(float((z - self.floor).max()), 20.0)
+
+
 if __name__ == "__main__":
     unittest.main()

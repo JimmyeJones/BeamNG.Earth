@@ -2392,6 +2392,23 @@ class BridgePassageTest(unittest.TestCase):
         R2, *_ = bld._passages([ring], [{"height": 50.0}], [None], [2.0], road, tube, ground)
         self.assertEqual(len(R2), 1)                    # (not a portal building: on its highest ground, over the tube)
 
+    def test_a_building_reaching_into_the_cut_at_a_mouth_does_not_close_the_tube(self):
+        """The Monitor-Merrimac tunnel's north building (I-664): on the island over the tubes, its footprint's north end
+        in the cut at their mouth. Its walls went down to its lowest ground, across every lane."""
+        ring = np.array([[-25, -28], [25, -28], [25, 28], [-25, 28], [-25, -28]], float)
+        road = [np.array([[0.0, -90.0], [0.0, 90.0]])]
+        tube = [(road[0], np.array([-7.6, -7.6]), 14.0)]
+        cut = lambda c, lowest=False: -6.7 if lowest else 3.8
+        (r,), (at,), _, (mh,) = bld._passages([ring], [{"height": 4.2}], [None], [0.0], road, tube, cut)
+        np.testing.assert_allclose(r, ring)                             # (whole)
+        self.assertTrue(at["portal"])                                   # (its base its lowest ground: base_z)
+        self.assertAlmostEqual(-6.7 + mh, -7.6 + bld.OVER_TUNNEL_CLEAR_M)       # its floor over the way
+        self.assertAlmostEqual(-6.7 + at["height"], 3.8 + 4.2)          # its roof where it was
+        # on level ground over the tube nothing changes
+        flat = {"height": 4.2}
+        _, A, _, M = bld._passages([ring], [flat], [None], [0.0], road, tube, lambda c, lowest=False: 3.8)
+        self.assertEqual((A, M), ([flat], [0.0]))
+
     def test_ground_pieces(self):
         import geodesy
         f = geodesy.EnuFrame(37.41, -122.21)
@@ -3711,7 +3728,37 @@ class MlHeightTest(unittest.TestCase):
         self.assertAlmostEqual(osm.height, 9.4, delta=0.01)         # (the map's own height kept)
         ok = bld.plan(r, {"class": "apartments", "height": 19.0, "num_floors": 6,
                           "height_src": "Microsoft ML Buildings"}, 0, 40.7, -74.0)
-        self.assertAlmostEqual(ok.height, 19.0, delta=0.01)         # (a plausible one kept)
+        # (a plausible one kept, read as the footprint's mean: ML_MEAN_SHARE)
+        self.assertAlmostEqual(ok.height, 19.0 / 0.85, delta=0.01)
+
+    def test_an_ml_height_is_the_footprints_mean_and_reads_low(self):
+        # Microsoft's heights read 0.85 of 3DEP lidar's median roof height in eight US places (ML_MEAN_SHARE); drawn as
+        # the building's top, a flat roof stood 15 % low and a pitched roof's walls lost its whole rise
+        share = 0.85
+        flat = bld.plan(rect(0, 0, 30, 25), {"class": "commercial", "height": 12.0,
+                                              "height_src": "Microsoft ML Buildings"}, 0, 37.54, -77.44)
+        self.assertEqual(flat.roof, "flat")
+        self.assertAlmostEqual(flat.height, 12.0 / share, delta=0.01)
+        for shape, mean_share in (("gabled", 0.5), ("hipped", 1.0 / 3.0)):
+            s = bld.plan(rect(0, 0, 11, 8), {"class": "house", "roof_shape": shape, "height": 7.0,
+                                             "height_src": "Microsoft ML Buildings"}, 0, 37.54, -77.44)
+            self.assertEqual(s.roof, shape)
+            m = bld.Mesh()
+            bld._roof(m, s, np.asarray(s.ring, np.float64), s.height, bld._Looks(s.seed))
+            top = float(np.asarray(m.P).reshape(-1, 3)[:, 2].max())
+            rise = top - s.height
+            self.assertGreater(rise, 1.0)
+            # (the roof's mean height over its box at the ML height over its share; before: its top at the ML height)
+            self.assertAlmostEqual(s.height + mean_share * rise, 7.0 / share, delta=0.1, msg=shape)
+        # a source not measured is read as a mean, unscaled; the map's own height stays the top
+        g = bld.plan(rect(0, 0, 30, 25), {"class": "commercial", "height": 12.0,
+                                           "height_src": "Google Open Buildings"}, 0, -1.29, 36.82)
+        self.assertAlmostEqual(g.height, 12.0, delta=0.01)
+        osm = bld.plan(rect(0, 0, 11, 8), {"class": "house", "roof_shape": "gabled", "height": 7.0,
+                                           "height_src": "OpenStreetMap"}, 0, 37.54, -77.44)
+        m = bld.Mesh()
+        bld._roof(m, osm, np.asarray(osm.ring, np.float64), osm.height, bld._Looks(osm.seed))
+        self.assertAlmostEqual(float(np.asarray(m.P).reshape(-1, 3)[:, 2].max()), 7.0, delta=0.05)
 
 
 class SkeletonRoofTest(unittest.TestCase):
@@ -4390,3 +4437,125 @@ class TileModelsTest(unittest.TestCase):
                                                 cache_dir="/tmp/whatever")[1])
         self.assertEqual(outs[0], outs[1])
         self.assertEqual([c["id"] for c in outs[0]], [1, 2])
+
+
+class MappedStoreysTest(unittest.TestCase):
+    """A flat-roofed building the map gives storeys but no height: 3.6 m a storey (MAPPED_STOREY_M; at 3.0 m those OSM
+    also maps a height for came out a median 0.76 of it, in and outside the US)."""
+
+    def test_storeys_without_a_height(self):
+        office = bld.plan(rect(0, 0, 40, 30), {"class": "office", "num_floors": 20}, 0, 43.65, -79.38)
+        self.assertEqual(office.roof, "flat")
+        self.assertAlmostEqual(office.height, 20 * 3.6 + 0.6 + (0.6 if office.shop else 0.0), delta=0.01)
+        flats = bld.plan(rect(0, 0, 30, 14), {"class": "apartments", "num_floors": 5, "roof_shape": "flat"}, 0,
+                         52.23, 21.0)
+        self.assertGreaterEqual(flats.height, 5 * 3.6 + 0.6 - 0.01)
+        # (its own: a parking deck, a house's pitched roof, a mapped height)
+        deck = bld.plan(rect(0, 0, 60, 40), {"class": "parking", "num_floors": 5}, 0, 43.65, -79.38)
+        self.assertLess(deck.height, 5 * 3.6)
+        house = bld.plan(rect(0, 0, 10, 8), {"class": "house", "num_floors": 2, "roof_shape": "gabled"}, 0, 37.5, -77.4)
+        self.assertAlmostEqual(house.height, 2 * bld.FLOOR_M + 0.2, delta=0.01)
+        mapped = bld.plan(rect(0, 0, 40, 30), {"class": "office", "num_floors": 20, "height": 70.0,
+                                                "height_src": "OpenStreetMap"}, 0, 43.65, -79.38)
+        self.assertAlmostEqual(mapped.height, 70.0, delta=0.01)
+
+
+class LidarHeightTest(unittest.TestCase):
+    """bldlidar: a footprint the map gives no height and no floors takes the US lidar's, where there is one."""
+
+    def setUp(self):
+        import geodesy
+        self.f = geodesy.EnuFrame(36.846, -76.288)
+
+    def cell(self, boxes, heights, classes):
+        import mapgeom
+        coords, coord_off = [], [0]
+        for x, y, w, d in boxes:
+            e = np.array([x, x + w, x + w, x, x], float); n = np.array([y, y, y + d, y + d, y], float)
+            la, lo, _ = self.f.enu_to_geodetic(e, n, 0.0)
+            coords.extend(zip(lo, la))
+            coord_off.append(len(coords))
+        k = len(boxes)
+        return mapgeom.Features(layer="buildings", ids=np.array([f"w{i}" for i in range(k)]),
+                                kind=np.full(k, mapgeom.POLYGON, np.uint8),
+                                part_off=np.arange(k + 1, dtype=np.int64), ring_off=np.arange(k + 1, dtype=np.int64),
+                                coord_off=np.array(coord_off, np.int64), lonlat=np.array(coords, np.float64),
+                                attrs={"height": np.array(heights, np.float64), "class": np.array(classes, object)})
+
+    def test_points_height(self):
+        import bldlidar
+        g = np.mgrid[-40:61:2, -40:61:2].reshape(2, -1).T.astype(float)
+        inside = (g[:, 0] > 0) & (g[:, 0] < 20) & (g[:, 1] > 0) & (g[:, 1] < 20)
+        z = np.where(inside, 25.0, 3.0)              # (a 22 m roof over ground at 3 m)
+        p = bldlidar.Points(g[:, 0], g[:, 1], z, ~inside)
+        sq = rect(0, 0, 20, 20)
+        self.assertAlmostEqual(p.height(sq), 22.0, delta=1e-9)
+        self.assertIsNone(p.height(rect(200, 200, 20, 20)))                 # (no points there)
+        low = bldlidar.Points(g[:, 0], g[:, 1], np.where(inside, 4.0, 3.0), ~inside)
+        self.assertIsNone(low.height(sq))                                   # (1 m: not there at the survey)
+
+    def test_nodes_kept_on_disk_checked_and_bounded(self):
+        import bldlidar
+        d = tempfile.mkdtemp()
+        try:
+            calls = []
+
+            def fetch(body):
+                def f():
+                    calls.append(body)
+                    return body
+                return f
+            c = bldlidar.NodeCache(d, max_mb=0.001)                          # (1000 bytes)
+            self.assertEqual(c.get("DS/a", "9-1-2-3", fetch(b"x" * 300)), b"x" * 300)
+            # (a new process: read from disk, not fetched again)
+            c2 = bldlidar.NodeCache(d, max_mb=0.001)
+            self.assertEqual(c2.get("DS/a", "9-1-2-3", fetch(b"never")), b"x" * 300)
+            self.assertEqual(len(calls), 1)
+            # (a damaged file: removed and read again, then kept whole)
+            p = c2.path("DS/a", "9-1-2-3")
+            with open(p, "r+b") as f:
+                f.seek(-1, 2)
+                f.write(b"y")
+            self.assertEqual(c2.get("DS/a", "9-1-2-3", fetch(b"z" * 300)), b"z" * 300)
+            self.assertEqual(c2.damaged, 1)
+            with open(p, "wb") as f:
+                f.write(b"short")
+            self.assertEqual(c2.get("DS/a", "9-1-2-3", fetch(b"z" * 300)), b"z" * 300)
+            self.assertEqual(bldlidar.NodeCache(d, 1).get("DS/a", "9-1-2-3", fetch(b"never")), b"z" * 300)
+            # (bounded: past max_mb the least recently used go)
+            for i in range(5):
+                c2.get("DS/a", f"9-0-0-{i}", fetch(bytes([65 + i]) * 300))
+            total = sum(os.path.getsize(os.path.join(r, n)) for r, _s, ns in os.walk(d) for n in ns)
+            self.assertLessEqual(total, 1000)
+            self.assertTrue(os.path.exists(c2.path("DS/a", "9-0-0-4")))        # (the newest kept)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_footprint_without_data_takes_the_lidars_height(self):
+        class Stub:
+            def __init__(self, h):
+                self.h, self.asked = h, []
+
+            def height(self, ring):
+                self.asked.append(np.asarray(ring).mean(0))
+                return self.h
+        b = self.cell([(10, 10, 30, 30), (60, 10, 30, 30), (110, 10, 14, 12)], [np.nan, 12.0, np.nan],
+                      ["", "", "house"])
+        flat = lambda la, lo: np.zeros(np.shape(la))
+        stub = Stub(54.0)
+        got = {round(float(np.asarray(s.ring).mean(0)[0])): s for s, _g0, _g1 in
+               bld.tile_buildings(self.f, 0, 0, 256, 256, [b], flat, lidar=stub)}
+        top = lambda s: s.height + (s.min_h or 0.0)
+        # (the 54 m tower the map has no height for: no longer two to four storeys; the lidar's median read as a mean)
+        self.assertAlmostEqual(top(got[25]), 54.0 / 0.94, delta=0.05)
+        self.assertAlmostEqual(top(got[75]), 12.0, delta=0.01)             # (the map's own height kept)
+        self.assertLess(top(got[117]), 12.0)                               # (a house: predicted, never asked)
+        self.assertEqual(len(stub.asked), 1)
+        np.testing.assert_allclose(stub.asked[0], [25.0, 25.0], atol=0.5)  # (asked in the anchor frame)
+        # fail safe: no lidar height, or none at all: the prediction as before
+        none_ = {round(float(np.asarray(s.ring).mean(0)[0])): top(s) for s, _g0, _g1 in
+                 bld.tile_buildings(self.f, 0, 0, 256, 256, [b], flat, lidar=Stub(None))}
+        off = {round(float(np.asarray(s.ring).mean(0)[0])): top(s) for s, _g0, _g1 in
+               bld.tile_buildings(self.f, 0, 0, 256, 256, [b], flat)}
+        self.assertEqual(none_, off)
+        self.assertLess(off[25], 20.0)

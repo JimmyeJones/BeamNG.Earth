@@ -31,8 +31,16 @@ import osmyears
 import ships
 import staging
 import francehouses
+import bldlidar
 
 FLOOR_M = 3.0               # m per storey (residential)
+# m per storey of a flat-roofed building whose storeys the map gives without a height (not a garage, a shed, a barn,
+# industry or a church: their own). Where OSM maps both, the height from the storeys at FLOOR_M came out a median 0.76
+# of the mapped one (563 flat-roofed buildings: New York, Richmond, Chattanooga, Toronto, Warsaw, Berlin, Vienna,
+# 2026-12-20; the US 0.83, outside it 0.68); at 3.6 m 0.90 (within 20 %: 38 -> 58 %; the US 0.98, Toronto, Warsaw and
+# Berlin 0.88, Vienna 0.76). 3DEP lidar over the US downtowns' storeys-only footprints read 0.81 at FLOOR_M.
+# A pitched roof's (houses: drawn from the storeys at a median 0.99 of the mapped heights at 2 storeys) keeps FLOOR_M.
+MAPPED_STOREY_M = 3.6
 GROUND_FLOOR_SHOP_M = 4.2   # m, a shop's ground floor
 FOUNDATION_M = 0.6          # m the walls reach under the lowest ground of the footprint
 # The walls reach this far under the lowest ground of the footprint (a skirt): beyond the physics block (+-512 m) the
@@ -59,6 +67,19 @@ ROUND_SEGS = 10                 # its arc's segments across the width
 # out and the floors decide.
 ML_HEIGHT_SOURCES = {"Microsoft ML Buildings", "Google Open Buildings"}
 ML_FLOOR_M = (2.2, 6.0)
+# ... and it reads low as that average: against 3DEP lidar (the median of the points over each footprint, ground taken
+# from the lidar's own ground points beside it), 1,011 footprints with a Microsoft height and no floors in eight US
+# places (downtown Richmond, Norfolk, Knoxville, Chattanooga; Virginia Beach, Hampton, Short Pump, Richmond's Fan,
+# 2026-12-20) read a median 0.85 of the lidar's (0.72-0.89 by place; flat roofs 0.86, pitched 0.85), where the map's own
+# mapped heights there read 1.07. Drawn as a top with the whole roof's rise taken off it, the pitched ones came out
+# at 0.55 of the lidar. So a machine-learned height is taken as the footprint's mean height, scaled by its source's
+# share here (a source not measured: 1.0), and a pitched roof's walls stop its mean rise under it (ROOF_MEAN_SHARE).
+# The US lidar's heights (bldlidar.py: the median of the points over a footprint without a height or floors in the map)
+# read 0.94 of the heights OSM maps in the same places (161 footprints): a mean height too.
+ML_MEAN_SHARE = {"Microsoft ML Buildings": 0.85, "3DEP lidar": 0.94}
+MEAN_HEIGHT_SOURCES = ML_HEIGHT_SOURCES | {"3DEP lidar"}
+ROOF_MEAN_SHARE = {"hipped": 1.0 / 3.0, "pyramidal": 1.0 / 3.0}     # of the rise: a roof's mean height over its box
+                                                                    # (a gable's, a skillion's and the others': half)
 RISE_FLAT_M = 0.8              # a measured roof rise (France's BD TOPO: bdtopo.py) below this: a flat roof
 SKILLION_PITCH = 12.0           # a lean-to: one shallow slope from wall to wall
 MANSARD_PITCHES = (68.0, 18.0)  # the steep lower slope, the shallow top
@@ -1209,6 +1230,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
 
     h = attrs.get("height")
     nf = attrs.get("num_floors")
+    nf_mapped = nf is not None and np.isfinite(nf) and nf > 0     # (the map's storeys, not a guess: MAPPED_STOREY_M)
     if terminal and (h is None or not np.isfinite(h)) and (nf is None or not np.isfinite(nf)):
         h, nf = 13.0, 2                                 # an airport terminal: two tall glass storeys
     if garage and (h is None or not np.isfinite(h)) and (nf is None or not np.isfinite(nf)):
@@ -1222,6 +1244,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if h is not None and nf is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
             and not (ML_FLOOR_M[0] <= h / nf <= ML_FLOOR_M[1]):
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
+    ml_mean = h is not None and str(attrs.get("height_src") or "") in MEAN_HEIGHT_SOURCES
+    if ml_mean:             # (the footprint's mean height, as its source reads: ML_MEAN_SHARE)
+        h = h / ML_MEAN_SHARE.get(str(attrs.get("height_src")), 1.0)
     rh = attrs.get("roof_height")
     rh = float(rh) if rh is not None and np.isfinite(rh) else None
     if ((attrs.get("roof_shape") or "").lower() == "pyramidal" and h is not None and rh is not None
@@ -1451,6 +1476,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if church:
         shop = False                                # (no shopfronts on a church, Cluj 2026-10-15)
     if h is None:
+        if nf_mapped and roof == "flat" and floor_h == FLOOR_M and not (garage or shed or barn or terminal):
+            floor_h = MAPPED_STOREY_M
         h = nf * floor_h + (GROUND_FLOOR_SHOP_M - floor_h if shop and nf > 1 else 0.0) + (0.6 if roof == "flat" else 0.2)
         if west_town and roof == "flat" and nf == 1 and area >= 80 and not (shed or barn):
             h += FALSE_FRONT_M                      # a main-street shop's tall parapet
@@ -1460,7 +1487,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         elif attrs.get("roof_height") and np.isfinite(attrs["roof_height"]) and roof != "flat":
             h = max(2.5, h - float(attrs["roof_height"]))
         elif roof != "flat" and h_src != "ign_bdtopo_eave":     # (BD TOPO's height without a rise: the eaves')
-            h = max(2.5, h - roof_rise(roof, shw, style.pitch or PITCH.get(roof, PITCH["gabled"])))
+            # (an ML height is the mean over the footprint: the walls stop the roof's mean rise under it, not its whole)
+            h = max(2.5, h - roof_rise(roof, shw, style.pitch or PITCH.get(roof, PITCH["gabled"]))
+                    * (ROOF_MEAN_SHARE.get(roof, 0.5) if ml_mean else 1.0))
         elif roof == "flat" and h_src == "ign_bdtopo" and measured_rise is not None \
                 and measured_rise >= RISE_FLAT_M:
             # a measured rise the outline cannot carry as a pitched roof (flattened above), or a block's lift housing:
@@ -1957,10 +1986,24 @@ def _twin_rank(at, mh):
     h, nf = at.get("height"), at.get("num_floors")
     h = float(h) if h is not None and np.isfinite(h) and h > 0 else None
     nf = float(nf) if nf is not None and np.isfinite(nf) and nf > 0 else None
-    ml = h is not None and str(at.get("height_src") or "") in ML_HEIGHT_SOURCES
+    ml = h is not None and str(at.get("height_src") or "") in MEAN_HEIGHT_SOURCES
     mapped = (h is not None and not ml) or nf is not None
     top = h if h is not None and not (ml and nf is not None) else (nf * FLOOR_M + mh if nf is not None else (h or 0.0))
     return (1000.0 if mapped else 0.0) + top
+
+
+def lidar_wants(at, area):
+    """Does a footprint (its attrs, its area m2) take its height from the lidar (bldlidar.py)? No height and no floors
+    in the map, at least bldlidar.MIN_M2, not a house, a shed, a canopy, a greenhouse or a bridge's (a house's roof
+    under a street tree reads the tree), a chimney or a cooling tower; no landmark or ship."""
+    import bldlidar
+    for k in ("height", "num_floors"):
+        v = at.get(k)
+        if v is not None and np.isfinite(v) and v > 0:
+            return False
+    cls = str(at.get("class") or "").lower()
+    skip = HOUSE_CLASSES | SHED_CLASSES | CANOPY_CLASSES | BRIDGE_CLASSES | GREENHOUSE_CLASSES | set(POWER_CLASSES)
+    return area >= bldlidar.MIN_M2 and cls not in skip and not (at.get("landmark") or at.get("ship"))
 
 
 def _drop_twins(rings, attrs, looks, mins):
@@ -4178,6 +4221,15 @@ def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None)
             g_ = float(ground_at(ring, True) if at.get("portal") else ground_at(ring))
             dh_lo, dh_hi = z_lo - g_, z_hi - g_     # (a double-deck bridge: its lower deck's way too)
             if top <= dh_lo - PASSAGE_UNDER_M or mh >= dh_hi + PASSAGE_CLEAR:
+                if mh <= 0.5 and top > dh_lo - PASSAGE_UNDER_M and not at.get("portal"):
+                    # on the ground over a tunnel, but its footprint reaches down into the cut at the mouth: its walls,
+                    # carried to its lowest ground, closed the tube (the Monitor-Merrimac tunnel's north building, its
+                    # walls across every lane of I-664). Its floor over the way then, its roof where it was
+                    low_ = float(ground_at(ring, True))
+                    lift = z_hi + OVER_TUNNEL_CLEAR_M - low_
+                    if lift > 0.5 and g_ + top > low_ + lift:
+                        at = dict(at, portal=True, height=g_ + top - low_ - (lift if own else 0.0))
+                        mh = lift
                 R.append(ring), A.append(at), L.append(look), M.append(mh)
                 continue                            # under the decks, or over their way
             low, cut = max(mh, dh_lo - 1.5), dh_hi + PASSAGE_CLEAR
@@ -5406,7 +5458,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None, structures=None):
+                   colours=None, structures=None, lidar=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -5424,7 +5476,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     takes the record's parts (its setbacks), drawn as the map's parts are. carriageways: carriageway_segments' roads,
     the footprints kept off them (road_clearance; clear_stats its counts). years: osmyears.Fetch, OSM's construction
     years by way (a building's _year, its parts' too: era, tower_era). colours: osmcolours.Fetch, OSM's colours by way
-    or relation, a building's or a part's facade_color / roof_color where Overture's is empty."""
+    or relation, a building's or a part's facade_color / roof_color where Overture's is empty. lidar: bldlidar.Lazy,
+    the height of a footprint the map gives neither height nor floors (lidar_wants), from the US lidar where it has one."""
     year_idx = years.years() if years is not None else None
     col_idx = osmcolours.Index(colours.colours()) if colours is not None else None
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
@@ -5687,6 +5740,10 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             mh = float(mh) if mh is not None and np.isfinite(mh) and mh > 0 else 0.0
             if mh <= 0.5 and roads_xy and _area2(ring) / 2 >= SITE_M2 and road_through(ring, roads_xy) >= ROAD_THROUGH_M:
                 continue                # a mapped site, not a building (SITE_M2)
+            if lidar is not None and mh <= 0.5 and lidar_wants(at, abs(_area2(ring)) / 2):
+                lh_ = lidar.height(ring + np.array([x0, y0]))
+                if lh_ is not None:     # (none: the prediction, plan's)
+                    at = dict(at, height=lh_, height_src="3DEP lidar")
             flat = str(at.get("roof_shape") or "flat").lower() == "flat"
             pieces, drop = ([ring], 0.0) if is_ml or mh > 0.5 or not flat or str(at.get("class") or "") in \
                 BRIDGE_CLASSES else ground_pieces(frame, ring, x0, y0, elev)
@@ -6958,6 +7015,7 @@ def road_tile_items(
         carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0, x1 - x0,
                                           urban_fn=urban_fn, widths=widths, left_hand=left_hand),
         clear_stats=clear_stats,
+        lidar=bldlidar.Lazy(frame, x0, y0, x1, y1, ground),
     )
     if custom is None:
         custom = tile_models(frame, tx, ty, cache_dir)
@@ -7514,7 +7572,8 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                            ways_xy=way_lines(frame, [c.layers.get("roads") for c in cds], x0, y0, size=x1 - x0),
                            carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0,
                                                              x1 - x0, urban_fn=urban_fn, widths=widths,
-                                                             left_hand=left_hand))
+                                                             left_hand=left_hand),
+                           lidar=bldlidar.Lazy(frame, x0, y0, x1, y1, ground))
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
                       built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own)

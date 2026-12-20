@@ -22,7 +22,8 @@ import time
 
 import netfetch
 
-REPO = "TecnaGamer/BeamNG.Earth"
+# Tester build (JimmyeJones fork's dev): updates come from the fork's development builds, not upstream's.
+REPO = "JimmyeJones/BeamNG.Earth"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 PAGE_URL = f"https://github.com/{REPO}/releases"      # the downloads (.exe / AppImage)
 # the folder with VERSION: above server/, or the packaged app's bundle (launcher.py frozen by PyInstaller, where

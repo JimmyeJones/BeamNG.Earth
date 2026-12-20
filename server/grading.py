@@ -303,6 +303,12 @@ JUNCTION_SNAP_ON = os.environ.get("BNE_JUNCTION_SNAP", "1") != "0"
 JUNCTION_RANK = {"motorway": 9, "trunk": 8, "primary": 7, "secondary": 6, "tertiary": 5, "unclassified": 4,
                  "residential": 3, "living_street": 2, "service": 1}
 JUNCTION_REACH_M = 3.0      # m beyond the joined road's carriageway edge a side road's end still counts as joining it
+# A slip road gives way to the street it ends at (junction_ranks). Overture maps a ramp as its road's class with the
+# subclass "link" (Spec.link), so road_rank gave a motorway's ramp the motorway's own rank, and at a ramp's foot the
+# street was bent to the ramp: North Main Street (primary) in Rocky Mount, VA dropped 0.3-0.36 m in 4 m at US 220's
+# ramps (37.0218, -79.8849), its ground smooth there. BNE_LINK_YIELD=on (off by default: it changes the plans).
+LINK_YIELD_ON = os.environ.get("BNE_LINK_YIELD", "off") == "on"
+LINK_YIELD_MIN_RANK = 4     # (a living street's: a ramp does not give way to a service road or a driveway)
 JUNCTION_END_M = 10.0       # m: a same-class road ending this close to the other's end continues it (no snap)
 JUNCTION_TAPER_M = 40.0     # m along the side road the height change is eased in over (half the road when shorter)
 JUNCTION_MAX_M = 6.0        # m: a bigger difference is left as it was (bad data; Perm, GitHub #414: 4-5 m steps where a
@@ -408,6 +414,11 @@ JR_BESIDE = os.environ.get("BNE_JR_BESIDE", "on") != "off"
 JR_OWN_CLASS = os.environ.get("BNE_JR_OWN_CLASS", "on") != "off"
 JR_TRUSTED = os.environ.get("BNE_JR_TRUSTED", "on") != "off"
 JR_TRUSTED_HALF_M = 4.0     # m: a deck's half width where its cell has none (the road under is read past it)
+# (... and only for the lift the freeway under the chain asks itself: a link ramp landing at a street junction off an
+# elevated interstate, the chain over a motorway somewhere along it, had its junction raised for the lift a street under
+# the ramp asked, the junction and the streets round it 4.4 m up with a 0.6 m step at the next one; Charleston WV,
+# I-64/I-77 at 38.3511 N 81.6284 W, once that ramp's deck copy in the next cell no longer joined its landing)
+JR_FREEWAY_LIFT = os.environ.get("BNE_JR_FREEWAY_LIFT", "on") != "off"
 # a raised junction is a height, not an offset (GitHub #1043, Wesley Chapel's diverging diamond: its arms climbing 8.6 m
 # from a pond to the next junction stood 18 m over the ground there, the decks 13 m over I-75 for its real 7 m): an arm
 # end higher than the junction rises only to the junction's height, and an arm is filled to the ramp's surface, less
@@ -454,6 +465,9 @@ APPROACH_CELL_M = 450.0     # m: a plan's end this far from a cell cannot raise 
 # Mill Road, approachlidar.py, 2026-10-31)
 MEASURED_SIDE_RUN = 0.5
 APPROACH_LIDAR_ON = os.environ.get("BNE_APPROACH_LIDAR", "on") != "off"   # (roadz APPROACH_*: Grader._obs)
+APPROACH_OBS_STEEP_ON = os.environ.get("BNE_APPROACH_OBS_STEEP", "on") != "off"
+APPROACH_OBS_MAX_GRADE = roadsmod.OBS_MAX_GRADE     # a measured approach steeper than this (2 m stations) is not its road
+APPROACH_OBS_STEP_M = 2.0
 TWIN_ON = os.environ.get("BNE_APPROACH_TWINS", "on") != "off"
 # Nothing lifts the ground under a fast road's deck (ski ramps, 2026-11-17): a motorway's or trunk's abutment is never
 # raised (APPROACH_SKIP) though its clearance asks a lift, so a ramp beside its road is no twin of it: its fill keeps
@@ -536,6 +550,18 @@ RAIL_UNDER_LIDAR_DROP_M = None if _rud == "off" else float(_rud)
 RAIL_SIGNED_ON = os.environ.get("BNE_RAIL_SIGNED_UNDER", "on") != "off"
 RAIL_SIGN_MARGIN_M = 0.25
 RAIL_UNDER_SIGNED_DROP_M = 2.5
+# A road under a viaduct away from its ends (railways.under_deck_at: a deck longer than railways.UNDER_DECK_MIN_M) is
+# not dug: the railway raises its deck to railways.UNDERPASS_CLEAR_M over the road's ground there (coarse_underpasses),
+# and the road dug for the deck's line between its far ends as well sat up to 1 m (RAIL_UNDER_LIDAR_DROP_M) under the
+# risen deck, a needless dip at every street under Richmond's viaducts by Main Street Station (2026-12-20). A road with
+# a height limit over UNDERPASS_CLEAR_M is still dug for the rest; a short span (railways lays it straight between its
+# abutments) as before. The crossing within RAIL_RISE_NEAR_M of the part as mapped (grading joins a deck's parts,
+# railways does not: a viaduct of two short ways is not raised). On lidar only: the rise stands on the bare ground the
+# road is graded from; off it (a replayed DEM, Vienna's Suedtiroler Platz in tests/drivability.py) the roads under the
+# Hauptbahnhof's decks were dug to the gauge and their junctions round the lid's trench came out worse without it.
+# BNE_RAIL_UNDER_RISE=off: dug as before.
+RAIL_RISE_ON = os.environ.get("BNE_RAIL_UNDER_RISE", "on") != "off"
+RAIL_RISE_NEAR_M = 1.0
 LIMIT_NEAR_M = 4.0          # m: a limit's range holds where the road crosses under the bridge when it passes this near
 UNDER_FLAT_M = 12.0         # m either side of the crossing kept at the dip's full depth (under_dip)
 UNDER_MAX_GRADE = 0.10      # a dip's ramp made steeper, up to this, to end inside its road part (under_dip)
@@ -1835,6 +1861,85 @@ def couple_neighbours(plans, specs, trend):
         p.z = np.asarray(p.z, np.float64) + dnp.matmul(kern, delta)
 
 
+def junction_ranks(plans, specs):
+    """road_rank of each plan for snap_junctions. With LINK_YIELD_ON a slip road's is at most one under its own class's
+    and one under the street's it ends at (each end's highest-ranked one; the lower of its two ends), so its end takes
+    the street's height and not the street the ramp's. A slip road that a street of that rank or more ends on, away from
+    the slip road's own ends, keeps its class's rank: that street has to meet it (only a lower rank's end is snapped).
+    The other slip roads that touch each other share the lowest rank among them."""
+    rank = np.array([road_rank(sp) for sp in specs], np.int64)
+    if not LINK_YIELD_ON:
+        return rank
+    link = np.array([is_slip_road(sp) for sp in specs], bool)
+    streets = np.flatnonzero(~link & (rank >= LINK_YIELD_MIN_RANK))
+    if not link.any() or not len(streets):
+        return rank
+    out = rank.copy()
+    keeps = set()
+    boxes = np.array([plans[k].bbox for k in streets], np.float64).reshape(-1, 4)
+    for j in np.flatnonzero(link):
+        p = plans[j]
+        x0, y0, x1, y1 = p.bbox
+        near = streets[(boxes[:, 0] <= x1) & (boxes[:, 2] >= x0) & (boxes[:, 1] <= y1) & (boxes[:, 3] >= y0)]
+        met = [max((int(rank[k]) for k in near
+                    if _line_dist(plans[k].xy, e) <= plans[k].road_half + JUNCTION_REACH_M), default=None)
+               for e in (p.xy[0], p.xy[-1])]
+        r = min([int(rank[j])] + [m for m in met if m is not None]) - 1
+        if any(rank[k] >= r and _ends_inside(p, plans[k].xy[e]) for k in near for e in (0, -1)):
+            keeps.add(int(j))
+        else:
+            out[j] = r
+    # (the pieces of one ramp, the branches of its fork and a ramp beside it at one rank, their lowest: one that touches
+    # no street stood over those that do and pulled their ground to its height, a 0.2-0.3 m hump where they part)
+    ramps = [int(j) for j in np.flatnonzero(link) if int(j) not in keeps]
+    for group in _joined_groups([plans[j] for j in ramps]):
+        out[[ramps[i] for i in group]] = min(int(out[ramps[i]]) for i in group)
+    return out
+
+
+def _joined_groups(plans):
+    """The plans (indices) whose carriageways touch, end to end or side by side: [[index]]. Pure."""
+    group = list(range(len(plans)))
+
+    def root(i):
+        while group[i] != i:
+            i = group[i]
+        return i
+    for i, p in enumerate(plans):
+        for j in range(i):
+            q = plans[j]
+            if p.bbox[0] > q.bbox[2] or q.bbox[0] > p.bbox[2] or p.bbox[1] > q.bbox[3] or q.bbox[1] > p.bbox[3]:
+                continue
+            if min(_line_dist(q.xy, p.xy), _line_dist(p.xy, q.xy)) <= p.road_half + q.road_half:
+                group[root(i)] = root(j)
+    out = {}
+    for i in range(len(plans)):
+        out.setdefault(root(i), []).append(i)
+    return list(out.values())
+
+
+def is_slip_road(spec):
+    """A ramp: Overture's subclass "link" (Spec.link), or a class named so."""
+    return bool(getattr(spec, "link", False)) or (spec.cls or "").endswith("_link")
+
+
+def _line_dist(xy, q):
+    """m from point q (2,), or the nearest of points q (k, 2), to the polyline xy (n, 2)."""
+    xy, q = np.asarray(xy, np.float64)[:, :2], np.atleast_2d(np.asarray(q, np.float64))[:, None, :2]
+    d = np.diff(xy, axis=0)
+    t = np.clip(((q - xy[:-1]) * d).sum(axis=2) / np.maximum((d * d).sum(axis=1), 1e-12), 0.0, 1.0)
+    off = xy[:-1] + t[:, :, None] * d - q
+    return float(dnp.hypot(off[:, :, 0], off[:, :, 1]).min())
+
+
+def _ends_inside(p, q):
+    """Does a road's end q join plan p away from p's own ends (JUNCTION_REACH_M, JUNCTION_END_M)?"""
+    if min(float(dnp.hypot(*(np.asarray(p.xy[e], np.float64)[:2] - np.asarray(q, np.float64)[:2])))
+           for e in (0, -1)) < JUNCTION_END_M + p.road_half:
+        return False
+    return _line_dist(p.xy, q) <= p.road_half + JUNCTION_REACH_M
+
+
 def snap_junctions(plans, specs):
     """A side road's end at a junction takes the height of the road it joins, eased in over
     JUNCTION_TAPER_M along the side road (each road is smoothed on its own: a side road met the main road up to a metre
@@ -1846,7 +1951,11 @@ def snap_junctions(plans, specs):
     teleport's road plans in Python, 2026-10-30)."""
     if not plans:
         return
-    rank = np.array([road_rank(sp) for sp in specs], np.int64)
+    rank = junction_ranks(plans, specs)
+    if LINK_YIELD_ON:       # (the ground's blend too: a ramp's flat end, 14 m wide, cut 0.3 m into the sloping street)
+        for p, sp, r in zip(plans, specs, rank):
+            if p.rank >= 0 and is_slip_road(sp):
+                p.rank = grade_rank(sp) - road_rank(sp) + int(r)
     js = _Junctions(plans)
     changed = js.snap(rank)
     # (a road joining one that the hold changed meets it at its new height: snapped again)
@@ -3662,11 +3771,25 @@ class _Planner:
                 if not touch:
                     return None
                 try:
-                    return prov.observed(self.frame, xy, spec.width / 2, 0, lidar_ground=True)
+                    got = prov.observed(self.frame, xy, spec.width / 2, 0, lidar_ground=True)
                 except Exception as e:  # the DEM's rather than no grading
                     _caught(e)
                     log.debug("grading: measured approach: %s: %s", type(e).__name__, e)
                     return None
+                if got is not None and APPROACH_OBS_STEEP_ON and np.isfinite(np.asarray(got, np.float64)).any():
+                    xy_ = np.asarray(xy, np.float64)[:, :2]
+                    la_, lo_, _ = self.frame.enu_to_geodetic(xy_[:, 0], xy_[:, 1], 0.0)
+                    g = _measured_grade(xy_, got, np.asarray(self.elev(la_, lo_), np.float64).reshape(-1))
+                    if g > APPROACH_OBS_MAX_GRADE:
+                        # (no road falls like that, with the elevation it goes on on past the measurement: the lidar
+                        # measured the deck's end and nothing of a road after it, the map's structure ending early; the
+                        # inferred ramp instead. VA-288's flyover at Short Pump ends 9.6 m over the ground, its
+                        # "approach" one point at the deck's end: the plan fell from it at 49 %, 7 m in 16 m, and cars
+                        # launched off the deck's end, the tester's report 2026-12)
+                        log.debug("grading: measured approach falls %.0f %%: not the road's, the inference kept",
+                                  100 * g)
+                        return None
+                return got
 
             def prepare(xys):
                 ready.clear()
@@ -4247,7 +4370,7 @@ class _Planner:
         cla, clo = np.asarray(cla, f64), np.asarray(clo, f64)
         keys = sorted(set(mapcells.cells_for_bbox(float(cla.min()), float(clo.min()), float(cla.max()),
                                                   float(clo.max()))) | {key}, key=str)
-        bridges, ground, over, limits = [], {}, [], []
+        bridges, ground, over, limits, rail_parts = [], {}, [], [], []
         for k in keys:
             c = self._cell_enu(k)
             limits += c.get("height_limits", ())
@@ -4263,6 +4386,7 @@ class _Planner:
             # (a line's deck: never raised; straight between its ends whatever its length or what it joins, as
             # railways.deck_heights lays it: no single-span test)
             bridges += [(line, True, True) for line in c.get("rail_bridges", ())]
+            rail_parts += c.get("rail_bridges", ())     # (as mapped, each part alone: railways.under_deck_at)
             gl, gi = c["ground"], c["ground_ids"]
             for n_ in np.flatnonzero(_boxes_meet(c["ground_box"], lo, hi)).tolist():
                 (line, _h, cls), (fid, j, sg, med) = gl[n_], gi[n_]
@@ -4346,6 +4470,7 @@ class _Planner:
             return got
         cands, decks, cand_xs, cand_cw = [], [], [], []
         signed = set()                  # (the candidates under a rail deck whose road has a height limit)
+        rises = {}                      # (those where the railway raises its deck over the road: the headroom it needs)
         for i, cr in enumerate(crs):
             if not cr:
                 continue
@@ -4410,6 +4535,8 @@ class _Planner:
                     signed.add(len(cands))
                 elif road_sign is not None:     # (a road deck over one: the same, roads.signed_road_clear)
                     clear = float(roadsmod.signed_road_clear(road_sign, depth)) + ROAD_LIFT
+                if rail and RAIL_RISE_ON and any(railwaysmod.under_deck_at(r, pt, RAIL_RISE_NEAR_M) for r in rail_parts):
+                    rises[len(cands)] = railwaysmod.UNDERPASS_CLEAR_M if sign is None else sign + RAIL_SIGN_MARGIN_M
                 cands.append((i, float(s[j] + t[j] * (s[j + 1] - s[j])), deck - clear))
                 decks.append((deck, fixed))
                 cand_xs.append((bi, pt))
@@ -4469,6 +4596,9 @@ class _Planner:
             if lidar and not fixed and deck < z + UNDER_LIDAR_DECK_M:
                 continue                        # (the ends' ground is not the deck: the road keeps its own, the deck
                                                 # rises; a never-raised deck, a railway's or a motorway's, cannot)
+            if lidar and n_c in rises:      # (a viaduct the railway raises over the road: the road dips only for
+                                            # what its height limit needs over the railway's UNDERPASS_CLEAR_M)
+                top = max(top, z + railwaysmod.UNDERPASS_CLEAR_M - rises[n_c] - ROAD_LIFT)
             target = max(top, z - UNDER_MAX_DROP_M)
             if rail_span[bi] and lidar and RAIL_UNDER_LIDAR_DROP_M is not None:
                 target = max(target, z - (RAIL_UNDER_SIGNED_DROP_M if n_c in signed else RAIL_UNDER_LIDAR_DROP_M))
@@ -7207,9 +7337,15 @@ class _Planner:
             # left as the rules give it: the decks' caps keep it down as before)
             bi = hc["end_of"][int(hit[0])]
             half_b = float((hc.get("bridge_half") or [JR_TRUSTED_HALF_M] * len(hc["bridges"]))[bi])
-            lt = [lf for end, lf in bridge_lifts(bridge, bridges, ground, z_at, chain, rails,
-                                                 under_z=self._under_trusted(ground, half_b, z_at),
-                                                 limits=limits, classes=ground_cls)
+            # (JR_FREEWAY_LIFT: the freeways' own ask, the roads of JUNCTION_UNDER_CLASSES alone; a street or a track
+            # under the deck still lifts its abutment, it does not raise the junction)
+            sel = [n for n, ln in enumerate(ground) if cls_of.get(id(ln)) in JUNCTION_UNDER_CLASSES] \
+                if JR_FREEWAY_LIFT else list(range(len(ground)))
+            gsel = [ground[n] for n in sel]
+            lt = [lf for end, lf in bridge_lifts(bridge, bridges, gsel, z_at, chain,
+                                                 () if JR_FREEWAY_LIFT else rails,
+                                                 under_z=self._under_trusted(gsel, half_b, z_at), limits=limits,
+                                                 classes=None if ground_cls is None else [ground_cls[n] for n in sel])
                   if dnp.hypot(*(end - xy)) <= APPROACH_TOUCH_M]
             jr_here = bool(lt) and float(lt[0]) >= JUNCTION_MIN_LIFT
             if not jr_here:
@@ -8619,6 +8755,19 @@ class Grader:
             out[idx] = pl.apply(la[idx], lo[idx], b[idx], lift, roads_only, planned_only, pinned)
         return out.reshape(base.shape)
 
+    def planned_at(self, lat, lon):
+        """Are the map cells whose plans can reach the points all planned already (apply's planned_only then grades
+        them as apply would)? Nothing is planned or read here."""
+        lat = np.asarray(lat, np.float64).ravel()
+        lon = np.asarray(lon, np.float64).ravel()
+        if lat.size == 0:
+            return True
+        for pl, idx in self.store.planners_of(lat, lon):
+            keys = pl._keys(lat if idx is None else lat[idx], lon if idx is None else lon[idx])
+            if len(pl._planned_keys(keys)) < len(keys):
+                return False
+        return True
+
     def road_band(self, lat, lon, reach, planned_only=False):
         """_Planner.road_band by the points' regions (n,) bool (the anchor plays no part)."""
         lat = np.asarray(lat, np.float64).ravel()
@@ -9277,13 +9426,94 @@ def _boxes_meet(boxes, lo, hi):
     return ~((boxes[:, 2] < lo[0]) | (boxes[:, 3] < lo[1]) | (boxes[:, 0] > hi[0]) | (boxes[:, 1] > hi[1]))
 
 
+def _measured_grade(xy, z, base=None, step=APPROACH_OBS_STEP_M):
+    """The steepest grade (rise / run) of a road part xy (k, 2) with measured heights z (k,) (NaN: not measured), base
+    (k,) its heights elsewhere (the elevation: what the part takes where z is NaN; None: the measured points alone),
+    read every `step` m (as roads.BridgeProfiles._observed reads a measured deck) from the point before its first
+    measured one to the point after its last; 0 where fewer than two points are read. Pure."""
+    xy = np.asarray(xy, np.float64)[:, :2]
+    z = np.asarray(z, np.float64).reshape(-1)
+    if len(xy) < 2 or len(z) != len(xy):
+        return 0.0
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    ok = np.isfinite(z)
+    if not ok.any():
+        return 0.0
+    i0, i1 = int(np.flatnonzero(ok)[0]), int(np.flatnonzero(ok)[-1])
+    if base is not None:
+        base = np.asarray(base, np.float64).reshape(-1)
+        if len(base) == len(z):
+            z = np.where(ok, z, base)
+            i0, i1 = max(i0 - 1, 0), min(i1 + 1, len(z) - 1)
+            ok = np.isfinite(z)
+    ok[:i0] = False
+    ok[i1 + 1:] = False
+    if ok.sum() < 2:
+        return 0.0
+    s0, s1 = float(s[ok][0]), float(s[ok][-1])
+    if s1 - s0 <= 0:
+        return 0.0
+    t = np.r_[np.arange(s0, s1, step), s1]
+    t = t[np.r_[True, np.diff(t) > 0.25]]
+    if len(t) < 2:
+        return 0.0
+    zz = dnp.interp(t, s[ok], z[ok])
+    return float(np.max(np.abs(np.diff(zz)) / np.maximum(np.diff(t), 0.5)))
+
+
+BRIDGE_COPIES_ON = os.environ.get("BNE_BRIDGE_COPIES", "on") != "off"
+BRIDGE_COPY_M = 1.0         # m: a part whose two ends lie this near another's two ends ...
+BRIDGE_COPY_LEN = 0.1       # ... and whose length is within this share (+ BRIDGE_COPY_M) of its is a copy of that part
+
+
+def _is_copy(a, b, tol=BRIDGE_COPY_M):
+    """Is bridge part b another cell's copy of part a: its two ends within tol of a's two ends (either way round) and
+    its length a's within BRIDGE_COPY_LEN? Each cell holds its own copy of a part that crosses into it, converted from
+    its own stored coordinates and laid among its own roads: copies' ends differ by micrometres to half a metre, their
+    middles by metres where the roads round them differ (North Gayton Road's southbound deck: 0.45 m at its ends, 4.9 m
+    at its middle point), their points in number. Pure."""
+    a = np.asarray(a, np.float64)
+    b = np.asarray(b, np.float64)
+    if a.ndim != 2 or b.ndim != 2 or len(a) < 2 or len(b) < 2 or a.shape[1] < 2 or b.shape[1] < 2:
+        return False
+    a0, a1, b0, b1 = a[0, :2], a[-1, :2], b[0, :2], b[-1, :2]
+    same = max(dnp.hypot(*(a0 - b0)), dnp.hypot(*(a1 - b1))) <= tol
+    rev = max(dnp.hypot(*(a0 - b1)), dnp.hypot(*(a1 - b0))) <= tol
+    if not (same or rev):
+        return False
+    la = float(dnp.hypot(*np.diff(a[:, :2], axis=0).T).sum())
+    lb = float(dnp.hypot(*np.diff(b[:, :2], axis=0).T).sum())
+    return abs(la - lb) <= BRIDGE_COPY_LEN * max(la, lb) + tol
+
+
+def _others(own, all_bridges):
+    """all_bridges without own's copies (BRIDGE_COPIES_ON: _is_copy, the copies the cells round a bridge each hold,
+    which the chain and end queries took for other parts joined at both its ends; else as given). Pure."""
+    if not BRIDGE_COPIES_ON:
+        return list(all_bridges)
+    own = np.asarray(own, np.float64)
+    if own.ndim != 2 or len(own) < 2:
+        return list(all_bridges)
+    return [b for b in all_bridges if not _is_copy(own, b)]
+
+
 def bridge_chain(line, all_bridges):
-    """The bridge parts joined to line through their ends (within 0.75 m), line itself excluded. Pure."""
+    """The bridge parts joined to line through their ends (within 0.75 m), line itself excluded: its copies too, and
+    each part once whatever cells' copies hold it (_others; a bridge crossing a cell boundary had its other cell's copy,
+    3e-5 m off, for a chain joined at both its ends: no abutment, no approach lift, North Gayton Road's deck 1 m over
+    I-64 at Short Pump, the tester's report 2026-12). Pure."""
     import fast
     fast.require(194, "plan_bridge_chain")      # (planends.rs: the frontier search over the parts' ends)
     line = np.asarray(line, np.float64)[:, :2]
-    return [np.asarray(all_bridges[k], np.float64)[:, :2]
-            for k in fast._ef.plan_bridge_chain(_f64_lines(all_bridges), line, 0.75)]
+    rest = _others(line, all_bridges)
+    got = [np.asarray(rest[k], np.float64)[:, :2] for k in fast._ef.plan_bridge_chain(_f64_lines(rest), line, 0.75)]
+    if not BRIDGE_COPIES_ON or len(got) < 2:
+        return got
+    out = []
+    for b in got:
+        if not any(_is_copy(o, b) for o in out):
+            out.append(b)
+    return out
 
 
 def _f64_lines(lines):
@@ -9298,7 +9528,7 @@ def bridge_chain_ends_free(line, all_bridges, xy):
     fast.require(194, "plan_bridges_joined")
     line = np.asarray(line, np.float64)
     end = line[0, :2] if dnp.hypot(*(line[0, :2] - xy[:2])) <= dnp.hypot(*(line[-1, :2] - xy[:2])) else line[-1, :2]
-    return not fast._ef.plan_bridges_joined(_f64_lines(all_bridges), line, end[None], 0.75, False)[0]
+    return not fast._ef.plan_bridges_joined(_f64_lines(_others(line, all_bridges)), line, end[None], 0.75, False)[0]
 
 
 def deck_key(line, half):
@@ -9403,9 +9633,11 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     bl = _f64_lines(all_bridges)
 
     def joined_ends(own):
-        """(first, last): does another bridge part (not own) have an end within 0.75 m of own's first / last point."""
+        """(first, last): does another bridge part (not own, nor a copy of it: _others) have an end within 0.75 m of
+        own's first / last point."""
         own = np.asarray(own, np.float64)[:, :2]
-        a, b = fast._ef.plan_bridges_joined(bl, own, np.ascontiguousarray(own[[0, -1]]), 0.75, True)
+        a, b = fast._ef.plan_bridges_joined(_f64_lines(_others(own, all_bridges)) if BRIDGE_COPIES_ON else bl, own,
+                                            np.ascontiguousarray(own[[0, -1]]), 0.75, True)
         return bool(a), bool(b)
     joined = joined_ends(line)
     # (not a junction at an abutment; at a joint with the chain's next part the crossing is mid-bridge: Commerce
@@ -9898,6 +10130,10 @@ BREAK_GRADE = 0.12          # ... and a raised road climbing faster than this (a
 RAMP_GRADE = 0.06            # the steepest a road is left climbing to a raised junction or approach (ramp_envelope)
 RAMP_NODE_M = 1.5           # m: road ends this close are one node
 RAMP_REACH_M = 400.0        # m along the roads from a raised one the envelope goes at most
+# a too-steep road's 6 % sweeps (ramp_envelope) start only where it stands raised, RAMP_RAISED_TOL_M or more over its
+# floor: a natural hill steeper than RAMP_GRADE is no ramp (I-81's bridge over a creek road, its valley filled 25 m)
+RAMP_SWEEP_RAISED = os.environ.get("BNE_RAMP_SWEEP_RAISED", "on") != "off"
+RAMP_RAISED_TOL_M = 0.05
 
 
 RAMP_FLOOR_NOW = os.environ.get("BNE_RAMP_FLOOR_NOW", "on") != "off"
@@ -10058,6 +10294,8 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
         for i in scope:
             fl = np.asarray(floor[i], np.float64) if floor is not None and len(floor[i]) == len(z[i]) else z[i]
             z[i] = np.maximum(fl, np.minimum(z[i], up[i]))
+    base = {i: (np.asarray(floor[i], np.float64) if floor is not None and i < len(floor) and len(floor[i]) == len(z[i])
+                else np.asarray(plans[i][1].z, np.float64).copy()) for i in scope}
     for _round in range(16):    # (the floor from the broken nodes: no road under its height - RAMP_GRADE x the way)
         moved = False
         node_h = {}
@@ -10073,12 +10311,19 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
                     lo = np.maximum(lo, node_h[k] - RAMP_GRADE * np.abs(arcs[i] - a_))
             # (and along a road the passes made too steep: no stretch climbing faster than RAMP_GRADE, its lower side
             # raised; a raised road's own ramp, capped by the roads beside, fell 15 % over its first 30 m)
+            # Only from where the road stands raised (over its floor, else its height before the envelope): a natural
+            # hill steeper than RAMP_GRADE is no ramp to ease. Swept from every vertex, the 6 % line down from a hilltop
+            # 690 m along a road filled its creek valley up to 25 m, and an interstate's bridge over that road humped
+            # 16 m to clear the fill (RAMP_SWEEP_RAISED; BNE_RAMP_SWEEP_RAISED=off: as before).
             if i in steep or too_steep(i, lo).any():
                 ds = np.diff(arcs[i])
+                src = base[i] if RAMP_SWEEP_RAISED else None
                 for q in range(1, len(lo)):
-                    lo[q] = max(lo[q], lo[q - 1] - RAMP_GRADE * ds[q - 1])
+                    if src is None or lo[q - 1] > src[q - 1] + RAMP_RAISED_TOL_M:
+                        lo[q] = max(lo[q], lo[q - 1] - RAMP_GRADE * ds[q - 1])
                 for q in range(len(lo) - 2, -1, -1):
-                    lo[q] = max(lo[q], lo[q + 1] - RAMP_GRADE * ds[q])
+                    if src is None or lo[q + 1] > src[q + 1] + RAMP_RAISED_TOL_M:
+                        lo[q] = max(lo[q], lo[q + 1] - RAMP_GRADE * ds[q])
             for k, _a, v in plan_nodes[i]:
                 if k in fixed:
                     lo[v] = z[i][v]                 # (a fixed node keeps its height)

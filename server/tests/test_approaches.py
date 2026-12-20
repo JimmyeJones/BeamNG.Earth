@@ -364,9 +364,14 @@ class JunctionRaiseFalseLiftTest(unittest.TestCase):
                      flags=[(1, "is_bridge", 0.0, 1.0), (4, "is_link", 0.0, 1.0)],
                      ids=["mws", "deck", "stub", "mwn", "link", "street"])
         got = {}
-        for own in (False, True):
+        fw0 = getattr(grading, "JR_FREEWAY_LIFT", None)
+        # (JR_FREEWAY_LIFT off for the case and the JR_OWN_CLASS rule alone; on, it keeps the gore down by itself:
+        # the motorway's own pieces meet its deck at its ends, the lift is the street's)
+        for own, fw in ((False, False), (True, False), (False, True)):
             old = grading.JR_OWN_CLASS
             grading.JR_OWN_CLASS = own
+            if fw0 is not None:
+                grading.JR_FREEWAY_LIFT = fw
             try:
                 g = grading.Grader(FRAME, FakeMD(f), flat_elev)
                 la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0, 0.0]), np.array([20.0, 40.0]), 0.0)
@@ -374,13 +379,74 @@ class JunctionRaiseFalseLiftTest(unittest.TestCase):
                 pl = g.store.planners_of(la[:1], lo[:1])[0][0]
                 e = np.stack([np.asarray(v) for v in pl.frame.geodetic_to_enu(la, lo, 0.0)[:2]], 1)
                 lift = pl._end_lift(e[0])
-                got[own] = (lift is not None and float(lift[0]) >= grading.JUNCTION_MIN_LIFT, pl._jr_at(e[0]),
-                            pl._junction_lift(e[1], e[1] + (150.0, 110.0)))
+                got[own, fw] = (lift is not None and float(lift[0]) >= grading.JUNCTION_MIN_LIFT, pl._jr_at(e[0]),
+                                pl._junction_lift(e[1], e[1] + (150.0, 110.0)))
             finally:
                 grading.JR_OWN_CLASS = old
-        self.assertEqual(got[False][:2], (True, True), "the case: the deck's end asks a big lift, read as a raise's")
-        self.assertIsNotNone(got[False][2], "... and the gore's link would rise from it")
-        self.assertEqual(got[True][1:], (False, None), got)
+                if fw0 is not None:
+                    grading.JR_FREEWAY_LIFT = fw0
+        self.assertEqual(got[False, False][:2], (True, True),
+                         "the case: the deck's end asks a big lift, read as a raise's")
+        self.assertIsNotNone(got[False, False][2], "... and the gore's link would rise from it")
+        self.assertEqual(got[True, False][1:], (False, None), got)
+        if fw0 is not None:
+            self.assertEqual(got[False, True][1:], (False, None), got)
+
+
+class JunctionRaiseFreewayLiftTest(unittest.TestCase):
+    """Charleston WV, I-64/I-77 (38.3511 N 81.6284 W): a link ramp leaves the elevated interstate, crosses a street 40 m
+    on and lands at grade, its 15 m stub ending at a street junction. The viaduct passes over a motorway further along,
+    so the ramp's junction counted as a freeway overpass's, and the lift the street under the ramp asked raised the
+    junction: the streets round it 4.4 m over the ground, a 0.6 m step where the next junction was left down. Only the
+    freeway under the chain decides the junction raise (JR_FREEWAY_LIFT); the street still asks the abutment's lift."""
+
+    def setUp(self):
+        self.old = getattr(grading, "JR_FREEWAY_LIFT", None)
+
+    def tearDown(self):
+        if self.old is not None:
+            grading.JR_FREEWAY_LIFT = self.old
+
+    @staticmethod
+    def interchange():
+        # (the viaduct east-west at y = 100, split at the ramp's joint x = 0; a motorway on the ground under it at
+        # x = 300; the ramp south from the joint, landing at y = -6; its stub to the junction at y = -21)
+        return features([[(-400, 100), (0, 100)], [(0, 100), (400, 100)],
+                         [(-400, 140), (-400, 100)], [(400, 100), (400, 140)],
+                         [(300, -500), (300, 500)],
+                         [(0, 100), (0, -6)], [(0, -6), (0, -21)],
+                         [(-200, 60), (200, 60)],
+                         [(-300, -21), (0, -21)], [(0, -21), (300, -21)], [(0, -21), (0, -300)]],
+                        ["motorway", "motorway", "motorway", "motorway", "motorway", "motorway", "motorway",
+                         "tertiary", "tertiary", "tertiary", "tertiary"],
+                        flags=[(0, "is_bridge", 0.0, 1.0), (1, "is_bridge", 0.0, 1.0), (5, "is_bridge", 0.0, 1.0)],
+                        subclasses=[(5, "link", 0.0, 1.0), (6, "link", 0.0, 1.0)],
+                        ids=["viaw", "viae", "mw_w", "mw_e", "under", "ramp", "stub", "street", "jw", "je", "js"])
+
+    def raise_at_landing(self, on):
+        grading.JR_FREEWAY_LIFT = on
+        f = self.interchange()
+        g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0, 0.0]), np.array([-6.0, -21.0]), 0.0)
+        g.plans(la[:1], lo[:1])
+        pl = g.store.planners_of(la[:1], lo[:1])[0][0]
+        e = np.stack([np.asarray(v) for v in pl.frame.geodetic_to_enu(la, lo, 0.0)[:2]], 1)
+        lift = pl._end_lift(e[0])
+        junction = np.asarray(g.apply(la[1:], lo[1:], flat_elev(la[1:], lo[1:]), grading.ROAD_LIFT)) - FLAT
+        return (None if lift is None else float(lift[0])), pl._jr_at(e[0]), float(junction[0])
+
+    def test_a_street_under_a_ramp_raises_no_junction(self):
+        lift, jr, junction = self.raise_at_landing(True)
+        self.assertIsNotNone(lift, "the street under the ramp still asks its abutment's lift")
+        self.assertGreaterEqual(lift, grading.JUNCTION_MIN_LIFT)
+        self.assertFalse(jr, "no junction raise: the freeway under the viaduct asks nothing here")
+        self.assertLess(junction, 0.5, "the street junction stays at the ground")
+
+    def test_the_bug_the_junction_rose(self):
+        lift, jr, junction = self.raise_at_landing(False)
+        self.assertGreaterEqual(lift, grading.JUNCTION_MIN_LIFT)
+        self.assertTrue(jr, "the case: the street's lift read as the freeway overpass's")
+        self.assertGreater(junction, 2.0)
 
 
 class EmbankmentApproachTest(unittest.TestCase):
@@ -485,6 +551,119 @@ class EndsNearTest(unittest.TestCase):
         self.planner({})
         g = self.planner({}, bad={(self.home.x, self.home.y)})
         self.assertIsNone(g._ends_near([np.array([0.0, 0.0])], 100.0, 2.5, 100.0)[0])
+
+
+class BridgeCopiesTest(unittest.TestCase):
+    """The cells round a bridge each hold their own copy of it, converted from their own stored coordinates and laid
+    among their own roads: the copies' ends differ by micrometres to half a metre, their middles by metres. Taken for
+    another part joined at both its ends, a copy left the bridge with no abutment and no approach lift: North Gayton
+    Road's deck lay 1 m over I-64 at Short Pump, VA, and cars driving under it hit it (the tester's report 2026-12)."""
+
+    def setUp(self):
+        self.old = getattr(grading, "BRIDGE_COPIES_ON", None)
+        self.line = np.array([[-35.0, 0.0], [0.0, 0.0], [35.0, 0.0]])
+        # (another cell's copy: ends 0.45 m off, its middle point 4.9 m)
+        self.copy = self.line + np.array([[-0.42, 0.16], [-2.7, -4.1], [-0.39, 0.16]])
+        self.ground = [np.array([[-12.0, -500], [-12, 500]]), np.array([[12.0, 500], [12, -500]])]
+
+    def tearDown(self):
+        if self.old is None:
+            del grading.BRIDGE_COPIES_ON
+        else:
+            grading.BRIDGE_COPIES_ON = self.old
+
+    def lifts(self):
+        both = [self.line, self.copy]
+        chain = grading.bridge_chain(self.line, both)
+        return chain, grading.bridge_lifts(self.line, both, self.ground, lambda xy: np.full(len(xy), FLAT),
+                                           chain=chain)
+
+    def test_a_copy_is_no_chain_and_the_abutments_rise(self):
+        grading.BRIDGE_COPIES_ON = True
+        chain, out = self.lifts()
+        self.assertEqual(chain, [])
+        self.assertTrue(grading.bridge_chain_ends_free(self.line, [self.line, self.copy], self.line[0]))
+        self.assertEqual(len(out), 2, out)
+        clear = roads.deck_road_clear(roads.deck_depth(roads.geom_span([self.line])))
+        for _xy, lift in out:
+            self.assertGreaterEqual(lift, clear)
+
+    def test_the_bug_a_copy_joined_both_ends(self):
+        grading.BRIDGE_COPIES_ON = False
+        chain, out = self.lifts()
+        self.assertEqual(len(chain), 1)
+        self.assertEqual(out, [], "the bug: no abutment, no lift")
+
+    def test_a_real_part_joined_at_one_end_still_chains(self):
+        grading.BRIDGE_COPIES_ON = True
+        nxt = np.array([[35.0, 0.0], [70.0, 0.0]])
+        self.assertEqual(len(grading.bridge_chain(self.line, [self.line, self.copy, nxt])), 1)
+        self.assertFalse(grading.bridge_chain_ends_free(self.line, [self.line, self.copy, nxt], self.line[-1]))
+        self.assertTrue(grading.bridge_chain_ends_free(self.line, [self.line, self.copy, nxt], self.line[0]))
+
+
+class MeasuredApproachGradeTest(unittest.TestCase):
+    """A lidar "approach" no road could be: VA-288's flyover at Short Pump, VA ends 9.6 m over the ground and its
+    measured approach was the deck's end alone, the elevation after it: the plan fell from the deck's end at 49 %, 7 m
+    in 16 m, and cars flew off it (the tester's report 2026-12). The measurement is dropped for the inferred ramp."""
+
+    class Prov:
+        enabled, lidar = True, True
+
+        def __init__(self, z):
+            self.z = z
+
+        def observed(self, frame, xy, half, level, name="", info=None, lidar_ground=False):
+            return np.asarray(self.z(np.asarray(xy, np.float64)), np.float64)
+
+    def obs(self, z, on=True):
+        import types
+        import roadz
+        old = roadz.PROVIDER, getattr(grading, "APPROACH_OBS_STEEP_ON", None), grading.APPROACH_LIDAR_ON
+        roadz.PROVIDER, grading.APPROACH_OBS_STEEP_ON, grading.APPROACH_LIDAR_ON = self.Prov(z), on, True
+        try:
+            me = types.SimpleNamespace(frame=FRAME, elev=flat_elev, _coarse=lambda key: False,
+                                       _touches_bridge_end=lambda xy: True)
+            f = grading._Planner._obs_measured(me, "cell")
+            xy = np.c_[np.arange(0.0, 200.0, 4.0), np.zeros(50)]
+            return f(xy, types.SimpleNamespace(width=14.0))
+        finally:
+            roadz.PROVIDER, grading.APPROACH_OBS_STEEP_ON, grading.APPROACH_LIDAR_ON = old
+            if old[1] is None:
+                del grading.APPROACH_OBS_STEEP_ON
+
+    @staticmethod
+    def deck_end_only(xy):
+        z = np.full(len(xy), np.nan)
+        z[0] = FLAT + 9.6
+        return z
+
+    @staticmethod
+    def embankment(xy):
+        s = xy[:, 0]
+        return np.where(s <= 40.0, FLAT + 3.0 * (1.0 - s / 40.0), np.nan)
+
+    def test_a_deck_end_alone_is_no_approach(self):
+        self.assertIsNone(self.obs(self.deck_end_only))
+
+    def test_the_bug_kept(self):
+        got = self.obs(self.deck_end_only, on=False)
+        self.assertIsNotNone(got, "the bug: the deck's end over the elevation, a 2.4 m/m drop")
+        self.assertAlmostEqual(float(got[0]), FLAT + 9.6)
+
+    def test_a_measured_embankment_kept(self):
+        got = self.obs(self.embankment)
+        self.assertIsNotNone(got)
+        self.assertAlmostEqual(float(got[0]), FLAT + 3.0)
+
+    def test_measured_grade(self):
+        xy = np.c_[np.arange(0.0, 40.0, 4.0), np.zeros(10)]
+        z = np.full(10, np.nan)
+        z[:3] = [20.0, 19.0, 18.0]
+        self.assertAlmostEqual(grading._measured_grade(xy, z), 0.25)
+        self.assertAlmostEqual(grading._measured_grade(xy, z, np.full(10, 18.0)), 0.25)
+        self.assertAlmostEqual(grading._measured_grade(xy, z, np.full(10, 10.0)), 2.0)
+        self.assertEqual(grading._measured_grade(xy, np.full(10, np.nan)), 0.0)
 
 
 if __name__ == "__main__":

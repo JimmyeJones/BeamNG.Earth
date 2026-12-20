@@ -128,6 +128,85 @@ class TrimmedBankTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+class LinkYieldTest(unittest.TestCase):
+    """A slip road gives way to the street it ends at (grading.LINK_YIELD_ON)."""
+    STREET = roads.Spec(10.0, "paved", False, "primary", False)
+    RAMP = roads.Spec(14.0, "paved", False, "motorway", False, link=True)
+
+    def setUp(self):
+        on = mock.patch.object(grading, "LINK_YIELD_ON", True)
+        on.start()
+        self.addCleanup(on.stop)
+
+    def street(self):
+        """One street mapped in two parts that meet at x = 0, falling 3 % all along."""
+        x = np.arange(0.0, 61.0, 4.0)
+        return [grading.Plan(np.stack([s, 0 * s], 1), 100.0 - 0.03 * s, 6.0, road_half=5.0) for s in (x - 60.0, x)]
+
+    def ramp(self, y):
+        return grading.Plan(np.stack([0 * y, y], 1), 100.4 + 0 * y, 8.0, road_half=7.0)
+
+    def test_a_street_keeps_its_profile_where_a_ramp_ends(self):
+        for y in (np.arange(0.0, 81.0, 4.0), np.arange(80.0, -1.0, -4.0)):
+            a, b = self.street()
+            ramp = self.ramp(y)
+            za, zb = a.z.copy(), b.z.copy()
+            grading.snap_junctions([a, b, ramp], [self.STREET, self.STREET, self.RAMP])
+            np.testing.assert_allclose(a.z, za, atol=1e-9)
+            np.testing.assert_allclose(b.z, zb, atol=1e-9)
+            self.assertAlmostEqual(float(ramp.z[np.abs(y).argmin()]), 100.0, places=2, msg="the ramp meets the street")
+
+    def test_off_the_street_is_bent_to_the_ramp_as_before(self):
+        with mock.patch.object(grading, "LINK_YIELD_ON", False):
+            a, b = self.street()
+            zb = b.z.copy()
+            grading.snap_junctions([a, b, self.ramp(np.arange(0.0, 81.0, 4.0))], [self.STREET, self.STREET, self.RAMP])
+            self.assertGreater(float(np.abs(b.z - zb).max()), 0.3)
+
+    def test_a_street_ending_on_a_ramp_still_meets_it(self):
+        s = np.arange(7.0, 80.0, 4.0)
+        side = grading.Plan(np.stack([s, 0 * s + 40.0], 1), 101.0 + 0 * s, 6.0, road_half=5.0)
+        ramp = self.ramp(np.arange(0.0, 81.0, 4.0))
+        grading.snap_junctions([ramp, side], [self.RAMP, self.STREET])
+        self.assertAlmostEqual(float(side.z[0]), 100.4, places=2)
+        np.testing.assert_allclose(ramp.z, 100.4)
+
+    def test_a_ramp_still_meets_its_motorway(self):
+        main, ramp = main_road(), self.ramp(np.arange(0.0, 81.0, 4.0))
+        grading.snap_junctions([main, ramp], [roads.Spec(13.2, "paved", False, "motorway", False), self.RAMP])
+        np.testing.assert_allclose(main.z, 10.0)
+
+    def test_the_street_keeps_its_ground_under_the_ramps_wide_end(self):
+        """The driven ground: the ramp's flat cross section does not cut into the sloping street."""
+        a, b = self.street()
+        ramp = self.ramp(np.arange(0.0, 81.0, 4.0))
+        specs = [self.STREET, self.STREET, self.RAMP]
+        for i, (p, sp) in enumerate(zip((a, b, ramp), specs)):
+            p.rank, p.rid = grading.grade_rank(sp), i + 1
+        grading.snap_junctions([a, b, ramp], specs)
+        self.assertEqual(ramp.rank, grading.grade_rank(self.STREET) - 1)
+        x = np.arange(-40.0, 41.0, 1.0)
+        got = grading.grade_points(x, 0 * x, 100.0 - 0.03 * x, [a, b, ramp])
+        np.testing.assert_allclose(got, 100.0 - 0.03 * x, atol=0.05)
+
+    def test_the_pieces_of_one_ramp_share_the_lowest_rank(self):
+        """A ramp in two pieces: the one that touches no street does not stand over the one that does."""
+        a, b = self.street()
+        near, far = self.ramp(np.arange(0.0, 41.0, 4.0)), self.ramp(np.arange(40.0, 121.0, 4.0))
+        beside, apart = (grading.Plan(far.xy + [dx, dy], far.z, 8.0, road_half=7.0) for dx, dy in ((9.0, 5.0), (0.0, 500.0)))
+        rank = grading.junction_ranks([a, b, near, far, apart, beside], [self.STREET] * 2 + [self.RAMP] * 4)
+        self.assertEqual(rank[2], grading.road_rank(self.STREET) - 1)
+        self.assertEqual(rank[3], rank[2])
+        self.assertEqual(rank[5], rank[2], "nor the ramp beside it")
+        self.assertEqual(rank[4], grading.road_rank(self.RAMP) - 1, "a ramp apart keeps its own")
+
+    def test_the_plans_are_keyed_by_the_switch(self):
+        import plancache
+        on = plancache.plans_format()
+        with mock.patch.object(grading, "LINK_YIELD_ON", False):
+            self.assertNotEqual(on, plancache.plans_format())
+
+
 class WeldContinuationsTest(unittest.TestCase):
     """Pieces of one road meet at one height (grading.weld_continuations): no dip across a junction."""
 

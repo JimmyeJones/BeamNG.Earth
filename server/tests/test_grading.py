@@ -989,6 +989,21 @@ class GraderTest(unittest.TestCase):
         self.assertEqual(near, sorted(near, key=lambda k: (k.y, k.x)), "row-major")
         self.assertEqual({mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)} - set(near), set())
 
+    def test_planned_at_reads_and_plans_nothing(self):
+        # (earthd sea_tiles: a water plan's low roads graded with planned_only on cells not planned yet are not final)
+        f = features([[(-300, 20), (300, 20)]], ["secondary"])
+        md = FakeMD(f)
+        g = grading.Grader(FRAME, md, lambda la, lo: np.full(np.shape(la), 10.0))
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0, 5.0]), np.array([20.0, 25.0]), 0.0)
+        self.assertTrue(g.planned_at(la[:0], lo[:0]), "no points")
+        self.assertFalse(g.planned_at(la, lo))
+        self.assertEqual(md.calls, 0, "nothing read")
+        np.testing.assert_array_equal(g.apply(la, lo, np.full(2, 10.0), planned_only=True), 10.0)
+        g.apply(la, lo, np.full(2, 10.0))           # (plans the cells)
+        self.assertTrue(g.planned_at(la, lo))
+        far = FRAME.enu_to_geodetic(np.array([9000.0]), np.array([20.0]), 0.0)
+        self.assertFalse(g.planned_at(np.r_[la, far[0]], np.r_[lo, far[1]]), "one cell not planned")
+
     def test_plan_order_independent_of_the_cells(self):
         f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
         g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.0))
@@ -1386,6 +1401,40 @@ class UnderpassTest(unittest.TestCase):
         with unittest.mock.patch.object(grading, "UNDER_SEA_ON", False):
             z = grading.Grader(FRAME, FakeMD(f), elev).apply(la, lo, base)
         self.assertLess(float(z[np.abs(xs) >= 30].min()), grading.seatiles.SEA_E, "(off: the dry ground under the sea)")
+
+
+class RailRiseTest(unittest.TestCase):
+    """A street under a viaduct away from its ends, which the railway raises to railways.UNDERPASS_CLEAR_M over the
+    street (railways.under_deck_at), is not dug for the deck's line between its far ends (Richmond VA's streets under
+    the viaducts by Main Street Station sat up to 1.4 m down under the risen deck, 2026-12-20); a short span, a road
+    with a height limit over that clearance and the switch off are dug as before."""
+
+    def dig(self, blen, at=0.0, limit=None, lidar=True):
+        f = features([[(-200, at), (200, at)], [(0, -blen / 2), (0, blen / 2)]], ["residential", "standard_gauge"],
+                     subtypes=["road", "rail"], flags=[(1, "is_bridge")])
+        if limit is not None:
+            f.rules["max_height_m"] = rules([(0, limit)], "float")
+        g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.0))
+        if lidar:                       # (fine elevation: the lidar rules, RAIL_UNDER_LIDAR_DROP_M)
+            g.dem = types.SimpleNamespace(coarse_at=lambda la, lo: False)
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0]), np.array([at]), 0.0)
+        return 10.0 - float(g.apply(la, lo, np.full(1, 10.0))[0])
+
+    def test_no_dig_under_a_risen_viaduct(self):
+        drop = grading.RAIL_UNDER_LIDAR_DROP_M
+        self.assertLess(self.dig(400.0), 0.1, "the deck rises over the street: no dip")
+        self.assertLess(self.dig(400.0, at=150.0), 0.1, "nor 50 m from its end")
+        with unittest.mock.patch.object(grading, "RAIL_RISE_ON", False):
+            self.assertAlmostEqual(self.dig(400.0), drop, delta=0.1, msg="(off: dug, the bug)")
+        self.assertGreater(self.dig(400.0, lidar=False), drop, "off lidar: dug as before")
+
+    def test_still_dug_where_the_deck_stays_low(self):
+        drop = grading.RAIL_UNDER_LIDAR_DROP_M
+        self.assertAlmostEqual(self.dig(100.0), drop, delta=0.1, msg="a short span, laid between its abutments: dug")
+        got = self.dig(400.0, limit=4.6)
+        rise = 4.6 + grading.RAIL_SIGN_MARGIN_M - grading.railwaysmod.UNDERPASS_CLEAR_M + grading.ROAD_LIFT
+        self.assertAlmostEqual(got, rise, delta=0.15, msg="a 4.6 m limit: dug for what the rise leaves short")
+        self.assertLess(self.dig(400.0, limit=3.4), 0.1, "a limit the rise clears: no dip")
 
 
 class UnderDipTest(unittest.TestCase):
