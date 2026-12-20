@@ -989,6 +989,21 @@ class GraderTest(unittest.TestCase):
         self.assertEqual(near, sorted(near, key=lambda k: (k.y, k.x)), "row-major")
         self.assertEqual({mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)} - set(near), set())
 
+    def test_planned_at_reads_and_plans_nothing(self):
+        # (earthd sea_tiles: a water plan's low roads graded with planned_only on cells not planned yet are not final)
+        f = features([[(-300, 20), (300, 20)]], ["secondary"])
+        md = FakeMD(f)
+        g = grading.Grader(FRAME, md, lambda la, lo: np.full(np.shape(la), 10.0))
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0, 5.0]), np.array([20.0, 25.0]), 0.0)
+        self.assertTrue(g.planned_at(la[:0], lo[:0]), "no points")
+        self.assertFalse(g.planned_at(la, lo))
+        self.assertEqual(md.calls, 0, "nothing read")
+        np.testing.assert_array_equal(g.apply(la, lo, np.full(2, 10.0), planned_only=True), 10.0)
+        g.apply(la, lo, np.full(2, 10.0))           # (plans the cells)
+        self.assertTrue(g.planned_at(la, lo))
+        far = FRAME.enu_to_geodetic(np.array([9000.0]), np.array([20.0]), 0.0)
+        self.assertFalse(g.planned_at(np.r_[la, far[0]], np.r_[lo, far[1]]), "one cell not planned")
+
     def test_plan_order_independent_of_the_cells(self):
         f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
         g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.0))

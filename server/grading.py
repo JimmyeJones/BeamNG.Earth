@@ -8619,6 +8619,19 @@ class Grader:
             out[idx] = pl.apply(la[idx], lo[idx], b[idx], lift, roads_only, planned_only, pinned)
         return out.reshape(base.shape)
 
+    def planned_at(self, lat, lon):
+        """Are the map cells whose plans can reach the points all planned already (apply's planned_only then grades
+        them as apply would)? Nothing is planned or read here."""
+        lat = np.asarray(lat, np.float64).ravel()
+        lon = np.asarray(lon, np.float64).ravel()
+        if lat.size == 0:
+            return True
+        for pl, idx in self.store.planners_of(lat, lon):
+            keys = pl._keys(lat if idx is None else lat[idx], lon if idx is None else lon[idx])
+            if len(pl._planned_keys(keys)) < len(keys):
+                return False
+        return True
+
     def road_band(self, lat, lon, reach, planned_only=False):
         """_Planner.road_band by the points' regions (n,) bool (the anchor plays no part)."""
         lat = np.asarray(lat, np.float64).ravel()
