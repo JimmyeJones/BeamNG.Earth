@@ -4439,6 +4439,27 @@ class TileModelsTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in outs[0]], [1, 2])
 
 
+class MappedStoreysTest(unittest.TestCase):
+    """A flat-roofed building the map gives storeys but no height: 3.6 m a storey (MAPPED_STOREY_M; at 3.0 m those OSM
+    also maps a height for came out a median 0.76 of it, in and outside the US)."""
+
+    def test_storeys_without_a_height(self):
+        office = bld.plan(rect(0, 0, 40, 30), {"class": "office", "num_floors": 20}, 0, 43.65, -79.38)
+        self.assertEqual(office.roof, "flat")
+        self.assertAlmostEqual(office.height, 20 * 3.6 + 0.6 + (0.6 if office.shop else 0.0), delta=0.01)
+        flats = bld.plan(rect(0, 0, 30, 14), {"class": "apartments", "num_floors": 5, "roof_shape": "flat"}, 0,
+                         52.23, 21.0)
+        self.assertGreaterEqual(flats.height, 5 * 3.6 + 0.6 - 0.01)
+        # (its own: a parking deck, a house's pitched roof, a mapped height)
+        deck = bld.plan(rect(0, 0, 60, 40), {"class": "parking", "num_floors": 5}, 0, 43.65, -79.38)
+        self.assertLess(deck.height, 5 * 3.6)
+        house = bld.plan(rect(0, 0, 10, 8), {"class": "house", "num_floors": 2, "roof_shape": "gabled"}, 0, 37.5, -77.4)
+        self.assertAlmostEqual(house.height, 2 * bld.FLOOR_M + 0.2, delta=0.01)
+        mapped = bld.plan(rect(0, 0, 40, 30), {"class": "office", "num_floors": 20, "height": 70.0,
+                                                "height_src": "OpenStreetMap"}, 0, 43.65, -79.38)
+        self.assertAlmostEqual(mapped.height, 70.0, delta=0.01)
+
+
 class LidarHeightTest(unittest.TestCase):
     """bldlidar: a footprint the map gives no height and no floors takes the US lidar's, where there is one."""
 
