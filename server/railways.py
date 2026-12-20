@@ -1650,7 +1650,7 @@ def _part_crossings(xy, zb, crossers):
             continue
         if ((line.min(0) - hw) > hi_).any() or ((line.max(0) + hw) < lo_).any():
             continue
-        idx = np.flatnonzero(roads._on_carriageways(xy, {0: (line, hw)}, -STREET_INSET_M))
+        idx = np.flatnonzero(roads._on_carriageways(xy, {0: (line, hw)}, -street_inset(hw)))
         for run in (np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if len(idx) else []):
             if len(run) * STEP_M >= STREET_ALONG_M:
                 ar.append(c)
@@ -2099,6 +2099,18 @@ def true_crossers(rail_lines, cr):
 # of it at most 2 x (its half width - STREET_INSET_M) long: under STREET_ALONG_M for any road up to 14 m wide.
 STREET_ALONG_M = 12.0
 STREET_INSET_M = 1.0
+# ... on a narrow road at most STREET_INSET_FRAC of its half width inside: a track 1.2 m off a 4 m service road's centre
+# line (0.8 m inside its edge) for 90 m was no street track, and its ballast stood 0.15-0.31 m over the lanes (CSX's
+# Richmond District by Richmond's Canal Walk, 37.5316 N 77.4310 W, 2026-12-20). A road ending at a track then holds at
+# most 2 x (1 - STREET_INSET_FRAC) x its half width of it: 4.7 m on one 6.7 m wide, past which STREET_INSET_M holds.
+# BNE_RAIL_STREET_NARROW=off: STREET_INSET_M on every road, as before.
+STREET_INSET_FRAC = 0.3 if os.environ.get("BNE_RAIL_STREET_NARROW", "on") != "off" else None
+
+
+def street_inset(hw):
+    """m a track lies inside a carriageway of half width hw (over STREET_INSET_M: a road 2 m wide or less is never a
+    street a track runs down) to run down it: STREET_INSET_M, on a narrow road STREET_INSET_FRAC of its half width."""
+    return STREET_INSET_M if STREET_INSET_FRAC is None else min(STREET_INSET_M, STREET_INSET_FRAC * float(hw))
 
 
 def street_along(rail_lines, cr, step=STEP_M):
@@ -2117,7 +2129,7 @@ def street_along(rail_lines, cr, step=STEP_M):
         llo, lhi = line[:, :2].min(0) - hw, line[:, :2].max(0) + hw
         if (llo > hi).any() or (lhi < lo).any():
             continue
-        m = roads._on_carriageways(pts, {0: (line[:, :2], float(hw))}, -STREET_INSET_M, (lo, hi))
+        m = roads._on_carriageways(pts, {0: (line[:, :2], float(hw))}, -street_inset(hw), (lo, hi))
         if m.sum() * step >= STREET_ALONG_M:
             out[k] = m
     return out
