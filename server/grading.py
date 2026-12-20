@@ -9987,6 +9987,10 @@ BREAK_GRADE = 0.12          # ... and a raised road climbing faster than this (a
 RAMP_GRADE = 0.06            # the steepest a road is left climbing to a raised junction or approach (ramp_envelope)
 RAMP_NODE_M = 1.5           # m: road ends this close are one node
 RAMP_REACH_M = 400.0        # m along the roads from a raised one the envelope goes at most
+# a too-steep road's 6 % sweeps (ramp_envelope) start only where it stands raised, RAMP_RAISED_TOL_M or more over its
+# floor: a natural hill steeper than RAMP_GRADE is no ramp (I-81's bridge over a creek road, its valley filled 25 m)
+RAMP_SWEEP_RAISED = os.environ.get("BNE_RAMP_SWEEP_RAISED", "on") != "off"
+RAMP_RAISED_TOL_M = 0.05
 
 
 RAMP_FLOOR_NOW = os.environ.get("BNE_RAMP_FLOOR_NOW", "on") != "off"
@@ -10147,6 +10151,8 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
         for i in scope:
             fl = np.asarray(floor[i], np.float64) if floor is not None and len(floor[i]) == len(z[i]) else z[i]
             z[i] = np.maximum(fl, np.minimum(z[i], up[i]))
+    base = {i: (np.asarray(floor[i], np.float64) if floor is not None and i < len(floor) and len(floor[i]) == len(z[i])
+                else np.asarray(plans[i][1].z, np.float64).copy()) for i in scope}
     for _round in range(16):    # (the floor from the broken nodes: no road under its height - RAMP_GRADE x the way)
         moved = False
         node_h = {}
@@ -10162,12 +10168,19 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
                     lo = np.maximum(lo, node_h[k] - RAMP_GRADE * np.abs(arcs[i] - a_))
             # (and along a road the passes made too steep: no stretch climbing faster than RAMP_GRADE, its lower side
             # raised; a raised road's own ramp, capped by the roads beside, fell 15 % over its first 30 m)
+            # Only from where the road stands raised (over its floor, else its height before the envelope): a natural
+            # hill steeper than RAMP_GRADE is no ramp to ease. Swept from every vertex, the 6 % line down from a hilltop
+            # 690 m along a road filled its creek valley up to 25 m, and an interstate's bridge over that road humped
+            # 16 m to clear the fill (RAMP_SWEEP_RAISED; BNE_RAMP_SWEEP_RAISED=off: as before).
             if i in steep or too_steep(i, lo).any():
                 ds = np.diff(arcs[i])
+                src = base[i] if RAMP_SWEEP_RAISED else None
                 for q in range(1, len(lo)):
-                    lo[q] = max(lo[q], lo[q - 1] - RAMP_GRADE * ds[q - 1])
+                    if src is None or lo[q - 1] > src[q - 1] + RAMP_RAISED_TOL_M:
+                        lo[q] = max(lo[q], lo[q - 1] - RAMP_GRADE * ds[q - 1])
                 for q in range(len(lo) - 2, -1, -1):
-                    lo[q] = max(lo[q], lo[q + 1] - RAMP_GRADE * ds[q])
+                    if src is None or lo[q + 1] > src[q + 1] + RAMP_RAISED_TOL_M:
+                        lo[q] = max(lo[q], lo[q + 1] - RAMP_GRADE * ds[q])
             for k, _a, v in plan_nodes[i]:
                 if k in fixed:
                     lo[v] = z[i][v]                 # (a fixed node keeps its height)
