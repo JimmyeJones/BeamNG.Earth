@@ -647,14 +647,47 @@ def _seg_hits(a, b):
     return out
 
 
+# ... and on any elevation wherever a ground road passes under a rail bridge part, away from its ends: the deck is laid
+# straight between its ends and raised only where the ground under it would come through (deck_heights), and a bare-earth
+# lidar has the street under a viaduct, not the viaduct. A city viaduct mapped as one bridge from end to end lay 0.2-1.6 m
+# over the streets under it (Richmond's Peninsula and Rivanna Subdivisions by Main Street Station: 8 of 21 roads under
+# rail decks had under 2 m, the lowest 0.24 m, a wall across the road: a tester's "railroads need a ton of
+# work", 2026-12-20). The road's piece is an underpass like a tunnel's: the deck is raised to UNDERPASS_CLEAR_M over its
+# ground only where it is lower (profile's envelope), so a deck already high enough keeps its height. A road crossing
+# within UNDER_DECK_END_M of the deck's end is at its abutment, a junction at grade or the map's slop (grading's
+# APPROACH_MIN_CROSS_M). Only a deck longer than UNDER_DECK_MIN_M (grading's UNDER_MAX_BRIDGE_M: a single span's ends
+# lie on its abutments' fills, which lidar has, so the line between them is its height, and grading dips the road under
+# it; a viaduct's mapped ends lie far from the street and say nothing of its height there): raising a 24 m span over Morley
+# Drive in Tonkin Highway's median lifted the line's bed beside the motorway (the drivability site perth_915, a crest of
+# 0.22 g). BNE_RAIL_UNDER_DECK=off: only on coarse elevation (or BNE_RAIL_FLAT_SEP), as before.
+UNDER_DECK_ON = os.environ.get("BNE_RAIL_UNDER_DECK", "on") != "off"
+UNDER_DECK_END_M = 6.0
+UNDER_DECK_MIN_M = 120.0
+
+
+def _under_deck(b, line, sc):
+    """Does the road line (k, 2) pass under the rail bridge part b (m, 2), a deck longer than UNDER_DECK_MIN_M, at its arc
+    sc (m), UNDER_DECK_END_M or more from either end of the deck? Pure."""
+    if not UNDER_DECK_ON:
+        return False
+    length = float(_arc(b)[-1])
+    if length <= UNDER_DECK_MIN_M:
+        return False
+    s = _arc(line)
+    pt = np.array([dnp.interp(sc, s, line[:, 0]), dnp.interp(sc, s, line[:, 1])], np.float64)
+    ab = _seg_arc(b, pt)
+    return UNDER_DECK_END_M <= ab <= length - UNDER_DECK_END_M
+
+
 def coarse_underpasses(frame, cells, box, rails, reach=REACH_M):
-    """[(xy, half width)] (as road_underpasses): on coarse elevation (COARSE_AT), each ground road's piece
-    COARSE_PIECE_M either side of where a rail bridge part crosses it."""
+    """[(xy, half width)] (as road_underpasses): each ground road's piece COARSE_PIECE_M either side of where a rail bridge
+    part crosses over it: on coarse elevation (COARSE_AT) every such crossing; elsewhere one under a viaduct away from its
+    ends (_under_deck), or one the elevation shows flat (flat_rail_crossing, BNE_RAIL_FLAT_SEP)."""
     bridges = [r for r in rails if r[2] == "bridge" and len(r[3]) >= 2]
     if not bridges:
         return []
     coarse = _coarse_here(frame, box)
-    if not coarse and not (FLAT_SEP_ON and RAW_ELEV is not None):
+    if not coarse and not (FLAT_SEP_ON and RAW_ELEV is not None) and not UNDER_DECK_ON:
         return []
     out = []
     boxes = _rail_boxes(bridges)
@@ -671,7 +704,7 @@ def coarse_underpasses(frame, cells, box, rails, reach=REACH_M):
         sl = _arc(line)
         for b in (bridges[k][3] for k in near):
             for sc in _seg_hits(line, b):
-                if not coarse and not flat_rail_crossing(frame, b, line, sc):
+                if not coarse and not flat_rail_crossing(frame, b, line, sc) and not _under_deck(b, line, sc):
                     continue
                 a0, a1 = max(0.0, sc - COARSE_PIECE_M), min(float(sl[-1]), sc + COARSE_PIECE_M)
                 if a1 - a0 < 1.0:

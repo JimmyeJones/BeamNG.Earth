@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Long railway viaducts in cities should no longer lie across the streets under them: a rail bridge longer than 120 m is now raised to about 3.6 m of headroom over each road that passes under it (away from its ends), with its ramps, where it was lower. Offline at Richmond's Main Street Station 8 of 21 roads under rail bridges had less than 2 m (the lowest 0.24 m, a wall across the road); the decks over all 8 now leave 3.8-4.6 m, and the decks that were already high enough keep their height. Not tested in game yet. Places you have visited should be planned once more (road plans format 115).
+
 ## 1.11.5 beta (2026-12-20)
 
 **TLDR: which file do I need?**
