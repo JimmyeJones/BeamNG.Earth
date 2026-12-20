@@ -17,8 +17,11 @@ the prediction as before. A read that fails marks the build incomplete (revisit.
 
 Cost: one octree depth of the newest dataset, the first with DENSITY points a m2 (~1 MB a 256 m tile, the nodes shared
 with the tile's neighbours through roadz's node memory), read only for a tile that has such a footprint. BNE_BLDLIDAR=off:
-none. Keyed by the code like every building tile (revisit); its own results are not kept on disk.
+none. Keyed by the code like every building tile (revisit). The nodes' .laz are kept on disk (NodeCache: <cache>/bldlidar,
+CACHE_MB at most, the least recently used dropped first, each file checked by its digest): a new server process reads
+them from there instead of the network (a 3DEP node never changes under its dataset's name).
 """
+import hashlib
 import logging
 import math
 import os
@@ -26,6 +29,7 @@ import threading
 
 import numpy as np
 
+_cache_lock = threading.Lock()
 log = logging.getLogger("earthd.bldlidar")
 
 ON = os.environ.get("BNE_BLDLIDAR", "on") != "off"
@@ -44,6 +48,119 @@ MAX_H_M = 600.0
 BIN_M = 16.0
 SURFACE_OUT = (2, 3, 4, 5, 7, 9, 18)    # ground, vegetation, noise, water, high noise: not a roof
 WAIT_S = 30.0                   # s a tile waits for its read at most
+CACHE_MB = float(os.environ.get("BNE_BLDLIDAR_CACHE_MB", "512"))   # MB of nodes kept on disk at most (0: none)
+CACHE_SUB = os.path.join("bldlidar", "v1")
+_MAGIC = b"BNELAZ1\n"
+
+
+class NodeCache:
+    """The nodes' .laz bytes on disk under root (one file each: _MAGIC, the body's SHA-256, the body), max_mb at most.
+    A file that is short, foreign or whose digest does not match is removed and read again (get's fetch); a write goes
+    to a file of its own and is renamed into place. Over max_mb the least recently used files go (a read touches its
+    file), counted per process from one listing at its first use."""
+
+    def __init__(self, root, max_mb=CACHE_MB):
+        self.root, self.max_bytes = root, int(max_mb * 1e6)
+        self._lock = threading.Lock()
+        self._total = None
+        self.hits = self.misses = self.damaged = self.evicted = 0
+
+    def path(self, name, k):
+        safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+        return os.path.join(self.root, safe, f"{k}.bin")
+
+    def _read(self, p):
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+        head = len(_MAGIC) + 32
+        if len(data) < head or data[:len(_MAGIC)] != _MAGIC or \
+                hashlib.sha256(data[head:]).digest() != data[len(_MAGIC):head]:
+            self.damaged += 1
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+            return None
+        try:
+            os.utime(p)                 # (recently used)
+        except OSError:
+            pass
+        return data[head:]
+
+    def get(self, name, k, fetch):
+        """Node k of dataset name: from disk, else fetch() (kept)."""
+        if self.max_bytes <= 0 or not self.root:
+            return fetch()
+        p = self.path(name, k)
+        if os.path.exists(p):
+            got = self._read(p)
+            if got is not None:
+                self.hits += 1
+                return got
+        self.misses += 1
+        body = fetch()
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(tmp, "wb") as f:
+                f.write(_MAGIC + hashlib.sha256(body).digest() + body)
+            os.replace(tmp, p)
+            self._added(len(body) + len(_MAGIC) + 32)
+        except OSError as e:
+            log.debug("bldlidar cache %s: %s", p, e)
+        return body
+
+    def _files(self):
+        out = []
+        for d, _sub, names in os.walk(self.root):
+            for n in names:
+                if n.endswith(".bin"):
+                    fp = os.path.join(d, n)
+                    try:
+                        st = os.stat(fp)
+                    except OSError:
+                        continue
+                    out.append((st.st_mtime, fp, st.st_size))
+        return out
+
+    def _added(self, n):
+        with self._lock:
+            if self._total is None:
+                self._total = sum(f[2] for f in self._files())
+            else:
+                self._total += n
+            if self._total <= self.max_bytes:
+                return
+            files = sorted(self._files())           # (oldest use first)
+            self._total = sum(f[2] for f in files)
+            for _t, fp, size in files:
+                if self._total <= self.max_bytes * 0.9:
+                    break
+                try:
+                    os.remove(fp)
+                    self._total -= size
+                    self.evicted += 1
+                except OSError:
+                    pass
+
+
+_caches = {}
+
+
+def node_cache(prov):
+    """The process's NodeCache under the server's cache folder (roadz's provider's), or None."""
+    d = getattr(prov, "dir", None)
+    if not d:
+        return None
+    root = os.path.join(os.path.dirname(os.path.dirname(d)), CACHE_SUB)
+    with _cache_lock:
+        c = _caches.get(root)
+        if c is None:
+            c = _caches[root] = NodeCache(root)
+        return c
 
 
 def _depth(ept, bb):
@@ -129,7 +246,6 @@ class Points:
         return h if MIN_H_M <= h <= MAX_H_M else None
 
 
-_cache_lock = threading.Lock()
 
 
 class Lazy:
@@ -182,8 +298,13 @@ class Lazy:
             if not nodes or len(nodes) > MAX_NODES:
                 continue
             P, C = [], []
-            for k in nodes:
-                body = prov._node_bytes(name, k)
+            cache = node_cache(prov)
+
+            def body_of(k, name=name):
+                fetch = lambda: prov._node_bytes(name, k)
+                return cache.get(name, k, fetch) if cache is not None else fetch()
+            # (the nodes read side by side on roadz's pool, decoded in node order)
+            for k, body in zip(nodes, prov._node_pool().map(body_of, nodes)):
                 self.stats["bytes"] += len(body)
                 p, c = fast._ef.las_decode(body, list(bb))
                 if len(p):

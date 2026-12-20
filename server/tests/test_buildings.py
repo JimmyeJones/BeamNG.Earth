@@ -4473,6 +4473,43 @@ class LidarHeightTest(unittest.TestCase):
         low = bldlidar.Points(g[:, 0], g[:, 1], np.where(inside, 4.0, 3.0), ~inside)
         self.assertIsNone(low.height(sq))                                   # (1 m: not there at the survey)
 
+    def test_nodes_kept_on_disk_checked_and_bounded(self):
+        import bldlidar
+        d = tempfile.mkdtemp()
+        try:
+            calls = []
+
+            def fetch(body):
+                def f():
+                    calls.append(body)
+                    return body
+                return f
+            c = bldlidar.NodeCache(d, max_mb=0.001)                          # (1000 bytes)
+            self.assertEqual(c.get("DS/a", "9-1-2-3", fetch(b"x" * 300)), b"x" * 300)
+            # (a new process: read from disk, not fetched again)
+            c2 = bldlidar.NodeCache(d, max_mb=0.001)
+            self.assertEqual(c2.get("DS/a", "9-1-2-3", fetch(b"never")), b"x" * 300)
+            self.assertEqual(len(calls), 1)
+            # (a damaged file: removed and read again, then kept whole)
+            p = c2.path("DS/a", "9-1-2-3")
+            with open(p, "r+b") as f:
+                f.seek(-1, 2)
+                f.write(b"y")
+            self.assertEqual(c2.get("DS/a", "9-1-2-3", fetch(b"z" * 300)), b"z" * 300)
+            self.assertEqual(c2.damaged, 1)
+            with open(p, "wb") as f:
+                f.write(b"short")
+            self.assertEqual(c2.get("DS/a", "9-1-2-3", fetch(b"z" * 300)), b"z" * 300)
+            self.assertEqual(bldlidar.NodeCache(d, 1).get("DS/a", "9-1-2-3", fetch(b"never")), b"z" * 300)
+            # (bounded: past max_mb the least recently used go)
+            for i in range(5):
+                c2.get("DS/a", f"9-0-0-{i}", fetch(bytes([65 + i]) * 300))
+            total = sum(os.path.getsize(os.path.join(r, n)) for r, _s, ns in os.walk(d) for n in ns)
+            self.assertLessEqual(total, 1000)
+            self.assertTrue(os.path.exists(c2.path("DS/a", "9-0-0-4")))        # (the newest kept)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_a_footprint_without_data_takes_the_lidars_height(self):
         class Stub:
             def __init__(self, h):
