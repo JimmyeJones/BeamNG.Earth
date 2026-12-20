@@ -460,6 +460,9 @@ APPROACH_CELL_M = 450.0     # m: a plan's end this far from a cell cannot raise 
 # Mill Road, approachlidar.py, 2026-10-31)
 MEASURED_SIDE_RUN = 0.5
 APPROACH_LIDAR_ON = os.environ.get("BNE_APPROACH_LIDAR", "on") != "off"   # (roadz APPROACH_*: Grader._obs)
+APPROACH_OBS_STEEP_ON = os.environ.get("BNE_APPROACH_OBS_STEEP", "on") != "off"
+APPROACH_OBS_MAX_GRADE = roadsmod.OBS_MAX_GRADE     # a measured approach steeper than this (2 m stations) is not its road
+APPROACH_OBS_STEP_M = 2.0
 TWIN_ON = os.environ.get("BNE_APPROACH_TWINS", "on") != "off"
 # Nothing lifts the ground under a fast road's deck (ski ramps, 2026-11-17): a motorway's or trunk's abutment is never
 # raised (APPROACH_SKIP) though its clearance asks a lift, so a ramp beside its road is no twin of it: its fill keeps
@@ -3751,11 +3754,25 @@ class _Planner:
                 if not touch:
                     return None
                 try:
-                    return prov.observed(self.frame, xy, spec.width / 2, 0, lidar_ground=True)
+                    got = prov.observed(self.frame, xy, spec.width / 2, 0, lidar_ground=True)
                 except Exception as e:  # the DEM's rather than no grading
                     _caught(e)
                     log.debug("grading: measured approach: %s: %s", type(e).__name__, e)
                     return None
+                if got is not None and APPROACH_OBS_STEEP_ON and np.isfinite(np.asarray(got, np.float64)).any():
+                    xy_ = np.asarray(xy, np.float64)[:, :2]
+                    la_, lo_, _ = self.frame.enu_to_geodetic(xy_[:, 0], xy_[:, 1], 0.0)
+                    g = _measured_grade(xy_, got, np.asarray(self.elev(la_, lo_), np.float64).reshape(-1))
+                    if g > APPROACH_OBS_MAX_GRADE:
+                        # (no road falls like that, with the elevation it goes on on past the measurement: the lidar
+                        # measured the deck's end and nothing of a road after it, the map's structure ending early; the
+                        # inferred ramp instead. VA-288's flyover at Short Pump ends 9.6 m over the ground, its
+                        # "approach" one point at the deck's end: the plan fell from it at 49 %, 7 m in 16 m, and cars
+                        # launched off the deck's end, the tester's report 2026-12)
+                        log.debug("grading: measured approach falls %.0f %%: not the road's, the inference kept",
+                                  100 * g)
+                        return None
+                return got
 
             def prepare(xys):
                 ready.clear()
@@ -9379,13 +9396,94 @@ def _boxes_meet(boxes, lo, hi):
     return ~((boxes[:, 2] < lo[0]) | (boxes[:, 3] < lo[1]) | (boxes[:, 0] > hi[0]) | (boxes[:, 1] > hi[1]))
 
 
+def _measured_grade(xy, z, base=None, step=APPROACH_OBS_STEP_M):
+    """The steepest grade (rise / run) of a road part xy (k, 2) with measured heights z (k,) (NaN: not measured), base
+    (k,) its heights elsewhere (the elevation: what the part takes where z is NaN; None: the measured points alone),
+    read every `step` m (as roads.BridgeProfiles._observed reads a measured deck) from the point before its first
+    measured one to the point after its last; 0 where fewer than two points are read. Pure."""
+    xy = np.asarray(xy, np.float64)[:, :2]
+    z = np.asarray(z, np.float64).reshape(-1)
+    if len(xy) < 2 or len(z) != len(xy):
+        return 0.0
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    ok = np.isfinite(z)
+    if not ok.any():
+        return 0.0
+    i0, i1 = int(np.flatnonzero(ok)[0]), int(np.flatnonzero(ok)[-1])
+    if base is not None:
+        base = np.asarray(base, np.float64).reshape(-1)
+        if len(base) == len(z):
+            z = np.where(ok, z, base)
+            i0, i1 = max(i0 - 1, 0), min(i1 + 1, len(z) - 1)
+            ok = np.isfinite(z)
+    ok[:i0] = False
+    ok[i1 + 1:] = False
+    if ok.sum() < 2:
+        return 0.0
+    s0, s1 = float(s[ok][0]), float(s[ok][-1])
+    if s1 - s0 <= 0:
+        return 0.0
+    t = np.r_[np.arange(s0, s1, step), s1]
+    t = t[np.r_[True, np.diff(t) > 0.25]]
+    if len(t) < 2:
+        return 0.0
+    zz = dnp.interp(t, s[ok], z[ok])
+    return float(np.max(np.abs(np.diff(zz)) / np.maximum(np.diff(t), 0.5)))
+
+
+BRIDGE_COPIES_ON = os.environ.get("BNE_BRIDGE_COPIES", "on") != "off"
+BRIDGE_COPY_M = 1.0         # m: a part whose two ends lie this near another's two ends ...
+BRIDGE_COPY_LEN = 0.1       # ... and whose length is within this share (+ BRIDGE_COPY_M) of its is a copy of that part
+
+
+def _is_copy(a, b, tol=BRIDGE_COPY_M):
+    """Is bridge part b another cell's copy of part a: its two ends within tol of a's two ends (either way round) and
+    its length a's within BRIDGE_COPY_LEN? Each cell holds its own copy of a part that crosses into it, converted from
+    its own stored coordinates and laid among its own roads: copies' ends differ by micrometres to half a metre, their
+    middles by metres where the roads round them differ (North Gayton Road's southbound deck: 0.45 m at its ends, 4.9 m
+    at its middle point), their points in number. Pure."""
+    a = np.asarray(a, np.float64)
+    b = np.asarray(b, np.float64)
+    if a.ndim != 2 or b.ndim != 2 or len(a) < 2 or len(b) < 2 or a.shape[1] < 2 or b.shape[1] < 2:
+        return False
+    a0, a1, b0, b1 = a[0, :2], a[-1, :2], b[0, :2], b[-1, :2]
+    same = max(dnp.hypot(*(a0 - b0)), dnp.hypot(*(a1 - b1))) <= tol
+    rev = max(dnp.hypot(*(a0 - b1)), dnp.hypot(*(a1 - b0))) <= tol
+    if not (same or rev):
+        return False
+    la = float(dnp.hypot(*np.diff(a[:, :2], axis=0).T).sum())
+    lb = float(dnp.hypot(*np.diff(b[:, :2], axis=0).T).sum())
+    return abs(la - lb) <= BRIDGE_COPY_LEN * max(la, lb) + tol
+
+
+def _others(own, all_bridges):
+    """all_bridges without own's copies (BRIDGE_COPIES_ON: _is_copy, the copies the cells round a bridge each hold,
+    which the chain and end queries took for other parts joined at both its ends; else as given). Pure."""
+    if not BRIDGE_COPIES_ON:
+        return list(all_bridges)
+    own = np.asarray(own, np.float64)
+    if own.ndim != 2 or len(own) < 2:
+        return list(all_bridges)
+    return [b for b in all_bridges if not _is_copy(own, b)]
+
+
 def bridge_chain(line, all_bridges):
-    """The bridge parts joined to line through their ends (within 0.75 m), line itself excluded. Pure."""
+    """The bridge parts joined to line through their ends (within 0.75 m), line itself excluded: its copies too, and
+    each part once whatever cells' copies hold it (_others; a bridge crossing a cell boundary had its other cell's copy,
+    3e-5 m off, for a chain joined at both its ends: no abutment, no approach lift, North Gayton Road's deck 1 m over
+    I-64 at Short Pump, the tester's report 2026-12). Pure."""
     import fast
     fast.require(194, "plan_bridge_chain")      # (planends.rs: the frontier search over the parts' ends)
     line = np.asarray(line, np.float64)[:, :2]
-    return [np.asarray(all_bridges[k], np.float64)[:, :2]
-            for k in fast._ef.plan_bridge_chain(_f64_lines(all_bridges), line, 0.75)]
+    rest = _others(line, all_bridges)
+    got = [np.asarray(rest[k], np.float64)[:, :2] for k in fast._ef.plan_bridge_chain(_f64_lines(rest), line, 0.75)]
+    if not BRIDGE_COPIES_ON or len(got) < 2:
+        return got
+    out = []
+    for b in got:
+        if not any(_is_copy(o, b) for o in out):
+            out.append(b)
+    return out
 
 
 def _f64_lines(lines):
@@ -9400,7 +9498,7 @@ def bridge_chain_ends_free(line, all_bridges, xy):
     fast.require(194, "plan_bridges_joined")
     line = np.asarray(line, np.float64)
     end = line[0, :2] if dnp.hypot(*(line[0, :2] - xy[:2])) <= dnp.hypot(*(line[-1, :2] - xy[:2])) else line[-1, :2]
-    return not fast._ef.plan_bridges_joined(_f64_lines(all_bridges), line, end[None], 0.75, False)[0]
+    return not fast._ef.plan_bridges_joined(_f64_lines(_others(line, all_bridges)), line, end[None], 0.75, False)[0]
 
 
 def deck_key(line, half):
@@ -9505,9 +9603,11 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     bl = _f64_lines(all_bridges)
 
     def joined_ends(own):
-        """(first, last): does another bridge part (not own) have an end within 0.75 m of own's first / last point."""
+        """(first, last): does another bridge part (not own, nor a copy of it: _others) have an end within 0.75 m of
+        own's first / last point."""
         own = np.asarray(own, np.float64)[:, :2]
-        a, b = fast._ef.plan_bridges_joined(bl, own, np.ascontiguousarray(own[[0, -1]]), 0.75, True)
+        a, b = fast._ef.plan_bridges_joined(_f64_lines(_others(own, all_bridges)) if BRIDGE_COPIES_ON else bl, own,
+                                            np.ascontiguousarray(own[[0, -1]]), 0.75, True)
         return bool(a), bool(b)
     joined = joined_ends(line)
     # (not a junction at an abutment; at a joint with the chain's next part the crossing is mid-bridge: Commerce
