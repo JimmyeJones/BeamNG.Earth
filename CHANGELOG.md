@@ -28,6 +28,20 @@ Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and to
 - The first visit to each place after updating should be slower than usual, once (see the re-plan entry above): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
 - Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
 - Three of our automated checks (the Lua tree-drawing garbage count, a 5 s far-tile timeout and a late far-ground terrain_ready in a long test drive) failed once each on a fully loaded test machine and passed on every rerun alone. We believe they are timing flakes in the checks, not game bugs; we have not seen either in a game.
+## Unreleased
+
+### Fixed
+
+- Reduced the chance of a dip or a bump in a street where a highway ramp ends at it (a player's report from Rocky Mount,
+  Virginia: up to about a foot on North Main Street at US 220's ramps): the ramp now meets the street's height instead of
+  the street bending to the ramp's. Off by default: start the server with `BNE_LINK_YIELD=on` to try it (it is not on the
+  settings page yet). Not yet checked in a game.
+- A building over a tunnel's mouth should no longer close the tunnel with its walls where part of it reaches down into the
+  road's cut (a player's report: the building over I-664 at the north end of the Monitor-Merrimac tunnel, Newport News).
+  Not yet checked in a game.
+- With "More undersea tunnels" on, a tunnel whose portal island drops off too steeply for the usual 8 % ramp should now be
+  built with a ramp of up to 15 % instead of being left out (both tubes of the Monitor-Merrimac tunnel). Not yet checked in
+  a game.
 
 ## 1.11.4 beta (2026-12-16)
 
