@@ -37,7 +37,8 @@ import netfetch
 log = logging.getLogger("earthd.reports")
 
 NEED = 267
-URL = os.environ.get("BNGE_REPORT_URL") or "https://earth.tgforever.net/report"
+# Tester build: in-game reports go to the tester site on the developer's tailnet (it knows the sender by Tailscale login).
+URL = os.environ.get("BNGE_REPORT_URL") or "https://desktop-476bc4f-1.tail33807f.ts.net:8792/bne/report"
 NAME_RE = re.compile(r"[0-9]{8}_[0-9]{6}_(?:report|profile)_[0-9]{1,6}")
 SUBDIRS = ("beamngearth", "beamngEarth")     # (the game lowercases new folders)
 BACKOFF_S = (30, 120, 600, 1800, 3600)       # between tries; after the last one: failed until the next start
