@@ -2,6 +2,15 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Reduced the chance of a dip or a bump in a street where a highway ramp ends at it (a player's report from Rocky Mount,
+  Virginia: up to about a foot on North Main Street at US 220's ramps): the ramp now meets the street's height instead of
+  the street bending to the ramp's. Off by default: start the server with `BNE_LINK_YIELD=on` to try it (it is not on the
+  settings page yet). Not yet checked in a game.
+
 ## 1.11.4 beta (2026-12-16)
 
 **TLDR: which file do I need?**

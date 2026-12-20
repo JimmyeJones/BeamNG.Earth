@@ -303,6 +303,12 @@ JUNCTION_SNAP_ON = os.environ.get("BNE_JUNCTION_SNAP", "1") != "0"
 JUNCTION_RANK = {"motorway": 9, "trunk": 8, "primary": 7, "secondary": 6, "tertiary": 5, "unclassified": 4,
                  "residential": 3, "living_street": 2, "service": 1}
 JUNCTION_REACH_M = 3.0      # m beyond the joined road's carriageway edge a side road's end still counts as joining it
+# A slip road gives way to the street it ends at (junction_ranks). Overture maps a ramp as its road's class with the
+# subclass "link" (Spec.link), so road_rank gave a motorway's ramp the motorway's own rank, and at a ramp's foot the
+# street was bent to the ramp: North Main Street (primary) in Rocky Mount, VA dropped 0.3-0.36 m in 4 m at US 220's
+# ramps (37.0218, -79.8849), its ground smooth there. BNE_LINK_YIELD=on (off by default: it changes the plans).
+LINK_YIELD_ON = os.environ.get("BNE_LINK_YIELD", "off") == "on"
+LINK_YIELD_MIN_RANK = 4     # (a living street's: a ramp does not give way to a service road or a driveway)
 JUNCTION_END_M = 10.0       # m: a same-class road ending this close to the other's end continues it (no snap)
 JUNCTION_TAPER_M = 40.0     # m along the side road the height change is eased in over (half the road when shorter)
 JUNCTION_MAX_M = 6.0        # m: a bigger difference is left as it was (bad data; Perm, GitHub #414: 4-5 m steps where a
@@ -1835,6 +1841,55 @@ def couple_neighbours(plans, specs, trend):
         p.z = np.asarray(p.z, np.float64) + dnp.matmul(kern, delta)
 
 
+def junction_ranks(plans, specs):
+    """road_rank of each plan for snap_junctions. With LINK_YIELD_ON a slip road's is at most one under its own class's
+    and one under the street's it ends at (each end's highest-ranked one; the lower of its two ends), so its end takes
+    the street's height and not the street the ramp's. A slip road that a street of that rank or more ends on, away from
+    the slip road's own ends, keeps its class's rank: that street has to meet it (only a lower rank's end is snapped)."""
+    rank = np.array([road_rank(sp) for sp in specs], np.int64)
+    if not LINK_YIELD_ON:
+        return rank
+    link = np.array([is_slip_road(sp) for sp in specs], bool)
+    streets = np.flatnonzero(~link & (rank >= LINK_YIELD_MIN_RANK))
+    if not link.any() or not len(streets):
+        return rank
+    out = rank.copy()
+    boxes = np.array([plans[k].bbox for k in streets], np.float64).reshape(-1, 4)
+    for j in np.flatnonzero(link):
+        p = plans[j]
+        x0, y0, x1, y1 = p.bbox
+        near = streets[(boxes[:, 0] <= x1) & (boxes[:, 2] >= x0) & (boxes[:, 1] <= y1) & (boxes[:, 3] >= y0)]
+        met = [max((int(rank[k]) for k in near
+                    if _line_dist(plans[k].xy, e) <= plans[k].road_half + JUNCTION_REACH_M), default=None)
+               for e in (p.xy[0], p.xy[-1])]
+        r = min([int(rank[j])] + [m for m in met if m is not None]) - 1
+        if not any(rank[k] >= r and _ends_inside(p, plans[k].xy[e]) for k in near for e in (0, -1)):
+            out[j] = r
+    return out
+
+
+def is_slip_road(spec):
+    """A ramp: Overture's subclass "link" (Spec.link), or a class named so."""
+    return bool(getattr(spec, "link", False)) or (spec.cls or "").endswith("_link")
+
+
+def _line_dist(xy, q):
+    """m from point q to the polyline xy (n, 2)."""
+    xy, q = np.asarray(xy, np.float64)[:, :2], np.asarray(q, np.float64)[:2]
+    d = np.diff(xy, axis=0)
+    t = np.clip(((q - xy[:-1]) * d).sum(axis=1) / np.maximum((d * d).sum(axis=1), 1e-12), 0.0, 1.0)
+    off = xy[:-1] + t[:, None] * d - q
+    return float(dnp.hypot(off[:, 0], off[:, 1]).min())
+
+
+def _ends_inside(p, q):
+    """Does a road's end q join plan p away from p's own ends (JUNCTION_REACH_M, JUNCTION_END_M)?"""
+    if min(float(dnp.hypot(*(np.asarray(p.xy[e], np.float64)[:2] - np.asarray(q, np.float64)[:2])))
+           for e in (0, -1)) < JUNCTION_END_M + p.road_half:
+        return False
+    return _line_dist(p.xy, q) <= p.road_half + JUNCTION_REACH_M
+
+
 def snap_junctions(plans, specs):
     """A side road's end at a junction takes the height of the road it joins, eased in over
     JUNCTION_TAPER_M along the side road (each road is smoothed on its own: a side road met the main road up to a metre
@@ -1846,7 +1901,11 @@ def snap_junctions(plans, specs):
     teleport's road plans in Python, 2026-10-30)."""
     if not plans:
         return
-    rank = np.array([road_rank(sp) for sp in specs], np.int64)
+    rank = junction_ranks(plans, specs)
+    if LINK_YIELD_ON:       # (the ground's blend too: a ramp's flat end, 14 m wide, cut 0.3 m into the sloping street)
+        for p, sp, r in zip(plans, specs, rank):
+            if p.rank >= 0 and is_slip_road(sp):
+                p.rank = grade_rank(sp) - road_rank(sp) + int(r)
     js = _Junctions(plans)
     changed = js.snap(rank)
     # (a road joining one that the hold changed meets it at its new height: snapped again)
