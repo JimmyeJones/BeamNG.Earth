@@ -790,6 +790,69 @@ class PlanAgainTest(unittest.TestCase):
         self.assertEqual(c.started, [1], "another square: planned")
 
 
+class LowRoadsPlannedTest(unittest.TestCase):
+    """earthd: a water plan whose low roads (seatiles.low_points) near the player were graded on map cells not planned
+    yet is not complete (planned again after SEA_CHECK_S): kept, a road dug since stayed under its tile till the player
+    entered another PLAN_SQUARE."""
+
+    def plan(self, planned):
+        import asyncio
+        import types
+        from unittest import mock
+        import drivefeat
+        import earthd
+        import riverlines
+        import roads
+        import seatiles
+        frame = geodesy.EnuFrame(37.0, -76.3)
+        line = np.c_[[-76.3, -76.2995], [37.0, 37.0]]           # a road at the player, ~45 m long, lon / lat
+        roads_layer = type("Roads", (), {"__len__": lambda self: 1, "attrs": {"subtype": ["road"]}})()
+        md = types.SimpleNamespace(has=lambda key, layer: True,
+                                   cell=lambda key, layers=(): types.SimpleNamespace(layers={"roads": roads_layer}))
+        nan = lambda la: np.full(np.shape(la), np.nan)             # noqa: E731
+        sea = types.SimpleNamespace(md=md, warm_asked=0, outline_at=lambda la, lo: np.zeros(np.shape(la), bool),
+                                    sea_at=lambda dem, la, lo, size, wait: np.zeros(np.shape(la), bool),
+                                    water=lambda la, lo, wait=True: (np.zeros(np.shape(la)), nan(la),
+                                                                    np.ones(np.shape(la), bool)),
+                                    lake_at=lambda la, lo, wait=True: nan(la), warm=lambda keys: None)
+        dem = types.SimpleNamespace(sample=lambda la, lo, z: np.full(np.shape(la), -3.0))     # low ground
+        asked = []
+        grader = types.SimpleNamespace(planned_at=lambda la, lo: asked.append(len(la)) or planned,
+                                       apply=lambda la, lo, z, planned_only=False: np.asarray(z))
+        got = []
+
+        def plan_tiles(frame_, x, y, sea_at, ground_at=None, low_roads_xy=None):
+            got.append(low_roads_xy())
+            return []
+        c = earthd.Connection.__new__(earthd.Connection)
+        c.s = types.SimpleNamespace(anchors={1: types.SimpleNamespace(frame=frame)}, sea=sea, dem=dem,
+                                    sea_pool=None, grader_for=lambda a: grader)
+        c.sea_busy, c.sea_checked, c.sea_sent, c.send = False, None, None, lambda m: None
+        tasks = []
+
+        async def go():
+            c.loop = asyncio.get_running_loop()
+            c.spawn = lambda coro: tasks.append(asyncio.ensure_future(coro))
+            c.sea_tiles(1, 0.0, 0.0)
+            await asyncio.wait_for(tasks[0], 30.0)
+        with mock.patch.object(seatiles, "plan", plan_tiles), \
+                mock.patch.object(seatiles, "plan_lakes", lambda *a, **k: []), \
+                mock.patch.object(riverlines, "plan", lambda *a, **k: []), \
+                mock.patch.object(seacarve, "shore_plan", lambda *a, **k: []), \
+                mock.patch.object(drivefeat, "UNPAVED", False), \
+                mock.patch.object(roads, "ground_parts", lambda f, i: [line]), \
+                mock.patch.object(roads, "tunnel_parts", lambda f, i: []):
+            asyncio.run(go())
+        self.assertTrue(got and len(got[0]) > 0, "the road is low")
+        return c.sea_checked[3], asked
+
+    def test_unplanned_low_roads_leave_the_plan_incomplete(self):
+        complete, asked = self.plan(planned=False)
+        self.assertFalse(complete, "graded on unplanned cells: planned again")
+        self.assertTrue(asked, "the low points near the player asked about")
+        self.assertTrue(self.plan(planned=True)[0], "every cell planned: complete")
+
+
 class UndergroundLinesTest(unittest.TestCase):
     """The beds of rivers piped underground are not carved (riverlines.underground)."""
 
