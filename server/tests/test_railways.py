@@ -1188,7 +1188,7 @@ class StreetAlongBoundsTest(unittest.TestCase):
                 if hw <= railways.STREET_INSET_M:
                     self.assertIsNone(got[k])
                     continue
-                m = roads._Segs({0: (np.asarray(line)[:, :2], float(hw))}).near(pts, -railways.STREET_INSET_M)
+                m = roads._Segs({0: (np.asarray(line)[:, :2], float(hw))}).near(pts, -railways.street_inset(hw))
                 if m.sum() * railways.STEP_M >= railways.STREET_ALONG_M:
                     np.testing.assert_array_equal(got[k], m)
                 else:
@@ -1390,6 +1390,24 @@ class StreetRunningTest(unittest.TestCase):
         crossing = (np.array([[70.0, -20.0], [70.0, 20.0]]), 3.0)
         got = railways.true_crossers([self.TRACK], [street, beside, ending, crossing])
         self.assertEqual([id(r[0]) for r in got], [id(street[0]), id(crossing[0])])
+
+    def test_a_narrow_road_the_track_runs_along_inside_cuts_it(self):
+        """A 4 m service road whose line lies 1.25 m off the track's for 90 m (CSX's Richmond District by the Canal
+        Walk, Richmond VA): the track is inside its carriageway, 0.75 m in from its edge, under STREET_INSET_M; its
+        ballast stood 0.15-0.31 m over the lanes. On a narrow road STREET_INSET_FRAC of the half width qualifies."""
+        service = (np.array([[5.0, 1.25], [95.0, 1.25]]), 2.0)
+        ending = (np.array([[50.0, 40.0], [50.0, 0.5]]), 2.0)          # (a narrow road ending at the track: no street)
+        got = railways.true_crossers([self.TRACK], [service, ending])
+        self.assertEqual([id(r[0]) for r in got], [id(service[0])])
+        with unittest.mock.patch.object(railways, "STREET_INSET_FRAC", None):
+            self.assertEqual(railways.true_crossers([self.TRACK], [service, ending]), [], "(off: no street, the bug)")
+        f = features([[(0.0, 100.0), (250.0, 100.0)], [(40.0, 101.25), (200.0, 101.25)]], ["standard_gauge", "service"],
+                     subtypes=["rail", "road"])
+        mesh = railways.collision_mesh(railways.tile_mesh(FRAME, 0, 0, [f], lambda xy: np.full(len(xy), 10.0)))
+        P, T, _uv, mats, M = mesh
+        c = np.asarray(P)[np.asarray(T)].mean(1)
+        on = (c[:, 0] > 80.0) & (c[:, 0] < 160.0) & (np.abs(c[:, 1] - 101.25) < 1.2)
+        self.assertLess(float(c[on, 2].max()) if on.any() else 10.0, 10.12, "nothing over the service road's lanes")
 
     def test_street_spans_cover_the_stretch_in_the_street(self):
         street = (np.array([[30.0, 1.0], [60.0, 1.0]]), 4.0)
