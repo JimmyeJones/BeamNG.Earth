@@ -129,7 +129,11 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(0, 80)], dry, sea_east)), 0, "above the sea")
         self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(505, 530)], low, sea_east)), 0, "on the sea")
         self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(470, 495)], low, sea_east)), 4,
-                         "by the shore: low all the same (test_a_low_road_by_the_shore_is_not_flooded)")
+                         "by the shore near the player: low all the same (test_a_low_road_by_the_shore_is_not_flooded)")
+        far_sea = lambda la, lo: np.asarray(lo) > lon(1520.0)                    # noqa: E731
+        self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(1490, 1515)], low, far_sea)), 0,
+                         "by the shore past LOW_ROAD_NEAR_M (its tile there is coarser: kept whatever it holds)")
+        self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(1470, 1480)], low, far_sea)), 2, "inland there")
         self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(3000, 3080)], low, sea_east)), 0, "far away")
         got = seatiles.low_roads(f, 0.0, 0.0, [line(0, 80)], lambda la, lo: 1 / 0, sea_east,
                                   raw_at=lambda la, lo: np.full(np.shape(la), 10.0))
