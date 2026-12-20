@@ -59,6 +59,16 @@ ROUND_SEGS = 10                 # its arc's segments across the width
 # out and the floors decide.
 ML_HEIGHT_SOURCES = {"Microsoft ML Buildings", "Google Open Buildings"}
 ML_FLOOR_M = (2.2, 6.0)
+# ... and it reads low as that average: against 3DEP lidar (the median of the points over each footprint, ground taken
+# from the lidar's own ground points beside it), 1,011 footprints with a Microsoft height and no floors in eight US
+# places (downtown Richmond, Norfolk, Knoxville, Chattanooga; Virginia Beach, Hampton, Short Pump, Richmond's Fan,
+# 2026-12-20) read a median 0.85 of the lidar's (0.72-0.89 by place; flat roofs 0.86, pitched 0.85), where the map's own
+# mapped heights there read 1.07. Drawn as a top with the whole roof's rise taken off it, the pitched ones came out
+# at 0.55 of the lidar. So a machine-learned height is taken as the footprint's mean height, scaled by its source's
+# share here (a source not measured: 1.0), and a pitched roof's walls stop its mean rise under it (ROOF_MEAN_SHARE).
+ML_MEAN_SHARE = {"Microsoft ML Buildings": 0.85}
+ROOF_MEAN_SHARE = {"hipped": 1.0 / 3.0, "pyramidal": 1.0 / 3.0}     # of the rise: a roof's mean height over its box
+                                                                    # (a gable's, a skillion's and the others': half)
 RISE_FLAT_M = 0.8              # a measured roof rise (France's BD TOPO: bdtopo.py) below this: a flat roof
 SKILLION_PITCH = 12.0           # a lean-to: one shallow slope from wall to wall
 MANSARD_PITCHES = (68.0, 18.0)  # the steep lower slope, the shallow top
@@ -1222,6 +1232,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if h is not None and nf is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
             and not (ML_FLOOR_M[0] <= h / nf <= ML_FLOOR_M[1]):
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
+    ml_mean = h is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES
+    if ml_mean:             # (the footprint's mean height, as its source reads: ML_MEAN_SHARE)
+        h = h / ML_MEAN_SHARE.get(str(attrs.get("height_src")), 1.0)
     rh = attrs.get("roof_height")
     rh = float(rh) if rh is not None and np.isfinite(rh) else None
     if ((attrs.get("roof_shape") or "").lower() == "pyramidal" and h is not None and rh is not None
@@ -1460,7 +1473,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         elif attrs.get("roof_height") and np.isfinite(attrs["roof_height"]) and roof != "flat":
             h = max(2.5, h - float(attrs["roof_height"]))
         elif roof != "flat" and h_src != "ign_bdtopo_eave":     # (BD TOPO's height without a rise: the eaves')
-            h = max(2.5, h - roof_rise(roof, shw, style.pitch or PITCH.get(roof, PITCH["gabled"])))
+            # (an ML height is the mean over the footprint: the walls stop the roof's mean rise under it, not its whole)
+            h = max(2.5, h - roof_rise(roof, shw, style.pitch or PITCH.get(roof, PITCH["gabled"]))
+                    * (ROOF_MEAN_SHARE.get(roof, 0.5) if ml_mean else 1.0))
         elif roof == "flat" and h_src == "ign_bdtopo" and measured_rise is not None \
                 and measured_rise >= RISE_FLAT_M:
             # a measured rise the outline cannot carry as a pitched roof (flattened above), or a block's lift housing:

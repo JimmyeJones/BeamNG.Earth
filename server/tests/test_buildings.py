@@ -3711,7 +3711,37 @@ class MlHeightTest(unittest.TestCase):
         self.assertAlmostEqual(osm.height, 9.4, delta=0.01)         # (the map's own height kept)
         ok = bld.plan(r, {"class": "apartments", "height": 19.0, "num_floors": 6,
                           "height_src": "Microsoft ML Buildings"}, 0, 40.7, -74.0)
-        self.assertAlmostEqual(ok.height, 19.0, delta=0.01)         # (a plausible one kept)
+        # (a plausible one kept, read as the footprint's mean: ML_MEAN_SHARE)
+        self.assertAlmostEqual(ok.height, 19.0 / 0.85, delta=0.01)
+
+    def test_an_ml_height_is_the_footprints_mean_and_reads_low(self):
+        # Microsoft's heights read 0.85 of 3DEP lidar's median roof height in eight US places (ML_MEAN_SHARE); drawn as
+        # the building's top, a flat roof stood 15 % low and a pitched roof's walls lost its whole rise
+        share = 0.85
+        flat = bld.plan(rect(0, 0, 30, 25), {"class": "commercial", "height": 12.0,
+                                              "height_src": "Microsoft ML Buildings"}, 0, 37.54, -77.44)
+        self.assertEqual(flat.roof, "flat")
+        self.assertAlmostEqual(flat.height, 12.0 / share, delta=0.01)
+        for shape, mean_share in (("gabled", 0.5), ("hipped", 1.0 / 3.0)):
+            s = bld.plan(rect(0, 0, 11, 8), {"class": "house", "roof_shape": shape, "height": 7.0,
+                                             "height_src": "Microsoft ML Buildings"}, 0, 37.54, -77.44)
+            self.assertEqual(s.roof, shape)
+            m = bld.Mesh()
+            bld._roof(m, s, np.asarray(s.ring, np.float64), s.height, bld._Looks(s.seed))
+            top = float(np.asarray(m.P).reshape(-1, 3)[:, 2].max())
+            rise = top - s.height
+            self.assertGreater(rise, 1.0)
+            # (the roof's mean height over its box at the ML height over its share; before: its top at the ML height)
+            self.assertAlmostEqual(s.height + mean_share * rise, 7.0 / share, delta=0.1, msg=shape)
+        # a source not measured is read as a mean, unscaled; the map's own height stays the top
+        g = bld.plan(rect(0, 0, 30, 25), {"class": "commercial", "height": 12.0,
+                                           "height_src": "Google Open Buildings"}, 0, -1.29, 36.82)
+        self.assertAlmostEqual(g.height, 12.0, delta=0.01)
+        osm = bld.plan(rect(0, 0, 11, 8), {"class": "house", "roof_shape": "gabled", "height": 7.0,
+                                           "height_src": "OpenStreetMap"}, 0, 37.54, -77.44)
+        m = bld.Mesh()
+        bld._roof(m, osm, np.asarray(osm.ring, np.float64), osm.height, bld._Looks(osm.seed))
+        self.assertAlmostEqual(float(np.asarray(m.P).reshape(-1, 3)[:, 2].max()), 7.0, delta=0.05)
 
 
 class SkeletonRoofTest(unittest.TestCase):
