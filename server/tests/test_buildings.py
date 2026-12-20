@@ -4439,6 +4439,27 @@ class TileModelsTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in outs[0]], [1, 2])
 
 
+class MappedStoreysTest(unittest.TestCase):
+    """A flat-roofed building the map gives storeys but no height: 3.6 m a storey (MAPPED_STOREY_M; at 3.0 m those OSM
+    also maps a height for came out a median 0.76 of it, in and outside the US)."""
+
+    def test_storeys_without_a_height(self):
+        office = bld.plan(rect(0, 0, 40, 30), {"class": "office", "num_floors": 20}, 0, 43.65, -79.38)
+        self.assertEqual(office.roof, "flat")
+        self.assertAlmostEqual(office.height, 20 * 3.6 + 0.6 + (0.6 if office.shop else 0.0), delta=0.01)
+        flats = bld.plan(rect(0, 0, 30, 14), {"class": "apartments", "num_floors": 5, "roof_shape": "flat"}, 0,
+                         52.23, 21.0)
+        self.assertGreaterEqual(flats.height, 5 * 3.6 + 0.6 - 0.01)
+        # (its own: a parking deck, a house's pitched roof, a mapped height)
+        deck = bld.plan(rect(0, 0, 60, 40), {"class": "parking", "num_floors": 5}, 0, 43.65, -79.38)
+        self.assertLess(deck.height, 5 * 3.6)
+        house = bld.plan(rect(0, 0, 10, 8), {"class": "house", "num_floors": 2, "roof_shape": "gabled"}, 0, 37.5, -77.4)
+        self.assertAlmostEqual(house.height, 2 * bld.FLOOR_M + 0.2, delta=0.01)
+        mapped = bld.plan(rect(0, 0, 40, 30), {"class": "office", "num_floors": 20, "height": 70.0,
+                                                "height_src": "OpenStreetMap"}, 0, 43.65, -79.38)
+        self.assertAlmostEqual(mapped.height, 70.0, delta=0.01)
+
+
 class LidarHeightTest(unittest.TestCase):
     """bldlidar: a footprint the map gives no height and no floors takes the US lidar's, where there is one."""
 
@@ -4472,6 +4493,43 @@ class LidarHeightTest(unittest.TestCase):
         self.assertIsNone(p.height(rect(200, 200, 20, 20)))                 # (no points there)
         low = bldlidar.Points(g[:, 0], g[:, 1], np.where(inside, 4.0, 3.0), ~inside)
         self.assertIsNone(low.height(sq))                                   # (1 m: not there at the survey)
+
+    def test_nodes_kept_on_disk_checked_and_bounded(self):
+        import bldlidar
+        d = tempfile.mkdtemp()
+        try:
+            calls = []
+
+            def fetch(body):
+                def f():
+                    calls.append(body)
+                    return body
+                return f
+            c = bldlidar.NodeCache(d, max_mb=0.001)                          # (1000 bytes)
+            self.assertEqual(c.get("DS/a", "9-1-2-3", fetch(b"x" * 300)), b"x" * 300)
+            # (a new process: read from disk, not fetched again)
+            c2 = bldlidar.NodeCache(d, max_mb=0.001)
+            self.assertEqual(c2.get("DS/a", "9-1-2-3", fetch(b"never")), b"x" * 300)
+            self.assertEqual(len(calls), 1)
+            # (a damaged file: removed and read again, then kept whole)
+            p = c2.path("DS/a", "9-1-2-3")
+            with open(p, "r+b") as f:
+                f.seek(-1, 2)
+                f.write(b"y")
+            self.assertEqual(c2.get("DS/a", "9-1-2-3", fetch(b"z" * 300)), b"z" * 300)
+            self.assertEqual(c2.damaged, 1)
+            with open(p, "wb") as f:
+                f.write(b"short")
+            self.assertEqual(c2.get("DS/a", "9-1-2-3", fetch(b"z" * 300)), b"z" * 300)
+            self.assertEqual(bldlidar.NodeCache(d, 1).get("DS/a", "9-1-2-3", fetch(b"never")), b"z" * 300)
+            # (bounded: past max_mb the least recently used go)
+            for i in range(5):
+                c2.get("DS/a", f"9-0-0-{i}", fetch(bytes([65 + i]) * 300))
+            total = sum(os.path.getsize(os.path.join(r, n)) for r, _s, ns in os.walk(d) for n in ns)
+            self.assertLessEqual(total, 1000)
+            self.assertTrue(os.path.exists(c2.path("DS/a", "9-0-0-4")))        # (the newest kept)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
     def test_a_footprint_without_data_takes_the_lidars_height(self):
         class Stub:

@@ -34,6 +34,13 @@ import francehouses
 import bldlidar
 
 FLOOR_M = 3.0               # m per storey (residential)
+# m per storey of a flat-roofed building whose storeys the map gives without a height (not a garage, a shed, a barn,
+# industry or a church: their own). Where OSM maps both, the height from the storeys at FLOOR_M came out a median 0.76
+# of the mapped one (563 flat-roofed buildings: New York, Richmond, Chattanooga, Toronto, Warsaw, Berlin, Vienna,
+# 2026-12-20; the US 0.83, outside it 0.68); at 3.6 m 0.90 (within 20 %: 38 -> 58 %; the US 0.98, Toronto, Warsaw and
+# Berlin 0.88, Vienna 0.76). 3DEP lidar over the US downtowns' storeys-only footprints read 0.81 at FLOOR_M.
+# A pitched roof's (houses: drawn from the storeys at a median 0.99 of the mapped heights at 2 storeys) keeps FLOOR_M.
+MAPPED_STOREY_M = 3.6
 GROUND_FLOOR_SHOP_M = 4.2   # m, a shop's ground floor
 FOUNDATION_M = 0.6          # m the walls reach under the lowest ground of the footprint
 # The walls reach this far under the lowest ground of the footprint (a skirt): beyond the physics block (+-512 m) the
@@ -1223,6 +1230,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
 
     h = attrs.get("height")
     nf = attrs.get("num_floors")
+    nf_mapped = nf is not None and np.isfinite(nf) and nf > 0     # (the map's storeys, not a guess: MAPPED_STOREY_M)
     if terminal and (h is None or not np.isfinite(h)) and (nf is None or not np.isfinite(nf)):
         h, nf = 13.0, 2                                 # an airport terminal: two tall glass storeys
     if garage and (h is None or not np.isfinite(h)) and (nf is None or not np.isfinite(nf)):
@@ -1468,6 +1476,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if church:
         shop = False                                # (no shopfronts on a church, Cluj 2026-10-15)
     if h is None:
+        if nf_mapped and roof == "flat" and floor_h == FLOOR_M and not (garage or shed or barn or terminal):
+            floor_h = MAPPED_STOREY_M
         h = nf * floor_h + (GROUND_FLOOR_SHOP_M - floor_h if shop and nf > 1 else 0.0) + (0.6 if roof == "flat" else 0.2)
         if west_town and roof == "flat" and nf == 1 and area >= 80 and not (shed or barn):
             h += FALSE_FRONT_M                      # a main-street shop's tall parapet
