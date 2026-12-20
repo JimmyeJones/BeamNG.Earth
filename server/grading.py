@@ -307,7 +307,7 @@ JUNCTION_REACH_M = 3.0      # m beyond the joined road's carriageway edge a side
 # subclass "link" (Spec.link), so road_rank gave a motorway's ramp the motorway's own rank, and at a ramp's foot the
 # street was bent to the ramp: North Main Street (primary) in Rocky Mount, VA dropped 0.3-0.36 m in 4 m at US 220's
 # ramps (37.0218, -79.8849), its ground smooth there. BNE_LINK_YIELD=on (off by default: it changes the plans).
-LINK_YIELD_ON = os.environ.get("BNE_LINK_YIELD", "on") == "on"     # (tester build: on by default; BNE_LINK_YIELD=off turns it off)
+LINK_YIELD_ON = os.environ.get("BNE_LINK_YIELD", "off") == "on"
 LINK_YIELD_MIN_RANK = 4     # (a living street's: a ramp does not give way to a service road or a driveway)
 JUNCTION_END_M = 10.0       # m: a same-class road ending this close to the other's end continues it (no snap)
 JUNCTION_TAPER_M = 40.0     # m along the side road the height change is eased in over (half the road when shorter)
