@@ -7496,9 +7496,15 @@ class Server:
 
     def far_limit(self):
         """Far tiles built at once (far_gate): far_drive while driving (the game needs its cores), every worker with
-        the 3D map open (the game paused) or while the loading boost is on (the player waits)."""
-        if any(getattr(c, "map_view", False) or getattr(c, "map_open", False) for c in self.connections) \
-                or getattr(self, "boost_on", False):
+        the 3D map open (the game paused) or while the loading boost is on (the player waits). Not the catch-up boost
+        (Connection.catch_up: the player drives and the ground or the roads near the car are behind): with it on, the
+        far tiles took every far process, a burst of 6 more started at once (pools.ElasticPool) and kept for the
+        drive, at ~0.65 GB each; far tiles took 546 CPU-s of a 200 km/h, 20 km drive to the road tiles' 202 and the
+        blocks' 182, and the burst 5.4 GB of a 10.6 GB peak at a 12 GB Max RAM (tools/routeprobe.py, I-81 2026-12-20)."""
+        if any(getattr(c, "map_view", False) or getattr(c, "map_open", False) for c in self.connections):
+            return self.far_max
+        if getattr(self, "boost_on", False) and (CATCHUP_FAR or not any(getattr(c, "catchup", False)
+                                                                        for c in list(self.connections))):
             return self.far_max
         return self.far_drive
 
@@ -9407,6 +9413,9 @@ CATCHUP_CALM_S = 3.0
 BAKE_FETCH = os.environ.get("BNGE_BAKE_FETCH", "off") == "on"   # the data repo's packs (Server.bake_sync): off until
 # there are any (the user, 2026-11-02: no cloud baking while world gen changes daily; local packs, BeamMP servers, later)
 CATCHUP_MORE_S = 10.0       # s behind all along before the catch-up boost lends half the game's cores
+# The catch-up boost also lets the far tiles take every far process (Server.far_limit): off since 2026-12-20, the near
+# world's boost only (BNGE_CATCHUP_FAR=on: as before, for A/B runs)
+CATCHUP_FAR = os.environ.get("BNGE_CATCHUP_FAR", "off") == "on"
 HOLD_BOOST_CALM_S = 2.0     # s after an edge hold ends before its boost does (Connection.hold_boost)
 
 

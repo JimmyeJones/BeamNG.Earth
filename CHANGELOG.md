@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+- Driving fast, the ground and roads near the car should keep up better and the world server should use less memory: when the world falls behind the car, the server now lends the borrowed cores to the ground and roads near the car only, no longer to the distant land too (which started six extra distant-land processes, about 0.6 GB each, for the rest of the drive). In a test drive without the game (I-81 in Virginia at 200 km/h, Max RAM 12 GB) the server's peak memory went from about 12.6 GB to 10.1 GB and far fewer road tiles arrived after the car had passed; distant land may fill in more slowly while you drive fast. Not tested in a game yet.
+
 ## 1.11.5 beta (2026-12-20)
 
 **TLDR: which file do I need?**

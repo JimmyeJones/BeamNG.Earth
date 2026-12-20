@@ -112,6 +112,33 @@ class BehindTest(unittest.TestCase):
         self.assertEqual(t.progress(near_m=300.0), (2, 2), "within 300 m: all done")
 
 
+class FarLimitTest(unittest.TestCase):
+    """Server.far_limit: every far process with the 3D map or a teleport's loading boost (the player waits), the
+    driving few with the catch-up boost (the player drives: the near world is behind, not the far one)."""
+
+    def server(self, boost=False, **conn):
+        c = types.SimpleNamespace(**conn)
+        return types.SimpleNamespace(far_max=9, far_drive=3, boost_on=boost, connections=[c])
+
+    def test_driving(self):
+        self.assertEqual(earthd.Server.far_limit(self.server()), 3)
+
+    def test_map_open(self):
+        self.assertEqual(earthd.Server.far_limit(self.server(map_open=True)), 9)
+        self.assertEqual(earthd.Server.far_limit(self.server(boost=True, catchup=True, map_view=True)), 9)
+
+    def test_teleport_boost(self):
+        self.assertEqual(earthd.Server.far_limit(self.server(boost=True, catchup=False)), 9)
+        self.assertEqual(earthd.Server.far_limit(self.server(boost=True)), 9)
+
+    def test_catch_up_boost_keeps_the_driving_few(self):
+        s = self.server(boost=True, catchup=True)
+        self.assertEqual(earthd.Server.far_limit(s), 3)
+        with mock.patch.object(earthd, "CATCHUP_FAR", True):
+            self.assertEqual(earthd.Server.far_limit(s), 9, "BNGE_CATCHUP_FAR=on: as before")
+        # (pools.ElasticPool.want is far_limit: within the base, the catch-up starts no far-tile burst)
+
+
 if __name__ == "__main__":
     unittest.main()
 
