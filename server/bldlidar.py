@@ -196,7 +196,8 @@ def shrink(ring, d):
     """ring moved d m towards its centroid at each vertex (at most to 0.3 of its distance). Pure."""
     ring = np.asarray(ring, np.float64)
     c = ring.mean(0)
-    r = np.sqrt(((ring - c) ** 2).sum(1))
+    v = ring - c
+    r = np.sqrt((v * v).sum(1))
     k = np.clip(1.0 - d / np.maximum(r, 1e-6), 0.3, 1.0)
     return c + (ring - c) * k[:, None]
 

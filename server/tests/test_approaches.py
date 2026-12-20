@@ -364,9 +364,14 @@ class JunctionRaiseFalseLiftTest(unittest.TestCase):
                      flags=[(1, "is_bridge", 0.0, 1.0), (4, "is_link", 0.0, 1.0)],
                      ids=["mws", "deck", "stub", "mwn", "link", "street"])
         got = {}
-        for own in (False, True):
+        fw0 = getattr(grading, "JR_FREEWAY_LIFT", None)
+        # (JR_FREEWAY_LIFT off for the case and the JR_OWN_CLASS rule alone; on, it keeps the gore down by itself:
+        # the motorway's own pieces meet its deck at its ends, the lift is the street's)
+        for own, fw in ((False, False), (True, False), (False, True)):
             old = grading.JR_OWN_CLASS
             grading.JR_OWN_CLASS = own
+            if fw0 is not None:
+                grading.JR_FREEWAY_LIFT = fw
             try:
                 g = grading.Grader(FRAME, FakeMD(f), flat_elev)
                 la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0, 0.0]), np.array([20.0, 40.0]), 0.0)
@@ -374,13 +379,74 @@ class JunctionRaiseFalseLiftTest(unittest.TestCase):
                 pl = g.store.planners_of(la[:1], lo[:1])[0][0]
                 e = np.stack([np.asarray(v) for v in pl.frame.geodetic_to_enu(la, lo, 0.0)[:2]], 1)
                 lift = pl._end_lift(e[0])
-                got[own] = (lift is not None and float(lift[0]) >= grading.JUNCTION_MIN_LIFT, pl._jr_at(e[0]),
-                            pl._junction_lift(e[1], e[1] + (150.0, 110.0)))
+                got[own, fw] = (lift is not None and float(lift[0]) >= grading.JUNCTION_MIN_LIFT, pl._jr_at(e[0]),
+                                pl._junction_lift(e[1], e[1] + (150.0, 110.0)))
             finally:
                 grading.JR_OWN_CLASS = old
-        self.assertEqual(got[False][:2], (True, True), "the case: the deck's end asks a big lift, read as a raise's")
-        self.assertIsNotNone(got[False][2], "... and the gore's link would rise from it")
-        self.assertEqual(got[True][1:], (False, None), got)
+                if fw0 is not None:
+                    grading.JR_FREEWAY_LIFT = fw0
+        self.assertEqual(got[False, False][:2], (True, True),
+                         "the case: the deck's end asks a big lift, read as a raise's")
+        self.assertIsNotNone(got[False, False][2], "... and the gore's link would rise from it")
+        self.assertEqual(got[True, False][1:], (False, None), got)
+        if fw0 is not None:
+            self.assertEqual(got[False, True][1:], (False, None), got)
+
+
+class JunctionRaiseFreewayLiftTest(unittest.TestCase):
+    """Charleston WV, I-64/I-77 (38.3511 N 81.6284 W): a link ramp leaves the elevated interstate, crosses a street 40 m
+    on and lands at grade, its 15 m stub ending at a street junction. The viaduct passes over a motorway further along,
+    so the ramp's junction counted as a freeway overpass's, and the lift the street under the ramp asked raised the
+    junction: the streets round it 4.4 m over the ground, a 0.6 m step where the next junction was left down. Only the
+    freeway under the chain decides the junction raise (JR_FREEWAY_LIFT); the street still asks the abutment's lift."""
+
+    def setUp(self):
+        self.old = getattr(grading, "JR_FREEWAY_LIFT", None)
+
+    def tearDown(self):
+        if self.old is not None:
+            grading.JR_FREEWAY_LIFT = self.old
+
+    @staticmethod
+    def interchange():
+        # (the viaduct east-west at y = 100, split at the ramp's joint x = 0; a motorway on the ground under it at
+        # x = 300; the ramp south from the joint, landing at y = -6; its stub to the junction at y = -21)
+        return features([[(-400, 100), (0, 100)], [(0, 100), (400, 100)],
+                         [(-400, 140), (-400, 100)], [(400, 100), (400, 140)],
+                         [(300, -500), (300, 500)],
+                         [(0, 100), (0, -6)], [(0, -6), (0, -21)],
+                         [(-200, 60), (200, 60)],
+                         [(-300, -21), (0, -21)], [(0, -21), (300, -21)], [(0, -21), (0, -300)]],
+                        ["motorway", "motorway", "motorway", "motorway", "motorway", "motorway", "motorway",
+                         "tertiary", "tertiary", "tertiary", "tertiary"],
+                        flags=[(0, "is_bridge", 0.0, 1.0), (1, "is_bridge", 0.0, 1.0), (5, "is_bridge", 0.0, 1.0)],
+                        subclasses=[(5, "link", 0.0, 1.0), (6, "link", 0.0, 1.0)],
+                        ids=["viaw", "viae", "mw_w", "mw_e", "under", "ramp", "stub", "street", "jw", "je", "js"])
+
+    def raise_at_landing(self, on):
+        grading.JR_FREEWAY_LIFT = on
+        f = self.interchange()
+        g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0, 0.0]), np.array([-6.0, -21.0]), 0.0)
+        g.plans(la[:1], lo[:1])
+        pl = g.store.planners_of(la[:1], lo[:1])[0][0]
+        e = np.stack([np.asarray(v) for v in pl.frame.geodetic_to_enu(la, lo, 0.0)[:2]], 1)
+        lift = pl._end_lift(e[0])
+        junction = np.asarray(g.apply(la[1:], lo[1:], flat_elev(la[1:], lo[1:]), grading.ROAD_LIFT)) - FLAT
+        return (None if lift is None else float(lift[0])), pl._jr_at(e[0]), float(junction[0])
+
+    def test_a_street_under_a_ramp_raises_no_junction(self):
+        lift, jr, junction = self.raise_at_landing(True)
+        self.assertIsNotNone(lift, "the street under the ramp still asks its abutment's lift")
+        self.assertGreaterEqual(lift, grading.JUNCTION_MIN_LIFT)
+        self.assertFalse(jr, "no junction raise: the freeway under the viaduct asks nothing here")
+        self.assertLess(junction, 0.5, "the street junction stays at the ground")
+
+    def test_the_bug_the_junction_rose(self):
+        lift, jr, junction = self.raise_at_landing(False)
+        self.assertGreaterEqual(lift, grading.JUNCTION_MIN_LIFT)
+        self.assertTrue(jr, "the case: the street's lift read as the freeway overpass's")
+        self.assertGreater(junction, 2.0)
 
 
 class EmbankmentApproachTest(unittest.TestCase):

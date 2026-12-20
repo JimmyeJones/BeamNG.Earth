@@ -414,6 +414,11 @@ JR_BESIDE = os.environ.get("BNE_JR_BESIDE", "on") != "off"
 JR_OWN_CLASS = os.environ.get("BNE_JR_OWN_CLASS", "on") != "off"
 JR_TRUSTED = os.environ.get("BNE_JR_TRUSTED", "on") != "off"
 JR_TRUSTED_HALF_M = 4.0     # m: a deck's half width where its cell has none (the road under is read past it)
+# (... and only for the lift the freeway under the chain asks itself: a link ramp landing at a street junction off an
+# elevated interstate, the chain over a motorway somewhere along it, had its junction raised for the lift a street under
+# the ramp asked, the junction and the streets round it 4.4 m up with a 0.6 m step at the next one; Charleston WV,
+# I-64/I-77 at 38.3511 N 81.6284 W, once that ramp's deck copy in the next cell no longer joined its landing)
+JR_FREEWAY_LIFT = os.environ.get("BNE_JR_FREEWAY_LIFT", "on") != "off"
 # a raised junction is a height, not an offset (GitHub #1043, Wesley Chapel's diverging diamond: its arms climbing 8.6 m
 # from a pond to the next junction stood 18 m over the ground there, the decks 13 m over I-75 for its real 7 m): an arm
 # end higher than the junction rises only to the junction's height, and an arm is filled to the ramp's surface, less
@@ -7332,9 +7337,15 @@ class _Planner:
             # left as the rules give it: the decks' caps keep it down as before)
             bi = hc["end_of"][int(hit[0])]
             half_b = float((hc.get("bridge_half") or [JR_TRUSTED_HALF_M] * len(hc["bridges"]))[bi])
-            lt = [lf for end, lf in bridge_lifts(bridge, bridges, ground, z_at, chain, rails,
-                                                 under_z=self._under_trusted(ground, half_b, z_at),
-                                                 limits=limits, classes=ground_cls)
+            # (JR_FREEWAY_LIFT: the freeways' own ask, the roads of JUNCTION_UNDER_CLASSES alone; a street or a track
+            # under the deck still lifts its abutment, it does not raise the junction)
+            sel = [n for n, ln in enumerate(ground) if cls_of.get(id(ln)) in JUNCTION_UNDER_CLASSES] \
+                if JR_FREEWAY_LIFT else list(range(len(ground)))
+            gsel = [ground[n] for n in sel]
+            lt = [lf for end, lf in bridge_lifts(bridge, bridges, gsel, z_at, chain,
+                                                 () if JR_FREEWAY_LIFT else rails,
+                                                 under_z=self._under_trusted(gsel, half_b, z_at), limits=limits,
+                                                 classes=None if ground_cls is None else [ground_cls[n] for n in sel])
                   if dnp.hypot(*(end - xy)) <= APPROACH_TOUCH_M]
             jr_here = bool(lt) and float(lt[0]) >= JUNCTION_MIN_LIFT
             if not jr_here:
