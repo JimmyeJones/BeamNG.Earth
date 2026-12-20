@@ -96,6 +96,29 @@ class PlanTest(unittest.TestCase):
                                                             low_roads_xy=np.zeros((0, 2)))),
                          sorted(t.key for t in before), "no low road: as before")
 
+    def test_a_low_road_by_the_shore_is_not_flooded(self):
+        # A road under the sea a few metres from the shore (a tunnel's approach on an island the DEM has under the sea:
+        # the Hampton Roads Bridge-Tunnel's north island, 2026-12-20): its 64 m tile, mostly sea, was kept over it
+        f = geodesy.EnuFrame(40.7, -74.0)
+        k = 111320.0 * math.cos(math.radians(40.7))
+        lon = lambda x: -74.0 + x / k                                            # noqa: E731
+        lat = lambda y: 40.7 + y / 111320.0                                      # noqa: E731
+        shore = 458.0                                                            # the sea east of x = 458 m
+        east = lambda la, lo, s=None: np.asarray(lo) > lon(shore)                # noqa: E731
+        ground = lambda la, lo, s: np.where(east(la, lo), -10.0, 2.0)           # noqa: E731  land above the sea ...
+        cut = lambda la, lo: np.full(np.shape(la), -1.5)                         # noqa: E731  ... but the road's
+        road = [np.c_[np.full(30, lon(452.0)), [lat(y) for y in np.linspace(-120.0, 120.0, 30)]]]
+        low = seatiles.low_roads(f, 0.0, 0.0, road, cut, east)
+        self.assertGreater(len(low), 20, "the road by the shore is low")
+        tiles = seatiles.plan(f, 0.0, 0.0, east, ground_at=ground, low_roads_xy=low)
+        for y in np.arange(-100.0, 100.5, 1.0):
+            for x in (449.0, 452.0, 455.0):                                      # its lanes
+                self.assertFalse([t for t in tiles if abs(x - t.x) <= t.size / 2 and abs(y - t.y) <= t.size / 2],
+                                 (x, y))
+        self.assertTrue([t for t in tiles if t.x - t.size / 2 >= 464.0 and abs(t.y) < 100.0],
+                        "the sea beside it keeps its water")
+        self.assertLessEqual(len(tiles), seatiles.SEA_MAX_TILES)
+
     def test_low_roads_leave_out_the_dry_far_and_shore(self):
         f = geodesy.EnuFrame(40.7, -74.0)
         lon = lambda x: -74.0 + x / (111320.0 * math.cos(math.radians(40.7)))   # noqa: E731
@@ -104,7 +127,9 @@ class PlanTest(unittest.TestCase):
         low = lambda la, lo: np.full(np.shape(la), -2.0)                         # noqa: E731
         dry = lambda la, lo: np.full(np.shape(la), 1.0)                          # noqa: E731
         self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(0, 80)], dry, sea_east)), 0, "above the sea")
-        self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(470, 495)], low, sea_east)), 0, "by the shore")
+        self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(505, 530)], low, sea_east)), 0, "on the sea")
+        self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(470, 495)], low, sea_east)), 4,
+                         "by the shore: low all the same (test_a_low_road_by_the_shore_is_not_flooded)")
         self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, [line(3000, 3080)], low, sea_east)), 0, "far away")
         got = seatiles.low_roads(f, 0.0, 0.0, [line(0, 80)], lambda la, lo: 1 / 0, sea_east,
                                   raw_at=lambda la, lo: np.full(np.shape(la), 10.0))
