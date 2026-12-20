@@ -76,9 +76,10 @@ FOOTBRIDGES_ON = os.environ.get("BNE_FOOTBRIDGES", "on") != "off"     # (footbri
 # footbridges.add the rail's crossers, which true_crossers cuts to the roads crossing a railway at grade wherever a
 # line is near, so a footbridge over a motorway near a railway saw no road under it and its slab stood 0.5-1.9 m over
 # the lanes (Brisbane's Ipswich Motorway, a 72 m footway over a secondary road near Hofheim). With BNE_FOOT_CLEAR=on it
-# gets every carriageway (and tunnel) near the tile: one that cannot clear them is left out, as footbridges.py
-# intends. Off by default until reviewed in game.
-FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "off") == "on"
+# gets every carriageway (and tunnel) near the tile, and rises over them (footbridges.RAISE_*). On by default since
+# 2026-12-20 (Roanoke's footbridges by Market Street lay 0.6-2.1 m over the streets under them); BNE_FOOT_CLEAR=off:
+# the rail's crossers, as before.
+FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "on") != "off"
 # Worn railways (disused, abandoned; OSM railway=historic not drawn) cut at every road they cross on the ground (the
 # road revamp's R1, plan §2.2 LIFE; 1.9.0 cut them at motorways and, abandoned, trunk roads only: complaints of old
 # lines across country roads in South Wales, Rheinland-Pfalz, Indiana). BNE_RAIL_LIFECYCLE=on; off by default until
@@ -668,14 +669,26 @@ UNDER_DECK_MIN_M = 120.0
 def _under_deck(b, line, sc):
     """Does the road line (k, 2) pass under the rail bridge part b (m, 2), a deck longer than UNDER_DECK_MIN_M, at its arc
     sc (m), UNDER_DECK_END_M or more from either end of the deck? Pure."""
+    s = _arc(line)
+    return under_deck_at(b, np.array([dnp.interp(sc, s, line[:, 0]), dnp.interp(sc, s, line[:, 1])], np.float64))
+
+
+def under_deck_at(b, pt, near=None):
+    """Is pt (2,) under the rail bridge part b (m, 2) as _under_deck has it: the deck longer than UNDER_DECK_MIN_M,
+    pt UNDER_DECK_END_M or more from either end along it (and, near given, within near m of its line)? Pure."""
     if not UNDER_DECK_ON:
         return False
+    b = np.asarray(b, np.float64)[:, :2]
     length = float(_arc(b)[-1])
     if length <= UNDER_DECK_MIN_M:
         return False
-    s = _arc(line)
-    pt = np.array([dnp.interp(sc, s, line[:, 0]), dnp.interp(sc, s, line[:, 1])], np.float64)
+    pt = np.asarray(pt, np.float64)[:2]
     ab = _seg_arc(b, pt)
+    if near is not None:
+        s = _arc(b)
+        q = np.array([dnp.interp(ab, s, b[:, 0]), dnp.interp(ab, s, b[:, 1])], np.float64)
+        if float(dnp.hypot(*(q - pt))) > near:
+            return False
     return UNDER_DECK_END_M <= ab <= length - UNDER_DECK_END_M
 
 
