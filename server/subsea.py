@@ -22,6 +22,10 @@ GRADE = .08                # maximum modeled grade; an engineering bound, not a 
 # portal's grade reach not bounding its floor (_profiles). Off by default until it is seen in game: it builds bores
 # left out today (the Fort McHenry Tunnel's four, bore 2's west end climbing to a portal point on a cut's wall).
 RELAX = os.environ.get("BNE_SUBSEA_RELAX", "off").strip().lower() in ("on", "1", "yes", "true")
+# (RELAX) ... and where that fails too, at this grade: a portal island whose ground the elevation holds level to its
+# shore, the bed right past it 10 m down (the Monitor-Merrimac tunnel's south island asked 14.2 % and both of I-664's
+# bores were left out). The bores keep their cover; steeper than any built road tunnel's, so only as the last resort.
+STEEP_GRADE = .15
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade
 STEP = 4.
 COVER = 8.
@@ -544,8 +548,8 @@ def _profiles(owner, comp, pool, roads_ground=None):
         for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
     fast.require(677, "subsea profiles")
-    solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
-        np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
+    solve = lambda up, prm=params: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
+        np.asarray(prm, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
     z, info = solve(pack(uppers))
     ok = lambda info: info["converged"] and info["feasible"]
     if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
@@ -561,6 +565,11 @@ def _profiles(owner, comp, pool, roads_ground=None):
             if ok(info):
                 log.info("subsea profile at %s solved with its dry ground under its portals' reach",
                          chains[active[0]]["name"] or "an unnamed tunnel")
+        if not ok(info) and info["infeasible"] and not info["timed_out"]:
+            z, info = solve(pack(uppers), [[STEEP_GRADE] + p[1:] for p in params])
+            if ok(info):
+                log.info("subsea profile at %s solved at up to %.0f %%", chains[active[0]]["name"] or "an unnamed tunnel",
+                         100. * STEEP_GRADE)
     if not ok(info):
         status = info["status"]
         with _failure_lock:

@@ -2392,6 +2392,23 @@ class BridgePassageTest(unittest.TestCase):
         R2, *_ = bld._passages([ring], [{"height": 50.0}], [None], [2.0], road, tube, ground)
         self.assertEqual(len(R2), 1)                    # (not a portal building: on its highest ground, over the tube)
 
+    def test_a_building_reaching_into_the_cut_at_a_mouth_does_not_close_the_tube(self):
+        """The Monitor-Merrimac tunnel's north building (I-664): on the island over the tubes, its footprint's north end
+        in the cut at their mouth. Its walls went down to its lowest ground, across every lane."""
+        ring = np.array([[-25, -28], [25, -28], [25, 28], [-25, 28], [-25, -28]], float)
+        road = [np.array([[0.0, -90.0], [0.0, 90.0]])]
+        tube = [(road[0], np.array([-7.6, -7.6]), 14.0)]
+        cut = lambda c, lowest=False: -6.7 if lowest else 3.8
+        (r,), (at,), _, (mh,) = bld._passages([ring], [{"height": 4.2}], [None], [0.0], road, tube, cut)
+        np.testing.assert_allclose(r, ring)                             # (whole)
+        self.assertTrue(at["portal"])                                   # (its base its lowest ground: base_z)
+        self.assertAlmostEqual(-6.7 + mh, -7.6 + bld.OVER_TUNNEL_CLEAR_M)       # its floor over the way
+        self.assertAlmostEqual(-6.7 + at["height"], 3.8 + 4.2)          # its roof where it was
+        # on level ground over the tube nothing changes
+        flat = {"height": 4.2}
+        _, A, _, M = bld._passages([ring], [flat], [None], [0.0], road, tube, lambda c, lowest=False: 3.8)
+        self.assertEqual((A, M), ([flat], [0.0]))
+
     def test_ground_pieces(self):
         import geodesy
         f = geodesy.EnuFrame(37.41, -122.21)

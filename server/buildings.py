@@ -4178,6 +4178,15 @@ def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None)
             g_ = float(ground_at(ring, True) if at.get("portal") else ground_at(ring))
             dh_lo, dh_hi = z_lo - g_, z_hi - g_     # (a double-deck bridge: its lower deck's way too)
             if top <= dh_lo - PASSAGE_UNDER_M or mh >= dh_hi + PASSAGE_CLEAR:
+                if mh <= 0.5 and top > dh_lo - PASSAGE_UNDER_M and not at.get("portal"):
+                    # on the ground over a tunnel, but its footprint reaches down into the cut at the mouth: its walls,
+                    # carried to its lowest ground, closed the tube (the Monitor-Merrimac tunnel's north building, its
+                    # walls across every lane of I-664). Its floor over the way then, its roof where it was
+                    low_ = float(ground_at(ring, True))
+                    lift = z_hi + OVER_TUNNEL_CLEAR_M - low_
+                    if lift > 0.5 and g_ + top > low_ + lift:
+                        at = dict(at, portal=True, height=g_ + top - low_ - (lift if own else 0.0))
+                        mh = lift
                 R.append(ring), A.append(at), L.append(look), M.append(mh)
                 continue                            # under the decks, or over their way
             low, cut = max(mh, dh_lo - 1.5), dh_hi + PASSAGE_CLEAR

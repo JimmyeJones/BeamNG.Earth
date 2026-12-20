@@ -10,6 +10,12 @@ What changed in each release of BeamNG.Earth, newest first.
   Virginia: up to about a foot on North Main Street at US 220's ramps): the ramp now meets the street's height instead of
   the street bending to the ramp's. Off by default: start the server with `BNE_LINK_YIELD=on` to try it (it is not on the
   settings page yet). Not yet checked in a game.
+- A building over a tunnel's mouth should no longer close the tunnel with its walls where part of it reaches down into the
+  road's cut (a player's report: the building over I-664 at the north end of the Monitor-Merrimac tunnel, Newport News).
+  Not yet checked in a game.
+- With "More undersea tunnels" on, a tunnel whose portal island drops off too steeply for the usual 8 % ramp should now be
+  built with a ramp of up to 15 % instead of being left out (both tubes of the Monitor-Merrimac tunnel). Not yet checked in
+  a game.
 
 ## 1.11.4 beta (2026-12-16)
 
