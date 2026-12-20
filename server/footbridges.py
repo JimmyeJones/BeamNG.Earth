@@ -3,13 +3,14 @@ the ground). The walkways are not drawn as roads (roads.STYLE leaves them out), 
 
 A walkway's bridge pieces (the classes grading.WALK_SPAN_CLASSES, OSM bridge=*) get a deck, edge protection and
 piers, in the road tile's railway mesh (railways.tile_mesh: drawn, and colliding through its lean collider). The deck
-runs straight between the ground at its ends (on a bank it may rest on the ground). Only where that line clears what
-it crosses: a carriageway under it by CLEAR_ROAD_M, the ground by CLEAR_GROUND_M somewhere, never buried more than
-BURIED_M (inside END_M of its ends it may meet anything). A footbridge
-over a street at grade in the elevation data (an overpass whose stairs or ramps the map has as other ways) would
-need those climbs, and a slab at the street's level would block it: those are left out, as before.
+runs straight between the ground at its ends (on a bank it may rest on the ground), raised over a carriageway under it
+to CLEAR_ROAD_M (RAISE_*). Only where it then clears what it crosses: the ground by CLEAR_GROUND_M somewhere, never
+buried more than BURIED_M (inside END_M of its ends it may meet anything). A footbridge over a street at grade in the
+elevation data (an overpass whose stairs or ramps the map has as other ways) rises over the street at RAISE_GRADE from
+the line between its ends; one that would have to rise more than RAISE_MAX_M is left out.
 Walkway tunnels stay as they are (the walkway is not drawn on the ground either).
 """
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -32,6 +33,15 @@ END_M = 3.0                 # m from either end where the deck may meet the grou
 CLEAR_GROUND_M = 1.0        # m the deck's underside stands over the ground somewhere between those, at least
 BURIED_M = 0.5              # m: the ground standing higher over the walking surface than this between them: no deck
 CLEAR_ROAD_M = 4.5          # m its underside stands over a carriageway under it, at least
+# A deck whose line between its ends would leave less than CLEAR_ROAD_M over a carriageway is raised over it, its ramps
+# no steeper than RAISE_GRADE (a steep ramp; where they cannot reach its ends, the ends stand up as at stairs); it was
+# left out, and with a railway in the tile, which handed it only the rail's crossers (railways.FOOT_CLEAR), lay 0.6-2.1 m
+# over the streets under it (Roanoke's footbridges by Market Street, 37.2731 N 79.9424 W, 2026-12-20). One that would
+# rise more than RAISE_MAX_M over that line is left out (the walk passes under the road's level: bad data or a
+# tunnel). BNE_FOOT_RAISE=off: left out, as before.
+RAISE_ON = os.environ.get("BNE_FOOT_RAISE", "on") != "off"
+RAISE_GRADE = 0.125
+RAISE_MAX_M = 6.0
 LEN_RANGE_M = (4.0, 400.0)  # a bridge piece's length (shorter: a culvert's boardwalk; longer: bad data)
 PIER_EVERY = 20.0           # m between piers
 PIER_ALONG = 0.6            # m
@@ -137,8 +147,8 @@ def _over_roads(xy, crossers):
 
 def deck(xy, zg, crossers):
     """The walking surface's heights (k,) of a bridge piece xy (k, 2) over the ground zg (k,) there (the drawn ground:
-    a road under it is its surface), or None where the straight line between its ends does not clear what it crosses
-    (CLEAR_*). Pure."""
+    a road under it is its surface): the straight line between its ends, raised over the carriageways of crossers
+    (RAISE_*); None where it does not clear what it crosses (CLEAR_*). Pure."""
     import railways
     s = railways._arc(xy)
     L = float(s[-1])
@@ -148,10 +158,16 @@ def deck(xy, zg, crossers):
     mid = (s >= END_M) & (s <= L - END_M)
     if not mid.any():
         return None
+    road = mid & _over_roads(xy, crossers)
+    if ((z - DECK_D - zg)[road] < CLEAR_ROAD_M).any():
+        if not RAISE_ON:
+            return None             # (a slab across a carriageway at its level)
+        need = np.where(road, zg + DECK_D + CLEAR_ROAD_M, -np.inf)
+        up = np.max(need[None, :] - RAISE_GRADE * np.abs(s[:, None] - s[None, :]), axis=1)
+        if float(np.max(up - z)) > RAISE_MAX_M:
+            return None
+        z = np.maximum(z, up)
     room = z - DECK_D - zg
-    road = _over_roads(xy, crossers)
-    if (room[mid & road] < CLEAR_ROAD_M).any():
-        return None                 # (a slab across a carriageway at its level)
     if (z[mid] < zg[mid] - BURIED_M).any() or room[mid].max() < CLEAR_GROUND_M:
         return None                 # (in the ground: the elevation's own bridge, a hill; or nothing under it)
     return z

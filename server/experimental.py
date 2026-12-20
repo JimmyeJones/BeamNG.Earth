@@ -31,7 +31,7 @@ FEATURES = (
     # builds yet make it a single experemental toggle"); each later revamp switch joins this set, not the page
     # (BNE_LEVEL_SPACING left out: on the 33-place ride corpus it made perth_915 and a5_underpass worse, 2026-11-17)
     ("expRoadRevamp", {"BNE_SPEED_TAPERS": "on", "BNE_DECK_K_SPEED": "on",
-                       "BNE_FOOT_CLEAR": "on", "BNE_RAIL_LIFECYCLE": "on", "BNE_RACEWAY_DIG": "on",
+                       "BNE_RAIL_LIFECYCLE": "on", "BNE_RACEWAY_DIG": "on",     # (BNE_FOOT_CLEAR: on by default)
                        "BNE_TUNNEL_ROAD_OVER": "on",
                        # the ski-ramp fixes (the clearance study's causes 1-3; BNE_UNDER_SPEED left out: no gain)
                        "BNE_FAST_DECK_ENDS": "on", "BNE_FAST_GAP": "on", "BNE_FAST_DECK_GROUND": "on",
@@ -279,7 +279,7 @@ def env_rules():
     a module-level mention of a plan-neutral switch as an import-time effect)."""
     return {
         "BNE_ROADSIGNS": _ON, "BNE_NL_ROADSIGNS": _ON,                          # roadsigns.ON / NL_ON
-        "BNE_SPEED_TAPERS": _ON, "BNE_DECK_K_SPEED": _ON, "BNE_FOOT_CLEAR": _ON, "BNE_RAIL_LIFECYCLE": _ON,
+        "BNE_SPEED_TAPERS": _ON, "BNE_DECK_K_SPEED": _ON, "BNE_RAIL_LIFECYCLE": _ON,
         "BNE_RACEWAY_DIG": _ON, "BNE_TUNNEL_ROAD_OVER": _ON, "BNE_FAST_DECK_ENDS": _ON, "BNE_FAST_GAP": _ON,
         "BNE_FAST_DECK_GROUND": _ON, "BNE_RACEWAY_PROPS": _ON, "BNE_RAIL_ROAD_FIT": _ON, "BNE_RAIL_SEAM_NATURAL": _ON,
         "BNE_BATTER": _is("vanilla"), "BNE_ROADSHAPE": _is("sheet"), "BNE_ROADSURF_V3": _is("surface"),

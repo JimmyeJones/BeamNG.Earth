@@ -545,6 +545,18 @@ RAIL_UNDER_LIDAR_DROP_M = None if _rud == "off" else float(_rud)
 RAIL_SIGNED_ON = os.environ.get("BNE_RAIL_SIGNED_UNDER", "on") != "off"
 RAIL_SIGN_MARGIN_M = 0.25
 RAIL_UNDER_SIGNED_DROP_M = 2.5
+# A road under a viaduct away from its ends (railways.under_deck_at: a deck longer than railways.UNDER_DECK_MIN_M) is
+# not dug: the railway raises its deck to railways.UNDERPASS_CLEAR_M over the road's ground there (coarse_underpasses),
+# and the road dug for the deck's line between its far ends as well sat up to 1 m (RAIL_UNDER_LIDAR_DROP_M) under the
+# risen deck, a needless dip at every street under Richmond's viaducts by Main Street Station (2026-12-20). A road with
+# a height limit over UNDERPASS_CLEAR_M is still dug for the rest; a short span (railways lays it straight between its
+# abutments) as before. The crossing within RAIL_RISE_NEAR_M of the part as mapped (grading joins a deck's parts,
+# railways does not: a viaduct of two short ways is not raised). On lidar only: the rise stands on the bare ground the
+# road is graded from; off it (a replayed DEM, Vienna's Suedtiroler Platz in tests/drivability.py) the roads under the
+# Hauptbahnhof's decks were dug to the gauge and their junctions round the lid's trench came out worse without it.
+# BNE_RAIL_UNDER_RISE=off: dug as before.
+RAIL_RISE_ON = os.environ.get("BNE_RAIL_UNDER_RISE", "on") != "off"
+RAIL_RISE_NEAR_M = 1.0
 LIMIT_NEAR_M = 4.0          # m: a limit's range holds where the road crosses under the bridge when it passes this near
 UNDER_FLAT_M = 12.0         # m either side of the crossing kept at the dip's full depth (under_dip)
 UNDER_MAX_GRADE = 0.10      # a dip's ramp made steeper, up to this, to end inside its road part (under_dip)
@@ -4353,7 +4365,7 @@ class _Planner:
         cla, clo = np.asarray(cla, f64), np.asarray(clo, f64)
         keys = sorted(set(mapcells.cells_for_bbox(float(cla.min()), float(clo.min()), float(cla.max()),
                                                   float(clo.max()))) | {key}, key=str)
-        bridges, ground, over, limits = [], {}, [], []
+        bridges, ground, over, limits, rail_parts = [], {}, [], [], []
         for k in keys:
             c = self._cell_enu(k)
             limits += c.get("height_limits", ())
@@ -4369,6 +4381,7 @@ class _Planner:
             # (a line's deck: never raised; straight between its ends whatever its length or what it joins, as
             # railways.deck_heights lays it: no single-span test)
             bridges += [(line, True, True) for line in c.get("rail_bridges", ())]
+            rail_parts += c.get("rail_bridges", ())     # (as mapped, each part alone: railways.under_deck_at)
             gl, gi = c["ground"], c["ground_ids"]
             for n_ in np.flatnonzero(_boxes_meet(c["ground_box"], lo, hi)).tolist():
                 (line, _h, cls), (fid, j, sg, med) = gl[n_], gi[n_]
@@ -4452,6 +4465,7 @@ class _Planner:
             return got
         cands, decks, cand_xs, cand_cw = [], [], [], []
         signed = set()                  # (the candidates under a rail deck whose road has a height limit)
+        rises = {}                      # (those where the railway raises its deck over the road: the headroom it needs)
         for i, cr in enumerate(crs):
             if not cr:
                 continue
@@ -4516,6 +4530,8 @@ class _Planner:
                     signed.add(len(cands))
                 elif road_sign is not None:     # (a road deck over one: the same, roads.signed_road_clear)
                     clear = float(roadsmod.signed_road_clear(road_sign, depth)) + ROAD_LIFT
+                if rail and RAIL_RISE_ON and any(railwaysmod.under_deck_at(r, pt, RAIL_RISE_NEAR_M) for r in rail_parts):
+                    rises[len(cands)] = railwaysmod.UNDERPASS_CLEAR_M if sign is None else sign + RAIL_SIGN_MARGIN_M
                 cands.append((i, float(s[j] + t[j] * (s[j + 1] - s[j])), deck - clear))
                 decks.append((deck, fixed))
                 cand_xs.append((bi, pt))
@@ -4575,6 +4591,9 @@ class _Planner:
             if lidar and not fixed and deck < z + UNDER_LIDAR_DECK_M:
                 continue                        # (the ends' ground is not the deck: the road keeps its own, the deck
                                                 # rises; a never-raised deck, a railway's or a motorway's, cannot)
+            if lidar and n_c in rises:      # (a viaduct the railway raises over the road: the road dips only for
+                                            # what its height limit needs over the railway's UNDERPASS_CLEAR_M)
+                top = max(top, z + railwaysmod.UNDERPASS_CLEAR_M - rises[n_c] - ROAD_LIFT)
             target = max(top, z - UNDER_MAX_DROP_M)
             if rail_span[bi] and lidar and RAIL_UNDER_LIDAR_DROP_M is not None:
                 target = max(target, z - (RAIL_UNDER_SIGNED_DROP_M if n_c in signed else RAIL_UNDER_LIDAR_DROP_M))
