@@ -1295,6 +1295,46 @@ class CoarseUnderpassTest(unittest.TestCase):
             railways.COARSE_AT = saved
 
 
+class UnderDeckTest(unittest.TestCase):
+    """A ground road passing under a rail bridge away from its ends gets the deck over it at underpass clearance on any
+    elevation, not only on coarse (railways._under_deck): on lidar a city viaduct mapped end to end lay 0.2-1.6 m over
+    the streets under it (Richmond VA by Main Street Station, 2026-12-20), its deck straight between its ends."""
+
+    deck = np.c_[np.linspace(-200.0, 200.0, 201), np.zeros(201)]       # a 400 m viaduct along x, a point every 2 m
+    street = np.c_[np.full(101, 31.0), np.linspace(-101.0, 99.0, 101)]   # a street north-south under it at x = 31
+
+    def under(self, road, deck=None, **env):
+        import geodesy
+        frame = geodesy.EnuFrame(37.53, -77.43, 0.0)
+        rails = [("v", "standard_gauge", "bridge", self.deck if deck is None else deck)]
+        with mock.patch.object(railways, "COARSE_AT", None), mock.patch.object(railways, "FLAT_SEP_ON", False), \
+                mock.patch.object(railways, "crossings", lambda *a, **k: [(road, 4.0)]), \
+                mock.patch.multiple(railways, create=True, **({"UNDER_DECK_ON": True} | env)):
+            return railways.coarse_underpasses(frame, [], (-10.0, -10.0, 10.0, 10.0), rails)
+
+    def test_the_deck_clears_the_street(self):
+        pieces = self.under(self.street)
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(pieces[0][1], 4.0 + railways.UNDERPASS_SIDE_M)
+        rails = [("v", "standard_gauge", "bridge", self.deck)]
+        ground = lambda xy: np.full(len(np.asarray(xy).reshape(-1, 2)), 10.0)     # level ground, the street on it
+        (zb, _zg), = railways.profile(rails, ground, pieces)
+        k = int(np.argmin(np.abs(self.deck[:, 0] - 31.0)))
+        underside = float(zb[k]) + railways.BALLAST_H - railways.DECK_D
+        self.assertGreaterEqual(underside, 10.0 + railways.UNDERPASS_CLEAR_M - 1e-6)
+        (low, _zg), = railways.profile(rails, ground, [])           # (without it the deck lies on the ground)
+        self.assertLess(float(low[k]) + railways.BALLAST_H - railways.DECK_D, 10.0)
+        self.assertLess(float(zb[0]), float(zb[k]))                 # (raised over the street, not everywhere)
+
+    def test_not_at_the_deck_end_nor_a_short_span_nor_when_off(self):
+        at_end = self.street + [196.0 - 31.0, 0.0]                  # 4 m from the deck's end: its abutment
+        self.assertEqual(self.under(at_end), [])
+        span = np.c_[np.linspace(-29.0, 91.0, 61), np.zeros(61)]    # 120 m: a span on its abutments' fills (grading's)
+        self.assertEqual(self.under(self.street, deck=span), [])
+        self.assertEqual(len(self.under(self.street, deck=np.c_[np.linspace(-32.0, 92.0, 63), np.zeros(63)])), 1)
+        self.assertEqual(self.under(self.street, UNDER_DECK_ON=False), [])
+
+
 class SplitMeshTest(unittest.TestCase):
     """A tile's track past the engine's 16-bit indices is cut into shapes, none of its triangles lost."""
 
