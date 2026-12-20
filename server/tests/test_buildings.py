@@ -4437,3 +4437,67 @@ class TileModelsTest(unittest.TestCase):
                                                 cache_dir="/tmp/whatever")[1])
         self.assertEqual(outs[0], outs[1])
         self.assertEqual([c["id"] for c in outs[0]], [1, 2])
+
+
+class LidarHeightTest(unittest.TestCase):
+    """bldlidar: a footprint the map gives no height and no floors takes the US lidar's, where there is one."""
+
+    def setUp(self):
+        import geodesy
+        self.f = geodesy.EnuFrame(36.846, -76.288)
+
+    def cell(self, boxes, heights, classes):
+        import mapgeom
+        coords, coord_off = [], [0]
+        for x, y, w, d in boxes:
+            e = np.array([x, x + w, x + w, x, x], float); n = np.array([y, y, y + d, y + d, y], float)
+            la, lo, _ = self.f.enu_to_geodetic(e, n, 0.0)
+            coords.extend(zip(lo, la))
+            coord_off.append(len(coords))
+        k = len(boxes)
+        return mapgeom.Features(layer="buildings", ids=np.array([f"w{i}" for i in range(k)]),
+                                kind=np.full(k, mapgeom.POLYGON, np.uint8),
+                                part_off=np.arange(k + 1, dtype=np.int64), ring_off=np.arange(k + 1, dtype=np.int64),
+                                coord_off=np.array(coord_off, np.int64), lonlat=np.array(coords, np.float64),
+                                attrs={"height": np.array(heights, np.float64), "class": np.array(classes, object)})
+
+    def test_points_height(self):
+        import bldlidar
+        g = np.mgrid[-40:61:2, -40:61:2].reshape(2, -1).T.astype(float)
+        inside = (g[:, 0] > 0) & (g[:, 0] < 20) & (g[:, 1] > 0) & (g[:, 1] < 20)
+        z = np.where(inside, 25.0, 3.0)              # (a 22 m roof over ground at 3 m)
+        p = bldlidar.Points(g[:, 0], g[:, 1], z, ~inside)
+        sq = rect(0, 0, 20, 20)
+        self.assertAlmostEqual(p.height(sq), 22.0, delta=1e-9)
+        self.assertIsNone(p.height(rect(200, 200, 20, 20)))                 # (no points there)
+        low = bldlidar.Points(g[:, 0], g[:, 1], np.where(inside, 4.0, 3.0), ~inside)
+        self.assertIsNone(low.height(sq))                                   # (1 m: not there at the survey)
+
+    def test_a_footprint_without_data_takes_the_lidars_height(self):
+        class Stub:
+            def __init__(self, h):
+                self.h, self.asked = h, []
+
+            def height(self, ring):
+                self.asked.append(np.asarray(ring).mean(0))
+                return self.h
+        b = self.cell([(10, 10, 30, 30), (60, 10, 30, 30), (110, 10, 14, 12)], [np.nan, 12.0, np.nan],
+                      ["", "", "house"])
+        flat = lambda la, lo: np.zeros(np.shape(la))
+        stub = Stub(54.0)
+        got = {round(float(np.asarray(s.ring).mean(0)[0])): s for s, _g0, _g1 in
+               bld.tile_buildings(self.f, 0, 0, 256, 256, [b], flat, lidar=stub)}
+        top = lambda s: s.height + (s.min_h or 0.0)
+        # (the 54 m tower the map has no height for: no longer two to four storeys; the lidar's median read as a mean)
+        self.assertAlmostEqual(top(got[25]), 54.0 / 0.94, delta=0.05)
+        self.assertAlmostEqual(top(got[75]), 12.0, delta=0.01)             # (the map's own height kept)
+        self.assertLess(top(got[117]), 12.0)                               # (a house: predicted, never asked)
+        self.assertEqual(len(stub.asked), 1)
+        np.testing.assert_allclose(stub.asked[0], [25.0, 25.0], atol=0.5)  # (asked in the anchor frame)
+        # fail safe: no lidar height, or none at all: the prediction as before
+        none_ = {round(float(np.asarray(s.ring).mean(0)[0])): top(s) for s, _g0, _g1 in
+                 bld.tile_buildings(self.f, 0, 0, 256, 256, [b], flat, lidar=Stub(None))}
+        off = {round(float(np.asarray(s.ring).mean(0)[0])): top(s) for s, _g0, _g1 in
+               bld.tile_buildings(self.f, 0, 0, 256, 256, [b], flat)}
+        self.assertEqual(none_, off)
+        self.assertLess(off[25], 20.0)
