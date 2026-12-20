@@ -31,6 +31,7 @@ import osmyears
 import ships
 import staging
 import francehouses
+import bldlidar
 
 FLOOR_M = 3.0               # m per storey (residential)
 GROUND_FLOOR_SHOP_M = 4.2   # m, a shop's ground floor
@@ -66,7 +67,10 @@ ML_FLOOR_M = (2.2, 6.0)
 # mapped heights there read 1.07. Drawn as a top with the whole roof's rise taken off it, the pitched ones came out
 # at 0.55 of the lidar. So a machine-learned height is taken as the footprint's mean height, scaled by its source's
 # share here (a source not measured: 1.0), and a pitched roof's walls stop its mean rise under it (ROOF_MEAN_SHARE).
-ML_MEAN_SHARE = {"Microsoft ML Buildings": 0.85}
+# The US lidar's heights (bldlidar.py: the median of the points over a footprint without a height or floors in the map)
+# read 0.94 of the heights OSM maps in the same places (161 footprints): a mean height too.
+ML_MEAN_SHARE = {"Microsoft ML Buildings": 0.85, "3DEP lidar": 0.94}
+MEAN_HEIGHT_SOURCES = ML_HEIGHT_SOURCES | {"3DEP lidar"}
 ROOF_MEAN_SHARE = {"hipped": 1.0 / 3.0, "pyramidal": 1.0 / 3.0}     # of the rise: a roof's mean height over its box
                                                                     # (a gable's, a skillion's and the others': half)
 RISE_FLAT_M = 0.8              # a measured roof rise (France's BD TOPO: bdtopo.py) below this: a flat roof
@@ -1232,7 +1236,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if h is not None and nf is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
             and not (ML_FLOOR_M[0] <= h / nf <= ML_FLOOR_M[1]):
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
-    ml_mean = h is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES
+    ml_mean = h is not None and str(attrs.get("height_src") or "") in MEAN_HEIGHT_SOURCES
     if ml_mean:             # (the footprint's mean height, as its source reads: ML_MEAN_SHARE)
         h = h / ML_MEAN_SHARE.get(str(attrs.get("height_src")), 1.0)
     rh = attrs.get("roof_height")
@@ -1972,10 +1976,24 @@ def _twin_rank(at, mh):
     h, nf = at.get("height"), at.get("num_floors")
     h = float(h) if h is not None and np.isfinite(h) and h > 0 else None
     nf = float(nf) if nf is not None and np.isfinite(nf) and nf > 0 else None
-    ml = h is not None and str(at.get("height_src") or "") in ML_HEIGHT_SOURCES
+    ml = h is not None and str(at.get("height_src") or "") in MEAN_HEIGHT_SOURCES
     mapped = (h is not None and not ml) or nf is not None
     top = h if h is not None and not (ml and nf is not None) else (nf * FLOOR_M + mh if nf is not None else (h or 0.0))
     return (1000.0 if mapped else 0.0) + top
+
+
+def lidar_wants(at, area):
+    """Does a footprint (its attrs, its area m2) take its height from the lidar (bldlidar.py)? No height and no floors
+    in the map, at least bldlidar.MIN_M2, not a house, a shed, a canopy, a greenhouse or a bridge's (a house's roof
+    under a street tree reads the tree), a chimney or a cooling tower; no landmark or ship."""
+    import bldlidar
+    for k in ("height", "num_floors"):
+        v = at.get(k)
+        if v is not None and np.isfinite(v) and v > 0:
+            return False
+    cls = str(at.get("class") or "").lower()
+    skip = HOUSE_CLASSES | SHED_CLASSES | CANOPY_CLASSES | BRIDGE_CLASSES | GREENHOUSE_CLASSES | set(POWER_CLASSES)
+    return area >= bldlidar.MIN_M2 and cls not in skip and not (at.get("landmark") or at.get("ship"))
 
 
 def _drop_twins(rings, attrs, looks, mins):
@@ -5421,7 +5439,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None, structures=None):
+                   colours=None, structures=None, lidar=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -5439,7 +5457,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     takes the record's parts (its setbacks), drawn as the map's parts are. carriageways: carriageway_segments' roads,
     the footprints kept off them (road_clearance; clear_stats its counts). years: osmyears.Fetch, OSM's construction
     years by way (a building's _year, its parts' too: era, tower_era). colours: osmcolours.Fetch, OSM's colours by way
-    or relation, a building's or a part's facade_color / roof_color where Overture's is empty."""
+    or relation, a building's or a part's facade_color / roof_color where Overture's is empty. lidar: bldlidar.Lazy,
+    the height of a footprint the map gives neither height nor floors (lidar_wants), from the US lidar where it has one."""
     year_idx = years.years() if years is not None else None
     col_idx = osmcolours.Index(colours.colours()) if colours is not None else None
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
@@ -5702,6 +5721,10 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             mh = float(mh) if mh is not None and np.isfinite(mh) and mh > 0 else 0.0
             if mh <= 0.5 and roads_xy and _area2(ring) / 2 >= SITE_M2 and road_through(ring, roads_xy) >= ROAD_THROUGH_M:
                 continue                # a mapped site, not a building (SITE_M2)
+            if lidar is not None and mh <= 0.5 and lidar_wants(at, abs(_area2(ring)) / 2):
+                lh_ = lidar.height(ring + np.array([x0, y0]))
+                if lh_ is not None:     # (none: the prediction, plan's)
+                    at = dict(at, height=lh_, height_src="3DEP lidar")
             flat = str(at.get("roof_shape") or "flat").lower() == "flat"
             pieces, drop = ([ring], 0.0) if is_ml or mh > 0.5 or not flat or str(at.get("class") or "") in \
                 BRIDGE_CLASSES else ground_pieces(frame, ring, x0, y0, elev)
@@ -6973,6 +6996,7 @@ def road_tile_items(
         carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0, x1 - x0,
                                           urban_fn=urban_fn, widths=widths, left_hand=left_hand),
         clear_stats=clear_stats,
+        lidar=bldlidar.Lazy(frame, x0, y0, x1, y1, ground),
     )
     if custom is None:
         custom = tile_models(frame, tx, ty, cache_dir)
@@ -7529,7 +7553,8 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                            ways_xy=way_lines(frame, [c.layers.get("roads") for c in cds], x0, y0, size=x1 - x0),
                            carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0,
                                                              x1 - x0, urban_fn=urban_fn, widths=widths,
-                                                             left_hand=left_hand))
+                                                             left_hand=left_hand),
+                           lidar=bldlidar.Lazy(frame, x0, y0, x1, y1, ground))
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
                       built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own)
