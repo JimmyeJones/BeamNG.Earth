@@ -1845,7 +1845,8 @@ def junction_ranks(plans, specs):
     """road_rank of each plan for snap_junctions. With LINK_YIELD_ON a slip road's is at most one under its own class's
     and one under the street's it ends at (each end's highest-ranked one; the lower of its two ends), so its end takes
     the street's height and not the street the ramp's. A slip road that a street of that rank or more ends on, away from
-    the slip road's own ends, keeps its class's rank: that street has to meet it (only a lower rank's end is snapped)."""
+    the slip road's own ends, keeps its class's rank: that street has to meet it (only a lower rank's end is snapped).
+    The other slip roads that touch each other share the lowest rank among them."""
     rank = np.array([road_rank(sp) for sp in specs], np.int64)
     if not LINK_YIELD_ON:
         return rank
@@ -1854,6 +1855,7 @@ def junction_ranks(plans, specs):
     if not link.any() or not len(streets):
         return rank
     out = rank.copy()
+    keeps = set()
     boxes = np.array([plans[k].bbox for k in streets], np.float64).reshape(-1, 4)
     for j in np.flatnonzero(link):
         p = plans[j]
@@ -1863,9 +1865,37 @@ def junction_ranks(plans, specs):
                     if _line_dist(plans[k].xy, e) <= plans[k].road_half + JUNCTION_REACH_M), default=None)
                for e in (p.xy[0], p.xy[-1])]
         r = min([int(rank[j])] + [m for m in met if m is not None]) - 1
-        if not any(rank[k] >= r and _ends_inside(p, plans[k].xy[e]) for k in near for e in (0, -1)):
+        if any(rank[k] >= r and _ends_inside(p, plans[k].xy[e]) for k in near for e in (0, -1)):
+            keeps.add(int(j))
+        else:
             out[j] = r
+    # (the pieces of one ramp, the branches of its fork and a ramp beside it at one rank, their lowest: one that touches
+    # no street stood over those that do and pulled their ground to its height, a 0.2-0.3 m hump where they part)
+    ramps = [int(j) for j in np.flatnonzero(link) if int(j) not in keeps]
+    for group in _joined_groups([plans[j] for j in ramps]):
+        out[[ramps[i] for i in group]] = min(int(out[ramps[i]]) for i in group)
     return out
+
+
+def _joined_groups(plans):
+    """The plans (indices) whose carriageways touch, end to end or side by side: [[index]]. Pure."""
+    group = list(range(len(plans)))
+
+    def root(i):
+        while group[i] != i:
+            i = group[i]
+        return i
+    for i, p in enumerate(plans):
+        for j in range(i):
+            q = plans[j]
+            if p.bbox[0] > q.bbox[2] or q.bbox[0] > p.bbox[2] or p.bbox[1] > q.bbox[3] or q.bbox[1] > p.bbox[3]:
+                continue
+            if min(_line_dist(q.xy, p.xy), _line_dist(p.xy, q.xy)) <= p.road_half + q.road_half:
+                group[root(i)] = root(j)
+    out = {}
+    for i in range(len(plans)):
+        out.setdefault(root(i), []).append(i)
+    return list(out.values())
 
 
 def is_slip_road(spec):
@@ -1874,12 +1904,12 @@ def is_slip_road(spec):
 
 
 def _line_dist(xy, q):
-    """m from point q to the polyline xy (n, 2)."""
-    xy, q = np.asarray(xy, np.float64)[:, :2], np.asarray(q, np.float64)[:2]
+    """m from point q (2,), or the nearest of points q (k, 2), to the polyline xy (n, 2)."""
+    xy, q = np.asarray(xy, np.float64)[:, :2], np.atleast_2d(np.asarray(q, np.float64))[:, None, :2]
     d = np.diff(xy, axis=0)
-    t = np.clip(((q - xy[:-1]) * d).sum(axis=1) / np.maximum((d * d).sum(axis=1), 1e-12), 0.0, 1.0)
-    off = xy[:-1] + t[:, None] * d - q
-    return float(dnp.hypot(off[:, 0], off[:, 1]).min())
+    t = np.clip(((q - xy[:-1]) * d).sum(axis=2) / np.maximum((d * d).sum(axis=1), 1e-12), 0.0, 1.0)
+    off = xy[:-1] + t[:, :, None] * d - q
+    return float(dnp.hypot(off[:, :, 0], off[:, :, 1]).min())
 
 
 def _ends_inside(p, q):

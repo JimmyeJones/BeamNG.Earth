@@ -189,6 +189,17 @@ class LinkYieldTest(unittest.TestCase):
         got = grading.grade_points(x, 0 * x, 100.0 - 0.03 * x, [a, b, ramp])
         np.testing.assert_allclose(got, 100.0 - 0.03 * x, atol=0.05)
 
+    def test_the_pieces_of_one_ramp_share_the_lowest_rank(self):
+        """A ramp in two pieces: the one that touches no street does not stand over the one that does."""
+        a, b = self.street()
+        near, far = self.ramp(np.arange(0.0, 41.0, 4.0)), self.ramp(np.arange(40.0, 121.0, 4.0))
+        beside, apart = (grading.Plan(far.xy + [dx, dy], far.z, 8.0, road_half=7.0) for dx, dy in ((9.0, 5.0), (0.0, 500.0)))
+        rank = grading.junction_ranks([a, b, near, far, apart, beside], [self.STREET] * 2 + [self.RAMP] * 4)
+        self.assertEqual(rank[2], grading.road_rank(self.STREET) - 1)
+        self.assertEqual(rank[3], rank[2])
+        self.assertEqual(rank[5], rank[2], "nor the ramp beside it")
+        self.assertEqual(rank[4], grading.road_rank(self.RAMP) - 1, "a ramp apart keeps its own")
+
     def test_the_plans_are_keyed_by_the_switch(self):
         import plancache
         on = plancache.plans_format()

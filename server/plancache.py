@@ -165,7 +165,7 @@ def plans_format():
     if roadsys.SURFACE:         # (the mapped ranges, roads.MAPPED_RANGES: other plans than heights' and structures')
         rs += ".rsm"
     return f"{PLANS_FORMAT}.{roads.FACTS_FORMAT}" + profile + (".gg1" if grading.GUARD_ON else "") \
-        + (".ly1" if grading.LINK_YIELD_ON else "") + ds \
+        + (".ly3" if grading.LINK_YIELD_ON else "") + ds \
         + (".bv3" if grading.BATTER_ON else "") + rs
 
 
