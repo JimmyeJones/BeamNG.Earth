@@ -99,4 +99,35 @@ h = d.new()
 d.observe(h, 0, 0, 10, 0, dt, 1, box, false)
 T.check(d.observe(h, 600, 0, 10, 0, dt, 1, box, false, function() return true end) == nil, 'onto the block, colliders in: no hold')
 
+-- a car already standing on the ground when the hold ends (the mod's own route recovery set it on a road, the hold began
+-- because the buildings there were not solid yet; Baltimore 2026-12-20: its reference point 0.26 m over the ground read
+-- as "under the ground" and it was lifted 1 m and dropped, damage 288): let go where it stands, not lifted and dropped
+h = d.new()
+d.observe(h, 0, 0, 10, 0, dt, 1, box, false)
+d.observe(h, 5000, 0, 5.54, 0, dt, 1, box, false)
+h.base = 0.2          -- (core.lua: the reference point this far over the car's lowest point)
+d.step(h, 1, box4, 'f', 5.28, false, true); d.step(h, 1.02, box4, 'f', 5.28, false, true)
+act, z = d.step(h, 1.04, box4, 'f', 5.28, false, true)
+T.check(act == 'release' and not h.active, 'standing on the ground: let go where it stands (' .. tostring(act) .. ' ' .. tostring(z) .. ')')
+-- its tyres a little into the ground: standing too
+h = d.new()
+d.observe(h, 0, 0, 10, 0, dt, 1, box, false)
+d.observe(h, 5000, 0, 5.40, 0, dt, 1, box, false)
+h.base = 0.2
+d.step(h, 1, box4, 'f', 5.28, false, true); d.step(h, 1.02, box4, 'f', 5.28, false, true)
+T.check(d.step(h, 1.04, box4, 'f', 5.28, false, true) == 'release', 'tyres a few cm into the ground: let go')
+-- sunk into the ground (the drop point under the hills): its lowest point set CLEAR_M over the ground, no higher
+h = d.new()
+d.observe(h, 0, 0, 10, 0, dt, 1, box, false)
+d.observe(h, 5000, 0, 3.0, 0, dt, 1, box, false)
+h.base = 0.6
+d.step(h, 1, box4, 'f', 5.28, false, true); d.step(h, 1.02, box4, 'f', 5.28, false, true)
+act, z = d.step(h, 1.04, box4, 'f', 5.28, false, true)
+T.check(act == 'place' and d.CLEAR_M and math.abs(z - (5.28 + 0.6 + d.CLEAR_M)) < 1e-9, 'sunk: its lowest point CLEAR_M over the ground (' .. tostring(z) .. ')')
+T.check(d.CLEAR_M and d.CLEAR_M <= 0.3, 'a placed car drops no more than 0.3 m')
+-- a new hold forgets the last car's height
+d.observe(h, 0, 0, 10, 0, dt, 1, box, false)
+d.observe(h, 9000, 0, 10, 0, dt, 1, box, false)
+T.check(h.base == nil, 'a new hold: the base measured again')
+
 T.done('test_drophold')
