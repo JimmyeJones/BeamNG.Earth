@@ -11,7 +11,7 @@ the line between its ends; one that would have to rise more than RAISE_MAX_M is 
 Walkway tunnels stay as they are (the walkway is not drawn on the ground either).
 """
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import dnp
@@ -58,6 +58,19 @@ SIDEWALK_GAP_M = 1.0
 SIDEWALK_WALK_MIN_M = 2.0
 SIDEWALK_SHARE = 0.5
 SIDEWALK_SIN = 0.5
+# Whatever share of a walkway bridge runs along a road (the rule above drops the piece only from SIDEWALK_SHARE): no
+# part of its deck, parapets or railings stands on a road's carriageway. A cross-section whose footprint (the deck's
+# half width + PARAPET_T) reaches a road's half width of its line is left out (the deck kept where it leaves the road,
+# its heights unchanged), whichever way it runs: on a road bridge of the same OSM layer always (its deck's heights are
+# not known here: a walkway on one at its level is its sidewalk or a crossing of it; one of another layer passes over or
+# under it), on a ground road where the deck does not clear it by TRIM_CLEAR_M (add: a footbridge over a street is
+# raised over it to CLEAR_ROAD_M, deck(), its edges at a crossing at least ~0.3 m less; its ends, which deck() never
+# raises, landed on a street's lanes, Pittsburgh's Smithfield Street). A sidewalk mapped beside a 13.7 m street's bridge
+# for under half its length stood its parapet's end in the outer lane (South Jefferson Street, Roanoke, the laptop
+# tester's 12 crashes, 2026-12-20). BNE_FOOT_TRIM=off: the whole deck, as before.
+TRIM_ON = os.environ.get("BNE_FOOT_TRIM", "on") != "off"
+TRIM_CLEAR_M = CLEAR_ROAD_M - 1.0
+ON_GROUND_ROAD, ON_ROAD_BRIDGE = 1, 2       # (Footbridge.on_road: per point)
 
 
 WALK_SURFACES = {"concrete": "bne_bridge_concrete", "asphalt": "bne_bridge_asphalt", "wood": "bne_bld_siding",
@@ -68,6 +81,22 @@ WALK_SURFACES = {"concrete": "bne_bridge_concrete", "asphalt": "bne_bridge_aspha
 class Footbridge:
     material: str | None
     light: bool
+    # per point: 0, or ON_GROUND_ROAD / ON_ROAD_BRIDGE where its cross-section reaches a road's carriageway (TRIM_ON;
+    # None: nowhere)
+    on_road: tuple | None = field(default=None, compare=False)
+
+
+def _layer(feats, i):
+    """Feature i's OSM layer as text ("" when it has none: 0)."""
+    lay = feats.attrs.get("osm_layer")
+    if lay is None:
+        return ""
+    v = str(lay[i]).strip().lower()
+    try:
+        f = float(v)
+    except ValueError:
+        return v
+    return "" if not np.isfinite(f) or f == 0.0 else "%g" % f
 
 
 def _box_hit(b, box):
@@ -96,6 +125,7 @@ def parts(frame, cells, box, reach=REACH_M):
     import roads
     near = (box[0] - reach, box[1] - reach, box[2] + reach, box[3] + reach)
     decks = road_decks(frame, cells, near) if SIDEWALK_SKIP_ON else None
+    ways = carriageways(frame, cells, near) if TRIM_ON else None
     seen, out = set(), []
     for feats in cells:
         if feats is None or len(feats) == 0 or "class" not in feats.attrs:
@@ -135,7 +165,11 @@ def parts(frame, cells, box, reach=REACH_M):
                             surface = "asphalt"
                         tag = feats.attrs.get("osm_bridge")
                         simple = tag is None or str(tag[i]).strip().lower() in ("", "yes", "true", "1")
-                        style = Footbridge(WALK_SURFACES.get(surface), simple and w <= LIGHT_WIDTH_M and L <= LIGHT_SPAN_M)
+                        on = on_carriageway(xy, w / 2.0 + PARAPET_T, ways, _layer(feats, i))
+                        if on is not None and (on == ON_ROAD_BRIDGE).all():
+                            continue            # (all of it on a road bridge's carriageway)
+                        style = Footbridge(WALK_SURFACES.get(surface), simple and w <= LIGHT_WIDTH_M and L <= LIGHT_SPAN_M,
+                                           None if on is None or not on.any() else tuple(int(v) for v in on))
                         out.append((fid, xy, w, style))
     out.sort(key=lambda p: (p[0], float(p[1][0, 0]), float(p[1][0, 1])))
     return out
@@ -176,6 +210,73 @@ def road_decks(frame, cells, box):
     if not A:
         return None
     return np.concatenate(A), np.concatenate(B), np.concatenate(R)
+
+
+def carriageways(frame, cells, box):
+    """(a (m, 2), b (m, 2), half width (m,), kind (m,), layer [m]): the segments of every road's line meeting box (its
+    ground and bridge pieces, not its long tunnels; walkways left out), with half its width, ON_GROUND_ROAD /
+    ON_ROAD_BRIDGE and its OSM layer (_layer); None if there are none. Pure."""
+    import mapgeom
+    import railways
+    import roads
+    A, B, H, K, Y = [], [], [], [], []
+    for feats in cells:
+        if feats is None or len(feats) == 0 or "class" not in feats.attrs:
+            continue
+        cls = np.asarray(feats.attrs["class"]).astype(str)
+        specs = roads.road_specs(feats)
+        bspecs = roads.bridge_specs(feats)     # (road_specs leaves a road bridge to the decks)
+        fb = None
+        for i, sp in enumerate(specs):
+            sp = sp if sp is not None else bspecs[i]
+            if sp is None or cls[i] in WALK_CLASSES:
+                continue
+            fb = feats.boxes(frame) if fb is None else fb
+            if not _box_hit(fb[i], box):
+                continue
+            hw = float(getattr(sp, "width", sp[0] if isinstance(sp, tuple) else 0.0)) / 2.0
+            if hw <= 0.0:
+                continue
+            for kind, rings in railways._pieces(feats, i):
+                if kind == "tunnel":
+                    continue
+                for ring in rings:
+                    e, n = mapgeom.enu_xy(feats, frame, ring)
+                    xy = np.c_[e, n]
+                    if len(xy) < 2:
+                        continue
+                    A.append(xy[:-1])
+                    B.append(xy[1:])
+                    H.append(np.full(len(xy) - 1, hw))
+                    K.append(np.full(len(xy) - 1, ON_ROAD_BRIDGE if kind == "bridge" else ON_GROUND_ROAD))
+                    Y.extend([_layer(feats, i)] * (len(xy) - 1))
+    if not A:
+        return None
+    return np.concatenate(A), np.concatenate(B), np.concatenate(H), np.concatenate(K), np.array(Y, dtype=object)
+
+
+def on_carriageway(xy, half, ways, layer=""):
+    """Per point of a walkway piece xy (k, 2) of OSM layer `layer` whose cross-section reaches `half` m from its line:
+    0, or the kind (ON_ROAD_BRIDGE before ON_GROUND_ROAD) of a road's carriageway (ways: carriageways') its line or an
+    outer edge there is on, a road bridge's of its layer or a ground road's; None without ways. Pure."""
+    if ways is None or len(xy) < 2:
+        return None
+    a, b, hw, kind, lay = ways
+    d = b - a
+    L = dnp.hypot(d[:, 0], d[:, 1])
+    ok = (L > 1e-9) & ((kind == ON_GROUND_ROAD) | (lay == layer))
+    a, d, hw, kind, L = a[ok], d[ok], hw[ok], kind[ok], L[ok]
+    if not len(a):
+        return np.zeros(len(xy), np.int64)
+    w = np.gradient(xy, axis=0)
+    w = w / np.maximum(dnp.hypot(w[:, 0], w[:, 1]), 1e-9)[:, None]
+    n = np.c_[-w[:, 1], w[:, 0]]
+    hit = np.zeros((len(xy), len(a)), bool)
+    for q in (xy, xy + n * half, xy - n * half):          # (its cross-section: the line and both outer edges)
+        t = np.clip(((q[:, None, :] - a[None]) * d[None]).sum(2) / (L * L)[None], 0.0, 1.0)
+        off = q[:, None, :] - (a[None] + t[..., None] * d[None])
+        hit |= dnp.hypot(off[..., 0], off[..., 1]) < hw[None]
+    return np.where(hit, kind[None], 0).max(1).astype(np.int64)
 
 
 def along_deck(xy, decks):
@@ -292,6 +393,9 @@ def add(mesh, bridges, ground, crossers, ex, concrete, small, obstacles=None):
             continue
         inside = (xy[:, 0] >= ex[0] - reach) & (xy[:, 0] <= ex[2] + reach) & \
                  (xy[:, 1] >= ex[1] - reach) & (xy[:, 1] <= ex[3] + reach)
+        if style.on_road is not None:       # (TRIM_ON: not on a carriageway, unless clearing a street's)
+            on = np.asarray(style.on_road, np.int64)
+            inside &= ~((on == ON_ROAD_BRIDGE) | ((on == ON_GROUND_ROAD) & (z - depth - zg < TRIM_CLEAR_M)))
         if not inside.any():
             continue
         material = mesh.mat(style.material) if style.material is not None else concrete

@@ -147,7 +147,8 @@ class FootbridgeTest(unittest.TestCase):
     # against the landing (r1, r2, r3) draw the same deck, style, rails and posts in both tiles.
     def test_no_landing_is_left_in_the_footbridge_or_its_edges(self):
         import dataclasses
-        self.assertEqual([f.name for f in dataclasses.fields(footbridges.Footbridge)], ["material", "light"])
+        # (on_road: footbridges.TRIM_ON's mask of the points on a carriageway, not a landing; compare=False)
+        self.assertEqual([f.name for f in dataclasses.fields(footbridges.Footbridge)], ["material", "light", "on_road"])
         for name in ("_landings", "_land_ends", "_with_landing_roads", "LANDING_MAX_GRADE"):
             self.assertFalse(hasattr(footbridges, name), name)
         # (a light asphalt span on a bank with a 6 % crossfall: the landing eased its edges to the bank; now the
@@ -184,9 +185,11 @@ class FootbridgeTest(unittest.TestCase):
 
     def test_another_bridge_does_not_change_a_span_at_the_r2_witness(self):
         # (Codex r2 on #1605 P2: a 14 m motorway's centreline 7.5 m off a span's line; with the landing, another
-        # footbridge in the west tile only changed which roads the landing saw: 9.979614 vs 10.039614 m)
+        # footbridge in the west tile only changed which roads the landing saw: 9.979614 vs 10.039614 m. The motorway
+        # here 8.5 m off: at 7.5 m the span's parapet stood 0.65 m inside its carriageway at its level, which
+        # footbridges.TRIM_ON leaves out, test_no_deck_on_a_carriageway_at_any_share)
         def cell(other):
-            lines = [[(254., 128.), (314., 128.)], [(236., 135.5), (320., 135.5)]]
+            lines = [[(254., 128.), (314., 128.)], [(236., 136.5), (320., 136.5)]]
             classes = ["footway", "motorway"]
             flags = [(0, "is_bridge")]
             if other:
@@ -386,10 +389,55 @@ class FootbridgeTest(unittest.TestCase):
         if m is not None:
             P = np.asarray(m[0])
             self.assertFalse((np.abs(P[:, 0] - 100.0) < 6.85).any(), "nothing of it on the street's carriageway")
+        # (a walkway along a road bridge for under SIDEWALK_SHARE of its length: test_no_deck_on_a_carriageway_at_any_share)
         # the sidewalk on the bridge of a road in another map cell (the tiles hand every cell round them)
         walk = features([[(100.0, 132.4), (160.0, 132.4)]], ["footway"], flags=[(0, "is_bridge")], ids=["w"])
         other = features([list(road)], ["secondary"], widths=[(0, 10.4)], flags=[(0, "is_bridge")], ids=["r"])
         self.assertEqual(footbridges.parts(FRAME, [walk, other], (0., 0., 256., 256.)), [])
+
+    def test_no_deck_on_a_carriageway_at_any_share(self):
+        # a walkway bridge along a 13.7 m street's bridge for its first 25 m (6.5 m off its line: inside its half width),
+        # then away from it over the river: under SIDEWALK_SHARE along it, so it keeps a deck of its own, but none of it
+        # stands on the street's carriageway (South Jefferson Street, Roanoke: a sidewalk's parapet end in the outer
+        # lane, 2026-12-20). Where it leaves the street it keeps its deck, at the same heights.
+        street = ((90.0, 128.0), (170.0, 128.0))
+        walk = ((100.0, 134.5), (125.0, 134.5), (150.0, 165.0))
+        f = features([list(walk), list(street)], ["footway", "secondary"], widths=[(1, 13.7)],
+                     flags=[(0, "is_bridge"), (1, "is_bridge")], subtypes=["road", "road"])
+        got = [p for p in footbridges.parts(FRAME, [f], (0., 0., 256., 256.)) if p[0] == "id000"]
+        self.assertEqual(len(got), 1, "under SIDEWALK_SHARE along the street: a deck of its own")
+        m = railways.tile_mesh(FRAME, 0, 0, [f], valley)
+        self.assertIsNotNone(m)
+        P = np.asarray(m[0])
+        on = (np.abs(P[:, 1] - 128.0) < 6.85) & (P[:, 0] > 90.0) & (P[:, 0] < 170.0)
+        self.assertFalse(on.any(), "nothing of it on the street's carriageway: %s" % P[on][:3])
+        self.assertTrue((P[:, 1] > 145.0).any(), "its deck where it leaves the street")
+        with unittest.mock.patch.object(footbridges, "TRIM_ON", False):
+            Q = np.asarray(railways.tile_mesh(FRAME, 0, 0, [f], valley)[0])
+        self.assertTrue(((np.abs(Q[:, 1] - 128.0) < 6.85) & (Q[:, 0] > 90.0) & (Q[:, 0] < 170.0)).any(),
+                        "(the case: without the rule its parapet stands on the carriageway)")
+        srt = lambda A: A[np.lexsort(np.round(A, 3).T[::-1])]  # noqa: E731
+        np.testing.assert_allclose(srt(P[P[:, 1] > 150.0]), srt(Q[Q[:, 1] > 150.0]), atol=1e-6,
+                                   err_msg="the same deck where it leaves the street")
+
+        # a footbridge whose end lands on a ground street's lanes (deck() never raises its ends: END_M), crossing it:
+        # that end is left out, the span over the river kept (Pittsburgh by Smithfield Street, 40.4367 N 80.0008 W)
+        street = ((98.0, 60.0), (98.0, 200.0))         # (a 6 m street: its lanes to x = 101)
+        f = features([list(((100.5, 128.0), (160.0, 128.0))), list(street)], ["footway", "residential"],
+                     widths=[(1, 6.0)], flags=[(0, "is_bridge")], subtypes=["road", "road"])
+        P = np.asarray(railways.tile_mesh(FRAME, 0, 0, [f], valley)[0])
+        self.assertFalse(((P[:, 0] < 98.0 + 3.0) & (np.abs(P[:, 1] - 128.0) < 3.0)).any(), "nothing on the street's lanes")
+        self.assertTrue((P[:, 0] > 140.0).any(), "the span over the river")
+        with unittest.mock.patch.object(footbridges, "TRIM_ON", False):
+            Q = np.asarray(railways.tile_mesh(FRAME, 0, 0, [f], valley)[0])
+        self.assertTrue(((Q[:, 0] < 98.0 + 3.0) & (np.abs(Q[:, 1] - 128.0) < 3.0)).any(), "(the case)")
+
+        # along a ground street the piece is kept and marked (add leaves out only what does not clear the street)
+        low = ((90.0, 128.0), (170.0, 128.0))
+        f = features([list(((95.0, 131.0), (165.0, 131.0))), list(low)], ["footway", "secondary"], widths=[(1, 13.7)],
+                     flags=[(0, "is_bridge")], subtypes=["road", "road"])
+        (_, _, _, style), = footbridges.parts(FRAME, [f], (0., 0., 256., 256.))
+        self.assertTrue(style.on_road is not None and set(style.on_road) == {footbridges.ON_GROUND_ROAD})
 
     def test_under_a_model_bridge_left_out(self):
         """GitHub #1071: Perth's Elizabeth Quay footbridge is a 3dmr model; the walkway's own deck stood in it."""
