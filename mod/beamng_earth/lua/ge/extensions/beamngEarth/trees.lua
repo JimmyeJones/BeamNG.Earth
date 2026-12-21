@@ -868,7 +868,10 @@ local MATERIALS = {
 }
 
 local stopwatch = require('beamngEarth/stopwatch')
-M.clock = stopwatch.new      -- the tree frame's clock (FRAME_MS; tests: their own)
+-- every timer here (the frame's FRAME_MS, the last pass's RECHECK_S, the ghosts', the shape list's save): tests give
+-- their own (test_trees: a stopped clock, so a loaded machine changes nothing; it failed on whichever check a slow
+-- pass happened to hit, 2026-12-20)
+M.clock = stopwatch.new
 local tiles = {}        -- key "a:tx_ty" -> { anchor, cx, cy, f (flat items), s (stride), n, made = { i -> item }, shown }
 -- ... their keys in an array too (key -> its index in tileAt), for the tree passes' loops over every tile: a numeric
 -- loop is compiled, pairs() runs in LuaJIT's interpreter (5,500 tiles: most of a pass, 2026-11-02). setTile keeps both.
@@ -1849,7 +1852,7 @@ function M.transform(xf, geodesy, newAnchor)
       any = true
     end
   end
-  if any then ghostSince = stopwatch.new(); dirty = true end
+  if any then ghostSince = M.clock(); dirty = true end
 end
 
 -- A geotile into anchor a's world: its Forest takes the move from where its items were made (madePl) to the new
@@ -2024,7 +2027,7 @@ function M.saveShapes(force)
   for sh in pairs(everMade) do list[#list + 1] = sh end
   table.sort(list)
   while #list > M.SHAPES_MAX do list[#list] = nil end
-  savedN, saveClock = everN, stopwatch.new()
+  savedN, saveClock = everN, M.clock()
   return (pcall(writeFile, M.SHAPES_FILE, jsonEncode({ v = 1, shapes = list })))
 end
 local catalogued = nil      -- shape (any spelling, unspelled) -> true for the CATALOG's
@@ -2149,7 +2152,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
     local lp = lastPass or passMark
     passMark = lp
     lp.anchor, lp.x, lp.y, lp.vx, lp.vy = anchorId, player.x, player.y, view and view.x, view and view.y
-    lp.clock = stopwatch.new()
+    lp.clock = M.clock()
     lastPass = lp
   else
     lastPass = nil

@@ -1630,7 +1630,38 @@ local function overtakeScan(now)
     function(id) return localplayers.controlled(id, getObjectByID(id), controlled) end)
 end
 
+-- The game's map holds a graph of another anchor's frame (a teleport: the old place's graph, no rebase moving it): it
+-- goes at once, an empty map until the new place's graph comes. Its nodes stood anywhere in the new frame (a stale
+-- graph's node in Baltimore's harbour, 330 m from any node of Baltimore's own: the autodrive tool's route snap set a
+-- test car on it and it sank, 2026-12-20), and the AI and the GPS planned on them.
+local function clearStale(aid)
+  local okG, gps = pcall(require, 'beamngEarth/gps')
+  local mOld = map.getMap and map.getMap()
+  local keep = okG and gps.beforeGraph and gps.beforeGraph(mOld and mOld.nodes) or nil
+  ours = true
+  local ok, err = pcall(map.reset, {})
+  ours = false
+  applied, snap, cuts, pendingSignals = nil, nil, {}, nil
+  if not ok then
+    log('E', 'beamngEarth', 'navgraph: map.reset (stale graph): ' .. tostring(err))
+    return
+  end
+  local m = map.getMap()
+  if persistent and persistent ~= m.nodes then
+    table.clear(persistent)
+    m.nodes = persistent
+  else
+    persistent = m.nodes
+  end
+  if keep and okG and gps.afterGraph then pcall(gps.afterGraph, keep, m.nodes, false) end
+  be:queueAllObjectLua('mapmgr.requestMap()')
+  local mr = rawget(_G, 'ui_apps_minimap_roads')
+  if mr and mr.reset then pcall(mr.reset) end
+  log('I', 'beamngEarth', 'navgraph: the last place\'s graph cleared (anchor ' .. tostring(aid) .. ')')
+end
+
 function M.update(aid, b, gov)
+  if M.enabled and applied and applied.anchor ~= aid and not (graph and graph.anchor == aid) then clearStale(aid) end
   if not M.enabled or not graph then return end
   local t0 = os.clock()
   do

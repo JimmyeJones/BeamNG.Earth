@@ -765,4 +765,56 @@ do
   end
 end
 
+-- a teleport to a new anchor (no rebase moving the graph): the old frame's graph leaves the game's map at once, not when
+-- the new place's graph comes. Its nodes in the new frame stood anywhere: the autodrive tool's route snap set a test car
+-- on one in Baltimore's harbour (no node of Baltimore's own graph within 330 m of it, 2026-12-20)
+do
+  N.reset()
+  N.enabled = true
+  local names = { 'jsonDecode', 'readFile', 'writeFile', 'jsonEncode', 'map', 'be', 'path', 'getObjectByID',
+                  'gameplay_traffic' }
+  local sg = {}
+  for _, k in ipairs(names) do sg[k] = rawget(_G, k) end
+  local log0 = rawget(_G, 'log')
+  if not log0 then log = function() end end
+  jsonDecode = function() return { nodes = { a = { 0, 0, 1, 4 }, b = { 50, 0, 1, 4 } },
+    edges = { { 'a', 'b', 0, 1, 1, 11.2, 0.8, 4 } } } end
+  readFile = function() return '{}' end
+  writeFile = function() end
+  jsonEncode = function() return '{}' end
+  path = { getPathLevelInfo = function() return '' end }
+  local world, resets = {}, 0
+  map = { reset = function(n) world.nodes = n; resets = resets + 1 end, getMap = function() return world end,
+          findClosestRoad = function() return nil end }
+  be = { getPlayerVehicleID = function() return -1 end, queueAllObjectLua = function() end, sendToMailbox = function() end }
+  getObjectByID = function() return nil end
+  gameplay_traffic = nil
+  table.clear = table.clear or function(t) for k in pairs(t) do t[k] = nil end end
+  local clock0, now = os.clock, 2000
+  os.clock = function() return now end
+  local box = { -500, -500, 500, 500 }
+  T.check(N.onMessage({ anchorId = 1, path = 'x', serial = 1 }, 1), 'stale: a graph for anchor 1')
+  N.update(1, box)
+  T.check(world.nodes and world.nodes.a ~= nil, 'stale: applied in the game\'s map')
+  N.update(2, box)                  -- teleported: anchor 2, its graph not here yet
+  T.check(world.nodes ~= nil and next(world.nodes) == nil, 'stale: the old frame\'s graph cleared from the map at once')
+  local r = resets
+  N.update(2, box)
+  T.check(resets == r, 'stale: cleared once, not every frame')
+  now = now + 10
+  T.check(N.onMessage({ anchorId = 2, path = 'x', serial = 2 }, 2), 'stale: the new place\'s graph comes')
+  N.update(2, box)
+  T.check(world.nodes and world.nodes.a ~= nil, 'stale: the new graph applied')
+  -- a rebase moves the graph with the frame (transform): kept, never cleared in between
+  r = resets
+  N.transform({ apply = function(_, x, y, z) return x + 10, y, z end }, 3)
+  N.update(3, box)
+  T.check(world.nodes and world.nodes.a ~= nil and world.nodes.a.pos.x == 10, 'stale: a moved graph applied, not cleared (' ..
+    tostring(world.nodes and world.nodes.a and world.nodes.a.pos.x) .. ')')
+  os.clock = clock0
+  for _, k in ipairs(names) do _G[k] = sg[k] end
+  if not log0 then log = nil end
+  N.reset()
+end
+
 T.done('test_navgraph')
