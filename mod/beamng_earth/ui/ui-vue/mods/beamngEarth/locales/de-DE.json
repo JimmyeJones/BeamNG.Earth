@@ -524,6 +524,8 @@
   "navigation.damage": "Automatisches Fahren aus: Das Fahrzeug ist beschädigt",
   "navigation.destination": "Ziel",
   "navigation.evCharger": "Ladestation",
+  "navigation.ferry": "Die Route nimmt eine Fähre ({name}): Das automatische Fahren hält an ihrem Anleger",
+  "navigation.ferryStop": "Automatisches Fahren aus: Die Route nimmt hier eine Fähre",
   "navigation.fuelStation": "Tankstelle",
   "navigation.lowCharge": "Niedriger Ladestand: Nächste Ladestation in {distance} km. {action}",
   "navigation.lowFuel": "Wenig Kraftstoff: Nächste Tankstelle in {distance} km. {action}",

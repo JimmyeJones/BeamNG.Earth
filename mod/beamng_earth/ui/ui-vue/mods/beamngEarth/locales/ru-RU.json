@@ -526,6 +526,8 @@
   "navigation.damage": "Автовождение отключено: автомобиль повреждён",
   "navigation.destination": "пункт назначения",
   "navigation.evCharger": "Зарядная станция",
+  "navigation.ferry": "Маршрут проходит по парому ({name}): автовождение остановится у причала",
+  "navigation.ferryStop": "Автовождение отключено: здесь маршрут идёт по парому",
   "navigation.fuelStation": "Заправка",
   "navigation.lowCharge": "Низкий заряд: до ближайшей станции {distance} км. {action}",
   "navigation.lowFuel": "Мало топлива: до ближайшей заправки {distance} км. {action}",

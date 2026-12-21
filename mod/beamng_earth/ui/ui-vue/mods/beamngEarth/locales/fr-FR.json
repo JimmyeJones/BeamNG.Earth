@@ -525,6 +525,8 @@
   "navigation.damage": "Conduite automatique désactivée : le véhicule est endommagé",
   "navigation.destination": "destination",
   "navigation.evCharger": "Borne de recharge",
+  "navigation.ferry": "L'itinéraire emprunte un ferry ({name}) : la conduite automatique s'arrête à son terminal",
+  "navigation.ferryStop": "Conduite automatique désactivée : l'itinéraire emprunte un ferry ici",
   "navigation.fuelStation": "Station-service",
   "navigation.lowCharge": "Batterie faible : borne la plus proche à {distance} km. {action}",
   "navigation.lowFuel": "Carburant faible : station-service la plus proche à {distance} km. {action}",

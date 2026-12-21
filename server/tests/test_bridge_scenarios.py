@@ -394,6 +394,27 @@ class RampTieScenarios(unittest.TestCase):
         _, rz = roads._tie_beside([main, ramp], [main_z, ramp_z + 1.6], [mspec, rspec], [False, True])
         self.assertAlmostEqual(float(rz[0]), 12.0, places=6, msg="a small gap at the fork still closed")
 
+    def test_measured_ramp_one_surface_where_the_slabs_overlap(self):
+        # a measured ramp merging onto its road's deck, flat while the road comes down 1 % to their joint: where the
+        # slabs overlap it is held at the road's height (I-664 southbound in Newport News: let go 0.5 m under it,
+        # 1.5 m of the main slab's edge over the ramp's lane, a car damaged at 58 km/h, 2026-12-20)
+        xs = np.arange(0.0, 301.0, 2.0)
+        main = np.c_[xs, np.zeros_like(xs)]
+        ramp = np.c_[xs, -40.0 * (300.0 - xs) / 300.0]       # joining it at x = 300 (its end on the main's end)
+        main_z = 0.01 * (300.0 - xs)                         # 3 m at x = 0 down to the joint
+        ramp_z = np.zeros(len(xs))                           # measured level
+        mspec = roads.Spec(width=14.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        rspec = roads.Spec(width=8.3, kind="paved", urban=False, cls="motorway", oneway=True, link=True)
+        mz, rz = roads._tie_beside([main, ramp], [main_z, ramp_z], [mspec, rspec], [True, True])
+        np.testing.assert_allclose(mz, main_z, err_msg="the main deck as solved")
+        over = 40.0 * (300.0 - xs) / 300.0 - (14.0 + 8.3) / 2 <= 0.0      # the slabs overlap from x ~ 216
+        self.assertGreater(int(over.sum()), 30)
+        np.testing.assert_allclose(rz[over], main_z[over], atol=1e-6, err_msg="one surface where the slabs overlap")
+        g = np.abs(np.diff(rz)) / np.hypot(*np.diff(ramp, axis=0).T)
+        self.assertLessEqual(float(g.max()), 0.01 + roads.TIE_EASE_GRADE + 1e-6, "eased back, no step")
+        far = xs < 150.0
+        np.testing.assert_allclose(rz[far], ramp_z[far], err_msg="the lidar's heights where the slabs are apart")
+
 
 class EndJoinScenarios(unittest.TestCase):
     """Ends within 0.5 m of a point already in a node join it (four ramps' ends at a Springfield junction, each within

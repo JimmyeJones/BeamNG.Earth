@@ -523,6 +523,8 @@
   "navigation.damage": "已關閉自動駕駛：車輛受損",
   "navigation.destination": "目的地",
   "navigation.evCharger": "充電站",
+  "navigation.ferry": "路線包含渡輪（{name}）：自動駕駛將在碼頭停下",
+  "navigation.ferryStop": "已關閉自動駕駛：路線在此搭乘渡輪",
   "navigation.fuelStation": "加油站",
   "navigation.lowCharge": "電量不足：最近的充電站距此 {distance} km。{action}",
   "navigation.lowFuel": "燃油不足：最近的加油站距此 {distance} km。{action}",

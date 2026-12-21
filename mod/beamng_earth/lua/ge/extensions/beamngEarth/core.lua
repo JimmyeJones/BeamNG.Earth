@@ -2268,6 +2268,14 @@ local function updateDropHold(dt)
     log('I', 'beamngEarth', string.format('drop hold: the car is %.0f m from the block; paused until its ground, bridges ' ..
       'and buildings load', box and math.max(box[1] - pl.x, pl.x - box[3], box[2] - pl.y, pl.y - box[4], 0) or -1))
     loadprogress.start(st.clock)    -- a jump the mod did not make (F7, the world editor): the bar says "Loading" too
+    -- the car's reference point over its lowest point (drophold.step: a car standing on the ground is let go there),
+    -- from its box as it was dropped (upright: the box's lowest face), before the pause
+    local okB, base = pcall(function()
+      local ob = veh:getSpawnWorldOOBB()
+      local c, half = ob:getCenter(), ob:getHalfExtents()
+      return pl.z - (c.z - math.abs(half.z))
+    end)
+    if okB and type(base) == 'number' and base >= 0 and base < 5 then h.base = base end
     if not simPaused() then
       simPause(true)
       h.pausedByUs = true

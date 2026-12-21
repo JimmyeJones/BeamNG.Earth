@@ -22,6 +22,13 @@ M.SETTLE_FRAMES = 3     -- frames after the covering block's commit (its collisi
 M.MAX_S = 30            -- s without progress (no block being built: offline, a server that cannot build there): let go
 M.UNDER_M = 0.5         -- the drop point this close over the ground or under it: the car goes onto the ground
 M.LIFT_M = 1.0          -- ... this far above it
+-- With the car's own height known (h.base: its reference point this far over its lowest point, core.lua from its box at
+-- the hold's start), its lowest point decides instead: a car standing on the ground is let go where it stands (its
+-- reference point is only ~0.2 m over the ground, and the rule above lifted a car the mod's own route recovery had set on
+-- a road 1 m and dropped it: damage 288, Baltimore 2026-12-20); one sunk more than SUNK_M into it is set with its lowest
+-- point CLEAR_M over it.
+M.SUNK_M = 0.2          -- m: tyres pressed this far into the ground are still standing on it
+M.CLEAR_M = 0.3         -- m over the ground for a sunk car's lowest point (as gps.lua's recovery sets a car)
 -- Bridges and buildings too (the user, 2026-10-19: "The teleport pause works for the ground but bridges and buildings
 -- take longer to get collision and when it unpauses they often dont"): with the ground in, the hold also waits for the
 -- road tiles within NEAR_M (their decks, tunnels, sidewalks and buildings made and solid: roads.readyAround), at most
@@ -51,7 +58,7 @@ function M.observe(h, x, y, z, speed, dt, anchorId, box, busy, nearReady)
   if d <= M.JUMP_M or d <= last.speed * (dt or 0) * 5 then return nil end
   -- dropped onto the block (up to its edge): its ground is there, and the bridges and buildings too unless nearReady says
   if inside(box, x, y, 0) and (not nearReady or nearReady(x, y)) then return nil end
-  h.active, h.x, h.y, h.z, h.since, h.settle, h.nearSince = true, x, y, z, nil, nil, nil
+  h.active, h.x, h.y, h.z, h.since, h.settle, h.nearSince, h.base = true, x, y, z, nil, nil, nil, nil
   return 'start'
 end
 
@@ -87,6 +94,11 @@ function M.step(h, now, box, blockSerial, groundZ, building, near)
     if now - h.nearSince < M.NEAR_MAX_S then return nil end
   end
   h.active = false
+  if h.base then
+    local low = h.z - h.base
+    if low < groundZ - M.SUNK_M then return 'place', groundZ + h.base + M.CLEAR_M end
+    return 'release'
+  end
   if h.z < groundZ + M.UNDER_M then return 'place', groundZ + M.LIFT_M end
   return 'release'
 end

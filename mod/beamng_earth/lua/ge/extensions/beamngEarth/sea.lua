@@ -190,6 +190,14 @@ local function tileAt(p)
   return best
 end
 
+-- The sea's surface height at (x, y) in the current anchor frame (the tile there, tilted as the physics block reads it),
+-- or nil where the server has no sea tile (gps.lua: a car never set down in the water).
+function M.surfaceAt(x, y)
+  local t = tileAt({ x = x, y = y })
+  if not t or not t.z then return nil end
+  return t.z - (t.nx or 0) * (x - t.x) - (t.ny or 0) * (y - t.y)
+end
+
 -- gridSize, set first: the engine logs a warning when gridSize exceeds the scale, checked against the scale the block
 -- has at that moment (100 m until setScale; and the default gridSize, 128, warned at our setScale)
 local function setGridSize(o, size)

@@ -363,6 +363,12 @@ local st = beamngEarth_core and beamngEarth_core._state and beamngEarth_core._st
 local a = st and st.anchor
 local gx, gy = 0, 0
 if a and a.geodeticToEnu then gx, gy = a:geodeticToEnu(tlat, tlon, 0) end
+-- never a node in the water (the sea over its ground: Baltimore's harbour, 2026-12-20; gps.wetAt)
+local gps = require('beamngEarth/gps')
+local function wet(pos)
+  local g = be:getSurfaceHeightBelow(pos + vec3(0, 0, 3))
+  return gps.wetAt(pos.x, pos.y, (g and g > -1e6) and g or pos.z)
+end
 -- every edge both ways it may be driven (the game keeps an edge on one node only; one-way edges from their inNode),
 -- fast enough, running toward the goal: the nearest one's start
 local best, bd, bdir = nil, math.huge, nil
@@ -377,7 +383,7 @@ local function try(from, to, e)
   local T = math.sqrt(tx * tx + ty * ty)
   if L < 1 or (T > 0 and (dx * tx + dy * ty) / (L * T) < 0.3) then return end
   local d = (A.pos.x - p.x) ^ 2 + (A.pos.y - p.y) ^ 2
-  if d < bd then best, bd, bdir = from, d, vec3(dx / L, dy / L, 0) end
+  if d < bd and not wet(A.pos) then best, bd, bdir = from, d, vec3(dx / L, dy / L, 0) end
 end
 for id, n in pairs(m.nodes) do
   for other, e in pairs(n.links or {}) do try(id, other, e); try(other, id, e) end
@@ -400,12 +406,17 @@ local gm = rawget(_G, 'core_groundMarkers')
 local veh = getPlayerVehicle(0)
 local m = map.getMap()
 if not (gm and gm.routePlanner and veh and m and m.nodes) then return 'route snap: no route' end
-local ids = require('beamngEarth/gps').pathNodes(gm.routePlanner.path)
+local gps = require('beamngEarth/gps')
+local ids = gps.pathNodes(gm.routePlanner.path)
 local p = veh:getPosition()
 local best, bd = nil, math.huge
+local function wet(pos)       -- (never onto a node in the water: Baltimore's harbour, 2026-12-20)
+  local g = be:getSurfaceHeightBelow(pos + vec3(0, 0, 3))
+  return gps.wetAt(pos.x, pos.y, (g and g > -1e6) and g or pos.z)
+end
 for k = 1, #ids - 2 do
   local n = m.nodes[ids[k]]
-  if n and n.pos and m.nodes[ids[k + 1]] then
+  if n and n.pos and m.nodes[ids[k + 1]] and not wet(n.pos) then
     local d = (n.pos.x - p.x) ^ 2 + (n.pos.y - p.y) ^ 2
     if d < bd then best, bd = k, d end
   end

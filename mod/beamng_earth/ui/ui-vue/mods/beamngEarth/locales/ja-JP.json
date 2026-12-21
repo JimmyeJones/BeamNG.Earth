@@ -523,6 +523,8 @@
   "navigation.damage": "自動運転を解除しました：車両が損傷しています",
   "navigation.destination": "目的地",
   "navigation.evCharger": "充電施設",
+  "navigation.ferry": "ルートにフェリー（{name}）が含まれます：自動運転はターミナルで停止します",
+  "navigation.ferryStop": "自動運転を解除しました：ここからルートはフェリーです",
   "navigation.fuelStation": "給油所",
   "navigation.lowCharge": "バッテリー残量低下：最寄りの充電施設まで {distance} km。{action}",
   "navigation.lowFuel": "燃料残量低下：最寄りの給油所まで {distance} km。{action}",

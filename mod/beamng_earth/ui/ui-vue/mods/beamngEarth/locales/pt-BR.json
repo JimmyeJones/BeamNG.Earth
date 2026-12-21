@@ -525,6 +525,8 @@
   "navigation.damage": "Direção automática desativada: o carro está danificado",
   "navigation.destination": "destino",
   "navigation.evCharger": "Carregador de veículo elétrico",
+  "navigation.ferry": "A rota inclui uma balsa ({name}): a direção automática para no terminal",
+  "navigation.ferryStop": "Direção automática desativada: a rota pega uma balsa aqui",
   "navigation.fuelStation": "Posto de combustível",
   "navigation.lowCharge": "Bateria fraca: carregador mais próximo a {distance} km. {action}",
   "navigation.lowFuel": "Pouco combustível: posto mais próximo a {distance} km. {action}",
