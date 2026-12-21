@@ -1407,10 +1407,14 @@ def _seam_boxes(roads_):
 # Knoxville's Old City climbs 1.8 m over its 41 m segment up to the crossing node of its first track: the second track,
 # 3.8 m on, read the segment's far start, 1.9 m under its bed (over CROSSING_DZ), was no crossing and kept its ballast,
 # sleepers and rails 0.4-0.7 m proud across the street (2026-12-20). The crossers' lines are tested every
-# CROSSER_STEP_M, their heights linear between the points they were read at (the height at the track, near enough).
+# CROSSER_STEP_M: true_crossers gives them so, their heights read there (the road's own by the track: a yard road at
+# Norfolk's Lambert's Point drops 3.1 m from a junction 168 m off, not along its whole segment: linear between its
+# mapped points it read 1.5 m at the track, 1.7 m over the bed, for -0.8 m, and the active line beside it kept its
+# ballast 0.2-0.9 m proud on the lanes, 2026-12-20); other crossers linear between the points they were read at.
 # BNE_RAIL_CROSSER_DENSE=off: the mapped points, as before.
 CROSSER_STEP_M = STEP_M
 CROSSER_DENSE = os.environ.get("BNE_RAIL_CROSSER_DENSE", "on") != "off"
+CROSSER_GROUND = os.environ.get("BNE_RAIL_CROSSER_GROUND", "on") != "off"   # (true_crossers' lines dense: off, linear)
 _CROSSER_DENSE = [(None, None)]   # [(the crossers list, its dense copy)]: a tile's parts ask with the same list
 
 
@@ -1430,8 +1434,36 @@ def _dense_crossers(crossers):
             out.append((line, hw, lz))
             continue
         d = roads.densify(np.c_[line, lz], CROSSER_STEP_M)
-        out.append((np.ascontiguousarray(d[:, :2]), hw, np.ascontiguousarray(d[:, 2])))
+        zd = np.ascontiguousarray(d[:, 2])
+        if CROSSER_GROUND:
+            zd = _road_envelope(d[:, :2], zd)
+        out.append((np.ascontiguousarray(d[:, :2]), hw, zd))
     _CROSSER_DENSE[0] = (crossers, out)
+    return out
+
+
+# A road read on the ground every CROSSER_STEP_M (true_crossers) can read a cutting or a ditch it passes over (a road
+# over a railway cutting on its own level, no bridge mapped: 7 m down at the track); no road falls into one. Its
+# heights are the ground's upper envelope at CROSSER_GRADE: no lower than a point CROSSER_GRADE x the distance along it
+# under any other point of it.
+CROSSER_GRADE = 0.2
+
+
+def _road_envelope(xy, z):
+    """z (n,) along the polyline xy (n, 2) raised to max over j of z[j] - CROSSER_GRADE x |s - s_j| (two passes along
+    it); non-finite heights are left as they are and pass nothing on. Pure."""
+    z = np.array(z, np.float64)
+    n = len(z)
+    if n < 2:
+        return z
+    ds = dnp.hypot(*np.diff(np.asarray(xy, np.float64)[:, :2], axis=0).T) * CROSSER_GRADE
+    out = z.copy()
+    for order in (range(1, n), range(n - 2, -1, -1)):
+        for i in order:
+            j = i - 1 if order.step == 1 else i + 1
+            drop = ds[i - 1] if order.step == 1 else ds[i]
+            if np.isfinite(out[j]) and np.isfinite(out[i]) and out[j] - drop > out[i]:
+                out[i] = out[j] - drop
     return out
 
 
@@ -2117,7 +2149,9 @@ TRUE_CROSSERS_ON = os.environ.get("BNE_RAIL_TRUE_CROSSINGS", "on") != "off"   # 
 def true_crossers(rail_lines, cr):
     """cr ([(xy, half width)]) without the roads that only touch the track or run beside it (a service road ending at the
     rail, a street along it): a carriageway cuts the track where its centre line crosses the track's, or where the track
-    runs down the street inside it (street_along). rail_lines: the track parts' xy (every STEP_M). Pure."""
+    runs down the street inside it (street_along). rail_lines: the track parts' xy (every STEP_M). Each kept road's line
+    with points every CROSSER_STEP_M (CROSSER_DENSE: its heights, read at its points by the callers, are then the
+    road's own by the track). Pure."""
     if not cr or not rail_lines:
         return cr
     out = []
@@ -2132,6 +2166,9 @@ def true_crossers(rail_lines, cr):
             along = street_along(rail_lines, cr)
         if along[k] is not None:
             out.append((line, hw))
+    if CROSSER_DENSE and CROSSER_GROUND:
+        out = [(np.ascontiguousarray(roads.densify(np.asarray(line, np.float64)[:, :2], CROSSER_STEP_M)[:, :2]), hw)
+               for line, hw in out]
     return out
 
 
