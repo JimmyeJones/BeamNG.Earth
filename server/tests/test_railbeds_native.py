@@ -40,9 +40,19 @@ def ref_bed_heights(z, r=None):
         return ref_avg(ref_avg(z, r), r // 2)
 
 
+def _bits(a):
+    """a's bytes with every NaN made the one quiet NaN: a NaN's sign and payload follow numpy's loops, not the maths
+    (numpy 2.5.5's SIMD add / subtract give +NaN where the kernel's and the older numpy's give -NaN for the same inf -
+    inf, and the other way round: the reference moved, 2026-12-20). Signed zeros and every other bit still count."""
+    a = np.array(a, copy=True)
+    if a.dtype.kind == "f":
+        a[np.isnan(a)] = np.nan
+    return a.tobytes()
+
+
 def same(a, b):
     return (type(a) is type(b) and a.dtype == b.dtype and a.shape == b.shape
-            and a.tobytes() == b.tobytes())
+            and _bits(a) == _bits(b))
 
 
 SPECIAL = [np.nan, np.inf, -np.inf, -0.0, 0.0, 5e-324, -5e-324, 1e308, -1e308, 2.2250738585072014e-308, 1e-300]

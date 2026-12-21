@@ -196,6 +196,8 @@ ENV_INVENTORY = {
     "BNGE_CACHE_WALK_DELAY_S": (ROUTE, "cache: when the eviction walk starts"),
     "BNGE_CATCHUP_LEND": (ROUTE, "earthd: the game's cores lent while catching up (scheduling)"),
     "BNGE_CATCHUP_LEND_NORMAL": (ROUTE, "earthd: ... also at normal priority (scheduling)"),
+    "BNGE_CATCHUP_FAR": (ROUTE, "earthd: the far world lent cores too while catching up (scheduling; A/B)"),
+    "BNGE_DROP_STALE_REQUESTS": (ROUTE, "earthd: a queued request the mod replaced is dropped, not built (scheduling; A/B)"),
     "BNGE_CDAE_PLAIN": (ROUTE, "cdae: the model files' packing on disk"),
     "BNGE_CDN_BASE": (ROUTE, "imagery: where the tile host is"),
     "BNGE_CDN_SWITCH": (ROUTE, "overturepick: where the CDN switch is read"),
@@ -421,7 +423,8 @@ IGNORED_UNREAD = {
 # session, whose keys are the start's own anyway; none of the others.
 NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
-                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS"})
+                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
+                       "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
