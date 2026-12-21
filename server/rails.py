@@ -248,7 +248,8 @@ def tile_chunks(frame, tx, ty, cells, country=None, urban_fn=None, records=None)
             # (and where it runs down a street: railways.street_along cuts its 3D track there, Fells Point's trolley
             # tracks down Thames Street, the user's report 16)
             todo += [(kind, w, meshed, eligible)
-                     for w in _crossing_windows(xy, cw_lines, railways.street_spans(xy, list(eligible.values())))]
+                     for w in _crossing_windows(xy, cw_lines, railways.street_spans(xy, list(eligible.values()),
+                                                                                   worn=bool(wear)))]
         else:
             todo.append((kind, xy, meshed, eligible))
     for kind, xy, meshed, eligible in todo:
