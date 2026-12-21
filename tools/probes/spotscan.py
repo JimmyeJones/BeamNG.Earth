@@ -17,7 +17,13 @@ P = bw._tile_parts(lambda *a, **k: None, fr, (tx, ty), 16, g, True, False, True,
 x0, y0 = roads.tile_bbox(tx, ty)[:2]
 print("tile", tx, ty, "origin", x0, y0)
 def mesh_like(m):
-    return isinstance(m, tuple) and len(m) >= 2 and hasattr(m[0], "__len__") and len(m[0]) and np.ndim(np.asarray(m[0])) == 2
+    try:
+        if not (isinstance(m, tuple) and len(m) >= 2 and hasattr(m[0], "__len__") and len(m[0])):
+            return False
+        a = np.asarray(m[0], float)
+        return a.ndim == 2 and a.shape[1] == 3
+    except Exception:
+        return False
 def scan(name, m, origin):
     Pp = np.asarray(m[0], float) + np.asarray(origin, float); T = np.asarray(m[1], np.int64).reshape(-1, 3)
     mats = m[3] if len(m) > 4 else None; M = np.asarray(m[4]) if len(m) > 4 else None
@@ -32,6 +38,10 @@ def scan(name, m, origin):
             n_ = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]); nn = np.linalg.norm(n_, axis=1)
             vert = int(((nn > 1e-9) & (np.abs(n_[:, 2]) < 0.3 * np.maximum(nn, 1e-12))).sum())
             cc = t.mean(1)
+            if ZR is not None:
+                vv = (nn > 1e-9) & (np.abs(n_[:, 2]) < 0.3 * np.maximum(nn, 1e-12)) & (t[:, :, 2].max(1) > ZR + 0.3)
+                for tt in t[vv]:
+                    print("        UP face x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f" % (tt[:, 0].min(), tt[:, 0].max(), tt[:, 1].min(), tt[:, 1].max(), tt[:, 2].min(), tt[:, 2].max()))
             print("     mat %-26s n %4d vertical %4d z %.2f..%.2f  x %.1f..%.1f y %.1f..%.1f" % (
                 mats[k], len(sel), vert, t[:, :, 2].min(), t[:, :, 2].max(), cc[:, 0].min(), cc[:, 0].max(), cc[:, 1].min(), cc[:, 1].max()))
 for nm in sorted(vars(P)):
