@@ -5489,6 +5489,10 @@ def deck_profile(lines, ground_fn, crossings=(), clear=None, grade=None, lift=No
     fast: a motorway's or trunk's chain (deck_curve's FAST_DECK_ENDS rule). level_clear: per part the clearance a
     higher part asks over it (LEVEL_SPACING: its own road's class, a RoadClear), or None: `clear`. Pure given
     ground_fn."""
+    # (a crossing at no height (under a closed loop of parts, whose heights deck_heights leaves NaN; a road where the
+    # ground has none) asks nothing: its NaN reached the curve's requirement and length, a ValueError that lost the
+    # whole chain, I-610 by the Galleria in Houston, 2026-12-21)
+    crossings = [c for c in crossings if c[2] is not None and np.isfinite(c[2])]
     if DECK_K_SPEED and crest is not None:
         base = _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, None, fast,
                              level_clear)
@@ -5549,6 +5553,8 @@ def _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, width
         for hi, sh, lo, sl in stacks:               # a deck over another along it (an upper roadway)
             extra.append((hi, sh, float(dnp.interp(sl, arcs[lo], zs[lo])),
                           None if level_clear is None else level_clear[lo], levels[hi]))
+        # (none under a part at no height: a closed loop's, deck_heights; its NaN lost the chain, by the Galleria)
+        extra = [e for e in extra if np.isfinite(e[2])]
         if not extra:
             break
         new = deck_profile_once(lines, ground_fn, list(crossings) + extra, clear, grade, lift, n_road=n_road,
@@ -8752,6 +8758,7 @@ OBS_HID_END_ON = os.environ.get("BNE_OBS_HID_END", "on") != "off"     # (a joint
 OBS_HID_CARRY_ON = os.environ.get("BNE_OBS_HID_CARRY", "on") != "off"
 OBS_HID_SAME_M = 2.0
 OBS_STACK_CAP_ON = os.environ.get("BNE_OBS_STACK_CAP", "on") != "off"   # (_cap_hidden_under)
+OBS_STACK_FLOOR_ON = os.environ.get("BNE_OBS_STACK_FLOOR", "on") != "off"   # (_cap_hidden_under: not onto a deck under it)
 OBS_STACK_GAP_M = 4.5   # m: a hidden deck nearer than this under the one over it (its slab trimmed: roadmesh.TRIM_DZ)
 OBS_HID_CARRY_M = 10.0      # m: ... and only from a sample this near the end (a longer carry stays no measurement)
 OBS_UNDER_SHARE = 0.7       # a sample this share of the two half widths from a higher deck's line is under it
@@ -8840,12 +8847,14 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0):
         return zs
     pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
     arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))] if len(p) >= 2 else np.zeros(len(p)) for p in pts]
-    cons = {}
+    cons, floors = {}, {}
     for hi, sh, lo, sl in _deck_stacks(lines, levels, widths, step):
         if not (np.isfinite(zs[hi]).all() and np.isfinite(zs[lo]).all()):
             continue
         top = float(dnp.interp(sh, arcs[hi], zs[hi]))
-        if float(dnp.interp(sl, arcs[lo], zs[lo])) > top - OBS_STACK_GAP_M:
+        under = float(dnp.interp(sl, arcs[lo], zs[lo]))
+        floors.setdefault(hi, []).append((sh, under + clear))
+        if under > top - OBS_STACK_GAP_M:
             cons.setdefault(lo, []).append((sl, top - clear))
     out = list(zs)
     for lo, cs in cons.items():
@@ -8872,7 +8881,12 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0):
             if cf[0] < z0[0] - 1e-6 or cf[-1] < z0[-1] - 1e-6:
                 continue    # (it would move an end: the decks meet there, or part there: a joint or an abutment holds it)
             capf = np.minimum(capf, cf)
-        out[lo] = np.minimum(z0, capf)
+        # nor down onto a deck under it in turn: held a clearance over that one, DECK_GRADE either way from it (I-93
+        # by the Zakim Bridge: capped under the ramp over it, it came down to 1.9 m over the ramp crossing under it)
+        floorf = np.full(len(s), -np.inf)
+        for sh, fl in floors.get(lo, ()) if OBS_STACK_FLOOR_ON else ():
+            floorf = np.maximum(floorf, fl - DECK_GRADE * np.abs(s - sh))
+        out[lo] = np.maximum(np.minimum(z0, capf), np.minimum(z0, floorf))
     return out
 
 
