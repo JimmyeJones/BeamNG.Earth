@@ -42,6 +42,17 @@ YIELD_GRADE = .06
 # elevation shows on the surface where the real one lies in a cut (George Massey's south portal asked 0.7 m): such a
 # network stays left out.
 PIN_DROP_MAX_M = 0.25
+# A portal pins its floor to the raw elevation there, unless the roads' own graded surface meeting it (owner.ends: the
+# road plans alone, as a dry tunnel's ends) lies more than PIN_ROAD_M from it: then the elevation holds something the
+# road does not run on (a plaza's structure, a deck over the mouth), and the floor is pinned to the road. The Detroit-
+# Windsor Tunnel's Detroit portal on 183.7 m of elevation, its road graded at 178.7 m: a 4.9 m step at the mouth. Only
+# where the elevation lies off the road to the same side all over the mouth (PIN_ROAD_RUN_M outward): a portal on the
+# wall of a cut, the elevation crossing the road's height just outside it, keeps the raw pin (the Aqua-Line's Kawasaki
+# portal: a road pin there left a 1 m step to the graded approach). Within PIN_ROAD_M the raw pin as before (every
+# such tunnel's profile as it was); and where the road pins cannot be solved (a deck the floor cannot come down from to
+# its cover), the raw pins as before (_profiles' staged).
+PIN_ROAD_M = 0.5
+PIN_ROAD_RUN_M = np.array([0., 2., 4.])     # (outward from the portal: the elevation off the road all over its mouth)
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade
 STEP = 4.
 COVER = 8.
@@ -446,13 +457,25 @@ def _profiles(owner, comp, pool, roads_ground=None):
             log.warning("subsea profile has no water surface datum")
             return None
         level = np.asarray(owner.frame.geodetic_to_enu(lat, lon, np.where(np.isfinite(level), level, 0.))[2])
-        # Pin to the common raw ground datum. Asking the grader for the endpoints here would recurse into
-        # its own tunnel plans. Open approaches are graded to this very same solved floor afterwards.
+        # Pin to the common raw ground datum (the grader with its tunnel plans would recurse here; owner.ends, the road
+        # plans alone, does not: PIN_ROAD_M). Open approaches are graded to this very same solved floor afterwards.
         portal = ground[[0, -1]]
+        road_portal = portal.copy()
+        if getattr(owner, "ends", None) is not None:
+            gfn = owner._raw_ground if owner.raw is not None else owner._ground
+            for e, (at, nx) in enumerate(((0, 1), (-1, -2))):
+                d = q[at] - q[nx]
+                d = d / max(float(dnp.hypot(d[0], d[1])), 1e-9)
+                out = q[at] + np.outer(PIN_ROAD_RUN_M, d)
+                road = np.asarray(owner._ends_ground(out), np.float64)
+                diff = np.asarray(gfn(out), np.float64) - road
+                if np.isfinite(diff).all() and ((diff > PIN_ROAD_M).all() or (diff < -PIN_ROAD_M).all()):
+                    road_portal[e] = road[0]
         if not np.isfinite(ground).all() or not np.isfinite(depth).all():
             log.warning("subsea profile has incomplete ground/water inputs")
             return None
         chains.append(dict(xy=q, s=s, ground=ground, depth=depth, level=level, portal=portal,
+                           road_portal=road_portal,
                            keys=((parts[seq[0][0]][0], seq[0][1]), (parts[seq[-1][0]][0], seq[-1][1])),
                            name=next((pool[parts[i][0]][5] for i, _ in seq if len(pool[parts[i][0]]) > 5 and pool[parts[i][0]][5]), ""),
                            width=max(pool[parts[i][0]][0].width for i, _ in seq)))
@@ -532,91 +555,102 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     key, rev = chains[i]["keys"][0 if at == 0 else 1]
                     joins.add((key, bool((at != 0) != rev)))
             return result, membership, approaches, joins, olds
-    targets, weights, lowers, uppers, reaches, params, yields, drops = [], [], [], [], [], [], [], []
-    for i in active:
-        c = chains[i]; s = c["s"]; wet = c["wet"]
-        t = dnp.interp(s, [0., s[-1]], c["portal"])
-        t = np.where(wet, c["ground"] - COVER, t)
-        w = np.where(wet, 1., .2)
-        upper = np.where(wet, c["ground"] - COVER, c["ground"])
-        t, w, upper = _survey(owner, c, s, wet, t, w, upper)
-        lower = np.full(len(s), -np.inf)
-        for at, p in [(0, c["portal"][0]), (-1, c["portal"][1])]:
-            if len(ends[node(c["xy"][at])]) == 1:
-                if c["depth"][at] > .5:
-                    if _final(owner, [ch["xy"][e] for ch in chains for e in (0, -1)],
-                              "a chain ends under water with nothing mapped beyond"):
-                        return LEFT_OUT
-                    log.warning("subsea chain ends under water; awaiting its missing source continuation")
-                    return None
-                lower[at] = upper[at] = p
-        # (a floor leaves its portal at the grade at most: a dry ground under that reach cannot bound it there. Used
-        # only when the bounds as they are cannot be met: the second solve below, BNE_SUBSEA_RELAX)
-        reach = upper.copy()
-        yielded = upper.copy()
-        for at in (0, -1):
-            if np.isfinite(lower[at]):
-                reach = np.where(wet, reach, np.maximum(reach, lower[at] - GRADE * np.abs(s - s[at])))
-        for at in (0, -1):
-            if np.isfinite(lower[at]):
-                yielded = np.where(wet, np.maximum(yielded, np.minimum(lower[at] - YIELD_GRADE * np.abs(s - s[at]),
-                                                                       c["ground"])), yielded)
-        dropped = lower.copy()
-        for at in (0, -1):
-            if np.isfinite(lower[at]):
-                d = np.abs(s - s[at])
-                inside = d > 0
-                if inside.any():
-                    cap = float(np.min(yielded[inside] + GRADE * d[inside]))     # (wet: the yielded cover)
-                    if lower[at] - PIN_DROP_MAX_M <= cap < lower[at]:
-                        dropped[at] = cap
-        targets.append(t); weights.append(w); lowers.append(lower); uppers.append(upper); reaches.append(reach)
-        yields.append(yielded); drops.append(dropped)
-        params.append([GRADE, K, 2.e4, s[-1] / (len(s) - 1), 200.])
-    rows = []
-    for adjacent in ends.values():
-        selected = [(local[i], at) for i, at in adjacent if i in local]
-        for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
-    pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
-    fast.require(677, "subsea profiles")
-    solve = lambda up, prm=params, lo=lowers: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lo), up, offsets,
-        np.asarray(prm, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
-    z, info = solve(pack(uppers))
+    # The portals pinned to the roads meeting them where the elevation there differs (PIN_ROAD_M), and where that
+    # cannot be solved, to the raw elevation as before: such a network is never lost to the road pins.
     ok = lambda info: info["converged"] and info["feasible"]
-    if not ok(info) and info["infeasible"] and not info["timed_out"]:
-        up = pack(yields)
-        if not np.array_equal(up, pack(uppers)):
-            z, info = solve(up)
-            if ok(info):
-                log.info("subsea profile at %s solved with its cover near its portals yielding to their reach at %.0f %%",
-                         chains[active[0]]["name"] or "an unnamed tunnel", 100. * YIELD_GRADE)
-    if not ok(info) and info["infeasible"] and not info["timed_out"]:
-        lo2 = pack(drops)
-        if not np.array_equal(lo2, pack(lowers)):
-            up2 = np.where(np.isfinite(lo2) & (lo2 < pack(lowers)), lo2, pack(yields))
-            z, info = solve(up2, lo=[lo2])
-            if ok(info):
-                log.info("subsea profile at %s solved with a portal lowered by up to %.2f m to leave it at the grade",
-                         chains[active[0]]["name"] or "an unnamed tunnel",
-                         float(np.max(pack(lowers)[lo2 < pack(lowers)] - lo2[lo2 < pack(lowers)])))
-    if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
-        # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
-        # portal's point on the DEM's wall of the approach cut, 4.8 m, the street over the bore 28 m in 2.5 m: 8.2 %
-        # asked, 8 % allowed; 2026-11-13): no floor leaves its portal steeply enough to stay under it, so there the
-        # floor is held under the portal's reach instead (wet ground keeps its cover). Only after the bounds as they
-        # are failed: every network solved before is solved by the same call on the same bounds. (RELAX: off by
-        # default; such a network is then infeasible, and final below.)
-        up = pack(reaches)
-        if not np.array_equal(up, pack(uppers)):
-            z, info = solve(up)
-            if ok(info):
-                log.info("subsea profile at %s solved with its dry ground under its portals' reach",
-                         chains[active[0]]["name"] or "an unnamed tunnel")
+
+    def staged(pin):
+        targets, weights, lowers, uppers, reaches, params, yields, drops = [], [], [], [], [], [], [], []
+        for i in active:
+            c = chains[i]; s = c["s"]; wet = c["wet"]
+            t = dnp.interp(s, [0., s[-1]], c[pin])
+            t = np.where(wet, c["ground"] - COVER, t)
+            w = np.where(wet, 1., .2)
+            upper = np.where(wet, c["ground"] - COVER, c["ground"])
+            t, w, upper = _survey(owner, c, s, wet, t, w, upper)
+            lower = np.full(len(s), -np.inf)
+            for at, p in [(0, c[pin][0]), (-1, c[pin][1])]:
+                if len(ends[node(c["xy"][at])]) == 1:
+                    if c["depth"][at] > .5:
+                        if _final(owner, [ch["xy"][e] for ch in chains for e in (0, -1)],
+                                  "a chain ends under water with nothing mapped beyond"):
+                            return LEFT_OUT, None
+                        log.warning("subsea chain ends under water; awaiting its missing source continuation")
+                        return None, None
+                    lower[at] = upper[at] = p
+            # (a floor leaves its portal at the grade at most: a dry ground under that reach cannot bound it there. Used
+            # only when the bounds as they are cannot be met: the second solve below, BNE_SUBSEA_RELAX)
+            reach = upper.copy()
+            yielded = upper.copy()
+            for at in (0, -1):
+                if np.isfinite(lower[at]):
+                    reach = np.where(wet, reach, np.maximum(reach, lower[at] - GRADE * np.abs(s - s[at])))
+            for at in (0, -1):
+                if np.isfinite(lower[at]):
+                    yielded = np.where(wet, np.maximum(yielded, np.minimum(lower[at] - YIELD_GRADE * np.abs(s - s[at]),
+                                                                           c["ground"])), yielded)
+            dropped = lower.copy()
+            for at in (0, -1):
+                if np.isfinite(lower[at]):
+                    d = np.abs(s - s[at])
+                    inside = d > 0
+                    if inside.any():
+                        cap = float(np.min(yielded[inside] + GRADE * d[inside]))     # (wet: the yielded cover)
+                        if lower[at] - PIN_DROP_MAX_M <= cap < lower[at]:
+                            dropped[at] = cap
+            targets.append(t); weights.append(w); lowers.append(lower); uppers.append(upper); reaches.append(reach)
+            yields.append(yielded); drops.append(dropped)
+            params.append([GRADE, K, 2.e4, s[-1] / (len(s) - 1), 200.])
+        rows = []
+        for adjacent in ends.values():
+            selected = [(local[i], at) for i, at in adjacent if i in local]
+            for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
+        pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
+        fast.require(677, "subsea profiles")
+        solve = lambda up, prm=params, lo=lowers: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lo), up, offsets,
+            np.asarray(prm, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
+        z, info = solve(pack(uppers))
         if not ok(info) and info["infeasible"] and not info["timed_out"]:
-            z, info = solve(pack(yields), [[STEEP_GRADE] + p[1:] for p in params])   # (the cover yielding as above)
-            if ok(info):
-                log.info("subsea profile at %s solved at up to %.0f %%", chains[active[0]]["name"] or "an unnamed tunnel",
-                         100. * STEEP_GRADE)
+            up = pack(yields)
+            if not np.array_equal(up, pack(uppers)):
+                z, info = solve(up)
+                if ok(info):
+                    log.info("subsea profile at %s solved with its cover near its portals yielding to their reach at %.0f %%",
+                             chains[active[0]]["name"] or "an unnamed tunnel", 100. * YIELD_GRADE)
+        if not ok(info) and info["infeasible"] and not info["timed_out"]:
+            lo2 = pack(drops)
+            if not np.array_equal(lo2, pack(lowers)):
+                up2 = np.where(np.isfinite(lo2) & (lo2 < pack(lowers)), lo2, pack(yields))
+                z, info = solve(up2, lo=[lo2])
+                if ok(info):
+                    log.info("subsea profile at %s solved with a portal lowered by up to %.2f m to leave it at the grade",
+                             chains[active[0]]["name"] or "an unnamed tunnel",
+                             float(np.max(pack(lowers)[lo2 < pack(lowers)] - lo2[lo2 < pack(lowers)])))
+        if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
+            # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
+            # portal's point on the DEM's wall of the approach cut, 4.8 m, the street over the bore 28 m in 2.5 m: 8.2 %
+            # asked, 8 % allowed; 2026-11-13): no floor leaves its portal steeply enough to stay under it, so there the
+            # floor is held under the portal's reach instead (wet ground keeps its cover). Only after the bounds as they
+            # are failed: every network solved before is solved by the same call on the same bounds. (RELAX: off by
+            # default; such a network is then infeasible, and final below.)
+            up = pack(reaches)
+            if not np.array_equal(up, pack(uppers)):
+                z, info = solve(up)
+                if ok(info):
+                    log.info("subsea profile at %s solved with its dry ground under its portals' reach",
+                             chains[active[0]]["name"] or "an unnamed tunnel")
+            if not ok(info) and info["infeasible"] and not info["timed_out"]:
+                z, info = solve(pack(yields), [[STEEP_GRADE] + p[1:] for p in params])   # (the cover yielding as above)
+                if ok(info):
+                    log.info("subsea profile at %s solved at up to %.0f %%", chains[active[0]]["name"] or "an unnamed tunnel",
+                             100. * STEEP_GRADE)
+        return z, info
+
+    z, info = staged("road_portal")
+    if info is None:            # (a chain ending under water: LEFT_OUT, or None to wait for its continuation)
+        return z
+    if not ok(info) and any(not np.array_equal(chains[i]["road_portal"], chains[i]["portal"]) for i in active):
+        z, info = staged("portal")
     if not ok(info):
         status = info["status"]
         with _failure_lock:
