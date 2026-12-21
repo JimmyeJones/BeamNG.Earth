@@ -55,15 +55,25 @@ class RampFeetTest(unittest.TestCase):
         return plans, specs
 
     def ranked(self, plans, specs):
-        """The plans after ramp_feet and ramp_feet_rank (the road stage between them changes no rank here)."""
+        """The plans after ramp_feet and ramp_feet_rank (the road stage between them changes no rank here): the ramp's
+        foot appended (plans and specs in place)."""
         fids = list(enumerate(plans))
-        grading.ramp_feet_rank(fids, grading.ramp_feet(fids, specs))
+        grading.ramp_feet_rank(fids, specs, grading.ramp_feet(fids, specs))
+        plans[:] = [p for _i, p in fids]
         return plans
 
     def test_the_ramp_ranks_under_the_street_it_ends_on(self):
         plans, specs = self.junction()
         self.ranked(plans, specs)
-        self.assertEqual(plans[2].rank, grading.grade_rank(PRIMARY) - 1, "the ramp ranked one under the street")
+        body, foot = plans[2], plans[3]
+        self.assertEqual(len(plans), 4, "the ramp's foot split off")
+        self.assertEqual(foot.rank, grading.grade_rank(PRIMARY) - 1, "its foot ranked one under the street")
+        self.assertEqual(body.rank, grading.grade_rank(RAMP), "the rest of the ramp at its own rank")
+        self.assertEqual(body.rid, foot.rid)
+        np.testing.assert_allclose(body.xy[-1], foot.xy[0], err_msg="the pieces meet where they were cut")
+        arc = float(np.sum(np.hypot(*np.diff(np.asarray(foot.xy)[:, :2], axis=0).T)))
+        self.assertAlmostEqual(arc, grading.RAMP_FOOT_M, places=6)
+        np.testing.assert_allclose(foot.xy[-1], [4.0, 0.0], err_msg="the foot is the ramp's end on the street")
         self.assertEqual([p.rank for p in plans[:2]], [grading.grade_rank(PRIMARY)] * 2, "the street as it was")
 
     def test_the_street_is_not_trimmed_onto_the_ramps_end(self):
@@ -75,37 +85,44 @@ class RampFeetTest(unittest.TestCase):
                 self.ranked(plans, specs)
                 got = list(plans)
                 grading.merge_plan_set(got)
-            south, north, ramp = got[:3]
+            south, north = got[:2]
             if on:
+                body, foot = got[2], got[3]
                 self.assertAlmostEqual(float(south.xy[-1][1]), 0.0, places=6, msg="the street's south piece whole")
                 self.assertAlmostEqual(float(north.xy[0][1]), 0.0, places=6, msg="the street's north piece whole")
-                self.assertGreater(float(ramp.xy[-1][0]), PRIMARY.width / 2 - 0.5, "the ramp ends at the street's edge")
+                self.assertGreater(float(foot.xy[-1][0]), PRIMARY.width / 2 - 0.5, "the foot ends at the street's edge")
+                np.testing.assert_allclose(body.xy[-1], foot.xy[0], atol=1e-9,
+                                           err_msg="the foot not trimmed onto its own body (kernel 704)")
             else:
                 self.assertGreater(float(north.xy[0][1]), 3.0, "without the rule: the street trimmed off the ramp's end")
 
     def test_a_ramp_end_off_the_streets_grade_keeps_its_rank(self):
         plans, specs = self.junction(ramp_dz=2.5)       # (a ramp ending over the street: no junction at grade)
+        n = len(plans)
         self.ranked(plans, specs)
-        self.assertEqual(plans[2].rank, grading.grade_rank(RAMP))
+        self.assertEqual((len(plans), plans[2].rank), (n, grading.grade_rank(RAMP)), "the ramp whole, at its rank")
 
     def test_a_ramp_merging_alongside_the_street_keeps_its_rank(self):
         plans, specs = self.junction(ramp_line=line(8, -150, 4, 0))     # (~1.5 deg off the street's line)
+        n = len(plans)
         self.ranked(plans, specs)
-        self.assertEqual(plans[2].rank, grading.grade_rank(RAMP))
+        self.assertEqual((len(plans), plans[2].rank), (n, grading.grade_rank(RAMP)), "the ramp whole, at its rank")
 
     def test_a_ramp_beside_a_road_at_another_level_keeps_its_rank(self):
         deck = line(20, -60, 20, 60)        # (a motorway 6 m over the ramp's foot, 16 m from the street)
         extra = [(plan(deck, np.full(len(deck), 106.0), MOTORWAY, 4), MOTORWAY)]
         plans, specs = self.junction(extra=extra)
+        n = len(plans)
         self.ranked(plans, specs)
-        self.assertEqual(plans[2].rank, grading.grade_rank(RAMP))
+        self.assertEqual((len(plans), plans[2].rank), (n, grading.grade_rank(RAMP)), "the ramp whole, at its rank")
 
     def test_a_ramp_forking_from_another_ramp_keeps_its_rank(self):
         other = line(150, 12, 20, 2)
         extra = [(plan(other, np.full(len(other), 100.4), RAMP, 5), RAMP)]
         plans, specs = self.junction(extra=extra)
+        n = len(plans)
         self.ranked(plans, specs)
-        self.assertEqual(plans[2].rank, grading.grade_rank(RAMP))
+        self.assertEqual((len(plans), plans[2].rank), (n, grading.grade_rank(RAMP)), "the ramp whole, at its rank")
 
 
 if __name__ == "__main__":

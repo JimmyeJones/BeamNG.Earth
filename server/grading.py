@@ -317,13 +317,16 @@ LINK_YIELD_MIN_RANK = 4     # (a living street's: a ramp does not give way to a 
 # (Lynn Garden Drive, Kingsport TN). Only after the road stage (ramp_feet_rank): ranked so in the junction snaps too, the
 # ramp's gore end was snapped onto the motorway it leaves (a 3.9 g lift on the A23's ramp in Vienna). Only where the
 # ramp's last RAMP_FOOT_M is clear (_foot_clear): beside a road at another level or forking from another ramp it keeps
-# its rank (Storrow Drive's ramps under Mass Ave, the Bowker Overpass: 0.75 m steps). Splitting that last stretch off
-# as a plan of its own was tried: its end was trimmed as a side mouth onto the ramp's own body (planset trim_core), a 7
-# m gap at the cut, and the A23's ramp still bent. BNE_RAMP_FEET=on (off by default: on, the A23's ramp loses 5 m at
-# its gore, trimmed as a mouth onto the motorway it leaves now that it ranks under it, a 2.3 -> 3.9 g lift; the ramp
-# needs its lowered rank at its street end only, which trim_core cannot take per end).
+# its rank (Storrow Drive's ramps under Mass Ave, the Bowker Overpass: 0.75 m steps). Only its last RAMP_FOOT_M (its
+# foot) as a plan of its own takes that rank (ramp_feet_rank; the whole ramp so ranked lost 5 m at its gore, trimmed as
+# a mouth onto the motorway it leaves: the A23's ramp in Vienna, 2.3 -> 3.9 g; kernel 704 keeps the foot from being
+# trimmed onto its own body). BNE_RAMP_FEET=on (off by default: with the foot split off, the loop ramp at US 11W in
+# Kingsport TN, its end trimmed to the trunk's edge at the trunk's centre height, 0.25 m over the trunk banked away
+# from it, steps there, 0.39 -> 2.05 g, the site 25.5 -> 28.0; an edge height with the bank, tried in trim_core, made
+# the Bowker Overpass, Storrow Drive and Porte Maillot's parts worse).
 RAMP_FEET_ON = os.environ.get("BNE_RAMP_FEET", "off") == "on"
-RAMP_FOOT_M = 30.0          # m of the ramp from its end that must be clear (_foot_clear)
+RAMP_FOOT_M = 30.0          # m of the ramp from its end that gives way to the street (its foot; _foot_clear)
+RAMP_FOOT_MIN_BODY_M = 5.0  # m of a ramp left between its feet for them to be split off (ramp_feet_rank); else all of it
 RAMP_FOOT_CLASSES = ("motorway", "trunk")
 RAMP_FOOT_MIN_RANK = 10     # road_rank of the lowest street a ramp's foot gives way to (a tertiary's)
 RAMP_FOOT_DZ_M = 1.0        # m: the ramp's end this near the street's height meets it at grade
@@ -1940,7 +1943,8 @@ def ramp_feet(plans, specs):
     is clear (_foot_clear) is to rank one under the street (the highest such street at that end) in the ground's blend
     and trim_side_mouths, not in the road stage's snaps (held under the street there, its gore's end was snapped onto
     the motorway it leaves: the A23's ramp onto Erzherzog-Karl-Strasse in Vienna bent, a 3.9 g lift). plans [(fid, Plan)] (specs:
-    their Specs). Returns {plan index: (its grade rank, the rank it takes)}, for ramp_feet_rank after the road stage.
+    their Specs). Returns {plan index: (its grade rank, {end met: the rank its foot there takes})}, for ramp_feet_rank
+    after the road stage.
     Pure."""
     out = {}
     if not RAMP_FEET_ON or not plans:
@@ -1976,16 +1980,81 @@ def ramp_feet(plans, specs):
                     meets[e] = max(meets.get(e, -1), int(q.rank))
         if not meets or not all(_foot_clear(plans, j, e, meets[e] - 1, slip) for e in meets):
             continue
-        out[j] = (int(p.rank), min(int(p.rank), min(meets.values()) - 1))
+        out[j] = (int(p.rank), {e: min(int(p.rank), g - 1) for e, g in meets.items()})
     return out
 
 
-def ramp_feet_rank(plans, feet):
-    """ramp_feet's ramps (feet: its result) at their lowered grade ranks, plans [(fid, Plan)] in place: each whose plan
-    still has the rank it had (a pass may have taken it: a road lowered under a deck has none)."""
-    for j, (own, g) in feet.items():
-        if j < len(plans) and int(getattr(plans[j][1], "rank", GRADE_RANK_NONE)) == own:
-            plans[j][1].rank = g
+def _split_plan(p, s_cut):
+    """Plan p cut at arc s_cut m from its first vertex: (head, tail), each a Plan of p's road (its heights, bank, widen
+    and cuttings with them; the cut ends lead onto no bridge), or None when s_cut is not inside it."""
+    xy = np.asarray(p.xy, np.float64)[:, :2]
+    seg = dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
+    arc = np.concatenate([[0.0], np.cumsum(seg)])
+    if not 1e-3 < s_cut < arc[-1] - 1e-3:
+        return None
+    k = min(max(int(np.searchsorted(arc, s_cut, side="right")) - 1, 0), len(seg) - 1)
+    t = (s_cut - arc[k]) / seg[k] if seg[k] > 0 else 0.0
+    out = []
+    for first in (True, False):
+        vals = []
+        for v in (xy, np.asarray(p.z, np.float64), getattr(p, "bank", None), getattr(p, "widen", None)):
+            if v is None:
+                vals.append(None)
+                continue
+            v = np.asarray(v, np.float64)
+            at = v[k] + (v[k + 1] - v[k]) * t
+            vals.append(np.concatenate([v[:k + 1], [at]]) if first else np.concatenate([[at], v[k + 1:]]))
+        cut = None if p.cut is None else (np.asarray(p.cut)[:k + 1].copy() if first else np.asarray(p.cut)[k:].copy())
+        q = Plan(vals[0], vals[1], p.half, (p.abut[0], False) if first else (False, p.abut[1]), cut, p.road_half)
+        q.rid, q.max_wall = getattr(p, "rid", -1), getattr(p, "max_wall", WALL_MAX_H_M)
+        q.rank = getattr(p, "rank", GRADE_RANK_NONE)
+        q.bank = vals[2]
+        q.steep = getattr(p, "steep", False)
+        q.open_tunnel = getattr(p, "open_tunnel", False)
+        q.surface_width = getattr(p, "surface_width", False)
+        set_widen(q, vals[3])
+        out.append(q)
+    return out[0], out[1]
+
+
+def ramp_feet_rank(plans, specs, feet, pclip=None):
+    """After the road stage: each of ramp_feet's ramps (feet: its result) whose plan still has its rank (a pass may have
+    taken it: a road lowered under a deck has none) gets its foot, its last RAMP_FOOT_M from each end met, as a plan of
+    its own at the lowered rank, appended to plans [(fid, Plan)] with its ramp's fid (specs, pclip: theirs); the rest
+    keeps the ramp's own rank (held under the street as a whole, its gore's end was trimmed as a mouth onto the motorway
+    it leaves: the A23's ramp onto Erzherzog-Karl-Strasse in Vienna lost 5 m there, a 3.9 g lift). A ramp too short
+    for that (RAMP_FOOT_MIN_BODY_M left between its feet) is ranked so whole. The pieces' ends meet where they were cut
+    (trim_side_mouths never trims a road's piece onto another of its own: planset trim_core, kernel 704)."""
+    for j, (own, ends) in sorted(feet.items()):
+        if j >= len(plans):
+            continue
+        fid, p = plans[j]
+        if int(getattr(p, "rank", GRADE_RANK_NONE)) != own:
+            continue
+        xy = np.asarray(p.xy, np.float64)[:, :2]
+        length = float(np.sum(dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))))
+        if length < len(ends) * RAMP_FOOT_M + RAMP_FOOT_MIN_BODY_M:
+            p.rank = min(ends.values())
+            continue
+        body, new = p, []
+        if 0 in ends:
+            got = _split_plan(body, RAMP_FOOT_M)
+            if got is not None:
+                foot, body = got
+                foot.rank = ends[0]
+                new.append(foot)
+        if -1 in ends:
+            got = _split_plan(body, length - (RAMP_FOOT_M if 0 in ends else 0.0) - RAMP_FOOT_M)
+            if got is not None:
+                body, foot = got
+                foot.rank = ends[-1]
+                new.append(foot)
+        plans[j] = (fid, body)
+        for foot in new:
+            plans.append((fid, foot))
+            specs.append(specs[j])
+            if pclip is not None:
+                pclip.append(pclip[j])
 
 
 def junction_ranks(plans, specs):
@@ -3516,7 +3585,7 @@ class _Planner:
             # made with every road around: _lower_underpasses); the tunnels' ends graded as before, a part shorter
             # than LONG_PART_M by all of it (TunnelProfiles.ends grades them by the roads' plans alone)
             if feet:            # (the ramps that end on streets under them from here: ramp_feet)
-                ramp_feet_rank(plans, feet)
+                ramp_feet_rank(plans, pspecs, feet, pclip)
             if own is not None:
                 # (by the cell's quad in this frame, not its box: a cell at a planning region's edge stands turned
                 # ~0.16 deg in it, and boxes left slivers planned twice or not at all between neighbouring cells)
@@ -9149,7 +9218,8 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(560, "plan_merge")     # (217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags)
+    fast.require(704, "plan_merge")     # (217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags;
+                                        # 704: no road's piece trimmed onto another of its own, ramp_feet_rank)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]
