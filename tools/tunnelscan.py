@@ -26,7 +26,9 @@ mouth, roadmesh.tunnel on roads._tunnel_chunks, and the terrain block's holes, r
                under the terrain seen through the ground beside / over the mouth
   proud        the portal's structure more than 3 m over the ground beside the opening (2.5 m or more beyond the tube's
                wall up to 4 m further, at the mouth's plane; the highest of the ground there and 1.5, 3 and 5 m behind
-               it, the hill it holds back): a slab standing on the hillside ("a concrete bunker", GitHub #403 / #1066)
+               it, the hill it holds back): a slab standing on the hillside ("a concrete bunker", GitHub #403 / #1066);
+               not where a road's lanes or a tunnel's floor lie under it (a face over a neighbouring bore's opening or
+               approach: the entrance's "lintel", its height over the ground there, in --json)
   bare         a full tube with more than 5 m within 40 m of its mouth where the ground is under its crown + 0.5 m and
                nothing covers the vault from outside (the tube is faced inwards: sky through it, "a floating shell")
 Prints a summary and the worst of each with lat/lon; --json writes everything. A scratch cache by default
@@ -608,10 +610,16 @@ def entrance_checks(res, mouth_pts, tun, cells, graded_xy, ll):
                                                                     n[a_, 2]], axis=0)
                 floors.append((n[:, :2], float(c["w"]) / 2 + roadmesh.TUNNEL_SHOULDER, n[:, 2]))
 
-        def floor_z(q):
+        # the roads' ribbons (every chunk: the tunnels' floors and the open roads round the mouth, w / 2 + the tube's
+        # shoulder each side)
+        roads_rb = [(np.asarray(c["n"], np.float64)[:, :2], float(c["w"]) / 2 + roadmesh.TUNNEL_SHOULDER,
+                     np.asarray(c["n"], np.float64)[:, 2]) for c in chunks
+                    if c.get("n") is not None and len(c["n"]) >= 2 and c.get("w") and not c.get("tube_only")]
+
+        def floor_z(q, ribbons=None):
             """The floor's height under each point on a tunnel floor's ribbon (NaN: none)."""
             got = np.full(len(q), np.nan)
-            for xy, hw, zz in floors:
+            for xy, hw, zz in (floors if ribbons is None else ribbons):
                 a, b = xy[:-1], xy[1:]
                 d = b - a
                 L2 = np.maximum((d * d).sum(1), 1e-12)
@@ -626,6 +634,10 @@ def entrance_checks(res, mouth_pts, tun, cells, graded_xy, ll):
                 hit = ok.any(1)
                 got[hit] = np.fmin(got[hit], zmin[hit])
             return got
+
+        def road_z(q):
+            """floor_z over every road's ribbon."""
+            return floor_z(q, roads_rb)
         rec = {"ll": ll(p), "fid": fid[:16], "cls": cls, "holes": 0, "gap": 0, "proud": 0.0, "bare": 0.0}
         if hole is not None and hole.any():
             iy, ix = np.nonzero(hole)
@@ -664,6 +676,17 @@ def entrance_checks(res, mouth_pts, tun, cells, graded_xy, ll):
             sv = (Pm[:, :2] - p) @ out
             xv = (Pm[:, :2] - p) @ lv
             sel = (sv > -1.5) & (sv < 2.0) & (np.abs(xv) >= hw0 + PROUD_X) & (np.abs(xv) < hw0 + PROUD_X + 4.0)
+            if sel.any():
+                # (not over another road's lanes or its tunnel's floor: that is a face spanning over a neighbouring
+                # bore's opening or approach, the road under it, not a slab on the hillside: the most it stands over
+                # its own ground kept as "lintel", 2026-12-21)
+                over_road = np.zeros(len(Pm), bool)
+                over_road[sel] = np.isfinite(road_z(Pm[sel, :2]))
+                lint = sel & over_road
+                if lint.any():
+                    gl = np.maximum.reduce([graded_xy(Pm[lint, :2] - out[None] * b) for b in (0.0, 1.5, 3.0, 5.0)])
+                    rec["lintel"] = round(float((Pm[lint, 2] - gl).max()), 1)
+                sel &= ~over_road
             if sel.any():
                 # (over the ground in front and the ground it holds back behind it, the higher)
                 gz = np.maximum.reduce([graded_xy(Pm[sel, :2] - out[None] * b) for b in (0.0, 1.5, 3.0, 5.0)])

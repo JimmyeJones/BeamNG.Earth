@@ -12457,6 +12457,10 @@ TUNNEL = {"m": "road_asphalt_2lane", "tl": 11.0, "p": 20}     # the road surface
 LOW_HOLE_M = 3.0            # m from a low arch's ends: its mouths, flat at its floor (arch_raise) and cut away ...
 LOW_HOLE_STEP = roadmesh.GRID_M + 0.5  # ... the cut a terrain grid step further (the squares from the floor up to the soil)
 TUNNEL_HOLE_MARGIN = 0.5    # m around the tube a portal's terrain hole reaches (above, below and sideways)
+# a twin tube's mouth band (tunnel_hole_mask) cut only up to its vault (+ TUNNEL_HOLE_MARGIN), not whatever the height:
+# the ground over the shared tube behind its portal face, cut away up to 4.5 m in, showed the void from above (119 open
+# squares at the Ted Williams Tunnel's south mouths), 2026-12-21. BNE_TWIN_MOUTH_CAP=off: as before.
+TWIN_MOUTH_CAP = os.environ.get("BNE_TWIN_MOUTH_CAP", "on").strip().lower() not in ("0", "off", "false", "no")
 
 
 def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea=None):
@@ -12495,6 +12499,13 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
             fast._ef.tunnel_holes(mouth_mask, u, float(x0), float(y0), float(square), np.ascontiguousarray(xy),
                                   np.ascontiguousarray(z), float(hw), float(th), True, bool(m0), bool(m1),
                                   float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M + LOW_HOLE_STEP), 0.0, True)
+            if TWIN_MOUTH_CAP and mouth_mask.any():
+                # (only up to the shared tube's vault: the ground over it stays, as over any tube's)
+                iy, ix = np.nonzero(mouth_mask)
+                q = np.c_[x0 + ix * square, y0 + iy * square]
+                nn = np.argmin(dnp.hypot(q[:, None, 0] - xy[None, :, 0], q[:, None, 1] - xy[None, :, 1]), axis=1)
+                over = u[iy, ix] > z[nn] + th + TUNNEL_HOLE_MARGIN
+                mouth_mask[iy[over], ix[over]] = False
             mask |= mouth_mask
         # the Rust kernel: the samples over the part between its floor and vault (a low arch: its mouths only)
         m0, m1 = (mouths or {}).get(_fid, (True, True))

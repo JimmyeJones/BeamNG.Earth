@@ -460,6 +460,21 @@ class TwinTunnels(unittest.TestCase):
         a, b = self.parts()
         self.assertEqual(len(roads.twin_tunnels([("a.0#1",) + a[1:], ("b.0#0",) + b[1:]])), 1)
 
+    def test_a_twin_tubes_mouth_keeps_the_ground_over_its_vault(self):
+        # (TWIN_MOUTH_CAP, the Ted Williams Tunnel's south mouths, 2026-12-21: the shared tube's mouth band was cut
+        # whatever the height, the ground over the vault behind its portal face cut away up to 4.5 m in: the void seen
+        # from above)
+        parts = self.parts(length=60.0)
+        n, sq = 80, 1.0
+
+        def holes(ground):
+            u = np.full((n, n), ground)
+            return roads.tunnel_hole_mask(parts, u, 0.0, 0.0, sq)
+        self.assertFalse(holes(25.0).any(), "the hill over the vault stays")
+        self.assertTrue(holes(13.0).any(), "the opening's ground between floor and vault is cut still")
+        with mock.patch.object(roads, "TWIN_MOUTH_CAP", False):
+            self.assertTrue(holes(25.0).any(), "as before")
+
     def test_chunks_one_tube_round_both(self):
         class T:
             def __init__(self, parts):
@@ -517,8 +532,16 @@ class TwinTunnels(unittest.TestCase):
         m = roads.tunnel_hole_mask(parts, u, 110.0, 0.0, sq)
         ys = 0.0 - n * sq / 2 + np.arange(n) * sq
         mid_row = int(np.argmin(np.abs(ys - 4.75)))
-        self.assertTrue(m[mid_row, (xs > 0) & (xs < 4)].any(), "... but the shared mouth is, between them too")
         self.assertFalse(m[mid_row, (xs > 20) & (xs < 200)].any())
+        # ... but the shared mouth is, between them too: the ground left there up to the vault (TWIN_MOUTH_CAP; before
+        # it, whatever the height)
+        u2 = u.copy()
+        u2[:, xs < 6] = 13.0
+        m = roads.tunnel_hole_mask(parts, u2, 110.0, 0.0, sq)
+        self.assertTrue(m[mid_row, (xs > 0) & (xs < 4)].any(), "... but the shared mouth is, between them too")
+        with mock.patch.object(roads, "TWIN_MOUTH_CAP", False):
+            m = roads.tunnel_hole_mask(parts, u, 110.0, 0.0, sq)
+        self.assertTrue(m[mid_row, (xs > 0) & (xs < 4)].any(), "as before: whatever the height")
 
 
 class FloorAt(unittest.TestCase):
