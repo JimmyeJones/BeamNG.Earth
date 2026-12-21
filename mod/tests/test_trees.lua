@@ -47,6 +47,9 @@ jsonDecode = function(s)
   return d
 end
 local trees = require('beamngEarth/trees')
+-- a stopped clock (trees.clock times every budget and timer): the wall clock made checks fail on a loaded machine, a
+-- different one each run (6 runs at once: 5 failed, 2026-12-20); tests of the budgets drive their own clocks below
+trees.clock = function() return function() return 0 end end
 -- The detail keep-up defaults (2026-11-13: PROP_LEAD_S 4, NEAR_URGENT_MS 8, POOL_SPARE_DRIVE 2, NEW_SHAPES_PER_FRAME 2)
 -- checked once here; the tests below exercise the base behaviour with them off and turn each on where they test it.
 T.check(trees.PROP_LEAD_S == 4 and trees.NEAR_URGENT_MS == 8 and trees.POOL_SPARE_DRIVE == 2
