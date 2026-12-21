@@ -1389,7 +1389,8 @@ class StreetRunningTest(unittest.TestCase):
         ending = (np.array([[50.0, 40.0], [50.0, 0.5]]), 4.0)          # a road ending at the track
         crossing = (np.array([[70.0, -20.0], [70.0, 20.0]]), 3.0)
         got = railways.true_crossers([self.TRACK], [street, beside, ending, crossing])
-        self.assertEqual([id(r[0]) for r in got], [id(street[0]), id(crossing[0])])
+        self.assertEqual([(tuple(r[0][0]), tuple(r[0][-1])) for r in got],
+                         [(tuple(street[0][0]), tuple(street[0][-1])), (tuple(crossing[0][0]), tuple(crossing[0][-1]))])
 
     def test_a_narrow_road_the_track_runs_along_inside_cuts_it(self):
         """A 4 m service road whose line lies 1.25 m off the track's for 90 m (CSX's Richmond District by the Canal
@@ -1398,7 +1399,7 @@ class StreetRunningTest(unittest.TestCase):
         service = (np.array([[5.0, 1.25], [95.0, 1.25]]), 2.0)
         ending = (np.array([[50.0, 40.0], [50.0, 0.5]]), 2.0)          # (a narrow road ending at the track: no street)
         got = railways.true_crossers([self.TRACK], [service, ending])
-        self.assertEqual([id(r[0]) for r in got], [id(service[0])])
+        self.assertEqual([(tuple(r[0][0]), tuple(r[0][-1])) for r in got], [(tuple(service[0][0]), tuple(service[0][-1]))])
         with unittest.mock.patch.object(railways, "STREET_INSET_FRAC", None):
             self.assertEqual(railways.true_crossers([self.TRACK], [service, ending]), [], "(off: no street, the bug)")
         f = features([[(0.0, 100.0), (250.0, 100.0)], [(40.0, 101.25), (200.0, 101.25)]], ["standard_gauge", "service"],
@@ -1478,6 +1479,30 @@ class CrosserHeightTest(unittest.TestCase):
         steep = [(road, 3.6, np.array([2.0, 10.0, 10.0]))]   # (a road really passing 1.5 m+ under the bed stays apart)
         far = railways._blocked(np.c_[np.zeros(1), np.full(1, -20.0)], np.full(1, 10.0), steep)
         self.assertFalse(far.any())
+
+
+class CrosserGroundTest(unittest.TestCase):
+    def test_a_road_dropping_off_a_junction_far_away_is_read_on_its_ground_by_the_track(self):
+        """A yard road down the side of an active line at Norfolk's Lambert's Point: one mapped segment 168 m long from a
+        junction 3.1 m up, level by the track. Its height linear between its points read 1.7 m over the bed; no
+        crossing, and the line's ballast and rails stood 0.2-0.9 m proud on the lanes. true_crossers' lines every
+        CROSSER_STEP_M have their heights read on the road's ground there."""
+        hi = np.array([310.0, 101.0])
+
+        def ground(xy):
+            xy = np.asarray(xy, np.float64).reshape(-1, 2)
+            return np.where(np.hypot(*(xy - hi).T) < 20.0, 6.0, -0.8)
+
+        def top(dense):
+            f = features([[(0.0, 100.0), (250.0, 100.0)], [(310.0, 101.0), (20.0, 101.0)]],
+                         ["standard_gauge", "service"], subtypes=["rail", "road"])
+            with unittest.mock.patch.object(railways, "CROSSER_GROUND", dense):
+                P, T, _uv, _m, _M = railways.collision_mesh(railways.tile_mesh(FRAME, 0, 0, [f], ground))
+            v = np.asarray(P)[np.unique(np.asarray(T))]
+            lanes = (v[:, 0] > 110.0) & (v[:, 0] < 200.0) & (np.abs(v[:, 1] - 101.0) < 1.95)
+            return float(v[lanes, 2].max()) if lanes.any() else -0.8
+        self.assertLess(top(True), -0.68, "the track flush with the road down its lanes")
+        self.assertGreater(top(False), -0.68, "(off: the road's height linear between its mapped points: the bug)")
 
 
 class RoadFitTest(unittest.TestCase):
