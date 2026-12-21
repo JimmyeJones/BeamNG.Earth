@@ -117,16 +117,43 @@ class ProcessLifecycleTest(unittest.TestCase):
         while not path.exists() and time.monotonic() < deadline:
             time.sleep(.02)
         self.assertTrue(path.exists(), f"fixture did not become ready: {name}")
-        state = json.loads(path.read_text(encoding="utf-8"))
+        while True:     # (Windows: read while the fixture's os.replace lands on it, a sharing violation: again)
+            try:
+                state = json.loads(path.read_text(encoding="utf-8"))
+                break
+            except PermissionError:
+                self.assertLess(time.monotonic(), deadline + 5, f"fixture file stayed locked: {name}")
+                time.sleep(.02)
         handle = self.k32.OpenProcess(0x00100001, False, state["pid"])  # SYNCHRONIZE | TERMINATE
         self.assertTrue(handle, f"fixture already exited: {name}")
         self.handles.append(handle)
         self.assertEqual(self.k32.WaitForSingleObject(handle, 0), 258, "fixture must initially be alive")
         return state, handle
 
+    TASKKILL_S = None
+
+    def taskkill_s(self):
+        """How long one taskkill /T takes on this computer, timed on an owned throwaway process: a guard's stop waits
+        for its own taskkill of its tree, which took 4-8 s here beside 780 processes (2026-12-21: the guard went
+        6.4-9.7 s after its launcher, past the flat 8 s this waited)."""
+        cls = type(self)
+        if cls.TASKKILL_S is None:
+            import launcher
+            p = subprocess.Popen([PYTHON, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+            t0 = time.monotonic()
+            launcher.taskkill_tree(p.pid, timeout=30)
+            cls.TASKKILL_S = time.monotonic() - t0
+            if p.poll() is None:
+                p.kill()
+            p.wait(timeout=5)
+        return cls.TASKKILL_S
+
     def exited_and_reusable(self, state, handle):
-        self.assertEqual(self.k32.WaitForSingleObject(handle, 8000), 0,
-                         f"fixture {state['pid']} survived its parent/stop request")
+        wait_ms = int(1000 * min(60.0, 8.0 + 2.0 * self.taskkill_s()))
+        self.assertEqual(self.k32.WaitForSingleObject(handle, wait_ms), 0,
+                         f"fixture {state['pid']} survived its parent/stop request ({wait_ms} ms)")
         with socket.socket() as endpoint:
             endpoint.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             endpoint.bind(("127.0.0.1", state["port"]))

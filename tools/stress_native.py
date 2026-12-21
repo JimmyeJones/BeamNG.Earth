@@ -25,6 +25,20 @@ def save(path, value):
     temporary.replace(path)
 
 
+def stop_tree(child):
+    """Stop the child with everything it started. On Windows a venv's python.exe is a redirector that runs the real
+    interpreter as its own child: killing the redirector left the run going, its stderr.log held open (2026-12-21,
+    test_native_stress on Windows), so its tree goes (taskkill /T, bounded) before the kill."""
+    if os.name == "nt" and child.poll() is None:
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if child.poll() is None:
+        child.kill()
+
+
 def supervise(command, folder, timeout, env=None):
     """Keep fatal stderr and fail on crashes, timeouts or a missing result."""
     folder.mkdir()
@@ -35,11 +49,11 @@ def supervise(command, folder, timeout, env=None):
             code = child.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            child.kill()
+            stop_tree(child)
             code = child.wait()
         finally:
             if child.poll() is None:
-                child.kill()
+                stop_tree(child)
                 child.wait()
     result_file = folder / "result.json"
     try:
