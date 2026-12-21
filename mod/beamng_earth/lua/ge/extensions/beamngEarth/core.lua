@@ -2306,7 +2306,10 @@ local function updateDropHold(dt)
   local serial = st.block and (st.block.cx .. ',' .. st.block.cy .. ',' .. tostring(st.followCount)) or nil
   local building = (st.terrainPending ~= nil or (st.pending ~= nil and not st.pending.ready)) and net.isConnected()
   local near = nearReady(h.x, h.y)
-  local act, z = drophold.step(h, st.clock, box, serial, gz, building, near)
+  -- (the road tiles round the car still coming in, fewer missing: hold on, drophold.NEAR_CAP_S at most)
+  local missing = (net.isConnected() and roads.missingAround) and roads.missingAround(st.anchorId, h.x, h.y,
+    drophold.NEAR_M) or nil
+  local act, z = drophold.step(h, st.clock, box, serial, gz, building, near, missing)
   if act == nil then return end
   if act == 'place' then
     if simhold.carHeld() then simPause(false) end     -- (BeamMP: the car active again before it is placed)
