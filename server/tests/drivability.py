@@ -72,6 +72,8 @@ SITES = {       # name: (fixture prefix, what was reported)
     "dc_capitol_crossing_1083": ("drive", "GitHub #1083, Washington DC: F Street over I-395 at Capitol Crossing"),
     "boston_bowker": ("drive", "Boston: the Bowker Overpass over Storrow Drive under its 3.2-3.35 m height limits"),
     "boston_storrow_massave": ("drive", "Boston: Storrow and Memorial Drives under Mass Ave, 2.74-3.66 m height limits"),
+    "kingsport_lynn_garden": ("drive", "Kingsport TN, Lynn Garden Drive: a hump where a motorway ramp ends at a 4-way junction"),
+    "kingsport_us11w": ("drive", "Kingsport TN, US 11W: the trunk humps between its ramps"),
     **{name: ("interchange", what) for name, (_issue, what) in interchanges.SITES.items()},
 }
 RADIUS_M = 200.0
