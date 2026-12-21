@@ -8738,6 +8738,7 @@ DECK_Z_HOOK = None      # grading sets it (BNE_INTERCHANGE + carriageways): hook
 
 
 OBS_UNDER_ON = os.environ.get("BNE_OBS_UNDER", "on") != "off"
+OBS_HID_END_ON = os.environ.get("BNE_OBS_HID_END", "on") != "off"     # (a joint takes no hidden end's measurement)
 OBS_UNDER_SHARE = 0.7       # a sample this share of the two half widths from a higher deck's line is under it
 
 
@@ -9455,9 +9456,11 @@ class BridgeProfiles:
         if prov is None or not prov.enabled or not lines:
             return zs
         obs = []
+        hid = []            # (each part's ends under a deck of a higher level: (start, end) bool)
         for k, ln in zip(comp, lines):
             xy = np.asarray(ln, np.float64)[:, :2]
             got = None
+            hid.append((False, False))
             try:
                 spec = pool[k][0]
                 nm = pool[k][5] if len(pool[k]) > 5 else ""
@@ -9468,6 +9471,7 @@ class BridgeProfiles:
                     # 2026-11-10)
                     cov = _covered_by_higher(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0, k, pool)
                     if cov.any():
+                        hid[-1] = (bool(cov[0]), bool(cov[-1])) if OBS_HID_END_ON else (False, False)
                         z = np.where(cov, np.nan, np.asarray(z, np.float64))
                         if not np.isfinite(z).any():
                             z = None
@@ -9535,7 +9539,13 @@ class BridgeProfiles:
         for node in deg:
             if deg[node] == 1:
                 continue
-            got = [(o[0] if a == node else o[-1]) for o, (a, b) in zip(obs, ends) if o is not None and node in (a, b)]
+            # (an end under a deck of a higher level is no measurement: its height there is the nearest one the lidar
+            # saw past that deck, carried along flat. The Fort Pitt Bridge's lower deck met the tunnel approach under
+            # the upper deck's fork 4 m off at the upper's measured 246 m: the lower ends 0.36 m under the upper's,
+            # 9.6 m solved; each slab cut to half its width over the last 55 m, and outbound cars fell 27 m into the
+            # river, 2026-12-21)
+            got = [(o[0] if a == node else o[-1]) for o, h, (a, b) in zip(obs, hid, ends)
+                   if o is not None and node in (a, b) and not (h[0] if a == node else h[-1])]
             if got:
                 target[node] = float(np.mean(got))
         import fast

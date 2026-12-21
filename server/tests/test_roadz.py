@@ -574,6 +574,29 @@ class BridgeOverrideTest(unittest.TestCase):
         out2 = bp._observed([beside], pool, [line + [0.0, 40.0]], [z])
         self.assertGreater(float(np.median(out2[0])), FLAT + 5.0, "a deck beside it: measured (off its solve, FLAT + 4)")
 
+    def test_a_joint_under_a_higher_deck_takes_no_measurement(self):
+        # the Fort Pitt Bridge: the lower deck (level 2) ends under the upper deck (level 3) where the tunnel approach
+        # goes on from it; the approach's samples under the upper deck are masked and its end took the first height
+        # the lidar saw past it, carried along flat. The joint took that end as measured and pulled the lower deck's
+        # end 0.36 m under the upper deck's (9.6 m solved): each slab cut to half its width, cars fell into the river
+        import types
+        bp = roads.BridgeProfiles(FRAME, lambda key: None, flat_elev)
+        spec = types.SimpleNamespace(width=18.0)
+        lower, onward, upper = ("lo", 0), ("on", 0), ("up", 0)
+        la = np.c_[np.linspace(0.0, 200.0, 51), np.zeros(51)]
+        lb = np.c_[np.linspace(200.0, 350.0, 41), np.linspace(0.0, 75.0, 41)]
+        lu = np.c_[np.linspace(0.0, 400.0, 81), np.full(81, 0.4)]
+        pool = {lower: (spec, la, 0.0, 2.0, 51, ""), onward: (spec, lb, 0.0, 2.0, 41, ""),
+                upper: (spec, lu, 0.0, 3.0, 81, "")}
+        za, zb = np.full(51, FLAT + 4.0), np.full(41, FLAT + 4.0)
+        # (the upper deck's top where it covers a line, the onward deck's own FLAT + 6 past it)
+        roadz.PROVIDER = StubProvider(lambda xy_, s: np.where(np.abs(xy_[:, 1] - 0.4) < 12.6, FLAT + 10.0, FLAT + 6.0))
+        out = bp._observed([lower, onward], pool, [la, lb], [za, zb])
+        self.assertAlmostEqual(float(out[0][-1]), float(out[1][0]), places=6, msg="one height at the joint")
+        self.assertAlmostEqual(float(out[0][-1]), FLAT + 4.0, places=6,
+                               msg="the joint under the upper deck: the solve's, not the onward deck's flat carry")
+        np.testing.assert_allclose(out[0], za, atol=1e-9, err_msg="the lower deck, all under the upper: its solve")
+
     def test_short_deck_spike_refused(self):
         # a deck of three points (4.4 m: a culvert's bridge) measured 5 m over its ends in the middle keeps the solve:
         # the grade check skipped parts this short, and the spike stood across the road as a tent (GitHub #1066)

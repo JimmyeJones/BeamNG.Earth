@@ -205,7 +205,7 @@ def main():
         T0=np.gradient(X,axis=0); T0/=np.hypot(*T0.T)[:,None]; N0=np.c_[-T0[:,1],T0[:,0]]
         for sv in map(float,os.environ["XS"].split(",")):
             k=int(np.argmin(np.abs(q-sA-sv)))
-            print("XS s=%.0f path z %.2f"%(sv,ZP[k]))
+            print("XS s=%.0f path z %.2f at %.1f %.1f"%(sv,ZP[k],X[k,0],X[k,1]))
             R_=float(os.environ.get("XSR","10")); D_=float(os.environ.get("XSD","0.5"))
             for off in np.arange(-R_,R_+0.01,D_):
                 P0=X[k]+N0[k]*off; la_,lo_,_=fr.enu_to_geodetic(np.array([P0[0]]),np.array([P0[1]]),0.)
