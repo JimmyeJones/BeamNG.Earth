@@ -2142,6 +2142,11 @@ WALK_PANEL_MAX_HX = 4.0     # m: a footway panel's half length along the track (
 WALK_MIN_SIN = 0.35         # a way crossing the track flatter than this (20 degrees) is left alone
 WALK_PANEL_OUT_M = 0.45     # m: half the panel outside each rail (it is 0.9 m wide)
 WALK_PANEL_GAP_M = 0.07     # m left between the middle panel and each rail (the flangeway)
+# A footway panel is kept out of every ground road's lanes (railmesh furniture: out_of_lanes), not only a true crosser's:
+# its end is cut back to the lane's edge, or it is left out when its middle is in them (a sidewalk crossing the track
+# beside a road that only touches the track stood 0.11-0.12 m proud in its lanes, 2026-12-21). BNE_RAIL_PANEL_LANES=off:
+# as before.
+WALK_PANEL_LANES_ON = os.environ.get("BNE_RAIL_PANEL_LANES", "on") != "off"
 STATION_FURNITURE_ON = os.environ.get("BNE_RAIL_FURNITURE", "on") != "off"       # buffer stops at the ends of tracks, footway crossings over them
 TRUE_CROSSERS_ON = os.environ.get("BNE_RAIL_TRUE_CROSSINGS", "on") != "off"   # a road that only ends at a track or runs beside it cuts nothing
 

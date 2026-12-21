@@ -270,6 +270,64 @@ fn rail_walk_groups<'p>(py: Python<'p>, c: &Obj<'p>) -> PyResult<Vec<Vec<Obj<'p>
         .map(|g| g.iter().map(|c| c.row(py)).collect())
         .collect()
 }
+/// A walk panel (a box centred at c, hx along ax, hy along ay) kept out of every ground carriageway's lanes (lanes: the
+/// roads' centre lines and half widths): None when its middle is in one, else its centre and half length cut back along
+/// ax to the stretch round its middle that is clear of them (as it was when none reaches it). A footway crossing the
+/// track beside a road that only touches the track (no true crosser) had its panel's end standing 0.11-0.12 m proud in
+/// the lanes.
+fn out_of_lanes(
+    c: Point,
+    ax: Point,
+    ay: Point,
+    hx: f64,
+    hy: f64,
+    lanes: &[(Vec<Point>, f64)],
+) -> Option<(Point, f64)> {
+    let dist = |q: Point, p: &[Point]| {
+        p.windows(2)
+            .map(|s| {
+                let d = s[1] - s[0];
+                let t = ((q - s[0]).dot(d) / d.dot(d).max(1e-9)).clamp(0., 1.);
+                (s[0] + d * t - q).norm()
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let near: Vec<_> = lanes
+        .iter()
+        .filter(|(p, w)| dist(c, p) < hx + hy + w)
+        .collect();
+    if near.is_empty() {
+        return Some((c, hx));
+    }
+    let steps = (2. * hx / 0.1).ceil().max(1.) as usize;
+    let at = |k: usize| -hx + 2. * hx * k as f64 / steps as f64;
+    let free = |s: f64| {
+        (0..=4).all(|j| {
+            let q = c + ax * s + ay * (hy * (j as f64 / 2. - 1.));
+            near.iter().all(|(p, w)| dist(q, p) >= *w)
+        })
+    };
+    let ok: Vec<bool> = (0..=steps).map(|k| free(at(k))).collect();
+    if ok.iter().all(|v| *v) {
+        return Some((c, hx));
+    }
+    let mid = steps / 2;
+    if !ok[mid] {
+        return None;
+    }
+    let (mut a, mut b) = (mid, mid);
+    while a > 0 && ok[a - 1] {
+        a -= 1;
+    }
+    while b < steps && ok[b + 1] {
+        b += 1;
+    }
+    let (sa, sb) = (at(a), at(b));
+    if sb - sa < 0.3 {
+        return None;
+    }
+    Some((c + ax * ((sa + sb) / 2.), (sb - sa) / 2.))
+}
 #[pyfunction]
 fn rail_walk_panels<'p>(
     py: Python<'p>,
@@ -636,13 +694,50 @@ pub(super) fn tile<'p>(
         py,
         rail_walk_crossings(py, &tile.rails, &paths, &array(py, &nodes), &carriage, ex)?,
     )?;
+    let lanes = if rw.getattr("WALK_PANEL_LANES_ON")?.is_truthy()? {
+        let mut v = vec![];
+        for c in all_cr.try_iter()? {
+            let c = c?;
+            let xy = c.get_item(0)?;
+            if !xy.is_none() {
+                let p = line(&xy)?;
+                if p.len() >= 2 {
+                    v.push((p, c.get_item(1)?.extract::<f64>()?));
+                }
+            }
+        }
+        v
+    } else {
+        vec![]
+    };
     for p in rail_walk_panels(py, &cs, &tile.finals)?.iter() {
-        tile.small.append((
-            p.get_item(0)?,
-            p.get_item(1)?,
-            p.get_item(2)?,
-            tile.concrete,
-        ))?;
+        let rows = p.get_item(0)?;
+        let (mut row, mut hx) = (rows.clone(), p.get_item(1)?.extract::<f64>()?);
+        if !lanes.is_empty() {
+            let c = point(&rows.get_item(0)?.get_item(0)?)?;
+            let ax = point(&rows.get_item(1)?.get_item(0)?)?;
+            let ay = point(&rows.get_item(2)?.get_item(0)?)?;
+            let hy: f64 = p.get_item(2)?.extract()?;
+            match out_of_lanes(c, ax, ay, hx, hy, &lanes) {
+                None => continue,
+                Some((c2, hx2)) => {
+                    if hx2 != hx {
+                        row = (
+                            array(py, &[c2]),
+                            rows.get_item(1)?,
+                            rows.get_item(2)?,
+                            rows.get_item(3)?,
+                            rows.get_item(4)?,
+                        )
+                            .into_pyobject(py)?
+                            .into_any();
+                        hx = hx2;
+                    }
+                }
+            }
+        }
+        tile.small
+            .append((row, hx, p.get_item(2)?, tile.concrete))?;
     }
     let out = PyList::empty(py);
     if want_props {

@@ -363,6 +363,23 @@ class RailwayTest(unittest.TestCase):
         self.assertGreater(signs[1][2], 100.0 + 2.0)
         self.assertEqual(signs[0][6], railways.WALK_SIGN_HEIGHT)
 
+    def test_a_footway_panel_stays_out_of_a_road_s_lanes(self):
+        # a footway (a sidewalk) crossing the track beside a road that ends at it: the road only touches the track (no
+        # true crosser), so its lanes were no reason to leave the panel out, and the panel's end stood in them
+        track = [(-50.0, 100.0), (300.0, 100.0)]
+        road = [(120.0, 20.0), (120.0, 99.0)]
+        f0 = features([track, road], ["standard_gauge", "residential"], subtypes=["rail", "road"])
+        (line, hw), = railways.crossings(FRAME, [f0], roads.tile_bbox(0, 0))
+        walk = [(120.0 + hw + 0.5, 60.0), (120.0 + hw + 0.5, 140.0)]
+        f = features([track, road, walk], ["standard_gauge", "residential", "footway"], subtypes=["rail", "road", "road"])
+        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        conc = P[np.unique(T[np.asarray(M) == mats.index(railways.CONCRETE)])]
+        self.assertGreater(len(conc), 8, "the footway still gets its panels")
+        a, b = np.asarray(line, np.float64)[0, :2], np.asarray(line, np.float64)[-1, :2]
+        t = np.clip((conc[:, :2] - a) @ (b - a) / ((b - a) @ (b - a)), 0.0, 1.0)
+        lanes = np.hypot(*(conc[:, :2] - a - t[:, None] * (b - a)).T) < hw - 0.01
+        self.assertFalse((lanes & (conc[:, 2] > 10.0 + 0.05)).any(), "no panel stands in the road's lanes")
+
     def test_walk_signs_stand_on_the_ballast_not_under_an_embankment(self):
         track = [(-50.0, 100.0), (300.0, 100.0)]
         f = features([track, [(120.0, 60.0), (120.0, 140.0)]], ["standard_gauge", "footway"], subtypes=["rail", "road"])
