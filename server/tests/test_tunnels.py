@@ -994,6 +994,34 @@ class Underwater(unittest.TestCase):
         self.assertTrue(self.fresh(tp, f).drowned((str(f.ids[0]), 0), roads.tunnel_parts(f, 0)[0]),
                         "the grader's question gets the same answer")
 
+    def test_a_portal_graded_on_the_lidar_rule_leaves_its_tunnel_short(self):
+        # (Fort Pitt's north portal: on a cold cache the lidar was not in within LIDAR_GAPS_WAIT_S, the roads' plans
+        # took the rule, and the portal's floor sat 3.9 m under the one the measured roads give. That floor is a
+        # provisional answer: the part is noted short, so every build that takes it, now or later in the session, is
+        # short and never kept, and the late pool makes it again once the lidar is in)
+        import revisit
+        from test_roads import features, FRAME, LON, M_LON
+        f = features([[(-300, 0), (300, 0)]], ["motorway"], flags=[(0, "is_tunnel")])
+        mountain = lambda la, lo: 30.0 + np.maximum(0.0, 60.0 - np.abs((np.asarray(lo) - LON) * M_LON) / 4.0)
+        box = (-256.0, -64.0, 256.0, 64.0)
+        for rule in (True, False):
+            with self.subTest(rule=rule):
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, mountain)
+
+                def ends(la, lo, rule=rule):
+                    if rule:
+                        revisit.fault(lidar=True)
+                    return mountain(la, lo)
+                tp.ends = ends
+                with revisit.scope() as first:
+                    got = tp.parts([f], box)
+                self.assertTrue(got)
+                with revisit.scope() as later:
+                    tp.parts([f], box)
+                self.assertEqual(bool(first.lidar), rule)
+                self.assertEqual(bool(later.lidar), rule, "a later build takes the part's note with it")
+                self.assertEqual(bool(tp.__dict__.get("short")), rule)
+
     def test_a_dry_tunnel_stays(self):
         tp, f = self.setup(1000.0)              # no water near it
         box = (-256.0, -64.0, 256.0, 64.0)
