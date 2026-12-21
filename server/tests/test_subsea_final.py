@@ -240,12 +240,30 @@ class SubseaInfeasibleTest(unittest.TestCase):
         self.assertIs(got, subsea.LEFT_OUT)
         self.assertTrue(b.complete)
 
-    def test_a_bed_too_deep_past_a_level_island_is_solved_steeper_with_relax(self):
+    def test_a_bed_past_a_level_island_yields_its_cover_near_the_portal(self):
         # (the Monitor-Merrimac tunnel's south island: level to its shore 90 m out, the bed 5 m down right past it, so
-        # 8 m of cover asks ~14 % of the portal's floor)
+        # 8 m of cover asks ~14 % of the portal's floor; left out, the road dead-ended in the north portal's cut. By
+        # default the cover near the portal yields (YIELD_GRADE, never over the bed): solved within the grade)
         line = np.c_[np.linspace(0.0, 1400.0, 351), np.zeros(351)]
         pool = {("f", 1): (types.SimpleNamespace(width=7.0), line, None, 0, 351)}
         ground = lambda x: np.where((x > 90.0) & (x < 1200.0), -5.0, 0.0)
+        wet = lambda x: (x > 90.0) & (x < 1200.0)
+        with mock.patch.object(subsea, "RELAX", False):
+            got, b = self.solve(_bore_owner({self.cell}, ground, wet), pool)
+        self.assertTrue(b.complete)
+        self.assertIsNot(got, subsea.LEFT_OUT)
+        z = got[0][("f", 1)]
+        x = np.linspace(0.0, 1400.0, len(z))
+        self.assertLessEqual(np.abs(np.diff(z) / np.diff(x)).max(), subsea.GRADE + 1e-6)
+        self.assertAlmostEqual(float(z[0]), 0.0, places=2)
+        self.assertLessEqual(float(z[(x > 90.0) & (x < 1200.0)].max()), -5.0 + 1e-6)         # (never over the bed)
+        self.assertLessEqual(float(z[(x > 400.0) & (x < 1000.0)].max()), -5.0 - subsea.COVER + 0.05)  # (its cover)
+
+    def test_a_bed_too_deep_past_a_level_island_is_solved_steeper_with_relax(self):
+        # (as above, the bed 9 m down: under the bed itself 92 m out asks ~10 % of the portal's floor)
+        line = np.c_[np.linspace(0.0, 1400.0, 351), np.zeros(351)]
+        pool = {("f", 1): (types.SimpleNamespace(width=7.0), line, None, 0, 351)}
+        ground = lambda x: np.where((x > 90.0) & (x < 1200.0), -9.0, 0.0)
         wet = lambda x: (x > 90.0) & (x < 1200.0)
         with mock.patch.object(subsea, "RELAX", False):
             self.assertIs(self.solve(_bore_owner({self.cell}, ground, wet), pool)[0], subsea.LEFT_OUT)
@@ -258,7 +276,8 @@ class SubseaInfeasibleTest(unittest.TestCase):
         grade = np.abs(np.diff(z) / np.diff(x)).max()
         self.assertGreater(grade, subsea.GRADE)
         self.assertLessEqual(grade, subsea.STEEP_GRADE + 1e-3)
-        self.assertLessEqual(float(z[(x > 110.0) & (x < 1180.0)].max()), -5.0 - subsea.COVER + 0.05)   # (its cover kept)
+        self.assertLessEqual(float(z[(x > 90.0) & (x < 1200.0)].max()), -9.0 + 1e-6)          # (never over the bed)
+        self.assertLessEqual(float(z[(x > 400.0) & (x < 1000.0)].max()), -9.0 - subsea.COVER + 0.05)  # (its cover kept)
 
     def test_a_dry_ground_under_a_portals_reach_is_solved_with_relax(self):
         # (BNE_SUBSEA_RELAX=on: that ground does not hold the floor within the portal's grade reach)
