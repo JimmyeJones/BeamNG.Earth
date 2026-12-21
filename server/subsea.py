@@ -26,6 +26,14 @@ RELAX = os.environ.get("BNE_SUBSEA_RELAX", "off").strip().lower() in ("on", "1",
 # shore, the bed right past it 10 m down (the Monitor-Merrimac tunnel's south island asked 14.2 % and both of I-664's
 # bores were left out). The bores keep their cover; steeper than any built road tunnel's, so only as the last resort.
 STEEP_GRADE = .15
+# A wet sample's cover yields, where the network cannot be solved under it, to what the floor reaches from a pinned
+# portal at YIELD_GRADE (under GRADE: a band for the curve, not the grade's one line): a portal on a level island close to
+# its shore, the bed falling steeply right past it, asked more than the grade to get under the bed's full cover (the
+# Monitor-Merrimac tunnel's south island: 14.2 %, both of I-664's bores were left out and the road dead-ended in its
+# north portal's cut, 2026-12-20). An immersed tube lies in its trench there, its floor never over the bed (no bore
+# standing in open water over a deep bed: that stays left out); further out the full cover. Tried before RELAX, on by
+# default: the portals and the grade as they are, only the cover near them yields.
+YIELD_GRADE = .06
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade
 STEP = 4.
 COVER = 8.
@@ -516,7 +524,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     key, rev = chains[i]["keys"][0 if at == 0 else 1]
                     joins.add((key, bool((at != 0) != rev)))
             return result, membership, approaches, joins, olds
-    targets, weights, lowers, uppers, reaches, params = [], [], [], [], [], []
+    targets, weights, lowers, uppers, reaches, params, yields = [], [], [], [], [], [], []
     for i in active:
         c = chains[i]; s = c["s"]; wet = c["wet"]
         t = dnp.interp(s, [0., s[-1]], c["portal"])
@@ -537,10 +545,16 @@ def _profiles(owner, comp, pool, roads_ground=None):
         # (a floor leaves its portal at the grade at most: a dry ground under that reach cannot bound it there. Used
         # only when the bounds as they are cannot be met: the second solve below, BNE_SUBSEA_RELAX)
         reach = upper.copy()
+        yielded = upper.copy()
         for at in (0, -1):
             if np.isfinite(lower[at]):
                 reach = np.where(wet, reach, np.maximum(reach, lower[at] - GRADE * np.abs(s - s[at])))
+        for at in (0, -1):
+            if np.isfinite(lower[at]):
+                yielded = np.where(wet, np.maximum(yielded, np.minimum(lower[at] - YIELD_GRADE * np.abs(s - s[at]),
+                                                                       c["ground"])), yielded)
         targets.append(t); weights.append(w); lowers.append(lower); uppers.append(upper); reaches.append(reach)
+        yields.append(yielded)
         params.append([GRADE, K, 2.e4, s[-1] / (len(s) - 1), 200.])
     rows = []
     for adjacent in ends.values():
@@ -552,6 +566,13 @@ def _profiles(owner, comp, pool, roads_ground=None):
         np.asarray(prm, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
     z, info = solve(pack(uppers))
     ok = lambda info: info["converged"] and info["feasible"]
+    if not ok(info) and info["infeasible"] and not info["timed_out"]:
+        up = pack(yields)
+        if not np.array_equal(up, pack(uppers)):
+            z, info = solve(up)
+            if ok(info):
+                log.info("subsea profile at %s solved with its cover near its portals yielding to their reach at %.0f %%",
+                         chains[active[0]]["name"] or "an unnamed tunnel", 100. * YIELD_GRADE)
     if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
         # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
         # portal's point on the DEM's wall of the approach cut, 4.8 m, the street over the bore 28 m in 2.5 m: 8.2 %
@@ -566,7 +587,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
                 log.info("subsea profile at %s solved with its dry ground under its portals' reach",
                          chains[active[0]]["name"] or "an unnamed tunnel")
         if not ok(info) and info["infeasible"] and not info["timed_out"]:
-            z, info = solve(pack(uppers), [[STEEP_GRADE] + p[1:] for p in params])
+            z, info = solve(pack(yields), [[STEEP_GRADE] + p[1:] for p in params])   # (the cover yielding as above)
             if ok(info):
                 log.info("subsea profile at %s solved at up to %.0f %%", chains[active[0]]["name"] or "an unnamed tunnel",
                          100. * STEEP_GRADE)

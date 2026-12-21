@@ -259,6 +259,35 @@ class SubseaProfileTest(unittest.TestCase):
             # Full sections survive tile clipping: no water can leak in at a tile border.
             self.assertGreater(np.ptp(xy[:, 1]) * M_LON, 700.)
 
+    def test_a_portal_close_to_a_steep_shore_still_builds_its_bores(self):
+        # a portal on a level island 100 m from its shore, the bed 7 m down right past it: under the bed's full cover
+        # there the floor had to fall 15 m in 100 m, more than the grade allows, and the whole network was left out
+        # (the road dead-ended at its other portal's cut). Near its portals the bore's cover yields to what the grade
+        # can reach; away from them it keeps its cover.
+        f = features([[(-1200., 0.), (1200., 0.)]], ["motorway"], flags=[(0, "is_tunnel")])
+
+        def ground(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            return np.where(np.abs(x) < 1100., -2., 5.)
+
+        def water(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            d = np.where(np.abs(x) < 1100., 12., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+        tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+        parts = tp.parts([f], (-1300., -100., 1300., 100.))
+        self.assertTrue(parts, "a bore whose portal lies near a steep shore is built")
+        (_sp, xy, z, _lo), = tp.done.values()
+        s = np.r_[0., np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        self.assertLessEqual(float(np.abs(np.diff(z) / np.diff(s)).max()), .08001)
+        self.assertAlmostEqual(float(z[0]), 5., delta=.2, msg="its portals stay on their ground")
+        self.assertAlmostEqual(float(z[-1]), 5., delta=.2)
+        mid = np.abs(xy[:, 0]) < 400.
+        self.assertLessEqual(float(z[mid].max()), -2. - roads.TUNNEL_COVER + .02, "away from its portals: its cover")
+        wet = np.abs(xy[:, 0]) < 1100.
+        self.assertLessEqual(float(z[wet].max()), -2. + .02, "never over the bed")
+
     def test_terrain_painted_surfaces_still_have_an_underground_collision_floor(self):
         for surface in ("grass", "rock"):
             with self.subTest(surface=surface):
