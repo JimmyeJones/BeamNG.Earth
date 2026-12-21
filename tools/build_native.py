@@ -28,6 +28,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CRATE = os.path.join(ROOT, "native", "earthfast")
 
 
+
+
+def target_dir():
+    """Where cargo puts the build: CARGO_TARGET_DIR when set (relative to the crate, cargo's working directory here),
+    else the crate's target folder (with a short CARGO_TARGET_DIR on Windows the build compiled and then failed
+    copying from the crate's folder, 2026-12-20)."""
+    d = os.environ.get("CARGO_TARGET_DIR")
+    return os.path.join(CRATE, d) if d else os.path.join(CRATE, "target")
+
+
 WIN_TARGET = "x86_64-pc-windows-gnu"
 FAST_MARK = os.path.join(ROOT, "server", "earthfast.FAST-BUILD-do-not-commit")
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
@@ -66,13 +76,13 @@ def windows():
     cmd = ["cargo", "zigbuild", "--release", "--target", WIN_TARGET]
     env = ispc_gnu_env()
     if subprocess.run(cmd, cwd=CRATE, env=env).returncode != 0:
-        libs = glob.glob(os.path.join(CRATE, "target", WIN_TARGET, "release", "build", "pyo3-ffi-*", "out", "lib"))
+        libs = glob.glob(os.path.join(target_dir(), WIN_TARGET, "release", "build", "pyo3-ffi-*", "out", "lib"))
         for d in libs:
             if os.path.isfile(os.path.join(d, "python3.dll.a")):
                 shutil.copyfile(os.path.join(d, "python3.dll.a"), os.path.join(d, "libpython3.a"))
         subprocess.run(cmd, cwd=CRATE, check=True, env=env)
     dst = os.path.join(ROOT, "server", "earthfast.pyd")
-    install(os.path.join(CRATE, "target", WIN_TARGET, "release", "earthfast.dll"), dst)
+    install(os.path.join(target_dir(), WIN_TARGET, "release", "earthfast.dll"), dst)
     print("built", dst)
 
 
@@ -82,7 +92,7 @@ def fast_build():
     lib = "earthfast.dll" if sys.platform == "win32" else "libearthfast.dylib" if sys.platform == "darwin" \
         else "libearthfast.so"
     dst = os.path.join(ROOT, "server", "earthfast.pyd" if sys.platform == "win32" else "earthfast.abi3.so")
-    install(os.path.join(CRATE, "target", "fast", lib), dst)
+    install(os.path.join(target_dir(), "fast", lib), dst)
     with open(FAST_MARK, "w") as f:
         f.write("server/earthfast was built with tools/build_native.py --fast: rebuild without --fast before "
                 "committing it\n")
@@ -142,7 +152,7 @@ def main():
         # older system (Ubuntu 22.04: 2.35), 2026-10-22
         subprocess.run(["cargo", "zigbuild", "--release", "--target", f"{LINUX_TARGET}.{LINUX_GLIBC}"], cwd=CRATE,
                        check=True)
-        install(os.path.join(CRATE, "target", LINUX_TARGET, "release", "libearthfast.so"),
+        install(os.path.join(target_dir(), LINUX_TARGET, "release", "libearthfast.so"),
                 os.path.join(ROOT, "server", "earthfast.abi3.so"))
         print("built", os.path.join(ROOT, "server", "earthfast.abi3.so"), f"(glibc {LINUX_GLIBC})")
         return
@@ -151,7 +161,7 @@ def main():
         env = dict(os.environ)      # it; without this the link fails on every _Py* symbol: the M1 build, 2026-11-18)
         env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "") + " -C link-arg=-undefined -C link-arg=dynamic_lookup").strip()
     subprocess.run(["cargo", "build", "--release"], cwd=CRATE, check=True, env=env)
-    rel = os.path.join(CRATE, "target", "release")
+    rel = os.path.join(target_dir(), "release")
     if sys.platform == "win32":
         src, dst = os.path.join(rel, "earthfast.dll"), os.path.join(ROOT, "server", "earthfast.pyd")
     elif sys.platform == "darwin":

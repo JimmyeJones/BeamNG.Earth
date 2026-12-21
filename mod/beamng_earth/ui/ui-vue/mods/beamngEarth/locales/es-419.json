@@ -525,6 +525,8 @@
   "navigation.damage": "Conducción automática desactivada: el auto está dañado",
   "navigation.destination": "destino",
   "navigation.evCharger": "Estación de carga",
+  "navigation.ferry": "La ruta incluye un ferry ({name}): la conducción automática se detiene en su terminal",
+  "navigation.ferryStop": "Conducción automática desactivada: la ruta toma un ferry aquí",
   "navigation.fuelStation": "Gasolinera",
   "navigation.lowCharge": "Batería baja: estación de carga más cercana a {distance} km. {action}",
   "navigation.lowFuel": "Combustible bajo: gasolinera más cercana a {distance} km. {action}",

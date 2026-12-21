@@ -201,8 +201,57 @@ def _steps(legs):
     return out if available else None
 
 
+# Ferries (Baltimore's Harbor Connector water taxi, 2026-12-20: an autodrive test drove into the harbour): a driving
+# route keeps off them where it can. FOSSGIS's OSRM refuses exclude=ferry ("Exclude flag combination is not supported"),
+# so a route with a ferry step is asked of Valhalla once more without ferries (use_ferry 0, plan); a ferry with no way
+# round stays, listed as "ferries": [[from_m, to_m, name], ...] along the route, for the GPS to stop at its terminal.
+FERRY_JOIN_M = 1.0          # spans this close are one crossing
+
+
+def _add_span(out, a, b, name):
+    if out and a - out[-1][1] <= FERRY_JOIN_M:
+        out[-1][1] = round(b, 1)
+    else:
+        out.append([round(a, 1), round(b, 1), name])
+
+
+def _ferries(legs):
+    """The OSRM route's ferry crossings ([[from_m, to_m, name], ...] along it, steps of mode "ferry"). Pure."""
+    out, offset = [], 0.0
+    for leg in legs if isinstance(legs, list) else ():
+        if not isinstance(leg, dict):
+            continue
+        along = 0.0
+        raw = leg.get("steps")
+        for st in raw if isinstance(raw, list) else ():
+            if not isinstance(st, dict):
+                continue
+            d = _nonnegative(st.get("distance"))
+            if st.get("mode") == "ferry" and d > 0:
+                _add_span(out, offset + along, offset + along + d, st.get("name") if isinstance(st.get("name"), str)
+                          else "")
+            along += d
+        offset += _nonnegative(leg.get("distance"), along)
+    return out
+
+
+def _valhalla_ferries(maneuvers):
+    """A Valhalla leg's ferry crossings (maneuvers flagged "ferry", or a ferry's enter, type 28), as _ferries. Pure."""
+    out, offset = [], 0.0
+    for m in maneuvers if isinstance(maneuvers, list) else ():
+        if not isinstance(m, dict):
+            continue
+        d = _nonnegative(m.get("length")) * 1000.0
+        if (m.get("ferry") is True or m.get("type") == 28) and d > 0:
+            names = m.get("street_names")
+            _add_span(out, offset, offset + d, names[0] if isinstance(names, list) and names
+                      and isinstance(names[0], str) else "")
+        offset += d
+    return out
+
+
 def parse(data):
-    """{points: [[lat, lon], ...], dist (m), dur (s)} of an OSRM route response, or raises ValueError. Pure."""
+    """{points: [[lat, lon], ...], dist (m), dur (s), ferries?} of an OSRM route response, or raises ValueError. Pure."""
     if not isinstance(data, dict) or data.get("code") != "Ok" or not data.get("routes"):
         raise ValueError(f"no route ({(data or {}).get('code') if isinstance(data, dict) else 'bad answer'})")
     r = data["routes"][0]
@@ -216,6 +265,9 @@ def parse(data):
     out = {"points": [[round(a, 6), round(b, 6)] for a, b in pts], "dist": float(r.get("distance") or 0),
            "dur": float(r.get("duration") or 0)}
     legs = r.get("legs") or []
+    ferries = _ferries(legs)
+    if ferries:
+        out["ferries"] = ferries
     steps = _steps(legs)
     if steps is not None:
         out["steps"] = steps
@@ -225,9 +277,11 @@ def parse(data):
     return out
 
 
-def valhalla_url(lat0, lon0, lat1, lon1, heading=None):
+def valhalla_url(lat0, lon0, lat1, lon1, heading=None, avoid_highways=True):
+    """A driving route without ferries (use_ferry 0), and without highways too if avoid_highways."""
     a = {"lat": lat0, "lon": lon0} if heading is None else {"lat": lat0, "lon": lon0, "heading": int(heading) % 360}
-    q = {"locations": [a, {"lat": lat1, "lon": lon1}], "costing": "auto", "costing_options": {"auto": {"use_highways": 0}}}
+    auto = {"use_ferry": 0, "use_highways": 0} if avoid_highways else {"use_ferry": 0}
+    q = {"locations": [a, {"lat": lat1, "lon": lon1}], "costing": "auto", "costing_options": {"auto": auto}}
     return VALHALLA_URL + urllib.parse.quote(json.dumps(q, separators=(",", ":")))
 
 
@@ -297,6 +351,9 @@ def parse_valhalla(data):
     steps = valhalla_steps(leg.get("maneuvers"), pts)
     if steps is not None:
         out["steps"] = steps
+    ferries = _valhalla_ferries(leg.get("maneuvers"))
+    if ferries:
+        out["ferries"] = ferries
     return out
 
 
@@ -386,7 +443,30 @@ def plan(lat0, lon0, lat1, lon1, net=None, bearing=None, via=(), avoid_highways=
             avoided = None
             break
     r = _osrm(lat0, lon0, lat1, lon1, net, bearing, via)
+    if r.get("ferries") and not via:
+        alt = _without_ferries(lat0, lon0, lat1, lon1, net, bearing)
+        if alt is not None:
+            r = dict(alt, ferryAvoided=True)
     return dict(r, avoided=avoided) if avoid_highways else r
+
+
+def _without_ferries(lat0, lon0, lat1, lon1, net, bearing):
+    """Valhalla's route without ferries (with the heading, then without), or None: none that way, the service down or
+    its route still crossing on one (no way round: an island). Blocking."""
+    for b in [bearing, None] if bearing is not None else [None]:
+        try:
+            data = json.loads(net.get(valhalla_url(lat0, lon0, lat1, lon1, b, avoid_highways=False),
+                                      kind="demand").body.decode("utf-8"))
+            r = parse_valhalla(data)
+        except ValhallaUnavailable:
+            return None
+        except ValueError:          # (no route that way: again without the heading)
+            continue
+        except (netfetch.FetchError, TypeError, KeyError, AttributeError, IndexError, OverflowError,
+                UnicodeDecodeError):
+            return None
+        return None if r.get("ferries") else r
+    return None
 
 
 def _osrm(lat0, lon0, lat1, lon1, net, bearing, via=()):

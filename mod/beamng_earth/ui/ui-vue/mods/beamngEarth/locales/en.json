@@ -524,6 +524,8 @@
   "navigation.damage": "Autodrive off: the car is damaged",
   "navigation.destination": "destination",
   "navigation.evCharger": "EV charger",
+  "navigation.ferry": "The route takes a ferry ({name}): the autodrive stops at its terminal",
+  "navigation.ferryStop": "Autodrive off: the route takes a ferry here",
   "navigation.fuelStation": "Gas station",
   "navigation.lowCharge": "Charge low: nearest charger {distance} km. {action}",
   "navigation.lowFuel": "Fuel low: nearest station {distance} km. {action}",

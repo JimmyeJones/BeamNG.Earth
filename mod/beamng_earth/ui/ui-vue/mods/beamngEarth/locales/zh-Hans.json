@@ -523,6 +523,8 @@
   "navigation.damage": "已关闭自动驾驶：车辆受损",
   "navigation.destination": "目的地",
   "navigation.evCharger": "充电站",
+  "navigation.ferry": "路线包含渡轮（{name}）：自动驾驶将在码头停下",
+  "navigation.ferryStop": "已关闭自动驾驶：路线在此乘坐渡轮",
   "navigation.fuelStation": "加油站",
   "navigation.lowCharge": "电量不足：最近的充电站距此 {distance} km。{action}",
   "navigation.lowFuel": "燃油不足：最近的加油站距此 {distance} km。{action}",

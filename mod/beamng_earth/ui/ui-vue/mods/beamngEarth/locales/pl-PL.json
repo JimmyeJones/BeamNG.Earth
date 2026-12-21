@@ -526,6 +526,8 @@
   "navigation.damage": "Automatyczna jazda wyłączona: pojazd jest uszkodzony",
   "navigation.destination": "miejsce docelowe",
   "navigation.evCharger": "Ładowarka aut elektrycznych",
+  "navigation.ferry": "Trasa prowadzi promem ({name}): automatyczna jazda zatrzyma się na przystani",
+  "navigation.ferryStop": "Automatyczna jazda wyłączona: trasa prowadzi tu promem",
   "navigation.fuelStation": "Stacja paliw",
   "navigation.lowCharge": "Niski poziom naładowania. Najbliższa ładowarka: {distance} km. {action}",
   "navigation.lowFuel": "Niski poziom paliwa. Najbliższa stacja: {distance} km. {action}",

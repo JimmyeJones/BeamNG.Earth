@@ -63,6 +63,12 @@ M.SIGNAL_WAIT_MAX_S = 180   -- s a red-light stop excuses a standstill at most: 
 M.AUTO_NOPROGRESS_S = 30  -- the route's remaining distance not down by AUTO_PROGRESS_M in this long: the path given again
 M.AUTO_PROGRESS_M = 20    -- (a car circling at 4 mph to reach a waypoint it could not, never standing still: GitHub #180)
 M.AUTO_RECOVER_M = 150    -- no progress after the path was given again either: the car put on its own carriageway this far
+-- Ferries (Baltimore's Harbor Connector water taxi, 2026-12-20: an autodrive test ended in the harbour): the server
+-- routes round them where it can (routing.plan); a route that has to take one lists it (route.ferries, m along the
+-- server's route). The autodrive stops FERRY_STOP_M before its terminal (and does not start on it), the recovery never
+-- sets the car on or past one, nor anywhere the sea stands more than WET_M over the ground (sea.surfaceAt).
+M.FERRY_STOP_M = 60
+M.WET_M = 0.5
                           -- ahead along the route (wedged against a curb at a junction at 3 mph, the same drive; 40 m put it
                           -- back before the same junction six times)
 M.GRAPH_WAIT_S = 4      -- after this wait, hold and request the vehicle graph again (never submit a stale path)
@@ -1324,6 +1330,42 @@ function M.recoveryOffset(nodes, point, halfWidth, rightHandDrive)
   return best and math.max(-room, math.min(room, best))
 end
 
+-- Pure: the route's next ferry not yet behind distance s along the route as drawn: from, to (m along it), name; or nil.
+-- ferries: the server's {{from, to, name}...} along its route of dist m; total: the drawn route's length (its
+-- simplified points: the spans are scaled to it).
+function M.ferryAhead(ferries, dist, total, s)
+  if type(ferries) ~= 'table' then return nil end
+  local k = (tonumber(dist) or 0) > 0 and total and total > 0 and total / dist or 1
+  for _, f in ipairs(ferries) do
+    local a, b = tonumber(f[1]), tonumber(f[2])
+    if a and b and b * k > s then return a * k, b * k, f[3] end
+  end
+  return nil
+end
+
+-- Pure: should the autodrive stop at distance s (the next ferry's terminal FERRY_STOP_M ahead or nearer, or on it)?
+function M.ferryStop(ferries, dist, total, s)
+  local a = M.ferryAhead(ferries, dist, total, s)
+  return a ~= nil and s >= a - M.FERRY_STOP_M
+end
+
+-- Pure: the recovery's target distance (want, from here) kept FERRY_STOP_M short of the next ferry; nil when that is
+-- not ahead of here (the car at its terminal already: the recovery would set it over the water).
+function M.recoverLimit(ferries, dist, total, here, want)
+  local a = M.ferryAhead(ferries, dist, total, here)
+  if not a then return want end
+  local s = math.min(want, a - M.FERRY_STOP_M)
+  if s <= here then return nil end
+  return s
+end
+
+-- Is (x, y) with the ground at groundZ under the sea (its surface more than WET_M over the ground)?
+function M.wetAt(x, y, groundZ)
+  local ok, sea = pcall(require, 'beamngEarth/sea')
+  local surface = ok and sea.surfaceAt and sea.surfaceAt(x, y) or nil
+  return surface ~= nil and groundZ ~= nil and surface - groundZ > M.WET_M
+end
+
 -- The car put back on the road AUTO_RECOVER_M ahead along route e (from segment i, fraction t): on the graph edge nearest
 -- that point that may be driven the route's way, facing that way, on the ground. Returns true when it was placed.
 recoverAhead = function(e, nodes, i, t)
@@ -1331,6 +1373,9 @@ recoverAhead = function(e, nodes, i, t)
   if not veh then return false end
   local n = #e.x
   local s = math.min(e.cum[i] + t * (e.cum[i + 1] - e.cum[i]) + M.AUTO_RECOVER_M, e.cum[n])
+  -- (never on or past a ferry: short of its terminal, none if the car is there already)
+  s = route and M.recoverLimit(route.ferries, route.dist, e.cum[n], e.cum[i] + t * (e.cum[i + 1] - e.cum[i]), s) or nil
+  if not s then return false end
   local k = i
   while k < n - 1 and e.cum[k + 1] < s do k = k + 1 end
   local seg = e.cum[k + 1] - e.cum[k]
@@ -1357,6 +1402,10 @@ recoverAhead = function(e, nodes, i, t)
   local ray = rawget(_G, 'castRayStatic')
   local hit = ray and ray(vec3(pos.x, pos.y, z + M.RECOVER_RAY_UP_M), vec3(0, 0, -1), M.RECOVER_RAY_UP_M + 8)
   if hit and hit < M.RECOVER_RAY_UP_M + 8 then pos.z = z + M.RECOVER_RAY_UP_M - hit + math.abs(half.z) + 0.3 end
+  if M.wetAt(pos.x, pos.y, (hit and hit < M.RECOVER_RAY_UP_M + 8) and z + M.RECOVER_RAY_UP_M - hit or z) then
+    log('W', 'beamngEarth', string.format('autodrive: no recovery into the water at (%.0f, %.0f)', pos.x, pos.y))
+    return false
+  end
   local ok = pcall(spawn.safeTeleport, veh, pos, quatFromDir(vec3(bp.dx / hl, bp.dy / hl, 0), vec3(0, 0, 1)), nil, nil,
     false, true, true)
   if ok then log('I', 'beamngEarth', string.format('autodrive: no progress, the car put on the route ahead at (%.0f, %.0f)',
@@ -1432,7 +1481,12 @@ local function step(anchor, player)
       if r.points and #r.points >= 2 and (tonumber(r.dist) or 0) >= 1 then
         routeVersion = routeVersion + 1
         route = { points = r.points, dist = r.dist, dur = r.dur, version = routeVersion, elev = r.elev, legs = r.legs,
-        avoided = r.avoided, steps = r.steps }
+        avoided = r.avoided, steps = r.steps, ferries = type(r.ferries) == 'table' and #r.ferries > 0 and r.ferries or nil }
+        if route.ferries then
+          local f = route.ferries[1]
+          defer('message', i18n.t('navigation.ferry', { name = (f[3] and f[3] ~= '') and f[3] or '-' },
+            'The route takes a ferry (' .. ((f[3] and f[3] ~= '') and f[3] or '-') .. '): the autodrive stops at its terminal'))
+        end
         routeError, enu, routedTo, leastRemaining, routeFails = nil, nil, nil, nil, 0
         progress, progressS = 1, nil       -- (the car's place on the old route is not one on this one)
         autoForce = true
@@ -1526,6 +1580,11 @@ local function step(anchor, player)
           return
         end
       end
+    end
+    if auto and M.ferryStop(route.ferries, route.dist, e.cum[n], e.cum[i] + t * (e.cum[i + 1] - e.cum[i])) then
+      M.setAutodrive(false, true)       -- (at a ferry's terminal: no driving into the water; the player takes it on)
+      defer('message', i18n.t('navigation.ferryStop', nil, 'Autodrive off: the route takes a ferry here'))
+      return
     end
     if auto and not paused and physicsRunning then
       if not progRemaining or info.remaining < progRemaining - M.AUTO_PROGRESS_M then
