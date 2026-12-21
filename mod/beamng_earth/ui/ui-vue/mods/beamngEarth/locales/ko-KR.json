@@ -523,6 +523,8 @@
   "navigation.damage": "자동 주행 해제: 차량이 손상되었습니다",
   "navigation.destination": "목적지",
   "navigation.evCharger": "전기차 충전소",
+  "navigation.ferry": "경로에 페리({name})가 포함됩니다: 자동 주행은 터미널에서 멈춥니다",
+  "navigation.ferryStop": "자동 주행 해제: 여기서 경로가 페리를 탑니다",
   "navigation.fuelStation": "주유소",
   "navigation.lowCharge": "배터리 부족: 가장 가까운 충전소까지 {distance} km. {action}",
   "navigation.lowFuel": "연료 부족: 가장 가까운 주유소까지 {distance} km. {action}",
