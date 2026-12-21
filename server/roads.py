@@ -6653,6 +6653,10 @@ ROAD_OVER_ON = os.environ.get("BNE_TUNNEL_ROAD_OVER", "on") != "off"  # cover_ro
 BORE_FIT = os.environ.get("BNE_TUNNEL_BORE_FIT", "on") != "off"   # a tube no taller than the room under a road over it
 BORE_FIT_M = 0.7        # m kept between a tube's vault and a road over it (arch_raise's soil + 0.1)
 BORE_FIT_MAX_M = 250.0  # m: covered sections up to this long are fitted under the roads over them
+# (BORE_FIT_ARC) _bore_fit reads each crossing at its own floor in every section (it read a section past the part's first
+# at that section's first floor: the crossings' arcs from the section's start against the part's s), 2026-12-21; off: as
+# before (the shut dips aside, UW_ROOF_FIT, read right since PLANS_FORMAT 147)
+BORE_FIT_ARC = os.environ.get("BNE_BORE_FIT_ARC", "on").strip().lower() not in ("0", "off", "false", "no")
 TUNNEL_FULL_H = 6.8     # m: roadmesh.TUNNEL_H (a full tube's height: the shorter ones are kept in heights)
 CHAIN_PORTAL_M = 3.0    # m: a tunnel part's end this near its own road's ground part is a portal (_chain_pins) ...
 CHAIN_END_M = 1.0       # ... or this near another ground road's end, or on one running on in line with it
@@ -11916,6 +11920,9 @@ class TunnelProfiles(BridgeProfiles):
         roadway and the upper roadway")."""
         lines = [np.asarray(ln, np.float64).reshape(-1, 2) for lns in (ground or {}).values() for ln in lns]
         lines = [ln for ln in lines if len(ln) >= 2]
+        # (BORE_FIT_ARC: a crossing's arc runs from the section's start, s from the part's: read on s - s[0], every
+        # crossing at its own floor; before, a section past the part's first read its first floor everywhere)
+        s = np.asarray(s, np.float64) - (float(s[0]) if BORE_FIT_ARC and len(s) else 0.0)
         if not lines or len(xy) < 2 or s[-1] <= 2.0:
             return None
         pts, arcs = [], []

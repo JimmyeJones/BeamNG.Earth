@@ -988,6 +988,20 @@ class DipForCrossingsTest(unittest.TestCase):
         # (a crossing the floor cannot go down for, the section's start a joint: open road)
         self.assertIsNone(tp._dip_for(s, floor, cover, a, b, 1, need, math.inf, (True, False), xy, ground))
 
+    def test_a_later_section_reads_each_crossing_at_its_own_floor(self):
+        # (BORE_FIT_ARC, 2026-12-21: the crossings' arcs from the section's start against the part's s: a section past
+        # the part's first read every crossing at its first floor, here 0 m for the 8 m under the road)
+        s = np.arange(100.0, 201.0, 1.0)
+        xy = np.c_[s, np.zeros(len(s))]
+        floor = (s - 100.0) / 10.0
+        ground = {("x", "g"): [np.array([[180.0, -20.0], [180.0, 20.0]])]}
+        tp = self._tp(15.0)
+        self.assertAlmostEqual(tp._bore_fit(xy, s, floor, ground), 15.0 - 8.0 - roads.BORE_FIT_M, places=6)
+        self.assertAlmostEqual(tp._bore_fit(xy, s - 100.0, floor, ground), 15.0 - 8.0 - roads.BORE_FIT_M, places=6)
+        with mock.patch.object(roads, "BORE_FIT_ARC", False):
+            self.assertAlmostEqual(tp._bore_fit(xy, s, floor, ground), 15.0 - 0.0 - roads.BORE_FIT_M, places=6,
+                                   msg="as before")
+
     def test_the_cover_s_room_below_zero_is_lowered_by_all_of_it(self):
         s = np.arange(0.0, 501.0, 1.0)
         xy = np.c_[s, np.zeros(len(s))]
