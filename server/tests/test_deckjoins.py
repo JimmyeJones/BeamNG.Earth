@@ -294,6 +294,39 @@ class PinnedJointTest(unittest.TestCase):
 
 
 
+@unittest.skipUnless(NATIVE, "earthfast 105 (deck_end_joins, deck_gaps)")
+class MergeAfterLidarTest(unittest.TestCase):
+    """Two ramps meeting at one joint, overlapping in plan for their last metres: the lidar measured one, not the other.
+    They stay one surface where they overlap (the solve's _merge_overlaps, again after the lidar): two I-95 ramps in
+    Richmond stood 2 m apart 25 m off their joint, both slabs cut to the line between them, a wall and a hole."""
+
+    def setUp(self):
+        self.old = roadz.PROVIDER, roads.OBS_REMERGE_ON
+        roadz.PROVIDER = StubProvider(lambda xy, s: np.where(xy[:, 1] < -1e-6, FLAT + 8.0, np.nan))
+
+    def tearDown(self):
+        roadz.PROVIDER, roads.OBS_REMERGE_ON = self.old
+
+    def run_merge(self):
+        lines = [[(-300, -12), (0, 0)], [(-300, 12), (0, 0)], [(0, 0), (200, 0)], [(-150, -100), (-150, 100)]]
+        f = features(lines, ["motorway", "motorway", "motorway", "residential"],
+                     flags=[(0, "is_bridge", 0.0, 1.0), (1, "is_bridge", 0.0, 1.0), (2, "is_bridge", 0.0, 1.0)],
+                     ids=["a", "b", "c", "under"])
+        d = _solve(f)
+        x = np.linspace(-40.0, -10.0, 7)
+        za = np.interp(x, d["a"][0][:, 0], d["a"][1])
+        zb = np.interp(x, d["b"][0][:, 0], d["b"][1])
+        return float(np.abs(za - zb).max())
+
+    def test_one_surface_where_they_overlap(self):
+        roads.OBS_REMERGE_ON = True
+        self.assertLess(self.run_merge(), 0.3)
+
+    def test_apart_without_the_rule(self):
+        roads.OBS_REMERGE_ON = False
+        self.assertGreater(self.run_merge(), 0.3, "(the case the rule is for)")
+
+
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 110, "earthfast 110 (deck_pad)")
 class JunctionPadTest(unittest.TestCase):
     """A street (ground, half 5.2 m) going north onto a bridge: a deck north (half 6.85) and a one-lane deck leaving

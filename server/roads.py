@@ -8759,6 +8759,7 @@ OBS_HID_CARRY_ON = os.environ.get("BNE_OBS_HID_CARRY", "on") != "off"
 OBS_HID_SAME_M = 2.0
 OBS_STACK_CAP_ON = os.environ.get("BNE_OBS_STACK_CAP", "on") != "off"   # (_cap_hidden_under)
 OBS_STACK_FLOOR_ON = os.environ.get("BNE_OBS_STACK_FLOOR", "on") != "off"   # (_cap_hidden_under: not onto a deck under it)
+OBS_REMERGE_ON = os.environ.get("BNE_OBS_REMERGE", "on") != "off"   # (_observed: _merge_overlaps again)
 OBS_STACK_GAP_M = 4.5   # m: a hidden deck nearer than this under the one over it (its slab trimmed: roadmesh.TRIM_DZ)
 OBS_HID_CARRY_M = 10.0      # m: ... and only from a sample this near the end (a longer carry stays no measurement)
 OBS_UNDER_SHARE = 0.7       # a sample this share of the two half widths from a higher deck's line is under it
@@ -9737,6 +9738,12 @@ class BridgeProfiles:
                     zz = np.r_[zz[0], np.maximum(zz, np.minimum(z, o))[1:-1], zz[-1]]
                     measured.add(comp[k])
             out.append(zz)
+        if OBS_REMERGE_ON and len(lines) > 1 and not _no_merge():
+            # (the decks overlapping in plan made one surface again, as the solve made them (_merge_overlaps): the
+            # lidar moved one alone. Two ramps of I-95 in Richmond meeting at one end under its deck: one kept the
+            # solve, the other a height carried from past the deck, 2 m higher 25 m off their joint; the slabs, cut
+            # to the line between them, left the lanes a 2 m wall and a hole, 2026-12-21)
+            out = _merge_overlaps(lines, out, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], pins=pins)
         if OBS_STACK_CAP_ON and len(lines) > 1:
             out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)))
         return out
