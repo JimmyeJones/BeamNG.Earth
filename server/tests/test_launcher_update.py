@@ -144,7 +144,12 @@ class UpdateAtStart(unittest.TestCase):
         real = os.path.join(d, "My.AppImage")
         Path(real).write_bytes(b"\x7fELF")
         os.chmod(real, 0o755)
-        os.symlink(real, os.path.join(d, "link"))
+        try:
+            os.symlink(real, os.path.join(d, "link"))
+        except OSError as e:            # (Windows without the right to make one: an AppImage is Linux's anyway)
+            if getattr(e, "winerror", None) != 1314:
+                raise
+            self.skipTest("no right to make a symbolic link here (WinError 1314)")
         proc = mock.Mock()
         proc.wait.side_effect = __import__("subprocess").TimeoutExpired("x", 1)
         with mock.patch("subprocess.Popen", return_value=proc) as popen:

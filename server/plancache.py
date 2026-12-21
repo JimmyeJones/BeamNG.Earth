@@ -56,6 +56,22 @@ def _stage_ef():
     return fast.native(296, "shared road stages")
 
 
+
+def savez_same(fh, **arrays):
+    """np.savez's bytes, the same on every platform: its zip entries say they were made on Unix (create_system 3).
+    np.savez marks them made on Windows there (zipfile's default, 0), so a Windows computer's plans.npz had other
+    bytes than Linux's for the same plans: other hashes in the revisit stores and BeamMP sharing (test_iso_epoch's
+    golden, 2026-12-21). Read the same either way (np.load)."""
+    from numpy.lib import format as npformat
+    with zipfile.ZipFile(fh, mode="w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+        for key, val in arrays.items():
+            zi = zipfile.ZipInfo(key + ".npy")
+            zi.compress_type = zipfile.ZIP_STORED
+            zi.create_system = 3
+            with zf.open(zi, "w", force_zip64=True) as fid:
+                npformat.write_array(fid, np.asanyarray(val), allow_pickle=False)
+
+
 def _pack(arrays, g, items):
     """items (arrays of one dtype, shape (n_i, ...)) as one array g (concatenated along the first axis) and g_n
     (the n_i); a dtype per group, as the plans make them (exact round trip)."""
@@ -488,7 +504,7 @@ class PlanCache:
             os.makedirs(self.dir, exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             buf = io.BytesIO()          # (the bytes kept in hand: hashed and put in the revisit cache, not read back)
-            np.savez(buf, **arrays)
+            savez_same(buf, **arrays)
             data = buf.getvalue()
             with open(tmp, "wb") as fh:
                 fh.write(data)
@@ -816,7 +832,7 @@ class PlanCache:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:
-                np.savez(fh, **arrays)
+                savez_same(fh, **arrays)
             os.replace(tmp, p)
         except (OSError, ValueError, TypeError):
             return False

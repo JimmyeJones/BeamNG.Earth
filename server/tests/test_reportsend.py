@@ -104,6 +104,36 @@ class ReportSendTest(unittest.TestCase):
         self.assertEqual(self.state()["state"], "sent")
         self.assertEqual(s.pending(), [])
 
+    def test_one_folder_under_both_names_is_listed_once(self):
+        # (Windows: beamngearth and beamngEarth are one folder; a queued report was resumed twice. A link stands in
+        # for the case-blind file system where the names differ)
+        self.choose()
+        self.answers = [(503, {}), (503, {}), (503, {})]
+        asyncio.run(self.sender().send(NAME))
+        other = os.path.join(self.user, "beamngEarth")
+        if not os.path.isdir(other):
+            try:
+                os.symlink(os.path.join(self.user, "beamngearth"), other, target_is_directory=True)
+            except OSError:
+                import _winapi
+                _winapi.CreateJunction(os.path.join(self.user, "beamngearth"), other)
+        self.assertEqual(len(reportsend.roots(self.user)), 1)
+        self.assertEqual(self.sender().pending(), [NAME])
+
+    def test_not_set_up_yet_is_kept_for_the_next_start(self):
+        # (the tester site's 401 "This computer is not set up to send reports": its login added later, the report
+        # goes at the next start, not failed for good)
+        self.choose()
+        self.answers = [(401, {"error": "This computer is not set up to send reports to the tester site."})]
+        asyncio.run(self.sender().send(NAME))
+        self.assertEqual(len(self.posts), 1, "not retried now")
+        self.assertEqual(self.state()["state"], "queued")
+        self.assertIn("not set up", self.state()["text"])
+        s = self.sender()
+        self.assertEqual(s.pending(), [NAME])
+        asyncio.run(s.resume(delay=0))
+        self.assertEqual(self.state()["state"], "sent")
+
     def test_refused_is_failed_not_retried(self):
         self.choose()
         self.answers = [(415, {"error": "the screenshot is not a JPEG"})]

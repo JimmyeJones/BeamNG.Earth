@@ -41,7 +41,10 @@ ISO1_LATEST = "18022f2fd615b30621436625d24be36cf30e89ed41db881ec983cc8da27911ef.
 PRE_ISO_SHARE_CODE = "5ae290d9af110f1e"
 ISO1_SHARE_CODE = "f9e757b72d29c2af"
 # The products' bytes for PayloadTest's fixed input, taken at e65e78b81 (sha256): unchanged by the salt.
-PAYLOAD = {"z": "e59a2c127e04995e604be25566a2f454c9b81b0471a5dfe6d4edf2548b8e36d9",
+# (z: the heights graded with the plans, retaken 2026-12-21 at PLANS_FORMAT 151 / earthfast 709: the grading of the
+# plans onto the ground changed since 2026-12-18 (the kernels' grade_points, 707-709; the 12-18 tree still gives the old
+# z here), the plans' own bytes (stores) are still e65e78b81's. Retake it when a deliberate grading change moves it)
+PAYLOAD = {"z": "d42fd306c36c4058ad2808fe0c650264d80053cc2ada504932f9ee44668a818d",
            "stores": [["cellfacts", "facts.json", "8cccc3b57cbbaa53f5ab25c2000adbcd782da82edbee0e6cc0d31748187faa62"],
                       ["plans", "plans.npz", "32cb316c8a41fd5ebcc4b9e63826ead9cc3e395d0bdaa83fb20182ca43124e61"],
                       ["plans", "plans.npz", "d83f00498284ce2346848fbb1059f869e10571a988d511009840ba06260381a9"]],

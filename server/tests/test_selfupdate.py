@@ -227,10 +227,15 @@ class DownloadTest(unittest.TestCase):
             old.unlink()
             target = Path(self.adir, "elsewhere.json")
             target.write_text(good)
-            os.symlink(target, old)
-            selfupdate._migrate_note(selfupdate.STAGED, self.me)
-            self.assertTrue(os.path.islink(old) and target.exists(), "a link is not followed or deleted")
-            old.unlink()
+            try:
+                os.symlink(target, old)
+            except OSError as e:        # (Windows without the right to make one, WinError 1314: that part not tried)
+                if getattr(e, "winerror", None) != 1314:
+                    raise
+            else:
+                selfupdate._migrate_note(selfupdate.STAGED, self.me)
+                self.assertTrue(os.path.islink(old) and target.exists(), "a link is not followed or deleted")
+                old.unlink()
             old.write_text(good)
             Path(self.key(self.me)).write_text("other")
             selfupdate._migrate_note(selfupdate.STAGED, self.me)

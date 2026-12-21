@@ -71,8 +71,18 @@ def folder(user_dir, name):
 
 
 def roots(user_dir):
-    return [os.path.join(user_dir, sub, "reports") for sub in SUBDIRS
-            if os.path.isdir(os.path.join(user_dir, sub, "reports"))]
+    """The reports folders, each once: on Windows (and macOS) beamngearth and beamngEarth are the same folder, and
+    every queued report was listed twice (pending: resumed twice, its retries twice over)."""
+    out, seen = [], set()
+    for sub in SUBDIRS:
+        p = os.path.join(user_dir, sub, "reports")
+        if not os.path.isdir(p):
+            continue
+        k = os.path.normcase(os.path.realpath(p))
+        if k not in seen:
+            seen.add(k)
+            out.append(p)
+    return out
 
 
 def user_names():
@@ -445,6 +455,13 @@ def retryable(status):
     return status == 0 or status in (408, 429, 500, 502, 503, 504, 507)
 
 
+def not_yet(status):
+    """The collector does not know this computer yet (401 / 403: the tester site's "This computer is not set up to
+    send reports", its Tailscale login not added yet): kept and sent again at the next start, not failed for good
+    (every report sent before the login was added was lost, 2026-12-20)."""
+    return status in (401, 403)
+
+
 class Sender:
     """The sends (see the module's notes). notify(msg) tells the games (report_status)."""
 
@@ -506,6 +523,10 @@ class Sender:
                 self._state(path, name, "sent", id=rid, text="; ".join(notes))
                 return
             why = str(ans.get("error") or f"HTTP {status}")[:200]
+            if not_yet(status):
+                log.warning("report %s: not sent (%s, HTTP %d): kept for the next start", name, why, status)
+                self._state(path, name, "queued", text=why + ": tried again at the next start")
+                return
             if not retryable(status) or tries > len(self.backoff):
                 log.warning("report %s: not sent (%s)", name, why)
                 self._state(path, name, "failed" if not retryable(status) else "queued",

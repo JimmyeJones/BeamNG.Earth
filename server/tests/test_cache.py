@@ -989,9 +989,22 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def link_dir(src, dst):
+    """A folder link: a symbolic link, or on Windows without the right to make one (no Developer Mode, not elevated:
+    WinError 1314) a junction, what mklink /J makes there without it."""
+    try:
+        os.symlink(src, dst, target_is_directory=True)
+    except OSError as e:
+        if getattr(e, "winerror", None) != 1314:
+            raise
+        import _winapi
+        _winapi.CreateJunction(src, dst)
+
+
 class LinkedCacheTest(unittest.TestCase):
     """A scratch cache of links into a real one must never delete the real one's files (2026-10-29: ~7 GB evicted
-    through the links of a benchmark's scratch cache)."""
+    through the links of a benchmark's scratch cache). On Windows the links are junctions where symbolic links need a
+    right the user lacks (cache._linked)."""
 
     def test_a_cache_whose_folders_are_links_is_left_alone(self):
         with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as scratch:
@@ -1000,7 +1013,7 @@ class LinkedCacheTest(unittest.TestCase):
             f = os.path.join(d, "1.webp")
             with open(f, "wb") as fh:
                 fh.write(b"x" * 4096)
-            os.symlink(os.path.join(real, "dem"), os.path.join(scratch, "dem"))
+            link_dir(os.path.join(real, "dem"), os.path.join(scratch, "dem"))
             c = cachemod.Cache(scratch, cap_gb=0.000001, start=False)
             self.assertFalse(c.managed, "linked folders: left alone")
             c.scan()
@@ -1010,13 +1023,14 @@ class LinkedCacheTest(unittest.TestCase):
 
     def test_remove_never_follows_a_link_out_of_the_cache(self):
         with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as root:
-            os.makedirs(os.path.join(root, "dem", "z"))
-            target = os.path.join(real, "1.webp")
+            os.makedirs(os.path.join(root, "dem"))
+            os.makedirs(os.path.join(real, "z"))
+            target = os.path.join(real, "z", "1.webp")
             with open(target, "wb") as fh:
                 fh.write(b"x" * 10)
-            os.symlink(target, os.path.join(root, "dem", "z", "1.webp"))
+            link_dir(os.path.join(real, "z"), os.path.join(root, "dem", "z"))
             self.assertFalse(cachemod._inside(os.path.join(root, "dem", "z", "1.webp"), root))
-            self.assertTrue(cachemod._inside(os.path.join(root, "dem", "z", "2.webp"), root))
+            self.assertTrue(cachemod._inside(os.path.join(root, "dem", "y", "2.webp"), root))
 
 
 class EndpointNamespacesTest(unittest.TestCase):

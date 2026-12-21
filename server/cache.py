@@ -169,6 +169,13 @@ class NoCache:
 NONE = NoCache()
 
 
+def _linked(path):
+    """A link to elsewhere: a symbolic link, or a Windows junction (mklink /J, made without the right symbolic links
+    need there; os.path.islink is False for one, so a scratch cache of junctions into the real cache was managed and
+    its eviction reached the real cache's files, 2026-12-21)."""
+    return os.path.islink(path) or bool(getattr(os.path, "isjunction", lambda p: False)(path))
+
+
 def _inside(path, root):
     """Is path's real location (links resolved) inside root's?"""
     try:
@@ -219,7 +226,7 @@ class Cache(NoCache):
         # a cache whose tracked folders are links into another one is never ours to trim: a benchmark's scratch
         # cache of links into the real one (its index left out, so the default cap) evicted ~7 GB of the real
         # cache's files through them, 2026-10-29. Read-only use is fine; eviction, clear and expiry stay off
-        linked = [top for top in MANAGED + KEPT if os.path.islink(os.path.join(self.root, top))]
+        linked = [top for top in MANAGED + KEPT if _linked(os.path.join(self.root, top))]
         if linked and self.managed:
             log.warning("cache: %s under %s are links to elsewhere: this cache is left alone (no eviction or clear)",
                         ", ".join(linked), self.root)
@@ -818,7 +825,7 @@ def clear_all(root):
     if text and text != str(LAYOUT_VERSION):
         return []
     tops = [t for t in MANAGED + MIRRORED if os.path.isdir(os.path.join(root, t))]
-    if any(os.path.islink(os.path.join(root, t)) for t in tops):
+    if any(_linked(os.path.join(root, t)) for t in tops):
         return []
     dest = os.path.join(root, TRASH, f"{int(time.time())}-{os.getpid()}")
     moved = []
@@ -843,7 +850,7 @@ def sweep_trash(root):
     n = 0
     for name in names:
         p = os.path.join(d, name)
-        if os.path.islink(p):
+        if _linked(p):
             continue
         shutil.rmtree(p, ignore_errors=True)
         if not os.path.exists(p):
@@ -902,7 +909,7 @@ def prune_versions(root, keep):
     n = freed = 0
     for name in names:
         p = os.path.join(root, name)
-        if name == keep or not re.fullmatch(r"v\d+", name) or not os.path.isdir(p) or os.path.islink(p):
+        if name == keep or not re.fullmatch(r"v\d+", name) or not os.path.isdir(p) or _linked(p):
             continue
         size = 0
         for dirpath, _dirs, files in os.walk(p):
@@ -953,7 +960,7 @@ def prune_endpoint_namespaces(roots, current=None, min_age_s=ENDPOINT_NS_AGE_S, 
             return
         for name in names:
             p = os.path.join(d, name)
-            if os.path.islink(p) or not os.path.isdir(p):
+            if _linked(p) or not os.path.isdir(p):
                 continue
             m = pat.search(name)
             if m is None:
