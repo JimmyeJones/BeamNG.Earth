@@ -1138,6 +1138,23 @@ class ChainPins(unittest.TestCase):
         with mock.patch.object(roads, "CHAIN_PINS", False):
             self.assertEqual(t._chain_pins(sorted(pool), pool, ground), {})
 
+    def test_a_lane_ending_inside_another_bore_is_a_joint_at_its_floor(self):
+        # (a lane mapped as its own tunnel part, merging into the main bore inside the tunnel: its end there no road
+        # meets, 3 m off the bore's line, inside its width. A joint at the bore's floor, not a portal at the ground
+        # over it: the FDR Drive's lane under Sutton Place stood its end on a ramp 10 m over the tunnel)
+        t = self._profiles()
+        trunk = Spec(8.0, "paved", False, "trunk")
+        a = line(0.0, 1000.0)
+        lane = np.c_[np.linspace(400.0, 0.0, 101), np.linspace(3.0, 40.0, 101)]
+        pool = {("A", 0): (trunk, a, 8.6, -1.0, len(a), ""), ("L", 0): (trunk, lane, 8.6, -1.0, len(lane), "")}
+        ground = {("R1", "g"): [line(-60.0, 0.0)], ("R2", "g"): [line(1000.0, 1060.0)],
+                  ("R3", "g"): [np.array([[-40.0, 40.0], [0.0, 40.0]])]}
+        pins = t._chain_pins(sorted(pool), pool, ground)
+        zl = pins[("L", 0)]
+        self.assertAlmostEqual(zl[0], 104.0, delta=0.2)
+        self.assertTrue(np.isnan(zl[1]), "its portal keeps its own ground")
+        self.assertTrue(np.isnan(pins[("A", 0)][0]) and np.isnan(pins[("A", 0)][1]))
+
     def test_a_part_alone_keeps_its_ends(self):
         t = self._profiles()
         trunk = Spec(8.0, "paved", False, "trunk")
