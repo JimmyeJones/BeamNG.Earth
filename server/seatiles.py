@@ -43,6 +43,11 @@ SEA_MAX_TILES = 200             # nearest first
 # the player (the far tiles stay whole: SEA_MAX_TILES)
 LOW_ROADS_ON = os.environ.get("BNE_SEA_LOW_ROADS", "on") != "off"     # (off: the tiles as before)
 LOW_ROAD_M = 0.5
+# ... and a road on land the DEM has at the sea's own level (a man-made island the DEM flattens to 0 m: the Chesapeake
+# Bay Bridge-Tunnel's portal islands, their roads graded 0.0 m under a 2048 m tile at 0 m, the car driving in the sea,
+# 2026-12-21): a point less than LOW_ROAD_ABOVE_M above the sea is a low road too (the water's surface at the road's
+# own, its WaterBlock round the car)
+LOW_ROAD_ABOVE_M = 0.5
 LOW_ROAD_STEP_M = 8.0           # m between a road's points looked at
 LOW_ROAD_RADIUS_M = 2048.0
 LOW_ROAD_SHORE_M = 32.0         # m: a point farther than LOW_ROAD_NEAR_M with sea this near is left out (its
@@ -158,7 +163,7 @@ def road_points(frame, lines, step=LOW_ROAD_STEP_M):
 
 def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RADIUS_M):
     """The road points pts ((n, 2) frame xy: road_points) within radius of (x, y) whose ground (ground_at(lat, lon): as
-    graded, a cutting's road) lies more than LOW_ROAD_M under the sea and that are not on the sea (sea_at(lat, lon) ->
+    graded, a cutting's road) lies under the sea, or less than LOW_ROAD_ABOVE_M above it, and that are not on the sea (sea_at(lat, lon) ->
     bool; a road on a pier the DEM has as water is sea), nor, farther than LOW_ROAD_NEAR_M, within LOW_ROAD_SHORE_M of
     it. raw ((n,): the raw DEM at pts, cheaper than ground_at; optional): only the points under SEA_E + LOW_ROAD_RAW_M
     there are graded."""
@@ -171,7 +176,7 @@ def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RA
         return q
     la, lo, _ = frame.enu_to_geodetic(q[:, 0], q[:, 1], np.zeros(len(q)))
     la, lo = np.asarray(la, np.float64).reshape(-1), np.asarray(lo, np.float64).reshape(-1)
-    q = q[np.asarray(ground_at(la, lo), np.float64).reshape(-1) < SEA_E - LOW_ROAD_M]
+    q = q[np.asarray(ground_at(la, lo), np.float64).reshape(-1) < SEA_E + LOW_ROAD_ABOVE_M]
     d = LOW_ROAD_SHORE_M
     for dx, dy in ((0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d), (.7 * d, .7 * d), (-.7 * d, .7 * d),
                    (.7 * d, -.7 * d), (-.7 * d, -.7 * d)):
