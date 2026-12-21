@@ -410,6 +410,43 @@ class TwinTunnels(unittest.TestCase):
             self.assertTrue(np.any(np.isclose(shoulder[:, 2], height, atol=0.002)))
         self.assertAlmostEqual(float(at[:, 2].max()), roadmesh.TUNNEL_H, places=3)
 
+    def test_a_short_piece_beside_a_long_bore_leaves_it_its_tube(self):
+        # (TWIN_BOTH, Fort McHenry, 2026-12-21: a 4 m piece of one bore beside its neighbour's 1.6 km part made them
+        # twins, the long one's floor no_tube end to end and the tube round both 8 m long)
+        sp = Spec(14.0, "paved", False, "motorway")
+        piece = ("a.0#0", sp, np.array([[0.0, 0.0], [8.0, 0.0]]), np.array([10.0, 10.0]), 0.0)
+        bore = ("b.0#0", sp, np.array([[-5.0, 15.0], [1600.0, 15.0]]), np.array([10.0, 30.0]), 0.0)
+        self.assertEqual(roads.twin_tunnels([piece, bore]), [])
+        with mock.patch.object(roads, "TWIN_BOTH", False):
+            self.assertEqual(len(roads.twin_tunnels([piece, bore])), 1, "as before")
+        a, b = self.parts()
+        self.assertEqual(len(roads.twin_tunnels([a, b])), 1, "twins of one length still")
+
+    def test_unequal_twins_tube_reaches_both_outer_edges(self):
+        # (TWIN_SPAN, the Ted Williams Tunnel, 2026-12-21: a 30 m wide carriageway and a 13 m ramp 1.5 m off its line
+        # got a 23 m tube round them, 7 m of the wider's lanes outside it)
+        wide = ("a", Spec(30.0, "paved", False, "motorway"), np.array([[0.0, 0.0], [200.0, 0.0]]),
+                np.array([10.0, 11.0]), 0.0)
+        ramp = ("b", Spec(13.0, "paved", False, "motorway"), np.array([[200.0, 1.5], [0.0, 1.5]]),
+                np.array([11.0, 10.0]), 0.0)
+        (i, j, mid, width), = roads.twin_tunnels([wide, ramp])
+        lo, hi = mid[:, 1] - width / 2, mid[:, 1] + width / 2
+        self.assertTrue((lo <= -15.0 + 1e-6).all() and (hi >= 15.0 - 1e-6).all(), (lo, hi))
+        self.assertAlmostEqual(width, 30.0)
+        # (side by side, 10 m and 20 m wide, 18 m apart: from -5 to 28)
+        wb = ("b", Spec(20.0, "paved", False, "motorway"), np.array([[200.0, 18.0], [0.0, 18.0]]),
+              np.array([11.0, 10.0]), 0.0)
+        na = ("a", Spec(10.0, "paved", False, "motorway"), wide[2], wide[3], 0.0)
+        (_i, _j, mid, width), = roads.twin_tunnels([na, wb])
+        self.assertAlmostEqual(width, 33.0)
+        self.assertTrue(np.allclose(mid[:, 1], 11.5))
+        with mock.patch.object(roads, "TWIN_SPAN", False):
+            (_i, _j, mid, width), = roads.twin_tunnels([na, wb])
+            self.assertAlmostEqual(width, 33.0)
+            self.assertTrue(np.allclose(mid[:, 1], 9.0), "as before: halfway between the lines")
+        tw = roads.twin_tunnels(self.parts())
+        self.assertTrue(np.allclose(tw[0][2][:, 1], 4.75), "twins of one width as before")
+
     def test_own_sections_and_continuations_not_twins(self):
         # CA-1's northbound Tom Lantos bore: a 4 m low-arch section at its portal, then the 1.3 km tube, paired as
         # twins, the tube left out (2026-11-09)

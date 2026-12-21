@@ -2760,7 +2760,10 @@ def _twin_trimmed(secs):
     parts = [(secs[n][0], secs[n][1], np.asarray(secs[n][2], np.float64), np.asarray(secs[n][3], np.float64), 0.0)
              for n in cov]
     out = list(secs)
-    for i, j, _mid, _w in roadsmod.twin_tunnels(parts):
+    # (the pairs as before roads.TWIN_BOTH: one beside the other for TWIN_SHARE of its own length. Trimmed to the pairs
+    # the meshes build now, the Ted Williams Tunnel's covers were kept on over its ramps' trenches: 7-8 m over their
+    # floors at three mouths, 2026-12-21)
+    for i, j, _mid, _w in roadsmod._twin_pairs(parts, False):
         for a, b in ((i, j), (j, i)):
             xa, xb = parts[a][2], parts[b][2]
             ub = xb[-1] - xb[0]

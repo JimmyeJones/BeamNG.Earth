@@ -13768,6 +13768,14 @@ TWIN_DZ_M = 2.0         # ... with its floor within this of the other's: twin tu
                         # the Route des Tamarins' two carriageways 9.5 m apart on Réunion, each an 11 m road in its own
                         # tube, the tubes through each other's walls and portals)
 TWIN_STEP_M = 10.0
+# a pair beside each other for TWIN_SHARE of the other's length too (less a step): a 4 m piece of Fort McHenry's
+# bf895346 bore beside the 1.6 km e5fb8cf8 one made them twins, e5fb8cf8's floor marked no_tube end to end and the tube
+# round both only 8 m long (no tube over e5fb8cf8's lanes; the ground cut away beside bf895346's trench showed the void),
+# 2026-12-21. BNE_TWIN_BOTH=off: as before.
+TWIN_BOTH = os.environ.get("BNE_TWIN_BOTH", "on").strip().lower() not in ("0", "off", "false", "no")
+# (TWIN_SPAN) twins of unequal widths: their tube from the one's outer edge to the other's (_twin_pairs), 2026-12-21.
+# BNE_TWIN_SPAN=off: as before.
+TWIN_SPAN = os.environ.get("BNE_TWIN_SPAN", "on").strip().lower() not in ("0", "off", "false", "no")
 TWIN_JOIN_M = 1.0       # m: parts with ends this near, heading away from there opposite ways, are one tube going on
 # (BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) side-by-side underwater floors held at one floor ("twin_floor") and their
 # row's tube simplified to this vertically (_tunnel_chunks), not SIMPLIFY_Z_M: each floor simplified on its own came
@@ -13817,6 +13825,11 @@ def twin_tunnels(parts):
     indices, the midline along part i (each point halfway to j's line, the floors' mean) and the width of a road
     surface covering both carriageways (the tube round both: roadmesh.tunnel). Each part in one pair at most.
     Pure."""
+    return _twin_pairs(parts, TWIN_BOTH)
+
+
+def _twin_pairs(parts, both):
+    """twin_tunnels; both: each beside the other for TWIN_SHARE of its length (TWIN_BOTH), else of i's only."""
     import roadmesh
     taken, out = set(), []
     for i, (fa, sa, xa, za, _) in enumerate(parts):
@@ -13846,6 +13859,9 @@ def twin_tunnels(parts):
             if near.mean() < TWIN_SHARE:
                 continue
             tb = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xb, axis=0).T))]
+            k0, k1 = int(np.flatnonzero(near)[0]), int(np.flatnonzero(near)[-1])     # (where they run side by side)
+            if both and ss[k1] - ss[k0] < TWIN_SHARE * tb[-1] - TWIN_STEP_M:
+                continue        # (beside only a share of j: j keeps its own tube)
             _, qb = _line_near(q, xb)           # (q on xb: its floor by the arc to it)
             sb_at = np.array([tb[k] + dnp.hypot(*(qb[n] - xb[k])) for n, k in enumerate(
                 [int(np.argmin(dnp.hypot(*(xb[:-1] - p).T) + dnp.hypot(*(xb[1:] - p).T))) for p in qb])])
@@ -13853,8 +13869,20 @@ def twin_tunnels(parts):
             if np.abs(Z[near] - zq[near]).max() > TWIN_DZ_M:
                 continue
             mid = np.c_[(P + q) / 2, (Z + zq) / 2]
-            k0, k1 = int(np.flatnonzero(near)[0]), int(np.flatnonzero(near)[-1])     # (where they run side by side)
             width = float(np.median(d[near])) + (sa.width + sb.width) / 2
+            if TWIN_SPAN and sa.width != sb.width:
+                # (carriageways of unequal widths: the tube's line halfway between their outer edges, its width from
+                # edge to edge, not halfway between their lines and their mean width: the wider's outer lanes stood
+                # (wa - wb) / 4 outside the tube; the Ted Williams Tunnel's 30 m wide I-90 and a 13 m ramp 1.5 m off
+                # its line got a 23 m tube, 7 m of the wider's lanes under the open sky)
+                tg = np.gradient(P, axis=0) if len(P) >= 2 else np.zeros_like(P)
+                tg = tg / np.maximum(dnp.hypot(tg[:, 0], tg[:, 1]), 1e-9)[:, None]
+                nrm = np.c_[-tg[:, 1], tg[:, 0]]
+                o = (q[:, 0] - P[:, 0]) * nrm[:, 0] + (q[:, 1] - P[:, 1]) * nrm[:, 1]
+                lo = np.minimum(-sa.width / 2, o - sb.width / 2)
+                hi = np.maximum(sa.width / 2, o + sb.width / 2)
+                mid[:, :2] = P + nrm * ((lo + hi) / 2)[:, None]
+                width = float(np.median((hi - lo)[near]))
             out.append((i, j, mid[k0:k1 + 1], width))
             taken.update((i, j))
             break
