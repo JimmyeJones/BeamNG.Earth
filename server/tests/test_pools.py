@@ -22,6 +22,46 @@ import multiprocessing  # noqa: E402
 SPAWN = multiprocessing.get_context("spawn")
 
 
+def _held(gate, started=None, cap=60.0):
+    """A pool job held until the test makes the file gate (cap s at most): how long a job runs is the test's to say,
+    not a sleep's. A sleep of 0.5 s ended before the test looked at it while a loaded PC started the burst's processes
+    (test_the_base_first_extras_only_for_a_burst: inflight 2, not 3). started: a file made as the job starts."""
+    import time
+    if started:
+        open(started, "w").close()
+    end = time.monotonic() + cap
+    while not os.path.exists(gate) and time.monotonic() < end:
+        time.sleep(0.01)
+
+
+class _Gate:
+    """_held's gate for one test: opened by the test (open) or at its cleanup at the latest (no job left held)."""
+
+    def __init__(self, test):
+        import shutil
+        import tempfile
+        self.dir = tempfile.mkdtemp(prefix="bne_gate_")
+        test.addCleanup(shutil.rmtree, self.dir, True)
+        test.addCleanup(self.open)
+        self.path = os.path.join(self.dir, "open")
+
+    def open(self):
+        open(self.path, "w").close()
+
+    def started(self, i):
+        return os.path.join(self.dir, "started%d" % i)
+
+
+def _until(test, cond, what, cap=60.0):
+    """Waits for cond() (a pool's state, not a time), failing the test after cap s."""
+    import time
+    end = time.monotonic() + cap
+    while not cond():
+        if time.monotonic() > end:
+            test.fail("not within %.0f s: %s" % (cap, what))
+        time.sleep(0.01)
+
+
 class _Proc:
     """A worker process stand-in (StandIn.procs): running until its executor is shut down with nothing left to run,
     breaks, or it is killed."""
@@ -1910,9 +1950,14 @@ class ElasticPoolTest(unittest.TestCase):
         p = self._pool()
         self.assertEqual(p.submit(abs, -1).result(timeout=60), 1)
         self.assertIsNone(p.extra, "one job at a time: the base alone")
-        futs = [p.submit(time.sleep, 0.5) for _ in range(3)]
+        # (its future's done callbacks run after result() returns: the base still counted it for a moment)
+        _until(self, lambda: (p.inflight, p.base.inflight) == (0, 0), "the first job's count gone")
+        gate = _Gate(self)
+        futs = [p.submit(_held, gate.path) for _ in range(3)]
         self.assertIsNotNone(p.extra, "the base busy: extras started")
         self.assertEqual(p.inflight, 3)
+        self.assertEqual((p.base.inflight, p.extra.inflight), (1, 2))
+        gate.open()
         for f in futs:
             f.result(timeout=60)
         self.assertEqual(p.extra_starts, 1)
@@ -2056,13 +2101,17 @@ class OverLimitTest(unittest.TestCase):
             self.assertFalse(p.over_limit_gate, "off unless asked for")
             [f.result(timeout=60) for f in [p.submit(time.sleep, 0.3) for _ in range(2)]]     # (both started)
             self.budget.OVER_LIMIT = True
-            t0 = time.monotonic()
-            futs = [p.submit(time.sleep, 0.5) for _ in range(2)]
+            gate = _Gate(self)
+            futs = [p.submit(_held, gate.path, gate.started(i)) for i in range(2)]
             self.assertEqual((len(p._held), len(p._handed)), (0, 0), "straight to the executor")
             self.assertIsNone(p._thread, "no queue thread")
+            # (both started while neither can end: both processes at once, whatever the PC's load)
+            _until(self, lambda: all(os.path.exists(gate.started(i)) for i in range(2)), "both processes at once")
+            gate.open()
             [f.result(timeout=60) for f in futs]
-            self.assertLess(time.monotonic() - t0, 0.95, "both processes at once")
         finally:
+            if "gate" in locals():
+                gate.open()
             p.shutdown()
 
     def test_the_server_gates_only_its_background_pools(self):
@@ -2200,7 +2249,8 @@ class OverLimitTest(unittest.TestCase):
         other = pools.RespawningPool("other", 1, mp_context=SPAWN)
         self.addCleanup(other.shutdown)
         self.assertFalse(p.stop_burst("no burst"))
-        futs = [p.submit(time.sleep, 0.8) for _ in range(5)]
+        gate = _Gate(self)
+        futs = [p.submit(_held, gate.path) for _ in range(5)]
         ex = p.extra
         self.assertIsNotNone(ex)
         self.assertEqual((p.base.inflight, ex.inflight), (1, 4))
@@ -2219,6 +2269,7 @@ class OverLimitTest(unittest.TestCase):
         self.assertEqual((p.base.rotations, other.rotations), (0, 0))
         more = [p.submit(time.sleep, 0.1) for _ in range(3)]
         self.assertIsNone(p.extra, "no new burst beside the stopped one's processes")
+        gate.open()
         for f in futs + more:
             self.assertIsNone(f.result(timeout=60), "none fails")
         deadline = time.monotonic() + 15
