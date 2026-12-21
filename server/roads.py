@@ -10420,6 +10420,40 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     return _short_piece(s, cover_g, np.asarray(f), np.array(k, np.int64), oc, fc, True)
 
 
+# An underwater network's dry stretch short of TUNNEL_COVER is open road only where it runs out to a portal, or where
+# the ground comes under TUNNEL_OPEN_COVER over its floor (as a tunnel's sections on land: tunnel_sections). Between
+# two covered stretches of a bore, or between one and a joint with another of the network's parts, it is a box (a low
+# arch, sized from its cover), not two portals in the tunnel: Tokyo's Shuto Expressway at the Ukishima junction
+# (2026-12-21) opened its bores 4.7-7.5 m under the ground where they fork and under a road's dip, a portal's
+# terrain hole each side (up to 128 squares open), the ground across the openings (blocked 8.1 m) and a portal's face
+# 7.3 m out of the ground. BNE_UW_SHUT=off: as before.
+UW_SHUT_ON = os.environ.get("BNE_UW_SHUT", "on").strip().lower() not in ("0", "off", "false", "no")
+UW_SHUT_COVER = TUNNEL_OPEN_COVER
+
+
+def _uw_shut(kinds, cover, joined, need):
+    """kinds (0 open, 2 full: an underwater network part's dry sections) with each open run shut (1) whose ends are
+    both closed (a covered sample beside it, or the part's end at a joint: joined (start, end)) and whose cover (over
+    the floor per sample) is need or more all along. Pure."""
+    k = np.asarray(kinds, np.int64).copy()
+    cover = np.asarray(cover, np.float64)
+    n = len(k)
+    i = 0
+    while i < n:
+        if k[i] != 0:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and k[j + 1] == 0:
+            j += 1
+        left = k[i - 1] == 2 if i > 0 else bool(joined[0])
+        right = k[j + 1] == 2 if j + 1 < n else bool(joined[1])
+        if left and right and (i > 0 or j + 1 < n) and float(np.min(cover[i:j + 1])) >= need:
+            k[i:j + 1] = 1
+        i = j + 1
+    return k
+
+
 def _short_piece(s, gc, f, k, oc, fc, pinned):
     """_shallow_full_low, a pinned piece (a part of a tunnel network: pinned) shorter than the shortest section with
     all of it under the hill covered: a stretch of the tube, not an open road on the hill's top (Tromsø's roundabouts
@@ -11163,6 +11197,10 @@ class TunnelProfiles(BridgeProfiles):
                         float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
                 else:
                     kinds = np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0)
+                    if UW_SHUT_ON:
+                        joined = tuple(jdeg.get(e, 0) > 1 or (k, bool(n_)) in mid_joins
+                                       for n_, e in enumerate(jends.get(k, (None, None))))
+                        kinds = _uw_shut(kinds, cover_ground - floor, joined, UW_SHUT_COVER)
                 if uw_box and olds.get(k) is not None and np.asarray(olds[k], bool).any():
                     # (t1j: on a pinned portal's side the sections as without the box: open for want of cover)
                     kinds = np.where(np.asarray(olds[k], bool),
