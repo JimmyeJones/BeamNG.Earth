@@ -34,6 +34,14 @@ STEEP_GRADE = .15
 # standing in open water over a deep bed: that stays left out); further out the full cover. Tried before RELAX, on by
 # default: the portals and the grade as they are, only the cover near them yields.
 YIELD_GRADE = .06
+# ... and where that cannot be solved either, a pinned portal higher than the floor can leave it at the grade and stay
+# under the dry ground just inside (the portal's point on the DEM's wall of its approach cut: the Fort McHenry Tunnel's
+# bore 2, 4.8 m, the street over the bore 2.5 m 28 m in, 8.2 % asked, and all four bores left out) is lowered to that
+# height, by at most PIN_DROP_MAX_M: the road outside keeps its own height, and the mouth's plan grades the ground
+# between them over grading.MOUTH_PLAN_M (0.25 m in 4 m: 6 %). More is not a point on a cut's wall but a portal the
+# elevation shows on the surface where the real one lies in a cut (George Massey's south portal asked 0.7 m): such a
+# network stays left out.
+PIN_DROP_MAX_M = 0.25
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade
 STEP = 4.
 COVER = 8.
@@ -524,7 +532,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     key, rev = chains[i]["keys"][0 if at == 0 else 1]
                     joins.add((key, bool((at != 0) != rev)))
             return result, membership, approaches, joins, olds
-    targets, weights, lowers, uppers, reaches, params, yields = [], [], [], [], [], [], []
+    targets, weights, lowers, uppers, reaches, params, yields, drops = [], [], [], [], [], [], [], []
     for i in active:
         c = chains[i]; s = c["s"]; wet = c["wet"]
         t = dnp.interp(s, [0., s[-1]], c["portal"])
@@ -553,8 +561,17 @@ def _profiles(owner, comp, pool, roads_ground=None):
             if np.isfinite(lower[at]):
                 yielded = np.where(wet, np.maximum(yielded, np.minimum(lower[at] - YIELD_GRADE * np.abs(s - s[at]),
                                                                        c["ground"])), yielded)
+        dropped = lower.copy()
+        for at in (0, -1):
+            if np.isfinite(lower[at]):
+                d = np.abs(s - s[at])
+                inside = d > 0
+                if inside.any():
+                    cap = float(np.min(yielded[inside] + GRADE * d[inside]))     # (wet: the yielded cover)
+                    if lower[at] - PIN_DROP_MAX_M <= cap < lower[at]:
+                        dropped[at] = cap
         targets.append(t); weights.append(w); lowers.append(lower); uppers.append(upper); reaches.append(reach)
-        yields.append(yielded)
+        yields.append(yielded); drops.append(dropped)
         params.append([GRADE, K, 2.e4, s[-1] / (len(s) - 1), 200.])
     rows = []
     for adjacent in ends.values():
@@ -562,7 +579,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
         for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
     fast.require(677, "subsea profiles")
-    solve = lambda up, prm=params: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
+    solve = lambda up, prm=params, lo=lowers: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lo), up, offsets,
         np.asarray(prm, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
     z, info = solve(pack(uppers))
     ok = lambda info: info["converged"] and info["feasible"]
@@ -573,6 +590,15 @@ def _profiles(owner, comp, pool, roads_ground=None):
             if ok(info):
                 log.info("subsea profile at %s solved with its cover near its portals yielding to their reach at %.0f %%",
                          chains[active[0]]["name"] or "an unnamed tunnel", 100. * YIELD_GRADE)
+    if not ok(info) and info["infeasible"] and not info["timed_out"]:
+        lo2 = pack(drops)
+        if not np.array_equal(lo2, pack(lowers)):
+            up2 = np.where(np.isfinite(lo2) & (lo2 < pack(lowers)), lo2, pack(yields))
+            z, info = solve(up2, lo=[lo2])
+            if ok(info):
+                log.info("subsea profile at %s solved with a portal lowered by up to %.2f m to leave it at the grade",
+                         chains[active[0]]["name"] or "an unnamed tunnel",
+                         float(np.max(pack(lowers)[lo2 < pack(lowers)] - lo2[lo2 < pack(lowers)])))
     if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
         # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
         # portal's point on the DEM's wall of the approach cut, 4.8 m, the street over the bore 28 m in 2.5 m: 8.2 %
