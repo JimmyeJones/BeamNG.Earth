@@ -1396,12 +1396,46 @@ def _seam_boxes(roads_):
     return got
 
 
+# The at-grade test reads a road's height at the start of its segment nearest the track: a mapped road's segment can be
+# 40 m or more long, and on a slope that start lies metres off the road's height at the track. Morgan Street in
+# Knoxville's Old City climbs 1.8 m over its 41 m segment up to the crossing node of its first track: the second track,
+# 3.8 m on, read the segment's far start, 1.9 m under its bed (over CROSSING_DZ), was no crossing and kept its ballast,
+# sleepers and rails 0.4-0.7 m proud across the street (2026-12-20). The crossers' lines are tested every
+# CROSSER_STEP_M, their heights linear between the points they were read at (the height at the track, near enough).
+# BNE_RAIL_CROSSER_DENSE=off: the mapped points, as before.
+CROSSER_STEP_M = STEP_M
+CROSSER_DENSE = os.environ.get("BNE_RAIL_CROSSER_DENSE", "on") != "off"
+_CROSSER_DENSE = [(None, None)]   # [(the crossers list, its dense copy)]: a tile's parts ask with the same list
+
+
+def _dense_crossers(crossers):
+    """crossers [(line (k, 2), half width, z (k,))] with each line's points no more than CROSSER_STEP_M apart, z linear
+    between its own points (roads.densify); the list itself when CROSSER_DENSE is off."""
+    if not CROSSER_DENSE or not crossers:
+        return crossers
+    last = _CROSSER_DENSE[0]
+    if last[0] is crossers:
+        return last[1]
+    out = []
+    for line, hw, lz in crossers:
+        line = np.asarray(line, np.float64)[:, :2]
+        lz = np.asarray(lz, np.float64)[:len(line)]
+        if len(line) < 2 or len(lz) < len(line):
+            out.append((line, hw, lz))
+            continue
+        d = roads.densify(np.c_[line, lz], CROSSER_STEP_M)
+        out.append((np.ascontiguousarray(d[:, :2]), hw, np.ascontiguousarray(d[:, 2])))
+    _CROSSER_DENSE[0] = (crossers, out)
+    return out
+
+
 def _blocked(xy, z, crossers):
     """Per point of xy (bed heights z): inside a crossing road's carriageway (+ CROSSING_PAD_M) at grade: its nearest
-    segment's start within CROSSING_DZ of the bed (earthfast.near_crossers)."""
+    segment's start within CROSSING_DZ of the bed (earthfast.near_crossers), the roads tested every CROSSER_STEP_M
+    (_dense_crossers)."""
     import fast
     xy = np.asarray(xy, np.float64).reshape(-1, 2)
-    pack = _crosser_pack(crossers)
+    pack = _crosser_pack(_dense_crossers(crossers))
     if pack is None or not len(xy):
         return np.zeros(len(xy), bool)
     fast.require(74, "near_crossers")
