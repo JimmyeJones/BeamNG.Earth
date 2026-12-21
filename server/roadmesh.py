@@ -915,10 +915,99 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     return out
 
 
-def _slab_ribbons(chunks, ctx, junctions):
-    """Original and trimmed ribbons of the slabs drawn by deck(), with fixed ribbon pairs as context."""
+# A deck's slab beside a ground carriageway (a split or merge gore: the deck and the ground road running along each
+# other, TRIM_ALONG_DEG, their surfaces TRIM_DZ apart, the deck's line outside the road's lanes): the slab's edge on
+# that side is pulled in to end PARAPET_W + TRIM_GAP_M short of the road's lanes, the ground road untouched (it is the
+# ground; trim_overlaps' halfway cut, for two decks, left a 13.1 m deck's slab 0.4 m into the lanes of a ramp 7 m off).
+# A motorway's deck beside its ramp stood its side and girders 0.3-2.2 m over the ramp's lanes for 40 m (Norfolk's
+# I-264 at a split, 2026-12-20). The ground roads: the tile's (theirs and deck()'s ground=, drawn or painted). A road
+# crossing the deck, or passing more than TRIM_DZ under it, or under its centre line, cuts nothing; nor is an edge
+# pulled in nearer its centre line than GORE_MIN_HW_M. BNE_GORE_TRIM=off: as before.
+GORE_TRIM_ON = os.environ.get("BNE_GORE_TRIM", "on") != "off"
+GORE_MIN_HW_M = 1.5
+
+
+def _gore_clamp(rb, chunks, ground=()):
+    """rb (trim_overlaps' ribbons [(ribbon, chunk)]) with each deck's edges clamped off the ground carriageways running
+    along it (GORE_*; the other ribbons as they are). Pure; plain numpy (dnp for the roots)."""
+    if not GORE_TRIM_ON or not rb:
+        return rb
+    gr = _ground_carriageways(list(chunks) + list(ground))
+    if not gr:
+        return rb
+    A, B, HW, ZA, ZB = [], [], [], [], []
+    for (gl, grr, _v, _m, _layer, gz), _c in gr:
+        gc = (np.asarray(gl, np.float64)[:, :2] + np.asarray(grr, np.float64)[:, :2]) * 0.5
+        lat = np.asarray(gl, np.float64)[:, :2] - np.asarray(grr, np.float64)[:, :2]
+        hw = dnp.hypot(lat[:, 0], lat[:, 1]) * 0.5
+        gz = np.asarray(gz, np.float64).reshape(-1)
+        if len(gc) < 2:
+            continue
+        A.append(gc[:-1]); B.append(gc[1:]); HW.append(np.maximum(hw[:-1], hw[1:])); ZA.append(gz[:-1]); ZB.append(gz[1:])
+    if not A:
+        return rb
+    A, B, HW, ZA, ZB = (np.concatenate(x) for x in (A, B, HW, ZA, ZB))
+    AB = B - A
+    L = dnp.hypot(AB[:, 0], AB[:, 1])
+    ok = L > 1e-6
+    A, AB, HW, ZA, ZB, L = A[ok], AB[ok], HW[ok], ZA[ok], ZB[ok], L[ok]
+    T = AB / L[:, None]
+    out = []
+    for (left, right, v, m, layer, z), c in rb:
+        if z is None or not c.get("deck") or c.get("tunnel") or c.get("surface_ref") or len(left) < 2:
+            out.append(((left, right, v, m, layer, z), c))
+            continue
+        l2, r2 = np.asarray(left, np.float64), np.asarray(right, np.float64)
+        mid = (l2[:, :2] + r2[:, :2]) * 0.5
+        lat = l2[:, :2] - r2[:, :2]
+        hwd = dnp.hypot(lat[:, 0], lat[:, 1]) * 0.5
+        u = lat / np.maximum(2.0 * hwd, 1e-9)[:, None]                 # unit, to the left
+        tan = np.c_[u[:, 1], -u[:, 0]]
+        reach = float(hwd.max()) + PARAPET_W + float(HW.max()) + 1.0
+        box = (mid.min(0) - reach, mid.max(0) + reach)
+        E = A + AB
+        sel = np.flatnonzero((np.minimum(A[:, 0], E[:, 0]) <= box[1][0]) & (np.maximum(A[:, 0], E[:, 0]) >= box[0][0])
+                             & (np.minimum(A[:, 1], E[:, 1]) <= box[1][1]) & (np.maximum(A[:, 1], E[:, 1]) >= box[0][1]))
+        if not len(sel):
+            out.append(((left, right, v, m, layer, z), c))
+            continue
+        a, ab, t_, hw_g, za, zb, Lg = A[sel], AB[sel], T[sel], HW[sel], ZA[sel], ZB[sel], L[sel]
+        zd = np.asarray(z, np.float64).reshape(-1)
+        allow_l, allow_r = hwd.copy(), hwd.copy()
+        # every deck row against every near ground segment: the row's line across the deck meets the segment's line
+        rel = mid[:, None, :] - a[None]                                      # (k, s, 2)
+        along = np.abs(tan[:, None, 0] * t_[None, :, 0] + tan[:, None, 1] * t_[None, :, 1])
+        # where the cross line (mid + w u) meets the segment's line: w = cross(a - mid, t) / cross(u, t)
+        cu = u[:, None, 0] * t_[None, :, 1] - u[:, None, 1] * t_[None, :, 0]
+        cr = -(rel[..., 0] * t_[None, :, 1] - rel[..., 1] * t_[None, :, 0])
+        w = cr / np.where(np.abs(cu) > 1e-9, cu, np.nan)
+        hit = mid[:, None, :] + w[..., None] * u[:, None, :]
+        f = ((hit - a[None]) * t_[None]).sum(2) / Lg[None]
+        zg = za[None] + np.clip(f, 0.0, 1.0) * (zb - za)[None]
+        dz = np.abs(zd[:, None] - zg)
+        # the ground road's lanes along the cross line: |w| - hw_g / |cu| (its half width measured across the deck)
+        near_edge = np.abs(w) - hw_g[None] / np.maximum(np.abs(cu), 1e-9)
+        keep_out = near_edge - PARAPET_W - TRIM_GAP_M
+        use = (along >= TRIM_ALONG_COS) & (f >= 0.0) & (f <= 1.0) & (dz >= TRIM_DZ[0]) & (dz <= TRIM_DZ[1]) \
+            & np.isfinite(w) & (keep_out >= GORE_MIN_HW_M)
+        for sgn, allow in ((1.0, allow_l), (-1.0, allow_r)):
+            cand = np.where(use & (np.sign(w) == sgn), keep_out, np.inf).min(1)
+            np.minimum(allow, cand, out=allow)
+        if (allow_l >= hwd - 1e-9).all() and (allow_r >= hwd - 1e-9).all():
+            out.append(((left, right, v, m, layer, z), c))
+            continue
+        nl, nr = l2.copy(), r2.copy()
+        nl[:, :2] = mid + u * allow_l[:, None]
+        nr[:, :2] = mid - u * allow_r[:, None]
+        out.append(((nl, nr, v, m, layer, z), c))
+    return out
+
+
+def _slab_ribbons(chunks, ctx, junctions, ground=()):
+    """Original and trimmed ribbons of the slabs drawn by deck(), with fixed ribbon pairs as context; the trimmed ones
+    clamped off the ground carriageways beside them (_gore_clamp)."""
     raw = [(r, c) for r, c in ribbon_pairs([c for c in chunks if c.get("deck")]) if r[5] is not None]
-    return raw, trim_overlaps(raw, ctx, junctions, coplanar=_coplanar_decks())
+    return raw, _gore_clamp(trim_overlaps(raw, ctx, junctions, coplanar=_coplanar_decks()), chunks, ground)
 
 
 def _slab_medians(rb, context, owners=None):
@@ -1578,7 +1667,7 @@ def _ground_runs(rs, ab):
 
 @profile_step('Road mesh generation')
 def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None, drawn=None, context=(),
-          clip_poly=None, puddles=False):
+          clip_poly=None, puddles=False, ground=()):
     """The road mesh of a tile (render only; on bridges it lies DECK_SKIN over deck()'s slab): (positions
     relative to origin, tris, uvs, materials, tri material index), or None; with a dirt or gravel strip in it (a
     FADE_PREFIX material) a sixth element, the fade uv (n, 2) (_fade_uv; write, plazas.merge), and those materials
@@ -1596,7 +1685,8 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
     to instead of the box (a geotile's quad in the anchor's world: earthfast.clip_tris_convex, the neighbours' cuts
     along the very same lines); clip then only says where the ribbons reach past the tile (_reach_past). puddles: the
     mesh of the chunks marked "puddle" alone (roadwear.puddle_chunks: the skin's puddle part), else the road mesh
-    without them."""
+    without them. ground: the tile's ground carriageways, as deck()'s (the decks' asphalt clamped off them as their
+    slabs are: _gore_clamp)."""
     if puddles:
         chunks, context = [c for c in chunks if c.get("puddle")], ()
     else:
@@ -1613,7 +1703,7 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
     junctions = _junction_surfaces(chunks, context)
     rbc = ribbon_pairs([c for c in chunks if not c.get("surface_ref")])                  # deck surfaces too: their asphalt over deck()'s concrete
     if any(r[5] is not None for r, _c in rbc):  # (trimmed as deck() trims their slabs: context, the decks around)
-        rbc = _trim_skin_ribbons(rbc, slab_chunks, context, junctions)
+        rbc = _gore_clamp(_trim_skin_ribbons(rbc, slab_chunks, context, junctions), slab_chunks, ground)
     if shells.ON:           # (the overlays on decks follow the deck surface and stop at its end: PR #987)
         rbc = _overlays_on_decks(rbc)
     # (each deck end with its layer and width: a ground ribbon's end takes the edges of a deck end of its own layer and
@@ -2191,7 +2281,7 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
     junctions = _junction_surfaces(chunks, context)
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
-    _, rb = _slab_ribbons(chunks, ctx, junctions)
+    _, rb = _slab_ribbons(chunks, ctx, junctions, ground)
     faces = [c for c in chunks if "deck_z" in c and not c.get("rs_mark")]
     if not rb and not piers and not beams and not pads and not faces:
         return None
@@ -3007,7 +3097,7 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=()):
     junctions = _junction_surfaces(chunks, context)
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
     if _rb is None:
-        _, rb = _slab_ribbons(chunks, ctx, junctions)
+        _, rb = _slab_ribbons(chunks, ctx, junctions, ground)
     else:
         rb = _rb
     face_runs = [dict(run, deck=-1-i) for i, c in enumerate(chunks) for run in c.get("deck_runs", ())]
