@@ -374,6 +374,18 @@ class FootbridgeTest(unittest.TestCase):
                 railways.tile_mesh(FRAME, 0, 0, [f], valley) is not None else None
             if P is not None:
                 self.assertFalse((np.abs(P[:, 1] - 128.0) < 5.2).any(), "nothing of it on the road's carriageway")
+        # a 4-lane 13.7 m street's sidewalk mapped 6.5 m off its line (inside its carriageway's half width), starting
+        # 13 m past the bridge's foot: its parapet's end stood in the outer lane (South Jefferson Street, Roanoke,
+        # 37.2582 N 79.9417 W: 12 autodrive crashes at the same spot, the laptop tester, 2026-12-20)
+        street = ((100.0, 40.0), (100.0, 220.0))
+        walk = ((106.5, 53.0), (106.5, 210.0))
+        f = features([list(walk), list(street)], ["footway", "secondary"], widths=[(1, 13.7)],
+                     flags=[(0, "is_bridge"), (1, "is_bridge")], subtypes=["road", "road"])
+        self.assertEqual([p for p in footbridges.parts(FRAME, [f], (0., 0., 256., 256.)) if p[0] == "id000"], [])
+        m = railways.tile_mesh(FRAME, 0, 0, [f], valley)
+        if m is not None:
+            P = np.asarray(m[0])
+            self.assertFalse((np.abs(P[:, 0] - 100.0) < 6.85).any(), "nothing of it on the street's carriageway")
         # the sidewalk on the bridge of a road in another map cell (the tiles hand every cell round them)
         walk = features([[(100.0, 132.4), (160.0, 132.4)]], ["footway"], flags=[(0, "is_bridge")], ids=["w"])
         other = features([list(road)], ["secondary"], widths=[(0, 10.4)], flags=[(0, "is_bridge")], ids=["r"])
