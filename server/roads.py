@@ -8747,6 +8747,8 @@ OBS_HID_END_ON = os.environ.get("BNE_OBS_HID_END", "on") != "off"     # (a joint
 # measured 4 m before it (2026-12-21)
 OBS_HID_CARRY_ON = os.environ.get("BNE_OBS_HID_CARRY", "on") != "off"
 OBS_HID_SAME_M = 2.0
+OBS_STACK_CAP_ON = os.environ.get("BNE_OBS_STACK_CAP", "on") != "off"   # (_cap_hidden_under)
+OBS_STACK_GAP_M = 4.5   # m: a hidden deck nearer than this under the one over it (its slab trimmed: roadmesh.TRIM_DZ)
 OBS_HID_CARRY_M = 10.0      # m: ... and only from a sample this near the end (a longer carry stays no measurement)
 OBS_UNDER_SHARE = 0.7       # a sample this share of the two half widths from a higher deck's line is under it
 
@@ -8816,6 +8818,58 @@ def _cover_edges(z, cov, near=None):
                 ref = z[j]
                 j += step
     return cov
+
+
+def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0):
+    """zs with each deck hidden under a deck of a higher level (no lidar of its own there: its height the solve's, or
+    carried from past the cover) held `clear` under that deck's height as it stands after the lidar wherever it came
+    within OBS_STACK_GAP_M of it (its slab trimmed away under it): capped there and DECK_GRADE either way from it. A
+    stretch whose caps reach one of the part's ends (where the decks meet or part, a joint, an abutment) is left as
+    it is. The solve stacks the decks by clearance, but the lidar then moves the upper one alone: the Tobin Bridge's
+    upper deck, solved 11.9 m over the lower one, was measured 8 m lower and stood 3.9 m over it at Charlestown, the
+    lower slab half trimmed away (I-93's Leverett Connector by the Zakim Bridge: 2.8 m). Pure."""
+    n = len(lines)
+    levels = [float(pool[k][3]) if len(pool[k]) > 3 and pool[k][3] is not None else 1.0 for k in comp]
+    widths = [float(pool[k][0].width) for k in comp]
+    zs = [np.asarray(z, np.float64) for z in zs]
+    if not any(lv != levels[0] for lv in levels):
+        return zs
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))] if len(p) >= 2 else np.zeros(len(p)) for p in pts]
+    cons = {}
+    for hi, sh, lo, sl in _deck_stacks(lines, levels, widths, step):
+        if not (np.isfinite(zs[hi]).all() and np.isfinite(zs[lo]).all()):
+            continue
+        top = float(dnp.interp(sh, arcs[hi], zs[hi]))
+        if float(dnp.interp(sl, arcs[lo], zs[lo])) > top - OBS_STACK_GAP_M:
+            cons.setdefault(lo, []).append((sl, top - clear))
+    out = list(zs)
+    for lo, cs in cons.items():
+        xy = pts[lo]
+        q = np.array([[dnp.interp(sl, arcs[lo], xy[:, 0]), dnp.interp(sl, arcs[lo], xy[:, 1])] for sl, _ in cs])
+        cov = _covered_by_higher(q, widths[lo] / 2, levels[lo], comp[lo], pool)
+        cs = [c for c, hid in zip(cs, cov) if hid]
+        if not cs:
+            continue
+        s = arcs[lo]
+        z0 = out[lo]
+        cs.sort()
+        runs = [[cs[0]]]
+        for c in cs[1:]:
+            if c[0] - runs[-1][-1][0] <= 2.5 * step:
+                runs[-1].append(c)
+            else:
+                runs.append([c])
+        capf = np.full(len(s), np.inf)
+        for run in runs:
+            cf = np.full(len(s), np.inf)
+            for sl, cap in run:
+                cf = np.minimum(cf, cap + DECK_GRADE * np.abs(s - sl))
+            if cf[0] < z0[0] - 1e-6 or cf[-1] < z0[-1] - 1e-6:
+                continue    # (it would move an end: the decks meet there, or part there: a joint or an abutment holds it)
+            capf = np.minimum(capf, cf)
+        out[lo] = np.minimum(z0, capf)
+    return out
 
 
 def _hid_carry(z, cov, hid, xy=None):
@@ -9665,6 +9719,8 @@ class BridgeProfiles:
                     zz = np.r_[zz[0], np.maximum(zz, np.minimum(z, o))[1:-1], zz[-1]]
                     measured.add(comp[k])
             out.append(zz)
+        if OBS_STACK_CAP_ON and len(lines) > 1:
+            out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)))
         return out
 
     def _depth_of_chain(self, comp):

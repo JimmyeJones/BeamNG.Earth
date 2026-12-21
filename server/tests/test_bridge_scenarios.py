@@ -5,6 +5,7 @@ decks at the height of the road they continue. A bug found in a real place gets 
 .claude/devtools/bridgewidth.py measures the widths over a real area."""
 import os
 import sys
+import types
 import unittest
 
 import numpy as np
@@ -514,6 +515,42 @@ class DeckTaperScenarios(unittest.TestCase):
         self.assertAlmostEqual(float(w[-1]), 24.0, delta=0.05)
         b = {"m": "x", "w": 3.0, "tl": 10.0, "p": 20, "n": pts.tolist()}       # (and a plain chunk beside it)
         self.assertEqual(len(roadmesh.ribbons([c, b])), 2)
+
+class HiddenUnderCapTest(unittest.TestCase):
+    """A deck hidden under a deck of a higher level stays a clearance under it after the lidar moved the upper one:
+    the Tobin Bridge's upper deck, solved 11.9 m over the lower, was measured 8 m lower and stood 3.9 m over it."""
+
+    def _pair(self, z_lo, z_hi, length=600.0):
+        n = int(length / 4) + 1
+        x = np.linspace(0.0, length, n)
+        xu = x * 1.1 - 0.05 * length    # the upper deck runs on past the lower one's ends
+        lines = [np.c_[x, np.zeros(n), np.zeros(n)], np.c_[xu, np.zeros(n), np.zeros(n)]]
+        spec = types.SimpleNamespace(width=18.0)
+        comp = [("lower", 0), ("upper", 0)]
+        pool = {comp[0]: (spec, lines[0], 0.0, 2.0), comp[1]: (spec, lines[1], 0.0, 3.0)}
+        return lines, [np.full(n, z_lo), np.full(n, z_hi)], comp, pool, x, xu
+
+    def test_lower_deck_held_a_clearance_under(self):
+        lines, zs, comp, pool, x, xu = self._pair(32.0, 36.0)
+        # 4 m over it on the middle 300 m; the decks part towards the ends
+        zs[1] = 36.0 + np.maximum(0.0, np.abs(xu - 300.0) - 150.0) * 0.2
+        out = roads._cap_hidden_under(lines, zs, comp, pool, 8.0)
+        mid = np.abs(x - 300.0) < 120.0
+        top = np.interp(x, xu, zs[1])
+        self.assertLessEqual(float((out[0] - top)[mid].max()), -8.0 + 0.15)   # (caps every 4 m)
+        np.testing.assert_array_equal(out[1], zs[1])
+        self.assertEqual((out[0][0], out[0][-1]), (32.0, 32.0))
+
+    def test_ends_where_the_decks_meet_are_kept(self):
+        lines, zs, comp, pool, x, xu = self._pair(32.0, 36.0, 60.0)
+        out = roads._cap_hidden_under(lines, zs, comp, pool, 8.0)
+        np.testing.assert_array_equal(out[0], zs[0])
+
+    def test_a_lower_deck_clear_already_is_untouched(self):
+        lines, zs, comp, pool, x, xu = self._pair(20.0, 36.0)
+        out = roads._cap_hidden_under(lines, zs, comp, pool, 8.0)
+        np.testing.assert_array_equal(out[0], zs[0])
+
 
 if __name__ == "__main__":
     unittest.main()
