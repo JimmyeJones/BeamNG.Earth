@@ -356,6 +356,15 @@ GUARD_REACH_M = 3.0         # m past a road's edge an end still joins it (as JUN
 GUARD_DESIGNED_M = 0.3      # m from the natural height from which a point counts as a solved shape (a fill, a dip)
 JUNCTION_HOLD_PAD_M = 2.0   # m beyond the joined road's carriageway a side road keeps its height (_hold_junction_corridors)
 JUNCTION_HOLD_GRADE = 0.12  # ... and goes back to its own profile at most this steep
+# ... a street's (JUNCTION_HOLD_R_CLASSES) start rounded, bending no tighter than this (m; BNE_JUNCTION_HOLD_R=0: the
+# linear ramp alone): the ramp left the level hold at full grade, a 13 % street held 0.35 m under its profile at a T in
+# Shockoe Bottom (Richmond) bent ~35 m in radius there, a 0.2 m sag in the ground, 2026-12-20 (earthfast 707)
+JUNCTION_HOLD_R_M = float(os.environ.get("BNE_JUNCTION_HOLD_R", "80"))
+JUNCTION_HOLD_CATCH = 0.04  # ... at most this much steeper than the ramp (from level it lags the ramp: it catches up)
+# (streets alone, at their speeds an 80 m curve is gentle. A faster road's catch-up crest weighed more than its sag
+# (tests/drivability.py: Lynn Garden Drive's lift 0.53 -> 1.21 g, a Prague secondary's 0.46 -> 0.59 g, Kennedybruecke's
+# steps); a service road or a track kept up near a trunk's shoulder made a 0.16 m step (Kingsport, US 11W))
+JUNCTION_HOLD_R_CLASSES = frozenset({"living_street", "residential", "unclassified"})
 # A road's change at a junction eased back to its own profile no longer than it must be (junction_pads): the cosine adds
 # at most JUNCTION_EASE_GRADE to the road's own grade (over 40 m whatever the step, a track leaving up a 30 % bank ran
 # in a trench 1-2.4 m deep for 30 m, the user 2026-10-29 at -32.0951, 116.03866: "a closer and a bit more aggressive"
@@ -2154,6 +2163,8 @@ def snap_junctions(plans, specs):
             if p.rank >= 0 and is_slip_road(sp):
                 p.rank = grade_rank(sp) - road_rank(sp) + int(r)
     js = _Junctions(plans)
+    js.hold_r = np.array([JUNCTION_HOLD_R_M if (sp.cls or "") in JUNCTION_HOLD_R_CLASSES else 0.0 for sp in specs],
+                         np.float64)
     changed = js.snap(rank)
     # (a road joining one that the hold changed meets it at its new height: snapped again)
     if _hold_junction_corridors(js, rank, changed):
@@ -2199,7 +2210,7 @@ class _Junctions:
 def _hold_junction_corridors(js, rank, changed):
     """A side road's end snapped to a wide road (snap_junctions) holds that road's height, at the nearest point of it,
     across its carriageway and shoulder (JUNCTION_HOLD_PAD_M), then returns to the profile the snap gave it at most
-    JUNCTION_HOLD_GRADE steep. The snap eases from the end's first vertex, so on a 13 m trunk the next vertices lay on
+    JUNCTION_HOLD_GRADE steep, the ramp's start rounded (JUNCTION_HOLD_R_M, JUNCTION_HOLD_CATCH). The snap eases from the end's first vertex, so on a 13 m trunk the next vertices lay on
     its lanes already 45-90 cm low, and the ground under the lane was blended down to them: a trench across the lane at
     a track's junction (48.83116, 29.33644, the user 2026-11-02; a hole the car took at speed). Only ends the snap
     changed and the road itself reaches (not a bridge abutment, not a gap the snap left as it was); a road shorter than
@@ -2211,7 +2222,8 @@ def _hold_junction_corridors(js, rank, changed):
         return False
     js.z, held = fast._ef.hold_junction_corridors(js.xy, js.z, js.off, rank, js.half, js.abut, js.boxes,
                                                   np.ascontiguousarray(changed, np.uint8), JUNCTION_REACH_M,
-                                                  JUNCTION_HOLD_PAD_M, JUNCTION_HOLD_GRADE)
+                                                  JUNCTION_HOLD_PAD_M, JUNCTION_HOLD_GRADE, js.hold_r,
+                                                  JUNCTION_HOLD_CATCH)
     held = np.asarray(held, bool)
     js.touched |= held
     return bool(held.any())
