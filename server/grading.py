@@ -309,6 +309,26 @@ JUNCTION_REACH_M = 3.0      # m beyond the joined road's carriageway edge a side
 # ramps (37.0218, -79.8849), its ground smooth there. BNE_LINK_YIELD=on (off by default: it changes the plans).
 LINK_YIELD_ON = os.environ.get("BNE_LINK_YIELD", "off") == "on"
 LINK_YIELD_MIN_RANK = 4     # (a living street's: a ramp does not give way to a service road or a driveway)
+# A freeway ramp that ends on a street at grade gives way to that street in the ground (ramp_feet): a motorway's or
+# trunk's slip road whose end meets a lower-class street at grade is ranked one under that street in the ground's blend
+# and trim_side_mouths, so the street keeps its carriageway and grade through the junction. Ranked as a motorway, a 14 m
+# wide ramp end held its flat end over the primary it ends on and the primary's pieces were trimmed as mouths onto it:
+# an 18 m flat plateau in the primary's 5.5 % climb, 0.5 m over the ground's line before it and 0.45 m under it after
+# (Lynn Garden Drive, Kingsport TN). Only after the road stage (ramp_feet_rank): ranked so in the junction snaps too, the
+# ramp's gore end was snapped onto the motorway it leaves (a 3.9 g lift on the A23's ramp in Vienna). Only where the
+# ramp's last RAMP_FOOT_M is clear (_foot_clear): beside a road at another level or forking from another ramp it keeps
+# its rank (Storrow Drive's ramps under Mass Ave, the Bowker Overpass: 0.75 m steps). Splitting that last stretch off
+# as a plan of its own was tried: its end was trimmed as a side mouth onto the ramp's own body (planset trim_core), a 7
+# m gap at the cut, and the A23's ramp still bent. BNE_RAMP_FEET=on (off by default: on, the A23's ramp loses 5 m at
+# its gore, trimmed as a mouth onto the motorway it leaves now that it ranks under it, a 2.3 -> 3.9 g lift; the ramp
+# needs its lowered rank at its street end only, which trim_core cannot take per end).
+RAMP_FEET_ON = os.environ.get("BNE_RAMP_FEET", "off") == "on"
+RAMP_FOOT_M = 30.0          # m of the ramp from its end that must be clear (_foot_clear)
+RAMP_FOOT_CLASSES = ("motorway", "trunk")
+RAMP_FOOT_MIN_RANK = 10     # road_rank of the lowest street a ramp's foot gives way to (a tertiary's)
+RAMP_FOOT_DZ_M = 1.0        # m: the ramp's end this near the street's height meets it at grade
+RAMP_FOOT_MIN_DEG = 30.0    # deg: a ramp ending on the street at least this far off its line (a terminal; a shallower
+                            # one merges alongside it and keeps its rank)
 JUNCTION_END_M = 10.0       # m: a same-class road ending this close to the other's end continues it (no snap)
 JUNCTION_TAPER_M = 40.0     # m along the side road the height change is eased in over (half the road when shorter)
 JUNCTION_MAX_M = 6.0        # m: a bigger difference is left as it was (bad data; Perm, GitHub #414: 4-5 m steps where a
@@ -1861,6 +1881,113 @@ def couple_neighbours(plans, specs, trend):
         p.z = np.asarray(p.z, np.float64) + dnp.matmul(kern, delta)
 
 
+def _end_cos(p, e, q, x, y):
+    """|cos| of the angle between plan p's line at its end e (0, -1; over its last ~10 m) and plan q's line nearest
+    (x, y): 1 along it, 0 square to it."""
+    xy = np.asarray(p.xy, np.float64)[:, :2]
+    a = xy[e]
+    i = 1 if e == 0 else len(xy) - 2
+    step = 1 if e == 0 else -1
+    while 0 < i < len(xy) - 1 and dnp.hypot(*(xy[i] - a)) < 10.0:
+        i += step
+    u = xy[i] - a
+    qx = np.asarray(q.xy, np.float64)[:, :2]
+    seg = qx[1:] - qx[:-1]
+    l2 = np.maximum((seg * seg).sum(1), 1e-12)
+    t = np.clip(((np.array([x, y]) - qx[:-1]) * seg).sum(1) / l2, 0.0, 1.0)
+    d = dnp.hypot(*(qx[:-1] + t[:, None] * seg - [x, y]).T)
+    v = seg[int(np.argmin(d))]
+    nu, nv = float(dnp.hypot(*u)), float(dnp.hypot(*v))
+    if nu < 1e-9 or nv < 1e-9:
+        return 0.0
+    return abs(float(u[0] * v[0] + u[1] * v[1])) / (nu * nv)
+
+
+def _foot_clear(plans, j, e, g, slip):
+    """May ramp plans[j], ending on a street at its end e, take grade rank g (one under the street's)? Not when, along
+    its last RAMP_FOOT_M (its foot), a road ranked over the street (the street's own pieces and its equals climb away
+    from the junction as they will) comes within its core plus the side ease's RANK_SIDE_FADE_M more than
+    RAMP_FOOT_DZ_M off the foot's height (the road the ramp leaves, a deck or a street at another level beside it: given
+    way to over that band, the foot stepped 0.75 m, Storrow Drive's ramps under Mass Ave), nor another slip road (slip:
+    the plans' flags) at any height (a fork's other branch: the foot's end where they meet was trimmed as a mouth onto
+    it, a 9 m gap and a 0.3 m dip, the Bowker Overpass)."""
+    p = plans[j][1]
+    foot_m = RAMP_FOOT_M
+    xy = np.asarray(p.xy, np.float64)[:, :2]
+    arc = np.concatenate([[0.0], np.cumsum(dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1])))])
+    far = arc if e == 0 else arc[-1] - arc
+    vs = np.flatnonzero(far <= foot_m + 1e-6)
+    x0, y0 = xy[vs].min(0) - p.half - T_MAX
+    x1, y1 = xy[vs].max(0) + p.half + T_MAX
+    rid = getattr(p, "rid", -1)
+    for k, (_f, q) in enumerate(plans):
+        if k == j or getattr(q, "rank", GRADE_RANK_NONE) <= g or len(q.xy) < 2 or getattr(q, "rid", -2) == rid:
+            continue
+        if q.bbox[0] > x1 or q.bbox[2] < x0 or q.bbox[1] > y1 or q.bbox[3] < y0:
+            continue
+        reach = p.half + q.half + RANK_SIDE_FADE_M
+        for v in vs:
+            d, zq, _s = _nearest_on(q, float(xy[v][0]), float(xy[v][1]))
+            if d <= reach and (slip[k] or (q.rank > g + 1 and abs(float(p.z[v]) - zq) > RAMP_FOOT_DZ_M)):
+                return False
+    return True
+
+
+def ramp_feet(plans, specs):
+    """RAMP_FEET_ON: each motorway or trunk slip road (RAMP_FOOT_CLASSES) whose end meets a street at grade (a road that
+    is no slip road, of class rank RAMP_FOOT_MIN_RANK up to under the ramp's own, ending on it at RAMP_FOOT_MIN_DEG or
+    more: the end within its carriageway plus JUNCTION_REACH_M and RAMP_FOOT_DZ_M of its height there) and whose foot
+    is clear (_foot_clear) is to rank one under the street (the highest such street at that end) in the ground's blend
+    and trim_side_mouths, not in the road stage's snaps (held under the street there, its gore's end was snapped onto
+    the motorway it leaves: the A23's ramp onto Erzherzog-Karl-Strasse in Vienna bent, a 3.9 g lift). plans [(fid, Plan)] (specs:
+    their Specs). Returns {plan index: (its grade rank, the rank it takes)}, for ramp_feet_rank after the road stage.
+    Pure."""
+    out = {}
+    if not RAMP_FEET_ON or not plans:
+        return out
+    rank = np.array([road_rank(sp) for sp in specs[:len(plans)]], np.int64)
+    slip = np.array([is_slip_road(sp) for sp in specs[:len(plans)]], bool)
+    streets = np.flatnonzero(~slip & (rank >= RAMP_FOOT_MIN_RANK)
+                             & np.array([p.rank >= GRADE_RANK_BUILT for _f, p in plans], bool))
+    if not len(streets):
+        return out
+    boxes = np.array([plans[k][1].bbox for k in streets], np.float64).reshape(-1, 4)
+    cos_max = dmath.cos(math.radians(RAMP_FOOT_MIN_DEG))
+    for j in range(len(plans)):
+        fid, p = plans[j]
+        sp = specs[j]
+        if not slip[j] or (sp.cls or "").removesuffix("_link") not in RAMP_FOOT_CLASSES or p.rank < GRADE_RANK_BUILT \
+                or len(p.xy) < 2:
+            continue
+        x0, y0, x1, y1 = p.bbox
+        near = streets[(boxes[:, 0] <= x1) & (boxes[:, 2] >= x0) & (boxes[:, 1] <= y1) & (boxes[:, 3] >= y0)]
+        meets = {}
+        for e in (0, -1):
+            if p.abut[e]:
+                continue
+            ex, ey = float(p.xy[e][0]), float(p.xy[e][1])
+            for k in near:
+                if rank[k] >= rank[j]:
+                    continue
+                q = plans[k][1]
+                d, zq, _s = _nearest_on(q, ex, ey)
+                if d <= q.road_half + JUNCTION_REACH_M and abs(float(p.z[e]) - zq) <= RAMP_FOOT_DZ_M \
+                        and _end_cos(p, e, q, ex, ey) <= cos_max:
+                    meets[e] = max(meets.get(e, -1), int(q.rank))
+        if not meets or not all(_foot_clear(plans, j, e, meets[e] - 1, slip) for e in meets):
+            continue
+        out[j] = (int(p.rank), min(int(p.rank), min(meets.values()) - 1))
+    return out
+
+
+def ramp_feet_rank(plans, feet):
+    """ramp_feet's ramps (feet: its result) at their lowered grade ranks, plans [(fid, Plan)] in place: each whose plan
+    still has the rank it had (a pass may have taken it: a road lowered under a deck has none)."""
+    for j, (own, g) in feet.items():
+        if j < len(plans) and int(getattr(plans[j][1], "rank", GRADE_RANK_NONE)) == own:
+            plans[j][1].rank = g
+
+
 def junction_ranks(plans, specs):
     """road_rank of each plan for snap_junctions. With LINK_YIELD_ON a slip road's is at most one under its own class's
     and one under the street's it ends at (each end's highest-ranked one; the lower of its two ends), so its end takes
@@ -3177,6 +3304,13 @@ class _Planner:
                     pspecs.append(part[1])
                     pclip.append(cl)
                     pparts.append((fid, part[1], part[0]))
+            feet = {}
+            if RAMP_FEET_ON and plans:
+                try:            # a freeway ramp ending on a street at grade gives way to it (ramp_feet)
+                    feet = ramp_feet(plans, pspecs)
+                except Exception as e:      # the ramps whole rather than no grading
+                    _caught(e)
+                    log.debug("grading: ramp feet of %s: %s: %s", key, type(e).__name__, e)
             bases = [np.array(p.z, np.float64) for _f, p in plans] if GUARD_ON else None
             if NEIGHBOUR_ON and plans and self._coarse(key):
                 try:
@@ -3381,6 +3515,8 @@ class _Planner:
             # every plan only within the cell's own box, so each stretch of road is planned by one cell (its dips
             # made with every road around: _lower_underpasses); the tunnels' ends graded as before, a part shorter
             # than LONG_PART_M by all of it (TunnelProfiles.ends grades them by the roads' plans alone)
+            if feet:            # (the ramps that end on streets under them from here: ramp_feet)
+                ramp_feet_rank(plans, feet)
             if own is not None:
                 # (by the cell's quad in this frame, not its box: a cell at a planning region's edge stands turned
                 # ~0.16 deg in it, and boxes left slivers planned twice or not at all between neighbouring cells)
