@@ -393,9 +393,11 @@ def add(mesh, bridges, ground, crossers, ex, concrete, small, obstacles=None):
             continue
         inside = (xy[:, 0] >= ex[0] - reach) & (xy[:, 0] <= ex[2] + reach) & \
                  (xy[:, 1] >= ex[1] - reach) & (xy[:, 1] <= ex[3] + reach)
+        cut = np.zeros(len(xy), bool)
         if style.on_road is not None:       # (TRIM_ON: not on a carriageway, unless clearing a street's)
             on = np.asarray(style.on_road, np.int64)
-            inside &= ~((on == ON_ROAD_BRIDGE) | ((on == ON_GROUND_ROAD) & (z - depth - zg < TRIM_CLEAR_M)))
+            cut = (on == ON_ROAD_BRIDGE) | ((on == ON_GROUND_ROAD) & (z - depth - zg < TRIM_CLEAR_M))
+            inside &= ~cut
         if not inside.any():
             continue
         material = mesh.mat(style.material) if style.material is not None else concrete
@@ -424,6 +426,19 @@ def add(mesh, bridges, ground, crossers, ex, concrete, small, obstacles=None):
                 mesh.strip(np.c_[edge, t], np.c_[edge, hi], 0.0, 0.3, v, concrete, -o)
                 mesh.strip(np.c_[edge, hi], np.c_[e_out, hi], 0.0, 0.05, v, concrete, up)
                 mesh.strip(np.c_[e_out, hi], np.c_[e_out, t - depth], 0.0, 0.5, v, concrete, o)
+            # a run's end where the rule above cut it off (TRIM_ON) closed by an end face across the whole section,
+            # slab and parapets (to their tops: a barrier, the walk ends there), no open hollow or snag edge
+            for k, end, nb in ((i, -1.0, i - 1), (j, 1.0, j + 1)):
+                if not 0 <= nb < len(xy) or not cut[nb]:
+                    continue
+                uk = u[k]
+                tan = np.array([uk[1], -uk[0]]) * end
+                reach_ = half + (0.0 if open_rails else PARAPET_T)
+                ends = np.array([xy[k] + uk * reach_, xy[k] - uk * reach_])
+                top = z[k] + (0.0 if open_rails else PARAPET_H)
+                mesh.strip(np.c_[ends, np.full(2, z[k] - depth)], np.c_[ends, np.full(2, top)], 0.0,
+                           (top - z[k] + depth) / 3.0, np.array([0.0, 2.0 * reach_ / 3.0]), concrete,
+                           np.r_[tan, 0.0])
             if obstacles is None:
                 obstacles = (np.zeros((0, 2)), np.zeros((0, 2)), np.zeros(0))
             pr = railways.pier_sites(s, xy, u, z, zg, i, j, obstacles, ground, PIER_EVERY, depth, PIER_MIN_H,

@@ -419,6 +419,21 @@ class FootbridgeTest(unittest.TestCase):
         srt = lambda A: A[np.lexsort(np.round(A, 3).T[::-1])]  # noqa: E731
         np.testing.assert_allclose(srt(P[P[:, 1] > 150.0]), srt(Q[Q[:, 1] > 150.0]), atol=1e-6,
                                    err_msg="the same deck where it leaves the street")
+        # where it was cut off it ends in a face across the whole section (slab to parapet tops), not an open hollow
+        (_, xy, w, style), = got
+        k = int(np.flatnonzero(np.asarray(style.on_road) == 0)[0])          # (its first point off the street)
+        tan = xy[k + 1] - xy[k]
+        tan /= np.hypot(*tan)
+        tris = P[np.asarray(m[1]).reshape(-1, 3)]
+        n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+        n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+        c = tris.mean(1)
+        cap = (np.abs(n[:, :2] @ tan) > 0.99) & (np.hypot(c[:, 0] - xy[k, 0], c[:, 1] - xy[k, 1]) < w)
+        self.assertTrue(cap.any(), "an end face where the deck was cut off")
+        span = tris[cap]
+        self.assertGreaterEqual(np.ptp(span[..., :2].reshape(-1, 2) @ np.array([-tan[1], tan[0]])), w, "across it all")
+        self.assertGreaterEqual(np.ptp(span[..., 2]), footbridges.PARAPET_H + footbridges.DECK_D - 1e-6,
+                                "from the slab's underside to the parapets' tops")
 
         # a footbridge whose end lands on a ground street's lanes (deck() never raises its ends: END_M), crossing it:
         # that end is left out, the span over the river kept (Pittsburgh by Smithfield Street, 40.4367 N 80.0008 W)
