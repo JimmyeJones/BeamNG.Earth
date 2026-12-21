@@ -36,7 +36,7 @@ def street_z(xy):
 
 
 class RampFeetTest(unittest.TestCase):
-    def setUp(self):              # (opt-in: BNE_RAMP_FEET=on; on for these tests)
+    def setUp(self):              # (on by default; on for these tests whatever BNE_RAMP_FEET says)
         patcher = mock.patch.object(grading, "RAMP_FEET_ON", True)
         patcher.start()
         self.addCleanup(patcher.stop)

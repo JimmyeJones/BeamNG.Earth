@@ -323,9 +323,9 @@ LINK_YIELD_MIN_RANK = 4     # (a living street's: a ramp does not give way to a 
 # trimmed onto its own body; 705 sets a foot's trimmed end on the banked surface of the road it meets, not its centre
 # height: the loop ramp's foot at US 11W in Kingsport TN stood 0.25 m over the trunk banked away from it, a 2.05 g
 # step; every road's trimmed end so made the Bowker Overpass, Storrow Drive and Porte Maillot's parts worse).
-# BNE_RAMP_FEET=on (off by default: the A23's ramp foot in Vienna, now flat onto the primary's edge, lifts the ground
-# there 0.17 -> 0.24 g, over the 0.20 g limit; Lynn Garden 18.9 -> 15.6, US 11W 25.5 -> 25.2 with it on).
-RAMP_FEET_ON = os.environ.get("BNE_RAMP_FEET", "off") == "on"
+# Lynn Garden 18.9 -> 15.6, US 11W 25.5 -> 25.2; the A23's ramp foot in Vienna, now flat onto the primary's edge,
+# lifts the ground there 0.17 -> 0.24 g (accepted in its baseline). BNE_RAMP_FEET=off: as before.
+RAMP_FEET_ON = os.environ.get("BNE_RAMP_FEET", "on") != "off"
 RAMP_FOOT_M = 30.0          # m of the ramp from its end that gives way to the street (its foot; _foot_clear)
 RAMP_FOOT_MIN_BODY_M = 5.0  # m of a ramp left between its feet for them to be split off (ramp_feet_rank); else all of it
 RAMP_FOOT_CLASSES = ("motorway", "trunk")

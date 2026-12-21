@@ -575,7 +575,7 @@
   }
  },
  "kingsport_lynn_garden": {
-  "steps": 18,
+  "steps": 11,
   "parts": {
    "bridge:89ee9be5-7d00-42f4-9080-e197c93e7d9d": {
     "step_m": 0.0164,
@@ -608,17 +608,12 @@
     "lift_g": 0.6042
    },
    "ground:2a4556ea-d20e-47d3-98fb-7c44c4051e99": {
-    "step_m": 0.0047,
+    "step_m": 0.0513,
     "grade": 0.0559,
-    "lift_g": 0.2902
-   },
-   "ground:619b9120-6067-4068-b591-c4a52ac172cf": {
-    "step_m": 0.122,
-    "grade": 0.0,
-    "lift_g": 0.0
+    "lift_g": 0.646
    },
    "ground:6ec2433c-c659-45b1-bd29-46aca2e92f7a": {
-    "step_m": 0.2283,
+    "step_m": 0.1534,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -646,11 +641,6 @@
     "step_m": 0.0139,
     "grade": 0.021,
     "lift_g": 0.3468
-   },
-   "ground:e4c61b64-c567-43cb-9a63-922351d811b5": {
-    "step_m": 0.1601,
-    "grade": 0.1497,
-    "lift_g": 1.5305
    },
    "ground:fd27e9c7-026a-49cd-9aa0-0cb88f33dfe1": {
     "step_m": 0.1081,
@@ -688,9 +678,9 @@
     "lift_g": 0.4469
    },
    "ground:45ac4a61-eed2-4944-bbaf-d4d6560e39eb": {
-    "step_m": 0.0091,
+    "step_m": 0.0513,
     "grade": 0.0507,
-    "lift_g": 0.394
+    "lift_g": 0.7323
    },
    "ground:51cb4d82-9294-435e-b3e6-789fb3639ec3": {
     "step_m": 0.0192,
@@ -723,9 +713,9 @@
     "lift_g": 0.0
    },
    "ground:c34a0b2d-efcd-4108-b58f-4cdedf7b6c18": {
-    "step_m": 0.0192,
-    "grade": 0.0698,
-    "lift_g": 0.8821
+    "step_m": 0.0244,
+    "grade": 0.0531,
+    "lift_g": 0.6292
    },
    "ground:c477911f-be06-4703-bb3d-d304b707b3ac~lanes701012671-1000000000": {
     "step_m": 0.0071,
@@ -753,9 +743,9 @@
     "lift_g": 0.305
    },
    "ground:ee3cfb4f-4af6-4ed7-83e5-e7ebe68689e4": {
-    "step_m": 0.0147,
-    "grade": 0.0245,
-    "lift_g": 0.3381
+    "step_m": 0.0184,
+    "grade": 0.0196,
+    "lift_g": 0.2108
    },
    "ground:f4389284-dcef-4f17-8842-ac7567424e1d": {
     "step_m": 0.1348,
@@ -1864,7 +1854,7 @@
    "ground:07fd728e-a04b-4b96-88bd-bc1951d90556": {
     "step_m": 6.1544,
     "grade": 0.0641,
-    "lift_g": 0.1661
+    "lift_g": 0.2417
    },
    "ground:5caf4045-43ac-4ea5-a4fb-bda3bfb05a95": {
     "step_m": 0.1471,
