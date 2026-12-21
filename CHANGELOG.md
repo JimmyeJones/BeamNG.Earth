@@ -5,6 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Changed
+- On a desktop, the world server keeps about 1 GB less memory while driving fast, and the world ahead of the car keeps up better: once the whole server passes three quarters of its RAM limit, its biggest worker processes drop their caches between jobs (before, nothing was dropped until 90 %). On I-81 at 200 km/h with a 12 GB limit (3 runs each) the peak fell from 10.4 to 9.4 GB and the car waited at the edge of the loaded world 64 s instead of 113 s on average. BNGE_TREE=off turns it off.
 - Driving fast, the ground and roads near the car should keep up better and the world server should use less memory: when the world falls behind the car, the server now lends the borrowed cores to the ground and roads near the car only, no longer to the distant land too (which started six extra distant-land processes, about 0.6 GB each, for the rest of the drive). In a test drive without the game (I-81 in Virginia at 200 km/h, Max RAM 12 GB) the server's peak memory went from about 12.6 GB to 10.1 GB and far fewer road tiles arrived after the car had passed; distant land may fill in more slowly while you drive fast. Not tested in a game yet.
 
 - Driving fast, ground the game asked for and then gave up on (the car had already passed it) is no longer built: the next piece of ground no longer waits behind it. After a slow download this skipped up to 13 pieces in a row that would each have taken about 10 s. Not yet tested in the game.

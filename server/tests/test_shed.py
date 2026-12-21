@@ -257,12 +257,31 @@ class TreeBudgetTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(budget, "_malloc_small"), \
                 mock.patch.object(budget, "total_gb", return_value=32.0):
             os.environ.pop("BNGE_TREE_MB", None)
-            with mock.patch.object(budget, "TREE_ON", False):
+            with mock.patch.object(budget, "TREE_ON", False), mock.patch.object(budget, "TREE_OFF", True):
                 budget.apply(is_small=False)
-                self.assertEqual(budget.TREE_MB, 0, "out of reach in the drives: opt-in (BNGE_TREE=on)")
+                self.assertEqual(budget.TREE_MB, 0, "the third of the RAM out of reach in the drives: opt-in")
             with mock.patch.object(budget, "TREE_ON", True):
                 budget.apply(is_small=False)
                 self.assertEqual(budget.TREE_MB, 10560)
+
+    def test_early_on_the_desktop_at_three_quarters_of_the_limit(self):
+        """By default a desktop's server has a budget of TREE_EARLY_FRAC of its RAM limit: its workers over their
+        share drop their caches only while the whole server is over it, before the watchdog's 90 % (I-81 at 200 km/h,
+        12 GB, 3 runs each, 2026-12-21: peak 10.4 -> 9.4 GB, held 113 -> 64 s mean). Off with BNGE_TREE=off; not on
+        the small tiers (not measured there); BNGE_TREE=on keeps its third of the RAM."""
+        with mock.patch.object(budget, "_malloc_small"), mock.patch.object(budget, "total_gb", return_value=32.0), \
+                mock.patch.object(budget, "limit_mb", return_value=12288.0), \
+                mock.patch.object(budget, "TREE_ON", False):
+            os.environ.pop("BNGE_TREE_MB", None)
+            with mock.patch.object(budget, "TREE_OFF", False):
+                budget.apply(is_small=False)
+                self.assertEqual(budget.TREE_MB, 9216)
+            with mock.patch.object(budget, "TREE_OFF", True):
+                budget.apply(is_small=False)
+                self.assertEqual(budget.TREE_MB, 0, "BNGE_TREE=off")
+        self.assertEqual(budget.tree_early_mb(12288.0, "desktop"), 9216)
+        self.assertEqual(budget.tree_early_mb(12288.0, "small"), 0)
+        self.assertEqual(budget.tree_early_mb(0.0, "desktop"), 0, "no limit known: no budget")
 
     def test_budget_by_ram(self):
         self.assertEqual(budget.tree_mb(32.0), 10560)
