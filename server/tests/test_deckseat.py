@@ -1237,6 +1237,12 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn(("roads_drop", 1), [(c.args[0]["type"], c.args[0]["anchorId"])
                                              for c in conn.send.call_args_list])     # (never sent again: no drop)
 
+    def test_short_tile_left_unsent_forgets_its_short_state_in_one_clock_step(self):
+        # (the same with every pose in one step of the clock, as Windows' ~15.6 ms monotonic clock put them: the last
+        # pose's tiles were read by their wanted_at stamp, the first pose's too, and the tile left kept its count)
+        with patch("time.monotonic", lambda: 1000.0):
+            self.test_short_tile_left_unsent_forgets_its_short_state()
+
     def test_short_retry_backoff_is_integer_shifts(self):
         import roads
         got = [roads.short_retry_s(n) for n in range(0, 10)]

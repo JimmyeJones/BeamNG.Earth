@@ -12,6 +12,7 @@ import roads  # noqa: E402
 
 TRUNK = roads.Spec(13.2, "paved", False, "trunk", False)
 TRACK = roads.Spec(3.5, "paved", False, "track", False)
+STREET = roads.Spec(3.5, "paved", False, "residential", False)
 
 
 def main_road(z=lambda x: 10.0 + 0 * x, step=4.0):
@@ -46,6 +47,41 @@ class JunctionCorridorTest(unittest.TestCase):
         dz = np.diff(side.z) / 2.0
         self.assertTrue(np.all(dz >= -1e-9), "rising from the main road to the field")
         self.assertLessEqual(float(dz.max()), grading.JUNCTION_HOLD_GRADE + 1e-9)
+
+    def test_a_street_down_a_hill_meets_the_junction_on_a_vertical_curve(self):
+        """An 8 % street held 0.2 m under its own height at the road it joins: level across that road, then back up on a
+        curve bending no tighter than JUNCTION_HOLD_R_M, not a 12 % ramp straight off the level hold (a 17 m kink; at a
+        T in Shockoe Bottom, Richmond, a 13 % street held 0.35 m low bent ~35 m in radius: a 0.2 m sag, 2026-12-20).
+        Catching up from level it is at most JUNCTION_HOLD_CATCH steeper than the ramp; a second call changes nothing.
+        Streets alone (JUNCTION_HOLD_R_CLASSES): a track keeps the ramp."""
+        def run(spec, reverse=False):
+            y = np.arange(0.0, 120.0, 2.0)
+            main = main_road(lambda x: 10.0 + 0 * x)
+            side = grading.Plan(np.stack([0 * y + 50.0, y], 1), 10.2 + 0.08 * y, 2, road_half=1.75)
+            if reverse:
+                side = grading.Plan(side.xy[::-1].copy(), side.z[::-1].copy(), 2, road_half=1.75)
+            grading.snap_junctions([main, side], [TRUNK, spec])
+            return main, side
+
+        for reverse in (False, True):
+            y = np.arange(0.0, 120.0, 2.0)
+            main, side = run(STREET, reverse)
+            order = np.argsort(side.xy[:, 1])
+            z = side.z[order]
+            k = np.abs(np.diff(z, 2)) / 4.0                                  # 1 / radius at each vertex (2 m apart)
+            self.assertLessEqual(float(k.max()), 1.0 / grading.JUNCTION_HOLD_R_M + 1e-6,
+                                 f"reverse={reverse}: bends at {1 / max(float(k.max()), 1e-9):.0f} m")
+            inside = side.xy[order, 1] <= 6.6 + 1.0
+            np.testing.assert_allclose(z[inside], 10.0, atol=0.01, err_msg="still level across the main road")
+            self.assertAlmostEqual(float(z[-1]), 10.2 + 0.08 * 118.0, places=6, msg="its own profile far out")
+            self.assertLessEqual(float(np.diff(z).max()) / 2.0,
+                                 grading.JUNCTION_HOLD_GRADE + grading.JUNCTION_HOLD_CATCH + 1e-9)
+            first = side.z.copy()
+            grading.snap_junctions([main, side], [TRUNK, STREET])
+            np.testing.assert_allclose(side.z, first, atol=1e-9, err_msg="a second call")
+        _main, track = run(TRACK)
+        k = np.abs(np.diff(track.z, 2)) / 4.0
+        self.assertGreater(float(k.max()), 0.05, "a track: the 12 % ramp straight off the level, as before")
 
     def test_a_second_call_changes_nothing(self):
         main, side = main_road(), side_road(self.Y)

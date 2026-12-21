@@ -31,12 +31,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import buildings  # noqa: E402
 import geodesy  # noqa: E402
 import geotiles  # noqa: E402
+import netfetch  # noqa: E402
 
 LAT, LON = 39.2834, -76.5934
 BRIDGE_LAT, BRIDGE_LON = 39.2617, -76.611        # (Baltimore's Hanover Street bridge: a square with far bridge pieces)
 from geo_test_cache import SOURCE, work_cache
 
 HAVE_DATA = os.path.isdir(os.path.join(SOURCE, "mapdata")) and os.environ.get("BNGE_FARGEO_REAL", "1") != "0"
+# (a map data cache without Fells Point's inputs for the current Overture release cannot build the tiles offline:
+# skipped, not failed, as test_roadgeo's; HAVE_DATA alone only sees the folder, 2026-12-21)
+OFFLINE_SKIP = "the map data cache lacks Fells Point's inputs for this Overture release (built offline: netfetch.Offline)"
 ROADS_LUA = Path(__file__).resolve().parents[2] / "mod/beamng_earth/lua/ge/extensions/beamngEarth/roads.lua"
 
 
@@ -277,6 +281,8 @@ class RealDataTest(unittest.TestCase):
                     r = subprocess.run([sys.executable, os.path.join(here, "fargeo_content.py"), os.path.join(tmp, str(i)),
                                         str(LAT), str(LON), str(BRIDGE_LAT), str(BRIDGE_LON), str(alat), str(alon)],
                                        env=dict(os.environ, BNGE_GEO_WORK_CACHE=cache), capture_output=True, text=True, timeout=1200)
+                if r.returncode and "netfetch.Offline" in r.stderr:
+                    self.skipTest(OFFLINE_SKIP)
                 self.assertEqual(r.returncode, 0, r.stderr[-2000:])
                 outs.append(r.stdout)
             self.assertTrue(outs[0].strip(), "content written")
@@ -311,7 +317,10 @@ class RealDataTest(unittest.TestCase):
         far = {}
         for k in keys:
             t = geotiles.geobox(*k)
-            items, _lamps, _box = buildings.far_items(t.frame, t, None, bw._s.md, raw)
+            try:
+                items, _lamps, _box = buildings.far_items(t.frame, t, None, bw._s.md, raw)
+            except netfetch.Offline:
+                self.skipTest(OFFLINE_SKIP)
             far[k] = {s.seed for s, _a, _b in items}
         seen = {}
         for k, ids in far.items():

@@ -251,7 +251,12 @@ fn nearest_on_line(xy: &[[f64; 2]], z: &[f64], x: f64, y: f64) -> (f64, f64) {
 /// grading._hold_junction_corridors: a side road's end the snap changed (changed: per plan) holds the joined road's
 /// height, at the nearest point of it, across its carriageway + pad_m, then returns to its own profile at most grade
 /// steep. The arrays as snap_junctions'; reach: JUNCTION_REACH_M. Returns (z, held per plan: its heights replaced).
-/// The Python version's numbers (its operation order, numpy's argmin), bit for bit. Pure.
+/// radius per plan (JUNCTION_HOLD_R_M on a street; 0: the linear ramp alone), catch (JUNCTION_HOLD_CATCH): the ramp's start rounded, from
+/// the level hold into the ramp's (and the profile's) heights on the shortest span that bends no tighter than radius m
+/// and is at most catch steeper than the ramp; none in the road's first half: the ramp as it was. The ramp started at
+/// full grade off the level: a 0.2 m sag (~35 m in radius) where a steep street meets a T in Shockoe Bottom, Richmond
+/// (2026-12-20).
+/// The Python version's numbers (its operation order, numpy's argmin), bit for bit (radius 0). Pure.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn hold_junction_corridors<'py>(
@@ -267,6 +272,8 @@ pub fn hold_junction_corridors<'py>(
     reach: f64,
     pad_m: f64,
     grade: f64,
+    radius: PyReadonlyArray1<'py, f64>,
+    catch: f64,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<u8>>)> {
     let xa = xy.as_array();
     let n = xa.nrows();
@@ -276,11 +283,12 @@ pub fn hold_junction_corridors<'py>(
     let rank: Vec<i64> = rank.as_array().to_vec();
     let half: Vec<f64> = half.as_array().to_vec();
     let ch: Vec<u8> = changed.as_array().to_vec();
+    let rad: Vec<f64> = radius.as_array().to_vec();
     let ab = abut.as_array();
     let bb = bbox.as_array();
     let np = rank.len();
     if off.len() != np + 1 || zz.len() != n || half.len() != np || ab.nrows() != np || bb.nrows() != np
-        || ch.len() != np || off[np] > n || (0..np).any(|j| off[j] > off[j + 1])
+        || ch.len() != np || rad.len() != np || off[np] > n || (0..np).any(|j| off[j] > off[j + 1])
     {
         return Err(pyo3::exceptions::PyValueError::new_err("hold_junction_corridors: array sizes differ"));
     }
@@ -366,6 +374,62 @@ pub fn hold_junction_corridors<'py>(
             }
             prev += if dz > 0.0 { lim } else { -lim };
             out[i] = prev;
+        }
+        let radius = rad[j];
+        if met && radius > 0.0 {
+            // the ramp's start rounded: from the level hold into the ramp's heights (and on into the profile's) with a
+            // C1 weight over the shortest span (to a vertex, in the road's first half) that bends no tighter than
+            // radius at the hold's edge, nowhere tighter than the ramp itself already does further on, and is nowhere
+            // more than catch steeper than the ramp there (catching up from level needs some)
+            let ss: Vec<f64> = (0..len).map(|t| sj(t)).collect();
+            let lin: Vec<f64> = (0..len).map(|t| out[vi(t)]).collect();
+            let curv = |z: &[f64], a: usize, b: usize| -> (Vec<f64>, Vec<f64>) {
+                let sl: Vec<f64> = (a..b).map(|m| (z[m + 1] - z[m]) / (ss[m + 1] - ss[m]).max(1e-9)).collect();
+                let k: Vec<f64> = (1..sl.len())
+                    .map(|m| (sl[m] - sl[m - 1]).abs() / (0.5 * (ss[a + m + 1] - ss[a + m - 1])).max(1e-9))
+                    .collect();
+                (sl, k)
+            };
+            let (z_e, s_e) = (held[h - 1], ss[h - 1]);
+            let mut cand = lin.clone();
+            'span: for t in h..len {
+                if ss[t] > 0.5 * length {
+                    break;
+                }
+                let ll = ss[t] - s_e;
+                if ll <= 1e-6 {
+                    continue;
+                }
+                let b = (t + 1).min(len - 1);
+                for &a in &[0.5f64, 0.25] {
+                    let c = 1.0 / (1.0 - a);
+                    for u_i in h..=t {
+                        let u = (ss[u_i] - s_e) / ll;
+                        let w = if u < a {
+                            c * u * u / (2.0 * a)
+                        } else if u > 1.0 - a {
+                            1.0 - c * (1.0 - u) * (1.0 - u) / (2.0 * a)
+                        } else {
+                            c * (u - 0.5 * a)
+                        };
+                        cand[u_i] = z_e + w * (lin[u_i] - z_e);
+                    }
+                    let (sl, kk) = curv(&cand, h - 2, b);
+                    let (tsl, tk) = curv(&lin, h - 2, b);
+                    let ok_k = kk.iter().enumerate().all(|(m, &v)| {
+                        let allow = if m < 2 { 1.0 / radius } else { tk[m].max(1.0 / radius) };
+                        v <= allow + 1e-9
+                    });
+                    let ok_g = sl.iter().zip(tsl.iter()).all(|(&g1, &g0)| g1.abs() <= grade.max(g0.abs()) + catch + 1e-9);
+                    if ok_k && ok_g {
+                        for u_i in h..=t {
+                            out[vi(u_i)] = cand[u_i];
+                        }
+                        break 'span;
+                    }
+                }
+                cand[h..=t].copy_from_slice(&lin[h..=t]);
+            }
         }
         if met {
             zz[o0..o1].copy_from_slice(&out);
