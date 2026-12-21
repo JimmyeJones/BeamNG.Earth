@@ -821,6 +821,31 @@ class BridgeLookTest(unittest.TestCase):
         t = self.parapet_tops(P)
         self.assertEqual(((t[:, 0] > 21.0) & (t[:, 0] < 29.0)).sum(), 0, "ground=: no wall across the road either")
 
+    def test_a_deck_beside_a_ground_carriageway_ends_off_its_lanes(self):
+        """A bridge's slab overlapping in plan a ground carriageway running along it a little lower (a split or merge
+        gore: a motorway's 13 m deck beside its 8 m ramp, 7 m apart) stood its side and girders 0.3-2.2 m over that
+        road's lanes (Norfolk, 2026-12-20): the slab ends short of the lanes, as against another deck (trim_overlaps).
+        A road well under it (an overpass's frontage road) or crossing it keeps the slab whole."""
+        def deck13():
+            return {"m": "road_asphalt_2lane", "w": 13.0, "tl": 11.0, "p": 20, "deck": True, "fixed": True,
+                    "fid": "a", "n": [[0, 0, 20.0], [50, 0, 20.0]]}
+        road = lambda pts, z: {"m": "road_asphalt_2lane", "w": 8.0, "tl": 11.0, "p": 10,
+                               "n": [[x, y, z] for x, y in pts]}
+        beside = [(-10.0, -7.0), (60.0, -7.0)]
+        for how in ("chunks", "ground"):
+            for z_road, trimmed in ((18.0, True), (19.2, True), (12.0, False)):
+                g = road(beside, z_road)
+                P = roadmesh.deck([deck13(), g] if how == "chunks" else [deck13()], (0.0, 0.0, 0.0),
+                                  ground=[g] if how == "ground" else ())[0]
+                mid = P[(P[:, 0] > 10.0) & (P[:, 0] < 40.0)]
+                in_lanes = (mid[:, 1] < -3.0 + 0.05).any()
+                self.assertEqual(in_lanes, not trimmed, "%s, road at %.1f under a deck at 20: concrete in its lanes %s"
+                                 % (how, z_road, in_lanes))
+                self.assertTrue((mid[:, 1] > 6.4).any(), "the far side keeps its edge")
+        # a road crossing under it at grade-ish: the slab whole (its parapet left out there, as before)
+        P = roadmesh.deck([deck13()], (0.0, 0.0, 0.0), ground=[road([(25.0, -30.0), (25.0, 30.0)], 18.5)])[0]
+        self.assertTrue((P[:, 1] < -6.4).any() and (P[:, 1] > 6.4).any(), "a crossing road trims nothing")
+
     def test_tunnel_floor_is_a_slab(self):
         d = self.deck(0.0, "a")
         d["tunnel"] = True

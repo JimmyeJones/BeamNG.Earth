@@ -1091,7 +1091,7 @@ class BuildTileTest(unittest.TestCase):
                      n=[[origin[0]+20+x, origin[1]+20, 10+x/3] for x in range(0, 61, 10)])
         product = SimpleNamespace(chunks=[chunk], dmesh=roadmesh.deck([chunk], origin), tmesh=None, rmesh=None,
                                   bld=None, props=None, wires=None, park=None, fuel=None, guardrail_rows=None,
-                                  garage_sound=[], wells=[], ctx=[], walks_raw=[])
+                                  garage_sound=[], wells=[], ctx=[], walks_raw=[], cover=None)
         with tempfile.TemporaryDirectory() as tmp:
             path, _, info = blockworker._write_geo_content(tmp, "/v", tile, product)
             data = json.loads((Path(tmp) / Path(path).name).read_bytes())

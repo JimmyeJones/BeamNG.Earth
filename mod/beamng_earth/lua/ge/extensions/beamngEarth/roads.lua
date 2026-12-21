@@ -4028,8 +4028,15 @@ function M.setHold(on) holdActive = on and true or false end
 -- made and solid (made before the last collision rebuild)? Only what collides counts: the drawn road surface, building
 -- facades and wires come when they come (in Manhattan they kept a drop hold 20 s). Roads off: yes.
 function M.readyAround(aid, x, y, r)
-  if not M.enabled then return true end
-  if anchorId ~= aid then return false end
+  return M.missingAround(aid, x, y, r, true) == 0
+end
+
+-- How many road tiles within r of (x, y) are not ready yet (readyAround's test per tile; the drop hold watches it
+-- fall: tiles still coming in). first: stop at the first one (readyAround). math.huge for another anchor.
+function M.missingAround(aid, x, y, r, first)
+  if not M.enabled then return 0 end
+  if anchorId ~= aid then return math.huge end
+  local miss = 0
   local busy = {}
   for _, q in ipairs(walkQ) do
     if not q.renderOnly and q.what ~= 'road' and q.what ~= 'wire' then busy[q.key] = true end
@@ -4039,24 +4046,26 @@ function M.readyAround(aid, x, y, r)
     for _, k in ipairs(M.geoKeysNear(x, y, r)) do
       local key = geoKey(k)
       local t = tiles[key]
-      if not t or busy[key] or not t.skin or t.skin.anchor ~= aid then return false end
-      for what in pairs(t.colWant or {}) do
-        if not t[what] or ((t.colAt and t.colAt[what]) or math.huge) >= lastReloadAt then return false end
+      local bad = not t or busy[key] or not t.skin or t.skin.anchor ~= aid
+      for what in pairs((not bad and t.colWant) or {}) do
+        if not t[what] or ((t.colAt and t.colAt[what]) or math.huge) >= lastReloadAt then bad = true; break end
       end
+      if bad then miss = miss + 1; if first then return miss end end
     end
-    return true
+    return miss
   end
   for gx = math.floor((x - r) / n), math.floor((x + r) / n) do
     for gy = math.floor((y - r) / n), math.floor((y + r) / n) do
       local key = tileKey(aid, gx .. '_' .. gy)
       local t = tiles[key]
-      if not t or t.ghost or busy[key] then return false end
-      for what in pairs(t.colWant or {}) do
-        if not t[what] or ((t.colAt and t.colAt[what]) or math.huge) >= lastReloadAt then return false end
+      local bad = not t or t.ghost or busy[key]
+      for what in pairs((not bad and t.colWant) or {}) do
+        if not t[what] or ((t.colAt and t.colAt[what]) or math.huge) >= lastReloadAt then bad = true; break end
       end
+      if bad then miss = miss + 1; if first then return miss end end
     end
   end
-  return true
+  return miss
 end
 
 -- The buildings of the road tiles whose buildings are made, within r m of (x, y) in the current anchor's world (api.lua

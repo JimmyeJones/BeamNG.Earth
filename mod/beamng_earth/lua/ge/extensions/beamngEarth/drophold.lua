@@ -35,6 +35,12 @@ M.CLEAR_M = 0.3         -- m over the ground for a sunk car's lowest point (as g
 -- NEAR_MAX_S, then lets go anyway.
 M.NEAR_M = 300
 M.NEAR_MAX_S = 20
+-- ... unless the road tiles round the car are still coming in (missing: how many within NEAR_M are not ready,
+-- roads.missingAround; fewer than ever before within the last NEAR_MAX_S): then the hold waits on, NEAR_CAP_S at most
+-- from its start. A car let go after NEAR_MAX_S in slow (low memory)
+-- loading stood 30 s on a surface 4.4 m under the street, until the street's tile came and threw it up (damage 1791,
+-- an autodrive test in Manhattan, 2026-12-20).
+M.NEAR_CAP_S = 180
 
 function M.new() return { active = false } end
 
@@ -58,7 +64,8 @@ function M.observe(h, x, y, z, speed, dt, anchorId, box, busy, nearReady)
   if d <= M.JUMP_M or d <= last.speed * (dt or 0) * 5 then return nil end
   -- dropped onto the block (up to its edge): its ground is there, and the bridges and buildings too unless nearReady says
   if inside(box, x, y, 0) and (not nearReady or nearReady(x, y)) then return nil end
-  h.active, h.x, h.y, h.z, h.since, h.settle, h.nearSince, h.base = true, x, y, z, nil, nil, nil, nil
+  h.active, h.x, h.y, h.z, h.since, h.settle, h.nearSince, h.base, h.t0 = true, x, y, z, nil, nil, nil, nil, nil
+  h.fewest, h.progressAt = nil, nil
   return 'start'
 end
 
@@ -73,9 +80,18 @@ end
 -- building: a block for the car is being prepared (a terrain request out, the server connected): the wait is not
 -- counted (a slow server or a first visit took 48 s, and the car fell when 30 s ran out, 2026-10-18).
 -- near: the colliders around the hold point are in (roads.readyAround; nil counts as yes).
-function M.step(h, now, box, blockSerial, groundZ, building, near)
+-- missing: road tiles round the hold point not ready yet (roads.missingAround; nil: not known, NEAR_MAX_S alone decides).
+function M.step(h, now, box, blockSerial, groundZ, building, near, missing)
   if not h.active then return nil end
-  h.since = (building or h.since == nil) and now or h.since
+  h.t0 = h.t0 or now
+  if missing ~= nil and missing < (h.fewest or math.huge) then
+    if h.fewest ~= nil then h.progressAt = now end    -- (the first count is no progress)
+    h.fewest = missing
+  end
+  -- (road tiles still coming for colliders not in yet: progress, as a block being built is)
+  local arriving = near == false and h.progressAt ~= nil and now - h.progressAt < M.NEAR_MAX_S
+    and now - h.t0 < M.NEAR_CAP_S
+  h.since = (building or arriving or h.since == nil) and now or h.since
   if now - h.since > M.MAX_S then
     h.active = false
     return 'timeout'
@@ -91,7 +107,7 @@ function M.step(h, now, box, blockSerial, groundZ, building, near)
   if h.settle.frames < M.SETTLE_FRAMES or groundZ == nil then return nil end
   if near == false then
     h.nearSince = h.nearSince or now
-    if now - h.nearSince < M.NEAR_MAX_S then return nil end
+    if arriving or now - h.nearSince < M.NEAR_MAX_S then return nil end
   end
   h.active = false
   if h.base then

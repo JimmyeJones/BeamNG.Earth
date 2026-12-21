@@ -90,6 +90,37 @@ d.observe(h, 5000, 0, 30, 0, dt, 1, box, false)
 d.step(h, 1, box4, 'd', 20, false, false); d.step(h, 1.02, box4, 'd', 20, false, false); d.step(h, 1.04, box4, 'd', 20, false, false)
 T.check(d.step(h, 1.04 + d.NEAR_MAX_S - 1, box4, 'd', 20, false, false) == nil, 'colliders late: held up to NEAR_MAX_S')
 T.check(d.step(h, 1.04 + d.NEAR_MAX_S + 0.1, box4, 'd', 20, false, false) == 'release', '... then let go anyway')
+-- slow (low memory) loading: the road tiles round the car still coming in (missing falling) keep the hold past
+-- NEAR_MAX_S and MAX_S until the colliders are in (Manhattan 2026-12-20: let go after 20 s, the car stood on a surface
+-- 4.4 m under the street until its tile came and threw it up); NEAR_CAP_S at most; none coming: NEAR_MAX_S as before
+h = d.new()
+d.observe(h, 0, 0, 10, 0, dt, 1, box, false)
+d.observe(h, 5000, 0, 30, 0, dt, 1, box, false)
+d.step(h, 1, box4, 'd', 20, false, false, 40); d.step(h, 1.02, box4, 'd', 20, false, false, 40)
+local held, miss = true, 40
+for t = 2, 1 + d.MAX_S + d.NEAR_MAX_S + 30, 1 do
+  if t % 5 == 0 and miss > 1 then miss = miss - 1 end           -- a tile every 5 s
+  if d.step(h, t, box4, 'd', 20, false, false, miss) ~= nil then held = false end
+end
+T.check(held and h.active, 'road tiles still coming in: held past NEAR_MAX_S and MAX_S')
+act = d.step(h, 90, box4, 'd', 20, false, true, 0)
+T.check(act == 'release' and not h.active, '... let go once the colliders are in')
+h = d.new()
+d.observe(h, 0, 0, 10, 0, dt, 1, box, false)
+d.observe(h, 5000, 0, 30, 0, dt, 1, box, false)
+d.step(h, 1, box4, 'd', 20, false, false, 1e6); d.step(h, 1.02, box4, 'd', 20, false, false, 1e6)
+act, miss = nil, 1e6
+for t = 2, 1 + d.NEAR_CAP_S + d.NEAR_MAX_S + 2, 1 do
+  miss = miss - 1
+  act = act or d.step(h, t, box4, 'd', 20, false, false, miss)
+end
+T.check(act ~= nil and not h.active, 'tiles coming forever: let go after NEAR_CAP_S')
+h = d.new()
+d.observe(h, 0, 0, 10, 0, dt, 1, box, false)
+d.observe(h, 5000, 0, 30, 0, dt, 1, box, false)
+d.step(h, 1, box4, 'd', 20, false, false, 7); d.step(h, 1.02, box4, 'd', 20, false, false, 7)
+d.step(h, 1.04, box4, 'd', 20, false, false, 7)
+T.check(d.step(h, 1.04 + d.NEAR_MAX_S + 0.1, box4, 'd', 20, false, false, 7) == 'release', 'none coming: NEAR_MAX_S')
 T.check(d.step(d.new(), 1, box4, 'd', 20, false, nil) == nil, 'no hold active: nothing')
 -- a drop onto the block where the colliders are not in yet (a bridge there): held too; where they are: not
 h = d.new()

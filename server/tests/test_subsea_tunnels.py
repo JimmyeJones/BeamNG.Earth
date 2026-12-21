@@ -350,8 +350,9 @@ class CapturedRyfylkeTest(unittest.TestCase):
         provider.lines = lambda _src, _key: roadz.Lines.build(rows)
         tp = roads.TunnelProfiles(frame, lambda _key: f, ground)
         tp.raw, tp.water, tp.wet = ground, water, lambda la, lo: water(la, lo)[0]
-        # The existing endpoint grader is deliberately unusable: the wet path must not recurse into planning.
-        tp.ends = lambda *_args: self.fail("wet profile re-entered the endpoint grader")
+        # The endpoint grader (the road plans alone, grading's roads_only: never a tunnel's plans) is read at the portals
+        # (subsea.PIN_ROAD_M); here the roads lie on the ground's datum, so the pins stay the raw ground's.
+        tp.ends = lambda la, lo, *_args: ground(la, lo)
         with patch.object(roadz, "PROVIDER", provider):
             parts = tp.parts([f], (-20000., -20000., 20000., 20000.))
         self.assertTrue(parts)
