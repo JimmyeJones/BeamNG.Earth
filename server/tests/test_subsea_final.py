@@ -244,6 +244,27 @@ class SubseaInfeasibleTest(unittest.TestCase):
         self.assertAlmostEqual(float(z[-1]), 3.0 + subsea.GRADE * subsea.STEP, places=3)
         self.assertAlmostEqual(float(z[0]), 3.0, places=3)
 
+    def test_a_floor_under_water_falls_to_one_sag_with_no_crest(self):
+        # (the Ted Williams Tunnel, I-90 under Boston Harbor: the curve penalty bent each floor down into a sag before
+        # its climb under a bank, and between them it rose to the cover over a shallower bed and fell again, a crest
+        # under the water (its eastbound bore: up 3.1 m from its lowest point, down 0.7 m), 2026-12-21. Here: 2.27 m.)
+        n = 751
+        line = np.c_[np.linspace(0.0, 3000.0, n), np.zeros(n)]
+        pool = {("f", 1): (types.SimpleNamespace(width=7.0), line, None, 0, n)}
+        ground = lambda x: np.where((x > 400.0) & (x < 2600.0), np.where((x > 800.0) & (x < 1200.0), -18.0, -14.0), 3.0)
+        wet = lambda x: (x > 400.0) & (x < 2600.0)
+        with mock.patch.object(subsea, "RELAX", False):
+            got, b = self.solve(_bore_owner({self.cell}, ground, wet), pool)
+        self.assertTrue(b.complete)
+        z = got[0][("f", 1)]
+        x = line[:, 0]
+        under = z[(x > 400.0) & (x < 2600.0)]
+        valley = np.maximum(np.minimum.accumulate(under), np.minimum.accumulate(under[::-1])[::-1])
+        self.assertLess(float(np.max(under - valley)), 0.2, "a crest under the water")
+        wet_x = (x > 400.0) & (x < 2600.0)
+        self.assertLessEqual(float(np.max((z + subsea.COVER - ground(x))[wet_x])), 1e-6, "its cover kept")
+        self.assertAlmostEqual(float(under.min()), -26.49, delta=0.1, msg="its lowest point where it was")
+
     def test_a_portal_on_a_hump_over_its_cut_leaves_it_at_a_steeper_grade_not_left_out(self):
         # (the George Massey Tunnel, Highway 99 under the Fraser: its Richmond portal's elevation 2.4 m, on what stands
         # over the approach's cut (the cut 6 m lower 140 m out), the river's bank 70 m in with the bed at -4.4 m: the

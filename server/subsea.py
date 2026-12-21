@@ -69,6 +69,66 @@ PIN_ROAD_RUN_M = np.array([0., 2., 4.])     # (outward from the portal: the elev
 WALL_RUN_STEP_M = 1.0
 
 
+# An immersed tube's floor is laid in a dredged trench in one sag: under the water it falls to its lowest point and
+# rises from there, never up and down again. The solve's curve penalty and limit (K) bend a floor down into a sag
+# before each climb at the grade under a bank, and between that sag and the deepest one the floor rose to its cover
+# target over a shallower bed and fell again: a crest under the water (the Ted Williams Tunnel's eastbound bore: up
+# 3.1 m from its lowest point, down 0.7 m into the sag before its climb to Logan; 2026-12-21). After the network is
+# solved, each wet run's targets are lowered to the largest one-sag (valley) profile under its solved floor, held at
+# FLAT_W (a road survey's weight, _survey), and the network solved again on the same bounds, at most FLAT_ROUNDS
+# times while a crest stands more than FLAT_TOL_M over that profile. Never higher than the target, nor where a survey's
+# heights hold the floor (its weight): the cover and every bound as solved. The floor out of the water is held at its
+# solved heights (its bounds, which that floor meets) in that solve: its mouths and approaches stay as they were (the
+# Holland Tunnel's Manhattan mouth moved 0.1 m, then 3 cm held at FLAT_W, its terrain's hole 11 -> 36 squares open).
+FLAT_TOL_M = 0.05
+FLAT_W = 100.
+FLAT_ROUNDS = 2
+
+
+def _wet_runs(wet):
+    """[(i, j)] the runs of True in wet (start, end exclusive)."""
+    w = np.r_[False, np.asarray(wet, bool), False].astype(np.int8)
+    d = np.diff(w)
+    return list(zip(np.flatnonzero(d == 1).tolist(), np.flatnonzero(d == -1).tolist()))
+
+
+def _valley(z):
+    """The largest profile under z falling to its lowest point and rising from there (no crest)."""
+    return np.maximum(np.minimum.accumulate(z), np.minimum.accumulate(z[::-1])[::-1])
+
+
+def _flat_floors(z, info, solve, last, wets, offsets, targets, weights, name):
+    """(z, info) with the crests of the floors' wet runs flattened (FLAT_TOL_M, FLAT_W, FLAT_ROUNDS), solved on the
+    bounds of the stage that solved z (last: solve's arguments); z, info as they are where none stands or the solve
+    again fails."""
+    t, w = targets.copy(), weights.copy()
+    for _ in range(FLAT_ROUNDS):
+        crest = False
+        for k, wet in enumerate(wets):
+            a = int(offsets[k])
+            for i, j in _wet_runs(wet):
+                zz = z[a + i:a + j]
+                v = _valley(zz)
+                if float(np.max(zz - v)) <= FLAT_TOL_M:
+                    continue
+                cut = (v < t[a + i:a + j] - 1e-9) & (weights[a + i:a + j] < FLAT_W)
+                if cut.any():
+                    crest = True
+                    t[a + i:a + j] = np.where(cut, v, t[a + i:a + j])
+                    w[a + i:a + j] = np.where(cut, FLAT_W, w[a + i:a + j])
+        if not crest:
+            break
+        dry = ~np.concatenate([np.asarray(wet, bool) for wet in wets])     # (held as solved: z meets every bound)
+        up = np.ascontiguousarray(np.where(dry, z, last["up"]))
+        lo = [np.where(dry, z, np.concatenate(last["lo"]))]
+        z2, info2 = solve(up, last["prm"], lo, np.ascontiguousarray(t), np.ascontiguousarray(w))
+        if not (info2["converged"] and info2["feasible"]):
+            break
+        z, info = z2, info2
+        log.info("subsea profile at %s: a crest under the water flattened", name or "an unnamed tunnel")
+    return z, info
+
+
 def _wall_at(p, d, gfn):
     """Whether the raw elevation gfn((n, 2)) along the line from portal p (2,) outward along d (unit (2,)) falls
     grading.PORTAL_WALL_MIN_M or more within grading.PORTAL_WALL_M of the portal: a wall at its mouth."""
@@ -636,8 +696,14 @@ def _profiles(owner, comp, pool, roads_ground=None):
             for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
         pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
         fast.require(677, "subsea profiles")
-        solve = lambda up, prm=params, lo=lowers: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lo), up, offsets,
-            np.asarray(prm, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
+        last = {}
+
+        def solve(up, prm=params, lo=lowers, tg=None, wt=None):
+            last.update(up=up, prm=prm, lo=lo)      # (the stage that solves it: the crests flattened on its bounds)
+            return fast._ef.carriageway_profiles(
+                pack(targets) if tg is None else tg, pack(weights) if wt is None else wt, pack(lo), up, offsets,
+                np.asarray(prm, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)),
+                carriageways.ROUNDS, math.inf)
         z, info = solve(pack(uppers))
         if not ok(info) and info["infeasible"] and not info["timed_out"]:
             up = pack(yields)
@@ -683,6 +749,9 @@ def _profiles(owner, comp, pool, roads_ground=None):
             if ok(info):
                 log.info("subsea profile at %s solved at up to %.0f %%", chains[active[0]]["name"] or "an unnamed tunnel",
                          100. * STEEP_GRADE)
+        if ok(info):
+            z, info = _flat_floors(z, info, solve, last, [chains[i]["wet"] for i in active], offsets, pack(targets),
+                                   pack(weights), chains[active[0]]["name"])
         return z, info
 
     z, info = staged("road_portal")
