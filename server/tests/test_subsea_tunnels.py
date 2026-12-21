@@ -297,6 +297,24 @@ class SubseaProfileTest(unittest.TestCase):
                 self.assertIsNotNone(roadmesh.deck(chunks, (0., 0., 0.)))
 
 
+class PortalWallPinTest(unittest.TestCase):
+    """subsea._wall_at: a portal whose raw elevation climbs a wall at its mouth (grading.portal_wall's rule along the
+    tube's line outward) is pinned to the road graded through it, not left on the wall's top."""
+
+    def test_a_wall_at_the_mouth_but_not_a_cut_slope(self):
+        import subsea
+
+        def ground(prof):
+            return lambda xy: prof(np.asarray(xy, np.float64)[:, 0])
+        d = np.array([1.0, 0.0])
+        wall = ground(lambda x: 4.0 - 1.5 * x)          # 6 m down to the trench's floor in its first 4 m
+        self.assertTrue(subsea._wall_at(np.zeros(2), d, wall))
+        cut = ground(lambda x: 4.0 - 0.1 * x)            # the cut's floor falling away from the portal at 10 %
+        self.assertFalse(subsea._wall_at(np.zeros(2), d, cut))
+        with patch.object(grading, "PORTAL_WALL_ON", False):
+            self.assertFalse(subsea._wall_at(np.zeros(2), d, wall))
+
+
 class SubseaHandshakeTest(ServerHarness):
     def test_an_older_mod_still_gets_its_world_and_is_told(self):
         # (a mod without the water guard: told its underwater tunnels may flood, but its world loads: refusing every
