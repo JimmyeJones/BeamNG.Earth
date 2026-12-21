@@ -517,3 +517,43 @@ class DeckTaperScenarios(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HiddenEndCarryTest(unittest.TestCase):
+    """A deck end under a deck of a higher level (the West Seattle Bridge's east joint under SR 99): the height carried
+    to it from its last sample is a measurement unless the lidar read the covering deck at that height."""
+
+    def test_carry_from_a_lower_sample_is_a_measurement(self):
+        # the link measured at 12.0 m 4 m before its end; SR 99 6.6 m over it, nothing read on the hidden stretch
+        z = np.array([12.2, 12.1, 12.0, np.nan, np.nan])
+        cov = np.array([False, False, False, True, True])
+        xy = np.c_[np.arange(5) * 2.0, np.zeros(5)]
+        self.assertEqual(roads._hid_carry(z, cov, (False, True), xy), (False, False))
+
+    def test_carry_of_the_covering_decks_top_is_none(self):
+        # the Fort Pitt Bridge's lower deck: the samples before its hidden end read the upper deck's 246 m
+        z = np.array([238.0, 245.9, 246.0, 246.1, 246.1])
+        cov = np.array([False, False, False, True, True])
+        xy = np.c_[np.arange(5) * 2.0, np.zeros(5)]
+        self.assertEqual(roads._hid_carry(z, cov, (False, True), xy), (False, True))
+
+    def test_a_long_carry_stays_none(self):
+        z = np.r_[12.0, np.full(10, np.nan), 18.6, 18.6]
+        cov = np.r_[np.zeros(11, bool), True, True]
+        xy = np.c_[np.arange(13) * 2.0, np.zeros(13)]
+        self.assertEqual(roads._hid_carry(z, cov, (False, True), xy), (False, True))
+
+    def test_cover_grows_over_samples_reading_its_top(self):
+        # a link deck's first samples under SR 99 (covered) read 18.7 m, and so do two past the cover's drawn edge
+        z = np.array([18.7, 18.7, 18.6, 18.6, np.nan, np.nan, 14.4])
+        cov = np.array([True, True, False, False, False, False, False])
+        got = roads._cover_edges(z, cov)
+        np.testing.assert_array_equal(got, [True, True, True, True, False, False, False])
+
+    def test_cover_grows_no_further_than_the_covering_slab_reaches(self):
+        # a deck passing under another: its own height read beside the cover is no cover's top past the slab's reach
+        z = np.array([12.0, 12.0, 12.0, 12.1, 12.1, 12.0, 12.0])
+        cov = np.array([False, False, True, True, False, False, False])
+        near = np.array([False, True, True, True, True, False, False])
+        got = roads._cover_edges(z, cov, near)
+        np.testing.assert_array_equal(got, [False, True, True, True, True, False, False])

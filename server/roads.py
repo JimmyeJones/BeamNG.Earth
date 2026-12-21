@@ -8739,10 +8739,19 @@ DECK_Z_HOOK = None      # grading sets it (BNE_INTERCHANGE + carriageways): hook
 
 OBS_UNDER_ON = os.environ.get("BNE_OBS_UNDER", "on") != "off"
 OBS_HID_END_ON = os.environ.get("BNE_OBS_HID_END", "on") != "off"     # (a joint takes no hidden end's measurement)
+# ... unless the lidar saw the covering deck at another height: a hidden end's height carried from its last sample is the
+# covering deck's top only when that top, read on the hidden stretch, lies within OBS_HID_SAME_M of it (the Fort Pitt
+# Bridge's lower deck carried its upper deck's 246 m). Under the West Seattle Bridge's east joint SR 99 passes 6.6 m over
+# the three link decks that meet there; their ends were all hidden, so the joint took the solve's 20.6 m (SR 99 at its
+# measured 18.6 m, 1.9 m under it, the bridge's deck ending in a 1.9 m drop to the next part) for the 12.0 m the lidar
+# measured 4 m before it (2026-12-21)
+OBS_HID_CARRY_ON = os.environ.get("BNE_OBS_HID_CARRY", "on") != "off"
+OBS_HID_SAME_M = 2.0
+OBS_HID_CARRY_M = 10.0      # m: ... and only from a sample this near the end (a longer carry stays no measurement)
 OBS_UNDER_SHARE = 0.7       # a sample this share of the two half widths from a higher deck's line is under it
 
 
-def _covered_by_higher(xy, half, level, key, pool):
+def _covered_by_higher(xy, half, level, key, pool, share=None):
     """(k,) bool: the samples of deck line xy (half width half, level) under another part of pool (BridgeProfiles' {key:
     (spec, line, lon, level, ...)}) of a higher level: within OBS_UNDER_SHARE of the two half widths of its line."""
     xy = np.asarray(xy, np.float64)[:, :2]
@@ -8756,7 +8765,7 @@ def _covered_by_higher(xy, half, level, key, pool):
         ln = np.asarray(v[1], np.float64)[:, :2]
         if len(ln) < 2:
             continue
-        reach = (half + float(v[0].width) / 2) * OBS_UNDER_SHARE
+        reach = (half + float(v[0].width) / 2) * (OBS_UNDER_SHARE if share is None else share)
         if (ln[:, 0].max() < lo[0] - reach or ln[:, 0].min() > hi[0] + reach or ln[:, 1].max() < lo[1] - reach
                 or ln[:, 1].min() > hi[1] + reach):
             continue
@@ -8774,6 +8783,72 @@ class _Capped(Exception):
     certified (BNE_DECK_STRUCT=shadow's _closure): the budget of the chain's own settled parts was exceeded (the
     chain's answer whoever asks); else a traversal limit (the read ceiling, the passes), this closure's alone."""
     certified = False
+
+
+def _cover_edges(z, cov, near=None):
+    """cov grown over the samples beside each covered run that read the covering deck's top: measured within
+    OBS_HID_SAME_M of the run's nearest measured sample, out to the first that is not (or is unmeasured). The cover's
+    edge is drawn at OBS_UNDER_SHARE of the half widths; the lidar still saw the covering deck past it (under SR 99 at
+    the West Seattle Bridge's east joint a link deck took SR 99's 18.6 m 4-8 m out of the cover and climbed 6.6 m
+    into it). Only over near (the samples whose slab the covering deck's reaches: the two half widths whole), if given.
+    Pure."""
+    cov = np.asarray(cov, bool).copy()
+    near = np.ones(len(cov), bool) if near is None else np.asarray(near, bool)
+    n = len(z)
+    for i in range(n):
+        if not cov[i]:
+            continue
+        for step in (-1, 1):
+            j = i + step
+            if not (0 <= j < n) or cov[j]:
+                continue
+            ref = None
+            k = i
+            while 0 <= k < n and cov[k]:
+                if np.isfinite(z[k]):
+                    ref = z[k]
+                    break
+                k -= step
+            if ref is None:
+                continue
+            while 0 <= j < n and not cov[j] and near[j] and np.isfinite(z[j]) and abs(z[j] - ref) <= OBS_HID_SAME_M:
+                cov[j] = True
+                ref = z[j]
+                j += step
+    return cov
+
+
+def _hid_carry(z, cov, hid, xy=None):
+    """(start, end) hid as given, each hidden end let go (False: its carried height is a measurement) when the samples
+    nearest it outside the cover are measured and the lidar read nothing on the hidden stretch within OBS_HID_SAME_M of
+    them (it saw the covering deck there at another height, or nothing). z: the raw samples (NaN: none), cov: the
+    samples under a deck of a higher level. Pure."""
+    out = list(hid)
+    n = len(z)
+    for e in (0, 1):
+        if not hid[e]:
+            continue
+        order = range(n) if e == 0 else range(n - 1, -1, -1)
+        run, first = [], None
+        for i in order:
+            if cov[i]:
+                if first is None:
+                    run.append(i)
+                continue
+            if np.isfinite(z[i]):
+                first = i
+            break
+        if first is None or not run:
+            continue
+        if xy is not None:
+            end = 0 if e == 0 else n - 1
+            d = float(dnp.hypot(*(np.asarray(xy[first], np.float64) - np.asarray(xy[end], np.float64))))
+            if d > OBS_HID_CARRY_M:
+                continue
+        top = z[run][np.isfinite(z[run])]
+        if not (np.abs(top - z[first]) <= OBS_HID_SAME_M).any():
+            out[e] = False
+    return out[0], out[1]
 
 
 class BridgeProfiles:
@@ -9472,6 +9547,13 @@ class BridgeProfiles:
                     cov = _covered_by_higher(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0, k, pool)
                     if cov.any():
                         hid[-1] = (bool(cov[0]), bool(cov[-1])) if OBS_HID_END_ON else (False, False)
+                        if OBS_HID_CARRY_ON:
+                            near = _covered_by_higher(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0,
+                                                      k, pool, share=1.0)
+                            cov = _cover_edges(np.asarray(z, np.float64), cov, near)
+                            hid[-1] = (bool(cov[0]), bool(cov[-1])) if OBS_HID_END_ON else (False, False)
+                            if any(hid[-1]):
+                                hid[-1] = _hid_carry(np.asarray(z, np.float64), cov, hid[-1], xy)
                         z = np.where(cov, np.nan, np.asarray(z, np.float64))
                         if not np.isfinite(z).any():
                             z = None
