@@ -1004,6 +1004,15 @@ class SwapFiles(unittest.TestCase):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.root = Path(d.name)
+        # (every test here makes a symlink: Windows without Developer Mode or admin refuses it, WinError 1314; skipped
+        # there as test_cache_pruning's are, not failed: the guard under test is about links, which such a machine
+        # cannot make either)
+        probe = self.root / "probe.link"
+        try:
+            probe.symlink_to(self.root / "probe.target")
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks")
+        probe.unlink()
 
     def capture(self, name, manifest=False, prefix="rg_g17_2_3_ref"):
         import staging
