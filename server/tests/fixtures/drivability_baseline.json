@@ -574,6 +574,196 @@
    }
   }
  },
+ "kingsport_lynn_garden": {
+  "steps": 18,
+  "parts": {
+   "bridge:89ee9be5-7d00-42f4-9080-e197c93e7d9d": {
+    "step_m": 0.0164,
+    "grade": 0.0829,
+    "lift_g": 0.7181
+   },
+   "ground:000ba913-6dee-4524-ab91-14f7382e2ae4": {
+    "step_m": 0.1594,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:0bd3d9cb-a65c-49ba-90ed-37c8cd8b22d3": {
+    "step_m": 0.1355,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:11200447-a353-445b-92b2-3ac8ecc1cb68": {
+    "step_m": 0.017,
+    "grade": 0.0632,
+    "lift_g": 0.2554
+   },
+   "ground:1d57114d-3665-4c9c-ac03-dca32fc4b3ac": {
+    "step_m": 0.016,
+    "grade": 0.0698,
+    "lift_g": 0.3084
+   },
+   "ground:294f5f5d-006a-4a1e-a16f-44a59d93abc0": {
+    "step_m": 0.02,
+    "grade": 0.0412,
+    "lift_g": 0.6042
+   },
+   "ground:2a4556ea-d20e-47d3-98fb-7c44c4051e99": {
+    "step_m": 0.0047,
+    "grade": 0.0559,
+    "lift_g": 0.2902
+   },
+   "ground:619b9120-6067-4068-b591-c4a52ac172cf": {
+    "step_m": 0.122,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:6ec2433c-c659-45b1-bd29-46aca2e92f7a": {
+    "step_m": 0.2283,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:89a91098-8bb6-4be6-bd39-42eb0be49682": {
+    "step_m": 0.0491,
+    "grade": 0.1384,
+    "lift_g": 0.6232
+   },
+   "ground:a3fd9745-293c-4adc-9129-694cee08e7f4": {
+    "step_m": 0.1203,
+    "grade": 0.0848,
+    "lift_g": 0.5277
+   },
+   "ground:ab8a1823-9171-43f6-a991-a9c7d6258607": {
+    "step_m": 0.0233,
+    "grade": 0.1374,
+    "lift_g": 0.6292
+   },
+   "ground:b0384c12-e186-4737-a376-e93cc14707c2": {
+    "step_m": 0.0944,
+    "grade": 0.1047,
+    "lift_g": 0.7234
+   },
+   "ground:b4cf9902-8348-494f-a9f4-cce03a7272c6": {
+    "step_m": 0.0139,
+    "grade": 0.021,
+    "lift_g": 0.3468
+   },
+   "ground:e4c61b64-c567-43cb-9a63-922351d811b5": {
+    "step_m": 0.1601,
+    "grade": 0.1497,
+    "lift_g": 1.5305
+   },
+   "ground:fd27e9c7-026a-49cd-9aa0-0cb88f33dfe1": {
+    "step_m": 0.1081,
+    "grade": 0.0,
+    "lift_g": 0.0
+   }
+  }
+ },
+ "kingsport_us11w": {
+  "steps": 37,
+  "parts": {
+   "bridge:7241bc62-3821-4290-8ecc-d2ab5d983d28": {
+    "step_m": 0.0144,
+    "grade": 0.0258,
+    "lift_g": 0.3658
+   },
+   "bridge:a7298850-0bc8-4beb-a788-6658800e348f": {
+    "step_m": 0.0522,
+    "grade": 0.053,
+    "lift_g": 1.0813
+   },
+   "ground:0bb4b3c2-18d3-4851-ab98-9c2f6f9e106c": {
+    "step_m": 0.1364,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:27bfa114-548b-490a-885e-4115648dd880": {
+    "step_m": 0.0336,
+    "grade": 0.0716,
+    "lift_g": 0.6506
+   },
+   "ground:34ad8af0-c227-4b78-8f28-22a2fe441318": {
+    "step_m": 0.0083,
+    "grade": 0.0346,
+    "lift_g": 0.4469
+   },
+   "ground:45ac4a61-eed2-4944-bbaf-d4d6560e39eb": {
+    "step_m": 0.0091,
+    "grade": 0.0507,
+    "lift_g": 0.394
+   },
+   "ground:51cb4d82-9294-435e-b3e6-789fb3639ec3": {
+    "step_m": 0.0192,
+    "grade": 0.0503,
+    "lift_g": 0.3809
+   },
+   "ground:5b73b469-1d59-4eaf-a3c1-1412a180a5b7": {
+    "step_m": 0.0095,
+    "grade": 0.0527,
+    "lift_g": 0.5333
+   },
+   "ground:5fa00435-b4d0-4bc3-acd7-c29359600e66": {
+    "step_m": 0.1591,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:7db51e10-deec-4fd6-940d-f387c1eeecfc": {
+    "step_m": 0.029,
+    "grade": 0.0228,
+    "lift_g": 0.31
+   },
+   "ground:a73c64c6-add1-4deb-9af6-e68dda0307c5": {
+    "step_m": 0.2464,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:bc371723-cffd-4bee-9d67-cf3b22bb8491": {
+    "step_m": 0.1937,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:c34a0b2d-efcd-4108-b58f-4cdedf7b6c18": {
+    "step_m": 0.0192,
+    "grade": 0.0698,
+    "lift_g": 0.8821
+   },
+   "ground:c477911f-be06-4703-bb3d-d304b707b3ac~lanes701012671-1000000000": {
+    "step_m": 0.0071,
+    "grade": 0.0642,
+    "lift_g": 0.2032
+   },
+   "ground:c722a6ce-d451-4293-9964-7fde75d2dbd4": {
+    "step_m": 0.2392,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:cd735cfb-b1ed-4bdc-8ef8-8bda8260334b": {
+    "step_m": 0.6571,
+    "grade": 0.0665,
+    "lift_g": 0.4576
+   },
+   "ground:df596dc2-eb20-4f31-84a1-eba52326eb07": {
+    "step_m": 0.1995,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:e6b37c67-7c9b-47bb-b308-7d2270610314": {
+    "step_m": 0.0067,
+    "grade": 0.0551,
+    "lift_g": 0.305
+   },
+   "ground:ee3cfb4f-4af6-4ed7-83e5-e7ebe68689e4": {
+    "step_m": 0.0147,
+    "grade": 0.0245,
+    "lift_g": 0.3381
+   },
+   "ground:f4389284-dcef-4f17-8842-ac7567424e1d": {
+    "step_m": 0.1348,
+    "grade": 0.0726,
+    "lift_g": 0.7311
+   }
+  }
+ },
  "m1_ireland_960": {
   "steps": 175,
   "parts": {
