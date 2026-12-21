@@ -67,6 +67,34 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertTrue(all(not any(m) for m in inner), f"a portal inside the tunnel: {secs} {inner}")
         self.assertTrue(tp.mouth(f"{pid}#{covered[-1]}")[1], "its own portal kept")
 
+    def test_a_shut_dip_under_a_road_keeps_its_roof_under_that_road(self):
+        # (the Shuto's bores at Ukishima and Fort McHenry's west approach, 2026-12-21: a dip shut as a motorway's box,
+        # at least MAJOR_LOW_H tall, stood 0.1-0.2 m from the lanes of a road crossing over it, or through them)
+        lines = [[(-1200., 0.), (-400., 0.)], [(-400., 0.), (400., 0.)], [(400., 0.), (1200., 0.)],
+                 [(828., -80.), (828., 80.)]]
+        f = features(lines, ["motorway"] * 3 + ["primary"], flags=[(i, "is_tunnel") for i in range(3)])
+        def ground(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            return np.where(np.abs(x) < 600., -30., np.where((x > 816.) & (x < 840.), -15., 5.))
+        def water(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            d = np.where(np.abs(x) < 600., 30., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+        tp.raw, tp.water = ground, water
+        tp.wet = lambda lat, lon: water(lat, lon)[0]
+        tp.parts([f], (-1300., -100., 1300., 100.))
+        pid = next(p for p in tp.sections if p.startswith(str(f.ids[2]) + "."))
+        _sp, xy, z, _lo = tp.done[(str(f.ids[2]), 0)]
+        secs = tp.sections[pid]
+        box = [n for n, (a, b, kind) in enumerate(secs) if kind == 1 and xy[a, 0] < 828. < xy[b, 0]]
+        self.assertEqual(len(box), 1, f"the dip shut: {secs}")
+        a, b, _k = secs[box[0]]
+        floor = float(np.interp(828., xy[a:b + 1, 0], z[a:b + 1]))
+        th = tp.heights[f"{pid}#{box[0]}"]
+        self.assertLessEqual(floor + th, -15. - 0.3, f"the roof {floor + th:.2f} under the road at -15")
+        self.assertGreaterEqual(th, roads.TUNNEL_LOW_H - 1e-6)
+
     def test_a_mapped_subsea_chain_is_built_including_its_landward_parts(self):
         tp, f = self.setup_bay()
         parts = tp.parts([f], (-1300., -100., 1300., 100.))

@@ -1236,6 +1236,29 @@ class OverTunnels(unittest.TestCase):
         np.testing.assert_array_equal(got, [True, True, False, False, False, True, False])
         self.assertIsNone(grading.Grader._over_tunnels(g, np.array([50.0]), np.array([30.0])))
 
+    def test_an_underwater_bore_keeps_no_ground_over_an_open_section_beside_it(self):
+        # (Fort McHenry's west approach, 2026-12-21: a bore's open trench beside its neighbour's box, inside the ground
+        # kept over the box (half width + TUNNEL_KEEP_M), was buried 8 m under the bare ground at its mouth)
+        import threading
+        import types
+        from unittest.mock import patch
+        sp = roads.Spec(14.0, "paved", False, "motorway")       # (7 m each side, a 1 m shoulder)
+        tube = np.array([[0.0, 0.0], [100.0, 0.0], [300.0, 0.0]])
+        trench = np.array([[0.0, 16.0], [100.0, 16.0]])
+        secs = [("b.0#1", sp, tube, np.zeros(3), 1), ("a.0#0", sp, trench, np.zeros(2), 0)]
+        lanes = sp.width / 2
+        # (beside the trench: its carriageway, the tube's own lanes; past the trench: the strip kept beside the tube)
+        e = np.array([51.3, 51.3, 51.3, 251.3])
+        n = np.array([10.0, lanes - 0.2, -10.0, 10.0])
+
+        def mask(uw):
+            g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": grading._uw_covers(secs, uw)})
+            return grading.Grader._over_tunnels(g, e, n)
+        np.testing.assert_array_equal(mask({"b.0#1"}), [False, True, False, True])
+        np.testing.assert_array_equal(mask(set()), [True, True, True, True], "a tunnel on land: kept as before")
+        with patch.object(grading, "OPEN_OVER_KEEP", False):
+            np.testing.assert_array_equal(mask({"b.0#1"}), [True, True, True, True], "kept, as before")
+
 
 class OpenTunnelsOrderTest(unittest.TestCase):
     """_Planner.open_tunnels: one open section is in every cell its tunnel part reaches, each with its own copy's Spec

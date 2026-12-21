@@ -243,6 +243,12 @@ APPROACH_WIDE_M = 20.0      # m from the approach's line a road that lies on it 
 APPROACH_REACH_M = 150.0
 APPROACH_COS = 0.866        # ... the plan within this of the approach's direction there
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
+# An underwater network's covered section beside a tunnel's open section (side-by-side bores: one boxed in a dip, the
+# other in its trench out to a portal; staggered portals) keeps the ground over it only over its own lanes (its half
+# width), not TUNNEL_KEEP_M past it, where that open section's road lies within that reach: the kept
+# ground buried the open road under the bare ground (Fort McHenry's west approach, 8 m over its floor at its mouth;
+# the Shuto's Ukishima bores, 4.7 m across a mouth), 2026-12-21 (_uw_covers). BNE_OPEN_OVER_KEEP=off: as before.
+OPEN_OVER_KEEP = os.environ.get("BNE_OPEN_OVER_KEEP", "on").strip().lower() not in ("0", "off", "false", "no")
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
@@ -2768,6 +2774,57 @@ def _twin_trimmed(secs):
     return out
 
 
+def _uw_covers(secs, uw, step=2.0):
+    """[(xy, half width)] the covers (ground kept over the tube) of secs' covered sections ([(fid, spec, xy, z, kind)]):
+    TUNNEL_KEEP_M past the road's half width, but an underwater network's (fids in uw) only its half width along the stretches where an open section's road comes within that reach (OPEN_OVER_KEEP: its trench graded, not
+    buried under the kept ground). Its line cut there into runs, each with its points every `step` m or closer.
+    Pure."""
+    opens = [(np.asarray(xy, np.float64)[:, :2], sp.width / 2 + shoulder(sp)) for _f, sp, xy, _z, k in secs
+             if not k and len(xy) >= 2]
+    out = []
+    for fid, spec, xy, _z, k in secs:
+        if not k:
+            continue
+        wide = spec.width / 2 + TUNNEL_KEEP_M
+        xy = np.asarray(xy, np.float64)
+        if not (OPEN_OVER_KEEP and opens and fid in uw and len(xy) >= 2):
+            out.append((xy, wide))
+            continue
+        narrow = spec.width / 2
+        # (the line every `step` m at most, its own vertices kept)
+        pts = [xy[:1, :2]]
+        for a, b in zip(xy[:-1, :2], xy[1:, :2]):
+            n = max(int(np.ceil(float(dnp.hypot(*(b - a))) / step)), 1)
+            t = (np.arange(1, n + 1, dtype=np.float64) / n)[:, None]
+            pts.append(a + (b - a) * t)
+        p = np.concatenate(pts)
+        near = np.zeros(len(p), bool)
+        for oxy, ohw in opens:
+            A, D = oxy[:-1], oxy[1:] - oxy[:-1]
+            l2 = np.maximum(D[:, 0] * D[:, 0] + D[:, 1] * D[:, 1], 1e-12)
+            t = np.clip(((p[:, 0:1] - A[None, :, 0]) * D[None, :, 0] + (p[:, 1:2] - A[None, :, 1]) * D[None, :, 1])
+                        / l2[None, :], 0.0, 1.0)
+            ex = A[None, :, 0] + t * D[None, :, 0] - p[:, 0:1]
+            ey = A[None, :, 1] + t * D[None, :, 1] - p[:, 1:2]
+            near |= (ex * ex + ey * ey <= (wide + ohw) * (wide + ohw)).any(axis=1)
+        if not near.any():
+            out.append((xy, wide))
+            continue
+        # (a narrow run reaches on past its stretch by TUNNEL_KEEP_IN_M and a step: the cover's own ends are left
+        # out that far, over_tunnel, and the tube's ground stays kept across the cut)
+        reach = int(np.ceil((TUNNEL_KEEP_IN_M + step) / step))
+        i = 0
+        while i < len(p):
+            j = i
+            while j + 1 < len(p) and near[j + 1] == near[i]:
+                j += 1
+            run = p[max(i - reach, 0):min(j + reach + 1, len(p))] if near[i] else p[max(i - 1, 0):j + 1]
+            if len(run) >= 2:
+                out.append((run, narrow if near[i] else wide))
+            i = j + 1
+    return out
+
+
 _UNSET = object()
 
 
@@ -3119,7 +3176,8 @@ class _Planner:
         covers, opens = [], []
         if feats is not None and len(feats):
             portals = {}
-            secs = self._tunnel_sections(feats, key, portals=portals)
+            uw = set()
+            secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw)
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
@@ -3135,7 +3193,7 @@ class _Planner:
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs) if k]
+            covers = _uw_covers(_twin_trimmed(secs), uw)
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -7848,7 +7906,7 @@ class _Planner:
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
 
-    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None):
+    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, subsea=None):
         """[(fid, spec, xy, z, kind)] of the tunnels' sections, as the tunnel networks have them (_tunnel_chains: the
         floor and the sections the road tiles draw and the terrain blocks cut their holes for): kind 0 an open road at
         z, 1 a low arch, 2 a full tunnel; z the plans' (the terrain's datum: the floor less ROAD_LIFT, which apply
@@ -7904,6 +7962,8 @@ class _Planner:
                     pxy = np.stack([np.asarray(e_, np.float64), np.asarray(n_, np.float64)], axis=1)
                     # (by the section's own id, the networks' fid.part#section: its mouths are the networks' too)
                     out.append((str(sub), ts[i], pxy, np.asarray(h, np.float64) - ROAD_LIFT, kind))
+                    if subsea is not None and kind and str(sub).split("#")[0] in st._subsea:
+                        subsea.add(str(sub))
                     if kind and portals is not None:
                         for at, is_mouth in zip((0, -1), st.mouth(sub)):
                             portals[(str(sub), tuple(np.round(pxy[at], 3)))] = bool(is_mouth)

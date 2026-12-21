@@ -10429,6 +10429,11 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
 # 7.3 m out of the ground. BNE_UW_SHUT=off: as before.
 UW_SHUT_ON = os.environ.get("BNE_UW_SHUT", "on").strip().lower() not in ("0", "off", "false", "no")
 UW_SHUT_COVER = TUNNEL_OPEN_COVER
+# The box of such a dip under a road crossing over it is no taller than the room under that road leaves (BORE_FIT, at
+# any length: the dip bounds it), down to a low arch's TUNNEL_LOW_H, not a motorway's MAJOR_LOW_H: sized from its cover
+# alone (4-6 m), its roof stood 0.1-0.2 m under the Shuto's lanes over it at Ukishima and through a street over Fort
+# McHenry's west approach (2026-12-21). BNE_UW_ROOF_FIT=off: MAJOR_LOW_H at least, as before.
+UW_ROOF_FIT = os.environ.get("BNE_UW_ROOF_FIT", "on").strip().lower() not in ("0", "off", "false", "no")
 
 
 def _uw_shut(kinds, cover, joined, need):
@@ -11265,15 +11270,22 @@ class TunnelProfiles(BridgeProfiles):
                     # its own cover, the Burnley Tunnel's 5.94 m service-lane box stood 0.87 m over the motorway's
                     # 5.07 m beside it, its roof's edge a seam along the row, 8 of the west portal's 13 floor cracks)
                     th = low_h
-                if BORE_FIT and s[b] - s[a] <= BORE_FIT_MAX_M:
+                shut_dip = UW_ROOF_FIT and underwater and not uw_box and kd == 1
+                if BORE_FIT and (s[b] - s[a] <= BORE_FIT_MAX_M or shut_dip):
                     # (the tube under a road or a railway crossing over it: no taller than the room under it allows; a
                     # section is one height, so only a short one: one road near the Gotthard tunnel's portal made all
                     # 17 km of it a low arch)
-                    fit = self._bore_fit(xy[a:b + 1], s[a:b + 1], floor[a:b + 1], ground)
+                    # (a shut dip's crossings read at their own floor: _bore_fit's arcs are the section's, from its
+                    # start, and against the part's s every one took the section's first floor; the other sections
+                    # as they were, BORE_FIT's own reading)
+                    fit = self._bore_fit(xy[a:b + 1], s[a:b + 1] - (s[a] if shut_dip else 0.0), floor[a:b + 1],
+                                         ground)
                     if fit is not None:
                         room = min(room, fit)
                     if fit is not None and fit < th:
-                        th = float(max(fit, low_h))
+                        # (UW_ROOF_FIT: an underwater network's shut dip, _uw_shut, under a road crossing it: the box as
+                        # low as a low arch, not a motorway's, so the road clears its roof)
+                        th = float(max(fit, TUNNEL_LOW_H if shut_dip else low_h))
                 if race_cap is not None:    # (no vault through a racetrack's surface: racedig.MIN_TUBE_H at least)
                     th = racedig.tube_height(th, race_cap, floor, a, b)
                 if MAPPED_RANGES() and not underwater and th < roadmesh.TUNNEL_H - 0.05:
