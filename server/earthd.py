@@ -450,6 +450,20 @@ PROVISIONAL_BASE_WAIT_S = 0.3
 LEFT_BEHIND_M = 2000.0
 LEFT_FAR_M = 8000.0
 LEFT_MIN_V = 3.0                # m/s: slower, "behind" means nothing (only LEFT_FAR_M counts)
+# A requested block the mod has replaced by another request, still queued, is dropped (Server.request_unwanted);
+# BNGE_DROP_STALE_REQUESTS=off: built all the same, as before (A/B runs)
+DROP_STALE_REQUESTS = os.environ.get("BNGE_DROP_STALE_REQUESTS", "on") != "off"
+
+
+class _QuietLog:
+    """terrain_failed's logger for a dropped request (Abandoned): one info line, no traceback."""
+
+    @staticmethod
+    def exception(msg, *args):
+        log.info(msg + " (dropped: no longer wanted)", *args)
+
+
+_QUIET_LOG = _QuietLog()
 PADS_REFRESH_IN_USE = os.environ.get("BNGE_PADS_REFRESH", "on") != "off"     # (Connection.pads_refresh; A/B runs)
 # Full priority loading (the settings page's teleportPriority) squeezes the game onto two cores only with this on
 FULL_PIN_GAME = os.environ.get("BNGE_FULL_PIN_GAME", "off") == "on"
@@ -3526,7 +3540,9 @@ class Server:
                          tm.get("content_cpu", 0.0), tm.get("skin_s", 0.0), tm.get("skin_cpu", 0.0),
                          tm.get("exact_s", 0.0), top)
         except poolsmod.Abandoned:
-            return None                         # (a teleport left its anchor: not built)
+            if not Server.is_abandoned(self, aid):
+                log.info("road geotile %d_%d not built: left behind or no longer wanted", gx, gy)
+            return None                         # (a teleport left its anchor, or geo_cancel_queued: not built)
         except concurrent.futures.TimeoutError as e:
             why = str(e) or f"no answer in {ROAD_TILE_TIMEOUT_S:.0f} s"     # (busy processes waited for on: pools)
             log.warning("road geotile %d_%d: no answer from its worker (%s): built again", gx, gy, why)
@@ -4969,6 +4985,31 @@ class Server:
                 return False
         return True
 
+    def request_unwanted(self, aid, cx, cy):
+        """Is the requested block (aid, cx, cy), still queued, wanted by no player on aid any more: neither the block
+        any of them uses nor the one it asked for last (the mod asks for one block at a time and drops a request the car
+        has outrun without a word: follow.lua 'discard', a new prepare_terrain after it), and not among any one's
+        predicted blocks for reach.UNWANTED_GRACE_S? False when nobody is on aid (a teleport's own: is_abandoned), a
+        player's place is unknown, or BNGE_DROP_STALE_REQUESTS=off. At 200 km/h the dropped requests were built all
+        the same and every later one waited behind them: 0.6 -> 20 s in the queue within a minute, 126 s on a first
+        visit (tools/routeprobe.py, I-81 2026-12-20). The answer to a dropped request is a terrain_error for its
+        request id, which the mod ignores (not its pending one)."""
+        if not DROP_STALE_REQUESTS:
+            return False
+        on = [c for c in list(getattr(self, "connections", ())) if getattr(c, "active", None) == aid]
+        if not on:
+            return False
+        now = time.monotonic()
+        for c in on:
+            if getattr(c, "focus", None) is None:
+                return False
+            if any(b is not None and (b.cx, b.cy) == (cx, cy) for b in (getattr(c, "block", None),
+                                                                        getattr(c, "pending_block", None))):
+                return False
+            if now - getattr(c, "chain_wanted_at", {}).get((cx, cy), -1e9) <= reachmod.UNWANTED_GRACE_S:
+                return False
+        return True
+
     def geo_cancel_queued(self, aid, gx, gy):
         key = (gx, gy)
         if any(getattr(c, "active", None) == aid and key in getattr(getattr(c, "roads", None), "swap_required", ())
@@ -5027,11 +5068,15 @@ class Server:
             log.info("terrain %s waited %.2f s for a heightmap worker", (anchor.id, cx, cy), t0 - queued_at)
         half = self.layout.block * heightmap.SQUARE / 2
         # (a teleport left its place while it waited: is_abandoned; or a prefetched block the car has passed: left_behind,
-        # or one its time-to-reach tree no longer leads to: block_unwanted)
+        # or one its time-to-reach tree no longer leads to: block_unwanted; or a requested one the mod has since
+        # replaced by another request and nobody predicts: request_unwanted)
         gone = lambda: Server.is_abandoned(self, anchor.id) or (     # noqa: E731
             lane == LANE_PREFETCH and progress is None and (Server.left_behind(self, anchor.id, cx, cy, half)
-                                                            or Server.block_unwanted(self, anchor.id, cx, cy)))
+                                                            or Server.block_unwanted(self, anchor.id, cx, cy))) or (
+            lane == LANE_REQUEST and progress is None and Server.request_unwanted(self, anchor.id, cx, cy))
         if gone():
+            if lane == LANE_REQUEST:
+                log.info("terrain %s not built: asked for, then replaced by another request", (anchor.id, cx, cy))
             raise poolsmod.Abandoned()
         q = self.anchor_q(anchor)
         fb, base, kept = anchor.first_base, None, False
@@ -12290,6 +12335,9 @@ class Connection:
                             (aid, cx, cy), time.perf_counter() - t0,
                             self.s.hm_stage.get((aid, cx, cy), "a heightmap worker"))
                 info = await job
+        except poolsmod.Abandoned as e:     # (replaced by a later request: request_unwanted; no traceback)
+            fast._ef.terrain_failed(self, req, aid, (cx, cy), e, _QUIET_LOG)
+            return
         except Exception as e:
             fast._ef.terrain_failed(self, req, aid, (cx, cy), e, log)
             return
@@ -12376,6 +12424,9 @@ class Connection:
         info = None
         try:
             info = await asyncio.shield(job)
+        except poolsmod.Abandoned:
+            log.info("graded block %s not built (no longer wanted): the provisional one stays", key)
+            return
         except Exception:
             log.exception("graded block %s failed (the provisional one stays)", key)
             return
