@@ -398,6 +398,13 @@ def ease_length(step, minor=False):
 # (off by default: at Perm the trench turned out to be the underpass dip, which this does not touch; an A/B across
 # coarse-elevation places comes first, BNE_COARSE_EASE=1 turns it on)
 COARSE_EASE_ON = os.environ.get("BNE_COARSE_EASE", "0") == "1"
+# A street running through a crossing of a higher-ranked road (no end there) takes that road's height where it crosses
+# its carriageway, eased in over JUNCTION_TAPER_M either side (snap_junctions' crossing pass, earthfast 144: steps of
+# 0.05 to JUNCTION_MAX_M), on every elevation, not only the coarse one: the higher road's core won the ground across its
+# lanes at its own height and the street's plan, up to 15 cm off it, met it in a ledge at each edge, one per crossing
+# down a city grid ("several junctions in a row rough as sandpaper": Richmond's Fan, 9-12 cm steps both sides of a
+# crossing). BNE_CROSS_SNAP=0: off.
+CROSS_SNAP_ON = os.environ.get("BNE_CROSS_SNAP", "1") == "1"
 COARSE_REACH_M = 20.0
 COARSE_MAX_STEP_M = 6.0
 COARSE_MAX_SLOPE = 0.25
@@ -2249,7 +2256,7 @@ class _Junctions:
         import fast
         self.z, changed = fast._ef.snap_junctions(self.xy, self.z, self.off, rank, self.half, self.abut, self.boxes,
                                                   JUNCTION_REACH_M, JUNCTION_END_M, JUNCTION_TAPER_M, JUNCTION_MAX_M,
-                                                  bool(COARSE_EASE_ON))
+                                                  bool(COARSE_EASE_ON or CROSS_SNAP_ON))
         changed = np.asarray(changed, bool)
         self.touched |= changed
         return changed
