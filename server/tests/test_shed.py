@@ -11,8 +11,35 @@ import budget  # noqa: E402
 import pools  # noqa: E402
 
 
+def _keep_applied(test):
+    """What budget.apply() sets, put back at the test's cleanup: the budget's own values and the cache sizes it writes
+    into other modules. Left as a 32 GB desktop's (mapdata.MEM_MB 384, dem.MEM_TILES), they became the next module's
+    defaults in the same process: test_budget's RAM-unknown case (apply leaves them as they were: 256) read 384."""
+    import copy
+    import dem
+    import farfield
+    import imagery
+    import mapdata
+    import roadwidth
+    import seacarve
+    names = ((budget, ("SHED_MB", "LOW_FREE_GB", "TREE_MB", "ROTATE_MB", "TIER", "LIMIT_MB")),
+             (dem, ("MEM_TILES",)), (imagery, ("MEM_TILES",)), (mapdata, ("MEM_MB",)),
+             (seacarve, ("MEM_CELLS",)), (roadwidth, ("WALL_CELLS",)), (farfield, ("K_TABLE", "TEX_DEFAULT")))
+    saved = [(m, n, copy.deepcopy(getattr(m, n))) for m, ns in names for n in ns]
+
+    def put_back():
+        for m, n, v in saved:
+            if isinstance(v, dict):         # (apply rewrites farfield's tables in place: the same objects put back)
+                getattr(m, n).clear()
+                getattr(m, n).update(v)
+            else:
+                setattr(m, n, v)
+    test.addCleanup(put_back)
+
+
 class ShedTest(unittest.TestCase):
     def setUp(self):
+        _keep_applied(self)
         self._old = (budget.SHED_MB, list(budget._shedders), budget.shed_count)
         budget._last_shed = None
         self.calls = []
@@ -241,6 +268,7 @@ class TreeBudgetTest(unittest.TestCase):
     minutes of a fresh Los Angeles, each under its own caps; 2026-11-11)."""
 
     def setUp(self):
+        _keep_applied(self)
         self._old = (budget.SHED_MB, budget.LOW_FREE_GB, budget.TREE_MB, list(budget._shedders),
                      budget.tree_sheds, budget._tree_slot)
         budget._last_shed = None

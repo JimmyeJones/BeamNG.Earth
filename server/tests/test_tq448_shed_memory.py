@@ -184,27 +184,31 @@ class CornerShedTest(_Shedding):
             self.assertEqual(outputs(f), before, make.__name__)
 
 
-_FDS = []
+_FDS = []      # (the stand-in sentinels' connections, closed at tearDown)
 
 
 def _close_fds():
     while _FDS:
         try:
-            os.close(_FDS.pop())
+            _FDS.pop().close()
         except OSError:
             pass
 
 
 class _Proc:
-    """A pool process: its pid and its sentinel (a pipe's read end, ready once the process has ended: end())."""
+    """A pool process: its pid and its sentinel, ready once the process has ended (end()). A pipe's read end as a
+    multiprocessing Connection, which connection.wait takes on every platform: an os.pipe() fd is not a handle to it
+    on Windows (WinError 6), so memwatch._births left every process out there and these tests failed on Windows only
+    (a real process's sentinel is its process handle there)."""
 
     def __init__(self, pid):
+        import multiprocessing
         self.pid = pid
-        self.sentinel, self._w = os.pipe()
+        self.sentinel, self._w = multiprocessing.Pipe(duplex=False)
         _FDS.extend((self.sentinel, self._w))
 
     def end(self):
-        os.close(self._w)
+        self._w.close()
 
 
 class _Cell:
