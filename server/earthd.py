@@ -2694,8 +2694,10 @@ class Server:
             fut, i = self._veg_geo_job(anchor, zoom, gx, gy, flat)
             try:
                 got = poolsmod.result_running(fut, None, waited)
-            except concurrent.futures.CancelledError:
-                return None             # (a teleport dropped its batch queued, smallorder.py: asked for again if wanted)
+            except (concurrent.futures.CancelledError, poolsmod.Abandoned):
+                # (a teleport dropped its batch queued, smallorder.py, or left its anchor while it ran: asked for
+                # again if wanted)
+                return None
             n = len(got)
             got = got[i]
             if time.perf_counter() - t0 > ROAD_GEO_SLOW_S:

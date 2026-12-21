@@ -1003,14 +1003,21 @@ def _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
 def veg_geo_many(aid, lat, lon, zoom, tiles, out_dir, vfs_dir, flat=False):
     """veg_geo of each geotile (gx, gy) of tiles in one job: [its result, or the exception it raised]. A tile whose
     map cell this process has is ~10 ms; one job each, every one waited behind the road tiles in the pool's queue
-    (Server.build_veg_geo)."""
+    (Server.build_veg_geo). Given up whole (pools.Abandoned) once a teleport leaves anchor aid: a batch of the place
+    left waited minutes in all four road processes for its cells' plans, the new place's road under the car queued
+    behind it 165 s for 2 s of work (tools/routeprobe.py --pre, BNGE_JOBTRACE, Baltimore 2026-12-21)."""
+    import pools
     out = []
-    for gx, gy in tiles:
-        try:
-            out.append(veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat))
-        except Exception as e:
-            import revisit
-            out.append(None if isinstance(e, revisit.StaleMiss) else e)
+    with _abandon_check(out_dir, aid):
+        for gx, gy in tiles:
+            xproc.check_cancel()
+            try:
+                out.append(veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat))
+            except pools.Abandoned:
+                raise
+            except Exception as e:
+                import revisit
+                out.append(None if isinstance(e, revisit.StaleMiss) else e)
     return out
 
 def _take_pads(fuel_pads):

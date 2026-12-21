@@ -9678,7 +9678,13 @@ class BridgeProfiles:
         solved_only: only those solved already; part_ids: return (fid, j) rather than fid; retry=False: a part published
         short is taken as it is (its note: the reader is short too), never solved again for this reader (_retry_due)."""
         out, seen = [], set()
+        import xproc
         for key, feats, i in todo:
+            # (a part at a time: a road tile or block of a place a teleport left gives up here (pools.Abandoned, nothing
+            # published: a chain is staged until its solve is done), not after its cell's every chain; a teleport from
+            # Baltimore's Inner Harbor kept the four road processes on its cells' plans for up to 4 minutes, the new
+            # place's road under the car waiting, tools/routeprobe.py --pre, 2026-12-21)
+            xproc.check_cancel()
             ring = None
             if self.CANON_LOAD and feats is not None:
                 # A piece is drawn only when a copy of its road in a cell it lies in has it under this key. A road's

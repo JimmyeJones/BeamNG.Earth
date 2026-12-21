@@ -7734,6 +7734,7 @@ class _Planner:
         (_mouth_plans). A part left out by the networks (under water, GitHub #128) has none."""
         import geotiles
         import pools
+        import xproc
         out = []
         ts = roadsmod.tunnel_specs(feats)
         cs = None
@@ -7745,6 +7746,7 @@ class _Planner:
             for j, ring in roadsmod._keyed(roadsmod.TunnelProfiles.keys_of, roadsmod.tunnel_parts, feats, i):
                 if len(ring) < 2:
                     continue
+                xproc.check_cancel()        # (a tunnel part at a time: a place a teleport left, roads.parts_todo's)
                 if own is not None:
                     # (a part wholly outside the cell's own box is the plans' of the cells it lies in: solved here too,
                     # its portals' cells' road stages were planned for a cell that never grades them, +44 % of four
@@ -8095,8 +8097,10 @@ class _Planner:
         # is cleared when it is made again complete or its cell planned whole, and a set kept from it was read again as
         # complete, a tunnel portal graded on it kept and shared (tq390). Made again at each read while short: one
         # merge a call, kept once its stages are complete. The cells' own plans' marks stay (self.short): kept)
+        import xproc
         with revisit.scope() as b:
             for key in keys:
+                xproc.check_cancel()        # (a cell at a time: a place a teleport left, roads.parts_todo's)
                 # (roads_only: the cells' roads' plans alone, without planning their tunnels: a tunnel network's
                 # portals are graded by them while the cells that hold it are planned, _cell_road_plans)
                 for fid_part, p in (self._cell_road_plans(key) if roads_only else self._cell_plans(key)):
