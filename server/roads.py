@@ -5217,6 +5217,13 @@ TIE_EASE_MIN_M = 20.0           # ... over this at the least
 TIE_MEASURED_M = 0.5        # m: a part whose heights a source measured (roadz: the lidar) is held at its road's
                             # only this near it (the two measured apart at a fork), never a level apart: the tie had
                             # pulled measured ramps by I-395 1.6 and 4.9 m off the lidar's
+TIE_OVERLAP_DZ_M = 1.0      # m: ... but where their slabs overlap in plan (edge gap <= 0) it is held at its road's
+                            # within this whatever measured it: one slab over the other there is a kerb in the lanes
+                            # (roadmesh keeps both slabs under TRIM_DZ, butts them at a step under PARAPET_COVER_DZ,
+                            # no parapet either way). A measured ramp merging onto I-664 southbound in Newport News
+                            # was let go 0.5 m under the main deck 10 m before the joint, its slab overlapping it 1.5 m:
+                            # the main deck's edge stood 0.1-0.5 m over the ramp's lane, swept diagonally across it,
+                            # and an AI car took 1101 damage at 58 km/h (2026-12-20)
 
 
 def _tie_beside(lines, zs, specs, measured=None):
@@ -5295,8 +5302,11 @@ def _tie_beside(lines, zs, specs, measured=None):
                 if d - (wi + wj) / 2 >= TIE_JOIN_M:
                     sep = k
                     break
-                if abs(zj - zs[i][k]) > (TIE_MEASURED_M if measured is not None and measured[i]
-                                         else 2.0 + abs(arcs[i][k] - s0) * 0.1):
+                lim = 2.0 + abs(arcs[i][k] - s0) * 0.1
+                if measured is not None and measured[i]:
+                    # (overlapping slabs: one surface, measured or not, within TIE_OVERLAP_DZ_M)
+                    lim = min(lim, TIE_OVERLAP_DZ_M if d - (wi + wj) / 2 <= 0.0 else TIE_MEASURED_M)
+                if abs(zj - zs[i][k]) > lim:
                     sep = k                             # (another level: stacked, not side by side)
                     break
                 if far and abs(s_far - arcs[i][k]) < max(TIE_EASE_MIN_M, abs(zj - own[i][k]) / TIE_EASE_GRADE):
