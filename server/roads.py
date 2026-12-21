@@ -15351,6 +15351,65 @@ def _noslab_on_through(ch, info, line, throughs):
     ch["bk"] = [round(float(v), 5) for v in bk]
 
 
+# A deck part's end at another part's start, the one road going on (the map's two ways, or a part split at a joint):
+# each slab was cut square to its own end segment, so at a bend of the line the two ends opened a wedge on the outside
+# of the bend and overlapped on the inside: on the Liberty Bridge's approach (Pittsburgh) a 1.7 degree joint left a
+# crack 0.1-0.3 m wide across the outer lane, the sky under it (tprobe, 2026-12-21). Both now end on one line, square
+# to the two segments' mean, as _cut_ends' tile-edge cuts do.
+DECK_JOINT_CUT_ON = os.environ.get("BNE_DECK_JOINT_CUT", "on") != "off"
+DECK_JOINT_CUT_M = 0.05         # m: two parts' ends this near are one joint
+DECK_JOINT_CUT_COS = 0.9        # ... going on within ~26 degrees of straight (a sharper turn is a junction's)
+
+
+def _joint_cut_ends(ch, line, i, lines):
+    """A drawn deck chunk ch of part i (line: the line it was clipped from, lines: every deck part's line, i's among
+    them) whose first / last node is its part's own end where exactly one other part's end meets it, going on, gets
+    that end's line ("ct0" / "ct1", unit, toward its left): square to the mean of the two parts' end segments, so the
+    two slabs end on one line. Not at a skewed end, nor at a fork (three ends or more). In place."""
+    c = np.asarray(ch["n"], np.float64)
+    ln = np.asarray(line, np.float64)[:, :2]
+    if len(c) < 2 or len(ln) < 2:
+        return
+    for e, at in ((0, 0), (1, -1)):
+        if ch.get(f"sk{e}") is not None or ch.get(f"ct{e}") is not None:
+            continue
+        p = c[at, :2]
+        if float(dnp.hypot(*(p - ln[at]))) > 1e-3:
+            continue                        # (a cut inside the part: not its end)
+        own = np.asarray(lines[i], np.float64)[:, :2]
+        q = own[at]
+        t_own = (own[1] - own[0]) if at == 0 else (own[-1] - own[-2])     # (along the part, its travel's way)
+        meet = []
+        for j, other in enumerate(lines):
+            o = np.asarray(other, np.float64)[:, :2]
+            if len(o) < 2:
+                continue
+            for at2 in (0, -1):
+                if (j, at2) != (i, at) and float(dnp.hypot(*(o[at2] - q))) <= DECK_JOINT_CUT_M:
+                    meet.append((j, at2, o))
+        if len(meet) != 1:
+            continue
+        j, at2, o = meet[0]
+        t_oth = (o[1] - o[0]) if at2 == 0 else (o[-1] - o[-2])
+        # (going on: one leaves the joint as the other arrives; end-to-end or start-to-start pairs reversed)
+        if (at == 0) == (at2 == 0):
+            t_oth = -t_oth
+        la, lb = float(dnp.hypot(*t_own)), float(dnp.hypot(*t_oth))
+        if la <= 1e-9 or lb <= 1e-9 or float(t_own[0] * t_oth[0] + t_own[1] * t_oth[1]) < DECK_JOINT_CUT_COS * la * lb:
+            continue
+        t = t_own / la + t_oth / lb
+        nrm = np.array([-t[1], t[0]])
+        L = float(dnp.hypot(*nrm))
+        if L <= 1e-9:
+            continue
+        nrm = nrm / L
+        jn = 1 if e == 0 else len(c) - 1
+        tc = c[jn, :2] - c[jn - 1, :2]
+        if float(nrm[1] * tc[0] - nrm[0] * tc[1]) < 0:
+            nrm = -nrm
+        ch[f"ct{e}"] = [round(float(nrm[0]), 6), round(float(nrm[1]), 6)]
+
+
 def _cut_ends(ch, line, box):
     """A drawn deck chunk ch of the line `line` (k, 2+: the line it was clipped from) whose first / last node is a cut
     on the tile box's edge (not the line's own end, nor a skewed end already) gets that end's line ("ct0" / "ct1",
@@ -15562,6 +15621,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                             ch["tdir"] = _travel(spec)  # (roadmesh: opposite traffic beside it, a median)
                             _sheet_tag(ch, line, sheet.get(i))
                             _cut_ends(ch, line, exact)
+                            if DECK_JOINT_CUT_ON:
+                                _joint_cut_ends(ch, line, i, [shifted[t] for t in range(len(decks))])
                             if roadshape.PROFILE_BUILT:
                                 _part_ends(ch, line)
                                 if ch.get("noslab") and fid in (profiled or ()):

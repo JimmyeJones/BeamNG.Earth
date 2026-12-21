@@ -451,3 +451,39 @@ class BridgeJunctionSurfaceTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DeckJointCutTest(unittest.TestCase):
+    """Two parts of one deck meeting end to end at a bend (the Liberty Bridge approach, Pittsburgh: a 1.7 degree joint
+    left a crack across its outer lane, 0.1-0.3 m wide)."""
+
+    def _parts(self, deg):
+        a = np.radians(deg)
+        p1 = np.array([[-60.0, 0.0, 20.0], [-30.0, 0.0, 20.0], [0.0, 0.0, 20.0]])
+        p2 = np.array([[0.0, 0.0, 20.0], [30 * np.cos(a), 30 * np.sin(a), 20.0], [60 * np.cos(a), 60 * np.sin(a), 20.0]])
+        spec = roads.Spec(10.0, 'paved', False, 'motorway', True)
+        return [('d1', spec, p1, 7.72), ('d1', spec, p2, 7.72)]
+
+    def test_both_slabs_end_on_one_line(self):
+        chunks = [c for c in roads._deck_chunks(self._parts(6.0), (-80, -40, 80, 40)) if c.get('deck') and not c.get('ctx')]
+        ends = [c.get('ct1') for c in chunks if np.allclose(c['n'][-1][:2], (0, 0), atol=1e-3)] + \
+               [c.get('ct0') for c in chunks if np.allclose(c['n'][0][:2], (0, 0), atol=1e-3)]
+        self.assertEqual(len(ends), 2)
+        self.assertTrue(all(e is not None for e in ends), 'a cut line at the joint on both slabs')
+        self.assertAlmostEqual(abs(float(np.dot(ends[0], ends[1]))), 1.0, places=5, msg='the same line')
+
+    def test_no_crack_at_the_joint(self):
+        chunks = [c for c in roads._deck_chunks(self._parts(6.0), (-80, -40, 80, 40)) if c.get('deck') and not c.get('ctx')]
+        mesh = roadmesh.deck(chunks, (0, 0, 0))
+        a = np.radians(6.0)
+        bis = np.array([-np.sin(a / 2), np.cos(a / 2)])            # (the joint's line, toward the outer side: right)
+        pts = [-bis * r + np.array([np.cos(a / 2), np.sin(a / 2)]) * t
+               for r in np.arange(0.5, 4.75, 0.25) for t in np.arange(-0.3, 0.31, 0.02)]
+        top = heights(mesh, pts, roadmesh.DECK_TOP)
+        self.assertTrue(all(len(z) for z in top), 'the slab is continuous across the joint')
+
+    def test_a_fork_keeps_its_own_ends(self):
+        parts = self._parts(6.0)
+        parts.append(('d2', parts[0][1], np.array([[0.0, 0.0, 20.0], [40.0, -20.0, 18.0]]), 7.72))
+        chunks = [c for c in roads._deck_chunks(parts, (-80, -40, 80, 40)) if c.get('deck') and not c.get('ctx')]
+        self.assertTrue(all(c.get('ct0') is None for c in chunks if np.allclose(c['n'][0][:2], (0, 0), atol=1e-3)))
