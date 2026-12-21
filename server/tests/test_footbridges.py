@@ -359,6 +359,26 @@ class FootbridgeTest(unittest.TestCase):
         self.assertGreaterEqual(under_slab(railways.tile_mesh(FRAME, 0, 0, [g], valley), 145.0, 3.0) - street,
                                 footbridges.CLEAR_ROAD_M - 0.05, "no railway: the same")
 
+    def test_a_sidewalk_mapped_along_a_road_bridge_gets_no_deck_of_its_own(self):
+        # a road bridge's sidewalk mapped as a way of its own (footway, bridge=yes) 4.4 m off the road's line: the road's
+        # deck carries the walk; a deck of its own stood its 1.1 m parapet on the street's painted edge (a 10.4 m street
+        # in a city). A footbridge 20 m off a road bridge still has its own deck.
+        road = ((100.0, 128.0), (160.0, 128.0))
+        for off, want in ((4.4, 0), (-4.4, 0), (20.0, 1)):
+            walk = ((100.0, 128.0 + off), (160.0, 128.0 + off))
+            f = features([list(walk), list(road)], ["footway", "secondary"], widths=[(1, 10.4)],
+                         flags=[(0, "is_bridge"), (1, "is_bridge")], subtypes=["road", "road"])
+            got = [p for p in footbridges.parts(FRAME, [f], (0., 0., 256., 256.)) if p[0] == "id000"]
+            self.assertEqual(len(got), want, f"the walkway {off} m off the road bridge")
+            P = np.asarray(railways.tile_mesh(FRAME, 0, 0, [f], valley)[0]) if want == 0 and \
+                railways.tile_mesh(FRAME, 0, 0, [f], valley) is not None else None
+            if P is not None:
+                self.assertFalse((np.abs(P[:, 1] - 128.0) < 5.2).any(), "nothing of it on the road's carriageway")
+        # the sidewalk on the bridge of a road in another map cell (the tiles hand every cell round them)
+        walk = features([[(100.0, 132.4), (160.0, 132.4)]], ["footway"], flags=[(0, "is_bridge")], ids=["w"])
+        other = features([list(road)], ["secondary"], widths=[(0, 10.4)], flags=[(0, "is_bridge")], ids=["r"])
+        self.assertEqual(footbridges.parts(FRAME, [walk, other], (0., 0., 256., 256.)), [])
+
     def test_under_a_model_bridge_left_out(self):
         """GitHub #1071: Perth's Elizabeth Quay footbridge is a 3dmr model; the walkway's own deck stood in it."""
         everywhere = lambda xy: np.ones(len(xy), bool)          # noqa: E731

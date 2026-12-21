@@ -47,6 +47,17 @@ PIER_EVERY = 20.0           # m between piers
 PIER_ALONG = 0.6            # m
 PIER_MIN_H = 2.0            # m: a lower deck stands on its ends alone
 REACH_M = 30.0              # m round the tile the walkway bridges are taken
+# A road bridge's sidewalk mapped as a walkway of its own (OSM footway=sidewalk, bridge=yes; or untagged) runs along
+# the road's deck, which draws its walks: a deck of its own stood its PARAPET_H parapet on the street's painted edge
+# (a 10.4 m street's sidewalk mapped 4.4 m off its line, in a city, 2026-12-20). A walkway piece SIDEWALK_SHARE or
+# more of whose points lie within the road deck's half width + its walk (roads.Spec.walk, SIDEWALK_WALK_MIN_M at least)
+# + SIDEWALK_GAP_M of a road's bridge piece, running along it (within SIDEWALK_SIN of parallel), gets no deck.
+# BNE_FOOT_SIDEWALKS=on: they get one, as before.
+SIDEWALK_SKIP_ON = os.environ.get("BNE_FOOT_SIDEWALKS", "off") != "on"
+SIDEWALK_GAP_M = 1.0
+SIDEWALK_WALK_MIN_M = 2.0
+SIDEWALK_SHARE = 0.5
+SIDEWALK_SIN = 0.5
 
 
 WALK_SURFACES = {"concrete": "bne_bridge_concrete", "asphalt": "bne_bridge_asphalt", "wood": "bne_bld_siding",
@@ -84,6 +95,7 @@ def parts(frame, cells, box, reach=REACH_M):
     import railways
     import roads
     near = (box[0] - reach, box[1] - reach, box[2] + reach, box[3] + reach)
+    decks = road_decks(frame, cells, near) if SIDEWALK_SKIP_ON else None
     seen, out = set(), []
     for feats in cells:
         if feats is None or len(feats) == 0 or "class" not in feats.attrs:
@@ -116,7 +128,7 @@ def parts(frame, cells, box, reach=REACH_M):
                         continue
                     xy = railways._resample(xy, STEP_M)
                     L = float(railways._arc(xy)[-1]) if len(xy) >= 2 else 0.0
-                    if LEN_RANGE_M[0] <= L <= LEN_RANGE_M[1]:
+                    if LEN_RANGE_M[0] <= L <= LEN_RANGE_M[1] and not along_deck(xy, decks):
                         w = _width(feats, i, c)
                         surface = roads.surface_token(roads._map_surface_value(feats, i))
                         if surface == "paved":
@@ -127,6 +139,68 @@ def parts(frame, cells, box, reach=REACH_M):
                         out.append((fid, xy, w, style))
     out.sort(key=lambda p: (p[0], float(p[1][0, 0]), float(p[1][0, 1])))
     return out
+
+
+def road_decks(frame, cells, box):
+    """(a (m, 2), b (m, 2), reach (m,)): the segments of the roads' bridge pieces (roads.bridge_specs: not a walkway)
+    meeting box, each with the distance from its line within which a walkway runs on its deck: half its width + its
+    walk (SIDEWALK_WALK_MIN_M at least) + SIDEWALK_GAP_M. Pure."""
+    import mapgeom
+    import railways
+    import roads
+    A, B, R = [], [], []
+    for feats in cells:
+        if feats is None or len(feats) == 0 or "class" not in feats.attrs:
+            continue
+        specs = roads.bridge_specs(feats)
+        cls = np.asarray(feats.attrs["class"]).astype(str)
+        fb = None
+        for i, sp in enumerate(specs):
+            if sp is None or cls[i] in WALK_CLASSES:
+                continue
+            fb = feats.boxes(frame) if fb is None else fb
+            if not _box_hit(fb[i], box):
+                continue
+            r = float(sp.width) / 2.0 + max(float(getattr(sp, "walk", 0.0) or 0.0), SIDEWALK_WALK_MIN_M) + SIDEWALK_GAP_M
+            for kind, rings in railways._pieces(feats, i):
+                if kind != "bridge":
+                    continue
+                for ring in rings:
+                    e, n = mapgeom.enu_xy(feats, frame, ring)
+                    xy = np.c_[e, n]
+                    if len(xy) < 2:
+                        continue
+                    A.append(xy[:-1])
+                    B.append(xy[1:])
+                    R.append(np.full(len(xy) - 1, r))
+    if not A:
+        return None
+    return np.concatenate(A), np.concatenate(B), np.concatenate(R)
+
+
+def along_deck(xy, decks):
+    """Does the walkway piece xy (k, 2) run along a road's deck (decks: road_decks'): SIDEWALK_SHARE or more of its
+    points within a deck segment's reach and running within SIDEWALK_SIN of parallel to it? Pure."""
+    if decks is None or len(xy) < 2:
+        return False
+    a, b, r = decks
+    d = b - a
+    L = dnp.hypot(d[:, 0], d[:, 1])
+    ok = L > 1e-9
+    a, d, r, L = a[ok], d[ok], r[ok], L[ok]
+    if not len(a):
+        return False
+    u = d / L[:, None]
+    L2 = L * L
+    t = np.clip(((xy[:, None, :] - a[None]) * d[None]).sum(2) / L2[None], 0.0, 1.0)
+    off = xy[:, None, :] - (a[None] + t[..., None] * d[None])
+    dist = dnp.hypot(off[..., 0], off[..., 1])
+    w = np.gradient(xy, axis=0)
+    wl = np.maximum(dnp.hypot(w[:, 0], w[:, 1]), 1e-9)
+    w = w / wl[:, None]
+    sin = np.abs(w[:, None, 0] * u[None, :, 1] - w[:, None, 1] * u[None, :, 0])
+    on = ((dist <= r[None]) & (sin <= SIDEWALK_SIN)).any(1)
+    return bool(on.mean() >= SIDEWALK_SHARE)
 
 
 def _over_roads(xy, crossers):
