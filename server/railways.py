@@ -16,6 +16,7 @@ import math
 import re
 
 import os
+import weakref
 
 import numpy as np
 import fast
@@ -334,8 +335,13 @@ def parts(frame, cells, box, reach=REACH_M, clip=False, worn=None, gauges=None, 
         out = _cut_worn_at_motorways(out, wear_of, motorway_crossings(frame, cells, box, reach), kept, cut_ends)
     out = _drop_stubs(out)
     out = level_bridges(frame, cells, out, near)
-    return _span_clip(out, road_underpasses(frame, cells, box, reach) if underpasses is None else underpasses,
-                      near if clip else None)
+    out = _span_clip(out, road_underpasses(frame, cells, box, reach) if underpasses is None else underpasses,
+                     near if clip else None)
+    if WORN_STREET:
+        for fid, _c, kind, xy in out:
+            if kind == "ground" and wear_of.get(fid):
+                _note_worn(xy, wear_of[fid])
+    return out
 
 
 
@@ -1430,12 +1436,16 @@ def _dense_crossers(crossers):
 
 
 def _blocked(xy, z, crossers):
-    """Per point of xy (bed heights z): inside a crossing road's carriageway (+ CROSSING_PAD_M) at grade: its nearest
+    """Per point of xy (bed heights z): inside a crossing road's carriageway (+ CROSSING_PAD_M, a worn line's
+    WORN_STREET_M: is_worn) at grade: its nearest
     segment's start within CROSSING_DZ of the bed (earthfast.near_crossers), the roads tested every CROSSER_STEP_M
     (_dense_crossers)."""
     import fast
+    worn = is_worn(xy)
     xy = np.asarray(xy, np.float64).reshape(-1, 2)
     pack = _crosser_pack(_dense_crossers(crossers))
+    if worn and pack is not None:       # (a worn line's sleepers reaching the lanes: WORN_STREET_M)
+        pack = (pack[0], pack[1], pack[2] + max(0.0, WORN_STREET_M - CROSSING_PAD_M))
     if pack is None or not len(xy):
         return np.zeros(len(xy), bool)
     fast.require(74, "near_crossers")
@@ -2141,37 +2151,83 @@ STREET_INSET_M = 1.0
 STREET_INSET_FRAC = 0.3 if os.environ.get("BNE_RAIL_STREET_NARROW", "on") != "off" else None
 
 
+# A worn (disused / abandoned) track whose sleepers reach a road's drawn lanes is embedded in it, like a street track:
+# within WORN_STREET_M (half a sleeper) of a carriageway's edge, its 3D track is cut (true_crossers, _blocked) and its
+# rails drawn flush in the road (rails.py: street_spans); any length of it, not STREET_ALONG_M. A disused siding mapped
+# 1-3 m off a service road's centre line in a yard had its old rails, sleepers and grown ballast 0.4-0.7 m proud on
+# the road's edge lanes (Richmond's Acca yard 37.5714 N 77.4681 W, Manchester 37.5130 N 77.4359 W, 2026-12-20). An
+# active line keeps STREET_INSET_M. BNE_RAIL_WORN_STREET=off: worn lines as active ones.
+WORN_STREET = os.environ.get("BNE_RAIL_WORN_STREET", "on") != "off"
+WORN_STREET_M = SLEEPER_L / 2
+_WORN_XY = {}       # id(xy) -> (weakref to the ground part's xy parts() gave, its wear): the worn parts' lines, known
+                    # by the very array (the 3D track asks _blocked with it)
+
+
+def _note_worn(xy, wear):
+    """Marks parts()' ground part xy as a worn line's (wear >= 1)."""
+    if not isinstance(xy, np.ndarray):
+        return
+    key = id(xy)
+
+    def gone(r, key=key):
+        if _WORN_XY.get(key, (None,))[0] is r:
+            del _WORN_XY[key]
+    _WORN_XY[key] = (weakref.ref(xy, gone), int(wear))
+
+
+def is_worn(xy):
+    """True when xy is a worn line's ground part as parts() gave it (WORN_STREET on)."""
+    e = _WORN_XY.get(id(xy)) if WORN_STREET else None
+    return e is not None and e[0]() is xy
+
+
 def street_inset(hw):
     """m a track lies inside a carriageway of half width hw (over STREET_INSET_M: a road 2 m wide or less is never a
     street a track runs down) to run down it: STREET_INSET_M, on a narrow road STREET_INSET_FRAC of its half width."""
     return STREET_INSET_M if STREET_INSET_FRAC is None else min(STREET_INSET_M, STREET_INSET_FRAC * float(hw))
 
 
-def street_along(rail_lines, cr, step=STEP_M):
+def street_along(rail_lines, cr, step=STEP_M, worn=None):
     """Per road of cr ([(xy, half width)]): the mask over the concatenated track points (rail_lines, every step m) that lie
-    STREET_INSET_M or more inside its carriageway when STREET_ALONG_M or more of track does, else None. Pure."""
+    STREET_INSET_M or more inside its carriageway when STREET_ALONG_M or more of track does, else None; and a worn
+    line's points (worn: per line of rail_lines, else is_worn) within WORN_STREET_M of its carriageway, any of them.
+    Pure."""
     out = [None] * len(cr)
-    lines = [np.asarray(xy, np.float64)[:, :2] for xy in rail_lines if len(xy)]
+    keep = [xy for xy in rail_lines if len(xy)]
+    if worn is None:
+        worn = [is_worn(xy) for xy in rail_lines]
+    wkeep = [bool(w) and WORN_STREET for xy, w in zip(rail_lines, worn) if len(xy)]
+    lines = [np.asarray(xy, np.float64)[:, :2] for xy in keep]
     if not lines or not cr:
         return out
     pts = np.concatenate(lines)
     lo, hi = pts.min(0), pts.max(0)
+    wmask = np.concatenate([np.full(len(ln), w) for ln, w in zip(lines, wkeep)]) if any(wkeep) else None
     for k, (line, hw) in enumerate(cr):
         line = np.asarray(line, np.float64)
-        if len(line) < 2 or hw <= STREET_INSET_M:
+        if len(line) < 2:
             continue
-        llo, lhi = line[:, :2].min(0) - hw, line[:, :2].max(0) + hw
+        llo, lhi = line[:, :2].min(0) - hw - WORN_STREET_M, line[:, :2].max(0) + hw + WORN_STREET_M
         if (llo > hi).any() or (lhi < lo).any():
             continue
-        m = roads._on_carriageways(pts, {0: (line[:, :2], float(hw))}, -street_inset(hw), (lo, hi))
-        if m.sum() * step >= STREET_ALONG_M:
-            out[k] = m
+        m = None
+        if hw > STREET_INSET_M:
+            m = roads._on_carriageways(pts, {0: (line[:, :2], float(hw))}, -street_inset(hw), (lo, hi))
+            if m.sum() * step < STREET_ALONG_M:
+                m = None
+        if wmask is not None:
+            w = wmask & roads._on_carriageways(pts, {0: (line[:, :2], float(hw))}, WORN_STREET_M, (lo, hi))
+            if w.any():
+                m = w if m is None else (m | w)
+        out[k] = m
     return out
 
 
-def street_spans(xy, cr, pad=4.0):
+def street_spans(xy, cr, pad=4.0, worn=None):
     """The arc ranges [(a, b)] (m along track xy (k, 2), any spacing) where it runs down a street of cr ([(centreline,
-    half width)]: street_along, the track resampled every STEP_M), each padded by pad m. Pure."""
+    half width)]: street_along, the track resampled every STEP_M; worn: a worn line's, else is_worn(xy)), each padded
+    by pad m. Pure."""
+    worn = is_worn(xy) if worn is None else bool(worn)
     xy = np.asarray(xy, np.float64)[:, :2]
     if len(xy) < 2 or not cr:
         return []
@@ -2179,7 +2235,7 @@ def street_spans(xy, cr, pad=4.0):
     ss = np.arange(0.0, float(s[-1]) + 1e-9, STEP_M)
     pts = np.c_[dnp.interp(ss, s, xy[:, 0]), dnp.interp(ss, s, xy[:, 1])]
     hit = np.zeros(len(pts), bool)
-    for m in street_along([pts], cr):
+    for m in street_along([pts], cr, worn=[worn]):
         if m is not None:
             hit |= m
     return [(max(0.0, float(ss[i]) - pad), min(float(s[-1]), float(ss[j]) + pad))

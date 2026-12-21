@@ -1409,6 +1409,32 @@ class StreetRunningTest(unittest.TestCase):
         on = (c[:, 0] > 80.0) & (c[:, 0] < 160.0) & (np.abs(c[:, 1] - 101.25) < 1.2)
         self.assertLess(float(c[on, 2].max()) if on.any() else 10.0, 10.12, "nothing over the service road's lanes")
 
+    def test_a_worn_track_whose_sleepers_reach_a_road_is_embedded_in_it(self):
+        """A disused siding mapped 3 m off a 4 m service road's centre line (Richmond's Acca yard): its axis 1 m past the
+        lanes' edge, its sleepers 0.3 m on them, its old rails and grown ballast 0.4-0.7 m proud there. A worn line whose
+        sleepers reach a road's lanes (WORN_STREET_M) is embedded in it like a street track; an active line beside the
+        same road keeps its 3D track."""
+        def mesh(flags):
+            f = features([[(0.0, 100.0), (250.0, 100.0)], [(40.0, 103.0), (200.0, 103.0)]],
+                         ["standard_gauge", "service"], subtypes=["rail", "road"], flags=flags)
+            P, T, _uv, mats, M = railways.collision_mesh(railways.tile_mesh(FRAME, 0, 0, [f],
+                                                                            lambda xy: np.full(len(xy), 10.0)))
+            v = np.asarray(P)[np.unique(np.asarray(T))]           # (the collider's vertices on the lanes)
+            lanes = (v[:, 0] > 80.0) & (v[:, 0] < 160.0) & (np.abs(v[:, 1] - 103.0) < 1.95)
+            return float(v[lanes, 2].max()) if lanes.any() else 10.0, int(((v[:, 0] > 80.0) & (v[:, 0] < 160.0)).sum())
+        top, _n = mesh([(0, "is_disused")])
+        self.assertLess(top, 10.12, "nothing of the disused track over the lanes")
+        with unittest.mock.patch.object(railways, "WORN_STREET", False):
+            self.assertGreater(mesh([(0, "is_disused")])[0], 10.12, "(off: its sleepers and ballast on the lanes: the bug)")
+        active, n = mesh([])
+        self.assertGreater(n, 0, "an active line beside the road keeps its 3D track")
+        far = features([[(0.0, 100.0), (250.0, 100.0)], [(40.0, 105.0), (200.0, 105.0)]],
+                       ["standard_gauge", "service"], subtypes=["rail", "road"], flags=[(0, "is_disused")])
+        rails = railways.parts(FRAME, [far], roads.tile_bbox(0, 0), clip=True)
+        cr = railways.crossings(FRAME, [far], roads.tile_bbox(0, 0), reach=50.0)
+        self.assertEqual(railways.true_crossers([xy for *_x, xy in rails], cr), [],
+                         "(its sleepers 0.7 m off the lanes: beside the road, not in it)")
+
     def test_street_spans_cover_the_stretch_in_the_street(self):
         street = (np.array([[30.0, 1.0], [60.0, 1.0]]), 4.0)
         spans = railways.street_spans(self.TRACK, [street], pad=4.0)
