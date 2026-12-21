@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import math
+import time
 import unittest
 from unittest import mock
 
@@ -1442,23 +1443,36 @@ class TrackerTest(unittest.TestCase):
         # the user, 2026-10-20: what is drawn follows the camera, what collides the car
         import vegetation
         for make, kind in ((roads.Tracker, "roads"), (vegetation.Tracker, "veg")):
-            conn, built = FakeConn(), []
+            conn, built, order = FakeConn(), [], []
             tr = make()
             cam = (5000.0, 0.0)
+            send = roads.SEND_M if kind == "roads" else vegetation.SEND_M
+            car, seen = set(roads.tiles_near(0, 0, send)), set(roads.tiles_near(*cam, send))
 
-            async def go(view, n=60):
+            async def go(view, n=None):
+                # (posed until every tile it wants is built and none is in flight, not for a fixed 60 x 10 ms: under
+                # load the builds' threads had not all run by then and the test failed, 2026-12-21; n: that many poses)
                 loop = asyncio.get_running_loop()
-                for _ in range(n):
+                submit = loop.run_in_executor
+
+                def record(pool, fn, *args):        # (the order the tracker starts its tiles in: (.., tx, ty))
+                    order.append(tuple(args[-2:]))
+                    return submit(pool, fn, *args)
+                loop.run_in_executor = record
+                t_end = time.monotonic() + 60.0     # (a safety net only: a broken tracker fails below)
+                i = 0
+                while n is not None and i < n or n is None and time.monotonic() < t_end:
+                    i += 1
                     tr.on_pose(conn, 1, 0.0, 0.0, loop, lambda aid, tx, ty: (built.append((tx, ty)), (f"/p/{tx}_{ty}", 1))[1],
                                view=view)
                     await asyncio.sleep(0.01)
-            send = roads.SEND_M if kind == "roads" else vegetation.SEND_M
-            car, seen = set(roads.tiles_near(0, 0, send)), set(roads.tiles_near(*cam, send))
+                    if n is None and set(built) >= car | seen and not tr.building:
+                        break
             asyncio.run(go(cam))
             self.assertEqual(set(built), car | seen, kind)
-            # (the car's tiles start first; the last ones build beside the first others: their threads end in any order)
-            self.assertLessEqual(set(built[:len(car) - 8]), car, f"{kind}: the car's tiles first")
-            self.assertLessEqual(car, set(built[:len(car) + 8]), f"{kind}: the car's tiles first")
+            # (the car's tiles start first; the last ones start beside the first others as build slots free)
+            self.assertLessEqual(set(order[:len(car) - 8]), car, f"{kind}: the car's tiles first")
+            self.assertLessEqual(car, set(order[:len(car) + 8]), f"{kind}: the car's tiles first")
             self.assertFalse([m for m in conn.sent if m["type"].endswith("_drop")], f"{kind}: none dropped")
             asyncio.run(go(None, 2))            # the camera back at the car: the camera's tiles go
             drops = {tuple(map(int, m["key"].split("_"))) for m in conn.sent if m["type"].endswith("_drop")}
@@ -1469,24 +1483,36 @@ class TrackerTest(unittest.TestCase):
         # collisionfoci.lua); road tiles for every focus, tree tiles for the ones whose trees collide
         import vegetation
         for make, kind in ((roads.Tracker, "roads"), (vegetation.Tracker, "veg")):
-            conn, built = FakeConn(), []
+            conn, built, order = FakeConn(), [], []
             tr = make()
             focus = (4000.0, 0.0, 320.0, True)
-
-            async def go(foci, n=60):
-                loop = asyncio.get_running_loop()
-                for _ in range(n):
-                    tr.on_pose(conn, 1, 0.0, 0.0, loop, lambda aid, tx, ty: (built.append((tx, ty)), (f"/p/{tx}_{ty}", 1))[1],
-                               foci=foci)
-                    await asyncio.sleep(0.01)
             send = roads.SEND_M if kind == "roads" else vegetation.SEND_M
             car = set(roads.tiles_near(0, 0, send))
             near = set(roads.tiles_near(4000.0, 0.0, min(send, 320.0 + roads.TILE / 2)))
+
+            async def go(foci, n=None):
+                # (posed until every tile it wants is built and none is in flight: the away-camera test's way)
+                loop = asyncio.get_running_loop()
+                submit = loop.run_in_executor
+
+                def record(pool, fn, *args):        # (the order the tracker starts its tiles in: (.., tx, ty))
+                    order.append(tuple(args[-2:]))
+                    return submit(pool, fn, *args)
+                loop.run_in_executor = record
+                t_end = time.monotonic() + 60.0     # (a safety net only: a broken tracker fails below)
+                i = 0
+                while n is not None and i < n or n is None and time.monotonic() < t_end:
+                    i += 1
+                    tr.on_pose(conn, 1, 0.0, 0.0, loop, lambda aid, tx, ty: (built.append((tx, ty)), (f"/p/{tx}_{ty}", 1))[1],
+                               foci=foci)
+                    await asyncio.sleep(0.01)
+                    if n is None and set(built) >= car | near and not tr.building:
+                        break
             asyncio.run(go((focus,)))
             self.assertEqual(set(built), car | near, kind)
-            # (the car's tiles start first; the last ones build beside the first others: their threads end in any order)
-            self.assertLessEqual(set(built[:len(car) - 8]), car, f"{kind}: the car's tiles first")
-            self.assertLessEqual(car, set(built[:len(car) + 8]), f"{kind}: the car's tiles first")
+            # (the car's tiles start first; the last ones start beside the first others as build slots free)
+            self.assertLessEqual(set(order[:len(car) - 8]), car, f"{kind}: the car's tiles first")
+            self.assertLessEqual(car, set(order[:len(car) + 8]), f"{kind}: the car's tiles first")
             self.assertFalse([m for m in conn.sent if m["type"].endswith("_drop")], f"{kind}: none dropped")
             asyncio.run(go((), 2))              # the other car gone: its tiles go
             drops = {tuple(map(int, m["key"].split("_"))) for m in conn.sent if m["type"].endswith("_drop")}

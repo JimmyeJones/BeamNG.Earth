@@ -49,6 +49,8 @@ ROUTES = {
     "i64": ((37.035, -76.40), (36.885, -76.26)),
     # I-64 east into Richmond past Short Pump: suburbs into a city
     "i64ric": ((37.64, -77.62), (37.545, -77.44)),
+    # Baltimore: from Locust Point's streets (a tester's teleport there, 2026-12-20) to Fort McHenry: a city street start
+    "balt": ((39.2747, -76.5831), (39.2650, -76.5800)),
 }
 DT = 1.0 / 30.0
 POSE_EVERY = 15             # frames (0.5 s: core.lua POSE_INTERVAL)
@@ -125,6 +127,9 @@ def main():
                     "until the next block is in (edgeguard.lua's pause), the time held counted")
     ap.add_argument("--max-s", type=float, default=1500.0, help="the drive's clock at most (s)")
     ap.add_argument("--full-priority", action="store_true", help="the settings page's Full priority loading (off)")
+    ap.add_argument("--pre", default=None, help="LAT,LON: an anchor there first, stood at for --pre-s, then a teleport "
+                    "to the route's start (a session that teleports, its old place's work queued)")
+    ap.add_argument("--pre-s", type=float, default=60.0)
     ap.add_argument("extra", nargs="*")
     a = ap.parse_args()
     import signal
@@ -210,7 +215,7 @@ def drive(c, a, route, geodesy, geotiles, modsim):
         g.update(block=(tr["cx"], tr["cy"]), tp=None)
         return time.monotonic() - t0, float(ready.get("groundZ") or 0.0)
 
-    g = {"block": None, "tp": None, "next": 2, "t_lat": None, "lat": [], "clock": 0.0}
+    g = {"block": None, "tp": None, "next": 2, "t_lat": None, "lat": [], "clock": 0.0, "anchor_at": time.monotonic()}
     tiles = {}                  # (kind, key) -> {"t", "e", "n" of the car then, "q": the square's centre, "half"}
     car = {"e": 0.0, "n": 0.0}
 
@@ -230,7 +235,8 @@ def drive(c, a, route, geodesy, geotiles, modsim):
                     box = (min(e0, e1), min(n0, n1), max(e0, e1), max(n0, n1))
                 except Exception:
                     box = None
-                tiles[(kind, key)] = {"t": g["clock"], "s": car.get("s", 0.0), "box": box}
+                tiles[(kind, key)] = {"t": g["clock"], "s": car.get("s", 0.0), "box": box,
+                                      "since_anchor": round(time.monotonic() - g["anchor_at"], 2)}
             return
         if m.get("anchorId") not in (None, st["aid"]):
             return
@@ -249,10 +255,6 @@ def drive(c, a, route, geodesy, geotiles, modsim):
         elif t == "swap_end":
             c.send({"type": "swap_done", "gen": m["gen"], "ok": True})
 
-    e, n, la, lo, he, hn = route.at(0.0)
-    anchor_s, gz = anchor(la, lo, "teleport")
-    out = {"anchor_s": [round(anchor_s, 2)], "far_done_s": None}
-
     def pose(e, n, la, lo, he, hn, v):
         x, y = e - st["ox"], n - st["oy"]
         c.send({"type": "pose", "anchorId": st["aid"], "x": x, "y": y, "z": gz + 1.0, "vx": he * v, "vy": hn * v,
@@ -260,6 +262,27 @@ def drive(c, a, route, geodesy, geotiles, modsim):
                 "cam": {"x": x - 6 * he, "y": y - 6 * hn, "z": gz + 3.0, "fx": he, "fy": hn, "fz": -0.1,
                         "fovDeg": 65, "h": 1080}})
 
+    out = {"far_done_s": None}
+    gz = 0.0
+    if a.pre:                   # (--pre: the old place first, its work under way when the teleport comes)
+        plat, plon = (float(v) for v in a.pre.split(","))
+        _s, gz = anchor(plat, plon, "teleport")
+        pe, pn, _ = route.f.geodetic_to_enu(plat, plon, 0.0)
+        t_pre, last = time.monotonic() + a.pre_s, 0.0
+        while time.monotonic() < t_pre:
+            if time.monotonic() - last >= 0.5:
+                last = time.monotonic()
+                pose(float(pe), float(pn), plat, plon, 1.0, 0.0, 0.0)
+            try:
+                handle(c.recv(0.05))
+            except TimeoutError:
+                continue
+        tiles.clear()
+        out["pre"] = [plat, plon, a.pre_s]
+    e, n, la, lo, he, hn = route.at(0.0)
+    g["anchor_at"] = time.monotonic()
+    anchor_s, gz = anchor(la, lo, "teleport")
+    out["anchor_s"] = [round(anchor_s, 2)]
     t_end = time.monotonic() + a.settle
     t_set = time.monotonic()
     last = 0.0
@@ -364,6 +387,22 @@ def drive(c, a, route, geodesy, geotiles, modsim):
                    "avg_kmh": round(s / clock * 3.6, 1) if clock else None}
     out["lag_max_s"] = round(lag_max, 2)
     out["roads"] = road_keepup(tiles, trace)
+    # (the start's own tiles: s after the teleport's prepare_anchor each came, the square under the car and its
+    # neighbours within NEAR_M; the tester's report: "road missing under the car" for 18 s after a teleport)
+    e0, n0 = route.at(0.0)[:2]
+    out["start_tiles"] = {}
+    for (kind, key), v in sorted(tiles.items()):
+        b = v.get("box")
+        if b is None:
+            continue
+        dx = max(b[0] - e0, 0.0, e0 - b[2])
+        dy = max(b[1] - n0, 0.0, n0 - b[3])
+        if math.hypot(dx, dy) <= NEAR_M:
+            out["start_tiles"].setdefault(kind, []).append((key, v["since_anchor"], round(math.hypot(dx, dy))))
+    for kind, got in out["start_tiles"].items():
+        under = [t for k, t, d in got if d == 0]
+        out[f"start_{kind}_under_s"] = max(under) if under else None
+        out[f"start_{kind}_near_max_s"] = max(t for k, t, d in got)
     out["trace"] = trace
     out["events"] = events
     return out
