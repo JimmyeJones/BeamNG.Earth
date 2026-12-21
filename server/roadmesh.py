@@ -416,6 +416,12 @@ TRIM_ALONG_COS = dmath.cos(math.radians(TRIM_ALONG_DEG))
 # one's centre height and cross slope there) at most this far apart: one surface, butted; further, both kept (a step
 # made by the cut would stand in the carriageway: Codex P3d)
 COP_TOL_M = 0.03
+# A point of a deck whose nearest point on the other deck is that deck's very end lies past it, where its square-ended
+# slab is not: no cut there (earthfast 709). The clamped distance read a round cap past the end and cut a deck going on
+# from it, or forking from it, to half its width up to 10 m back from the joint, wherever its slope took it TRIM_DZ off
+# the other's end height: the Fort Pitt Bridge's 22 m decks were 9-11 m wide for 6 m by their north forks, the outer
+# lanes falling 10-15 m to the deck under them (2026-12-21). (The coplanar trim has done this since P3d.)
+TRIM_PAST_END_ON = os.environ.get("BNE_TRIM_PAST_END", "on") != "off"
 
 
 def _coplanar_decks():
@@ -796,7 +802,8 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     if not rb:
         return rb
     import fast
-    fast.require(536 if coplanar else 373, "deck_trim_coplanar" if coplanar else "deck_trim_overlaps")
+    fast.require(536 if coplanar else (709 if TRIM_PAST_END_ON else 373),
+                 "deck_trim_coplanar" if coplanar else "deck_trim_overlaps")
     # (the cuts are native: earthfast deck_trim_overlaps, meshtrim.rs; each deck against every other deck near it was
     # a numpy round of a few rows, hundreds a tile)
     owners, groups, lefts, rights, zs, lens, own_in, targets = {}, {}, [], [], [], [], [], []
@@ -832,7 +839,8 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
             np.ascontiguousarray(np.concatenate(zs)), np.r_[0, np.cumsum(lens)].astype(np.int64),
             np.array(oid, np.int64), np.array(gid, np.int64), np.array(sh, bool), np.array(targets, np.int64))
     tl_all, tr_all = fast._ef.deck_trim_overlaps(*args, np.array(
-        [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS], np.float64))
+        [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS]
+        + ([0.0, 1.0] if TRIM_PAST_END_ON else []), np.float64))
     # (keep_edges: a tunnel's floor inside its own tube, roads._tunnel_chunks, is not pulled in under another deck
     # over it: its tube is built at the floor's whole width, and the pulled-in edge stood 0.25-0.5 m off its own tube's
     # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes; t1k)

@@ -348,6 +348,24 @@ class TrimOverlapsTest(unittest.TestCase):
         (m, _), (r, _) = roadmesh.trim_overlaps(extents)
         np.testing.assert_allclose(m[1][:, 1], 5. + roadmesh.TRIM_GAP_M)
         np.testing.assert_allclose(r[0][:, 1], 5. - roadmesh.TRIM_GAP_M)
+    def test_a_deck_going_on_from_another_is_not_cut_past_its_end(self):
+        """A 22 m deck climbing 3.4 % to a joint where an 18 m deck goes on from it, level: the far deck's very end is
+        the nearest point of it to the near deck's last 20 m, where the square-ended slab is not. The clamped distance
+        read a round cap there and cut the near deck to about half its width 9-18 m back from the joint, wherever its
+        slope stood it TRIM_DZ off that end (the Fort Pitt Bridge's north forks: 9-11 m wide for 6 m, the outer lanes
+        falling 10-15 m to the deck under them, 2026-12-21)."""
+        x = np.arange(0.0, 50.01, 2.0)
+        near = ((np.c_[x, np.full(len(x), 11.0)], np.c_[x, np.full(len(x), -11.0)], x / 10, "m", "base",
+                 100.0 - 0.034 * (50.0 - x)), {"fid": "near"})
+        x2 = np.arange(50.0, 100.01, 2.0)
+        far = ((np.c_[x2, np.full(len(x2), 9.0)], np.c_[x2, np.full(len(x2), -9.0)], x2 / 10, "m", "base",
+                np.full(len(x2), 100.0)), {"fid": "far"})
+        (n, _), (f, _) = roadmesh.trim_overlaps([near, far])
+        np.testing.assert_allclose(n[0], near[0][0], err_msg="the near deck's left edge whole up to the joint")
+        np.testing.assert_allclose(n[1], near[0][1], err_msg="its right edge")
+        np.testing.assert_allclose(f[0], far[0][0])
+        np.testing.assert_allclose(f[1], far[0][1])
+
     def test_one_surface_or_stacked_kept(self):
         for dz in (0.1, 6.0):            # (one surface at a split; an upper roadway over a lower one)
             main = self.ribbon(10.0, 9.4, 95.0, "main")

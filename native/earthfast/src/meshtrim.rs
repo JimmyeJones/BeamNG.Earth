@@ -58,8 +58,8 @@ pub fn deck_trim_overlaps<'py>(
     let (owner, group, in_shared, targets) = (owner.as_array(), group.as_array(), in_shared.as_array(),
                                               targets.as_array());
     let pr = params.as_slice().map_err(|_| bad("params must be contiguous"))?;
-    if pr.len() != 4 && pr.len() != 5 && pr.len() != 6 {
-        return Err(bad("params needs 4, 5 or 6 values"));
+    if !(4..=7).contains(&pr.len()) {
+        return Err(bad("params needs 4 to 7 values"));
     }
     let (dz_lo, dz_hi, gap, shared) = (pr[0], pr[1], pr[2], pr[3] != 0.0);
     let along_cos = if pr.len() >= 5 { pr[4] } else { f64::NEG_INFINITY };
@@ -67,6 +67,13 @@ pub fn deck_trim_overlaps<'py>(
     // other deck is that deck's very end lies past it, not over it: no cut (a deck cut halfway toward the end of a deck
     // merging into it left a hole past that end); and the cut line at least at the other's near edge)
     let past_end = pr.len() >= 6 && pr[5] != 0.0;
+    // (709: a seventh value non-zero: the same skip past the other deck's very end, without the coplanar cut line. Its
+    // nearest point a deck's end, a point lies past that end, where the square-ended slab is not: the clamped distance
+    // read a round cap there and cut a deck continuing from it (or one it joins) 10 m back from the joint to half its
+    // width, one part's slope taking it 0.3 m off the other's end: the Fort Pitt Bridge's 22 m decks 9-11 m wide for
+    // 6 m at their north forks, a 10-15 m fall at the outer lanes, 2026-12-21)
+    // (strictly past: a point square to the end, beside it, is over the slab's end line and still counts)
+    let skip_strict = !past_end && pr.len() >= 7 && pr[6] != 0.0;
     let nr = off.len().saturating_sub(1);
     let np_ = l.nrows();
     if r.nrows() != np_ || z.len() != np_ || l.ncols() < 2 || r.ncols() < 2 || owner.len() != nr || group.len() != nr
@@ -134,9 +141,10 @@ pub fn deck_trim_overlaps<'py>(
                     .collect();
                 for (i, p) in m.iter().enumerate() {
                     // the nearest piece (np.argmin: the first of the smallest, a NaN at once)
-                    let (mut j, mut best, mut bt, mut bq) = (0usize, f64::NAN, 0.0, [0.0, 0.0]);
+                    let (mut j, mut best, mut bt, mut bq, mut braw) = (0usize, f64::NAN, 0.0, [0.0, 0.0], 0.0);
                     for (s, &(a, d, l2)) in segs.iter().enumerate() {
-                        let tt = nmin(nmax(((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2, 0.0), 1.0);
+                        let raw = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2;
+                        let tt = nmin(nmax(raw, 0.0), 1.0);
                         let q = [a[0] + tt * d[0], a[1] + tt * d[1]];
                         let dist = (q[0] - p[0]).dhypot(q[1] - p[1]);
                         if s == 0 || dist < best || (dist.is_nan() && !best.is_nan()) {
@@ -144,6 +152,7 @@ pub fn deck_trim_overlaps<'py>(
                             best = dist;
                             bt = tt;
                             bq = q;
+                            braw = raw;
                             if dist.is_nan() {
                                 break;
                             }
@@ -151,6 +160,12 @@ pub fn deck_trim_overlaps<'py>(
                     }
                     if past_end && ((j == 0 && bt <= 0.0) || (j + 1 == segs.len() && bt >= 1.0)) {
                         continue;
+                    }
+                    if skip_strict {
+                        let len = segs[j].2.sqrt();
+                        if (j == 0 && braw * len < -1e-6) || (j + 1 == segs.len() && (braw - 1.0) * len > 1e-6) {
+                            continue;
+                        }
                     }
                     let j1 = (j + 1).min(oz.len() - 1);
                     let zo = oz[j] + bt * (oz[j1] - oz[j]);
