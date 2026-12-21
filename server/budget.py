@@ -410,7 +410,7 @@ def apply(is_small=None):
     LOW_FREE_GB = low_free_gb(gb)
     if os.environ.get("BNGE_LOW_FREE_GB"):          # (A/B: the free memory in GB, 0 off)
         LOW_FREE_GB = float(os.environ["BNGE_LOW_FREE_GB"])
-    TREE_MB = tree_mb(gb) if TREE_ON else 0
+    TREE_MB = tree_mb(gb) if TREE_ON else (0 if TREE_OFF else tree_early_mb(LIMIT_MB, TIER))
     if os.environ.get("BNGE_TREE_MB"):              # (A/B: the whole server's budget in MB, 0 off)
         TREE_MB = int(os.environ["BNGE_TREE_MB"])
     ROTATE_MB = rotate_mb(is_small, gb, TIER, limit=LIMIT_MB)
@@ -867,7 +867,15 @@ TREE_FRAC = 0.33            # of the RAM for the whole server (16 GB: 5.3 GB, 32
 # shed every 90 s: far tiles -35 % (2 far-tile processes re-reading their DEM tiles), London's road geotiles 23 -> 59 s
 # median; on the 32 GB profile -13 % peak for +5 % CPU. The free-memory shed (LOW_FREE_GB) covers a machine that is
 # really short; the table stays for when the floors come down.
-TREE_ON = os.environ.get("BNGE_TREE", "off").lower() in ("on", "1", "true")
+TREE_ON = os.environ.get("BNGE_TREE", "").lower() in ("on", "1", "true")
+TREE_OFF = os.environ.get("BNGE_TREE", "").lower() in ("off", "0", "false")
+# ON by default at TREE_EARLY_FRAC of the RAM limit (LIMIT_MB) on the desktop tier: a budget within reach, the workers
+# over their share dropping their caches only while the whole server is over it, before the watchdog's 90 % of the
+# limit (memwatch). Measured 2026-12-21 (routeprobe I-81, 200 km/h, 12 GB, --hold, 3 runs each, alternated): peak
+# 10.4 -> 9.4 GB, held at the edge of the loaded world 141/82/117 -> 107/44/41 s, late road content 14 -> 6-8 of ~130.
+# A flat per-worker ceiling at limit/15 (sheds whatever the server's total) cut the peak as much but held longer.
+# The small tiers keep their own sizes (not measured there). BNGE_TREE=off: none.
+TREE_EARLY_FRAC = 0.75
 TREE_MIN_MB = 2500
 TREE_MB = 0                 # (apply(); 0 off)
 TREE_ENV = "BNGE_MEMTABLE"
@@ -885,6 +893,13 @@ def tree_mb(gb):
     if gb is None:
         return 0
     return int(max(TREE_MIN_MB, TREE_FRAC * gb * 1000))
+
+
+def tree_early_mb(limit_mb, tier_name):
+    """The default whole-server budget (MB): TREE_EARLY_FRAC of the RAM limit on the desktop tier, else 0 (none)."""
+    if not limit_mb or tier_name != "desktop":
+        return 0
+    return int(TREE_EARLY_FRAC * limit_mb)
 
 
 def tree_should_shed(mine, total, n, budget_mb):
