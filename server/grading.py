@@ -320,10 +320,11 @@ LINK_YIELD_MIN_RANK = 4     # (a living street's: a ramp does not give way to a 
 # its rank (Storrow Drive's ramps under Mass Ave, the Bowker Overpass: 0.75 m steps). Only its last RAMP_FOOT_M (its
 # foot) as a plan of its own takes that rank (ramp_feet_rank; the whole ramp so ranked lost 5 m at its gore, trimmed as
 # a mouth onto the motorway it leaves: the A23's ramp in Vienna, 2.3 -> 3.9 g; kernel 704 keeps the foot from being
-# trimmed onto its own body). BNE_RAMP_FEET=on (off by default: with the foot split off, the loop ramp at US 11W in
-# Kingsport TN, its end trimmed to the trunk's edge at the trunk's centre height, 0.25 m over the trunk banked away
-# from it, steps there, 0.39 -> 2.05 g, the site 25.5 -> 28.0; an edge height with the bank, tried in trim_core, made
-# the Bowker Overpass, Storrow Drive and Porte Maillot's parts worse).
+# trimmed onto its own body; 705 sets a foot's trimmed end on the banked surface of the road it meets, not its centre
+# height: the loop ramp's foot at US 11W in Kingsport TN stood 0.25 m over the trunk banked away from it, a 2.05 g
+# step; every road's trimmed end so made the Bowker Overpass, Storrow Drive and Porte Maillot's parts worse).
+# BNE_RAMP_FEET=on (off by default: the A23's ramp foot in Vienna, now flat onto the primary's edge, lifts the ground
+# there 0.17 -> 0.24 g, over the 0.20 g limit; Lynn Garden 18.9 -> 15.6, US 11W 25.5 -> 25.2 with it on).
 RAMP_FEET_ON = os.environ.get("BNE_RAMP_FEET", "off") == "on"
 RAMP_FOOT_M = 30.0          # m of the ramp from its end that gives way to the street (its foot; _foot_clear)
 RAMP_FOOT_MIN_BODY_M = 5.0  # m of a ramp left between its feet for them to be split off (ramp_feet_rank); else all of it
@@ -9218,8 +9219,9 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(704, "plan_merge")     # (217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags;
-                                        # 704: no road's piece trimmed onto another of its own, ramp_feet_rank)
+    fast.require(705, "plan_merge")     # (217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags;
+                                        # 704: no road's piece trimmed onto another of its own, ramp_feet_rank;
+                                        # 705: a foot's cut end on the banked surface of the road it meets)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]
