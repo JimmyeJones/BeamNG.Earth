@@ -1433,6 +1433,27 @@ class StreetRunningTest(unittest.TestCase):
         self.assertEqual([round(float(p[0])) for p, _d, _z in ends], [0])
 
 
+class CrosserHeightTest(unittest.TestCase):
+    """A road's height at the track, not at the far start of a long mapped segment (Morgan Street, Knoxville's Old City:
+    its 41 m segment climbs 1.8 m up to the node it shares with the first track; the second track, reading that
+    segment's start, kept its rails and ballast 0.4-0.7 m proud across the street)."""
+
+    def test_a_long_climbing_segment_is_read_at_the_track(self):
+        road = np.array([[0.0, -41.0], [0.0, 0.0], [0.0, 40.0]])
+        z = np.array([8.2, 10.0, 10.0])                     # (climbs 1.8 m to the crossing node, level past it)
+        track = np.c_[np.arange(-10.0, 10.1, 0.5), np.zeros(41)]
+        bed = np.full(len(track), 10.0)
+        on = np.abs(track[:, 0]) < 3.0
+        blk = railways._blocked(track, bed, [(road, 3.6, z)])
+        self.assertTrue(blk[on].all(), "the whole carriageway at grade")
+        with unittest.mock.patch.object(railways, "CROSSER_DENSE", False):
+            old = railways._blocked(track, bed, [(road, 3.6, z)])
+        self.assertFalse(old[on].all(), "(off: the segment's far start, 1.8 m under the bed: the bug)")
+        steep = [(road, 3.6, np.array([2.0, 10.0, 10.0]))]   # (a road really passing 1.5 m+ under the bed stays apart)
+        far = railways._blocked(np.c_[np.zeros(1), np.full(1, -20.0)], np.full(1, 10.0), steep)
+        self.assertFalse(far.any())
+
+
 class RoadFitTest(unittest.TestCase):
     """BNE_RAIL_ROAD_FIT (railways.RAIL_ROAD_FIT): the user's in-game reports r63 / r64 / r92 (2026-11-17): buffer stops at
     the ends of sidings mapped up to each side of a paved-over crossing (Hahnstaetten), and the 3D track stopping up to
@@ -1686,8 +1707,10 @@ class RoadFitTest(unittest.TestCase):
             got[tx] = [(round(float(xy[a, 0]), 6), round(float(xy[b, 0]), 6), float(t0), float(t1))
                        for (a, b), t0, t1 in zip(r["runs"].tolist(), r["start_t"].tolist(), r["end_t"].tolist())]
         self.assertEqual(got[0], got[1])
-        # (today's test, through tile 0's window: no crossing there)
-        with unittest.mock.patch.object(railways, "RAIL_ROAD_FIT", False):
+        # (today's test, through tile 0's window, on the road's mapped points: no crossing there; dense crossers,
+        # CrosserHeightTest, read it between them instead, 11.5 m at the track here: CROSSING_DZ's edge)
+        with unittest.mock.patch.object(railways, "RAIL_ROAD_FIT", False), \
+                unittest.mock.patch.object(railways, "CROSSER_DENSE", False):
             box = roads.tile_bbox(0, 0)
             ground = railways._mixed(graded, flat, box)
             (line, hw), = railways.crossings(FRAME, [f], box, reach=50.0)
