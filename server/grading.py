@@ -358,7 +358,7 @@ JUNCTION_HOLD_PAD_M = 2.0   # m beyond the joined road's carriageway a side road
 JUNCTION_HOLD_GRADE = 0.12  # ... and goes back to its own profile at most this steep
 # ... a street's (JUNCTION_HOLD_R_CLASSES) start rounded, bending no tighter than this (m; BNE_JUNCTION_HOLD_R=0: the
 # linear ramp alone): the ramp left the level hold at full grade, a 13 % street held 0.35 m under its profile at a T in
-# Shockoe Bottom (Richmond) bent ~35 m in radius there, a 0.2 m sag in the ground, 2026-12-20 (earthfast 706)
+# Shockoe Bottom (Richmond) bent ~35 m in radius there, a 0.2 m sag in the ground, 2026-12-20 (earthfast 707)
 JUNCTION_HOLD_R_M = float(os.environ.get("BNE_JUNCTION_HOLD_R", "80"))
 JUNCTION_HOLD_CATCH = 0.04  # ... at most this much steeper than the ramp (from level it lags the ramp: it catches up)
 # (streets alone, at their speeds an 80 m curve is gentle. A faster road's catch-up crest weighed more than its sag
