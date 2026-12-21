@@ -1644,7 +1644,7 @@
   }
  },
  "riva_pontera_tunnel": {
-  "steps": 49,
+  "steps": 47,
   "parts": {
    "bridge:37df2d39-f647-49a8-ada8-0344c81bb17f": {
     "step_m": 0.118,
@@ -1693,11 +1693,6 @@
    },
    "ground:c68357f9-d151-457f-abc4-d47f6193a446": {
     "step_m": 0.1379,
-    "grade": 0.0,
-    "lift_g": 0.0
-   },
-   "ground:c8ca3b2b-c714-4e00-9003-f0200f280cb4": {
-    "step_m": 0.1725,
     "grade": 0.0,
     "lift_g": 0.0
    },
