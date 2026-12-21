@@ -43,8 +43,10 @@ def fixture(role, directory, kind):
                                  stderr=subprocess.DEVNULL, creationflags=flags)
         publish(root, "parent.json", {"pid": os.getpid(), "child": child.pid})
     elif role == "--fixture-guard":
-        if kind == "launcher":
+        if kind.startswith("launcher"):
             import launcher
+            if kind == "launcher":          # (as run_server: the kill-on-close job first; "launcher-taskkill": none)
+                assert launcher.kill_with_me(), "the kill-on-close job could not be made"
             launcher.watch_parent(world_server=True)
             subprocess.Popen(command + ["--fixture-leaf", str(root), kind],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -161,6 +163,34 @@ class ProcessLifecycleTest(unittest.TestCase):
 
     def test_launcher_parent_exit_stops_guard_and_descendant(self):
         parent = self.start("launcher")
+        guard, guard_handle = self.ready("guard.json")
+        leaf, leaf_handle = self.ready("leaf.json")
+        parent.kill()
+        parent.wait(timeout=5)
+        self.exited_and_reusable(guard, guard_handle)
+        self.exited_and_reusable(leaf, leaf_handle)
+
+    def test_launcher_parent_exit_frees_the_port_within_a_second_or_so(self):
+        # (launcher.kill_with_me: the guard's exit ends its tree at once, the job's last handle closing; with a taskkill
+        # of the tree the guard and its port stayed 6.4-9.7 s on this computer, 2026-12-21)
+        parent = self.start("launcher")
+        guard, guard_handle = self.ready("guard.json")
+        leaf, leaf_handle = self.ready("leaf.json")
+        parent.kill()
+        parent.wait(timeout=5)
+        t0 = time.monotonic()
+        self.assertEqual(self.k32.WaitForSingleObject(guard_handle, 10000), 0, "the guard outlived its launcher")
+        self.assertEqual(self.k32.WaitForSingleObject(leaf_handle, 10000), 0, "the guard's child outlived it")
+        took = time.monotonic() - t0
+        for state in (guard, leaf):
+            with socket.socket() as endpoint:
+                endpoint.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                endpoint.bind(("127.0.0.1", state["port"]))
+        print(f"\n[lifecycle] launcher gone -> guard and its child gone, ports free: {took:.2f} s", file=sys.stderr)
+        self.assertLess(took, 2.0, f"{took:.2f} s from the launcher's death to the tree's end")
+
+    def test_without_the_job_the_taskkill_still_stops_the_tree(self):
+        parent = self.start("launcher-taskkill")
         guard, guard_handle = self.ready("guard.json")
         leaf, leaf_handle = self.ready("leaf.json")
         parent.kill()

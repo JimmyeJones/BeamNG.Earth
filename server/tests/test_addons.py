@@ -287,8 +287,9 @@ class DetailTest(Base):
             self.assertFalse(updates.open_page("https://other.example/", popen=lambda *x, **k: calls.append(x),
                                                allow=a.openable))
         if sys.platform == "win32":
-            startfile.assert_called_once_with(page)
-            self.assertEqual(calls, [])
+            # (rundll32 outside the server's kill-on-close job, launcher.kill_with_me; os.startfile only as a fallback)
+            startfile.assert_not_called()
+            self.assertEqual(calls, [(["rundll32.exe", "url.dll,FileProtocolHandler", page],)])
         else:
             startfile.assert_not_called()
             self.assertEqual(len(calls), 1)

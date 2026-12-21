@@ -265,6 +265,66 @@ def clear_cache(given):
 
 # --- the server -----------------------------------------------------------------------------------
 
+KILL_JOB = os.environ.get("BNE_KILL_JOB", "on").strip().lower() not in ("0", "off", "false", "no")
+_JOB = {}                   # "handle": this process's kill-on-close job (kill_with_me), kept open until the process ends
+
+
+def kill_with_me():
+    """Windows: put this process in a new job object that kills every process in it when its last handle closes
+    (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), the handle kept open here and never inherited: the processes this one starts
+    from now on (the worker pools, the add-ons, their children) join it and end the moment this process ends, however
+    it ends (_exit, TerminateProcess, a crash). The parent watcher's stop is then this process's exit, not a taskkill
+    of its tree, which took 4-8 s on a busy computer (780 processes) while the port stayed taken (2026-12-21).
+    BREAKAWAY_OK: a process meant to outlive it (the browser a page opens, updates.open_page) starts outside it.
+    True when the job is on; False (taskkill stays the stop) when not Windows, BNE_KILL_JOB=off or Windows refused."""
+    if not IS_WIN or not KILL_JOB:
+        return False
+    if _JOB.get("handle"):
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        k32.SetInformationJobObject.restype = wintypes.BOOL
+        k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        k32.AssignProcessToJobObject.restype = wintypes.BOOL
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOperationCount", "WriteOperationCount",
+                                                         "OtherOperationCount", "ReadTransferCount",
+                                                         "WriteTransferCount", "OtherTransferCount")]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", IoCounters),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+        h = k32.CreateJobObjectW(None, None)
+        if not h:
+            return False
+        info = Extended()
+        info.BasicLimitInformation.LimitFlags = 0x2000 | 0x0800    # KILL_ON_JOB_CLOSE | BREAKAWAY_OK
+        if not (k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info))       # (9: extended)
+                and k32.AssignProcessToJobObject(h, k32.GetCurrentProcess())):
+            k32.CloseHandle(h)
+            return False
+        _JOB["handle"] = h
+        return True
+    except Exception:
+        return False
+
+
 def taskkill_tree(pid, timeout=10):
     """Windows: stop pid with its process tree (taskkill /T /F), threadless and bounded (tq259 round 16, Codex r259t
     P2-1): one Popen with stdin/stdout/stderr DEVNULL and a wait with a deadline. Not subprocess.run(capture_output=
@@ -396,6 +456,14 @@ def watch_parent(world_server=False):
                         cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
                 except Exception:
                     pass
+                if _JOB.get("handle"):
+                    # (kill_with_me: this process's exit ends its whole tree at once, the job's last handle closing;
+                    # no taskkill of it, 4-8 s on a busy computer with the port taken meanwhile)
+                    if line:
+                        aside(line)
+                    aside(None)
+                    time.sleep(0.2)     # (the line's moment to be printed; a console that blocks loses it)
+                    os._exit(1)
                 try:            # (bounded and threadless: a taskkill that never returns cannot keep _exit away,
                     # its output is not read, round 16)
                     taskkill_tree(os.getpid(), timeout=10)
@@ -537,6 +605,7 @@ def run_server(argv):
     dev's watch thread at once (the split is then dev's one class: two threads), never no guard."""
     armed = False
     if IS_WIN:
+        kill_with_me()                  # (before any child: the pools and add-ons end with this process)
         watch_parent(world_server=True)
     else:
         try:

@@ -161,12 +161,21 @@ def open_page(url, popen=None, allow=None):
         return False
     popen = popen or subprocess.Popen
     try:
+        import childenv
         if sys.platform == "win32":
-            os.startfile(url)       # noqa: S606 (the default browser)
+            # (outside the server's kill-on-close job, launcher.kill_with_me: a browser this starts must outlive the
+            # server; rundll32's FileProtocolHandler opens the url in the default browser, CREATE_BREAKAWAY_FROM_JOB |
+            # CREATE_NO_WINDOW; os.startfile, the browser a child of this process, where that cannot be started)
+            env = dict(os.environ)
+            childenv.drop_worker_only(env)  # (the browser is no worker: never the ledger's key, tq334)
+            try:
+                popen(["rundll32.exe", "url.dll,FileProtocolHandler", url], env=env, stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x01000000 | 0x08000000)
+            except OSError:
+                os.startfile(url)       # noqa: S606 (the default browser)
             return True
         env = {k: v for k, v in os.environ.items()
                if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH", "APPDIR", "APPIMAGE", "ARGV0")}
-        import childenv
         childenv.drop_worker_only(env)      # (the browser is no worker: never the ledger's key, tq334)
         cmd = ["open", url] if sys.platform == "darwin" else ["xdg-open", url]
         popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
