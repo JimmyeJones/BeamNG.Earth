@@ -546,6 +546,23 @@ class HiddenUnderCapTest(unittest.TestCase):
         out = roads._cap_hidden_under(lines, zs, comp, pool, 8.0)
         np.testing.assert_array_equal(out[0], zs[0])
 
+    def test_not_capped_down_onto_a_deck_under_it(self):
+        # a ramp of a lower level crosses under the middle deck 6 m below it: capping it 8 m under the top deck put it
+        # 2 m over the ramp (I-93 by the Zakim Bridge, 1.9 m)
+        lines, zs, comp, pool, x, xu = self._pair(32.0, 36.0)
+        spec = types.SimpleNamespace(width=8.0)
+        y = np.linspace(-60.0, 60.0, 31)
+        lines.append(np.c_[np.full(31, 300.0), y, np.zeros(31)])
+        comp.append(("ramp", 0))
+        pool[comp[2]] = (spec, lines[2], 0.0, 1.0)
+        zs.append(np.full(31, 26.0))
+        zs[1] = 36.0 + np.maximum(0.0, np.abs(xu - 300.0) - 150.0) * 0.2
+        out = roads._cap_hidden_under(lines, zs, comp, pool, 8.0)
+        at = np.abs(x - 300.0) < 6.0
+        self.assertGreaterEqual(float(out[0][at].min()), 32.0 - 1e-6)
+        far = np.abs(x - 300.0) > 150.0
+        self.assertLess(float(out[0][(np.abs(x - 300.0) > 100.0) & ~far].min()), 30.0)   # capped away from it
+
     def test_a_lower_deck_clear_already_is_untouched(self):
         lines, zs, comp, pool, x, xu = self._pair(20.0, 36.0)
         out = roads._cap_hidden_under(lines, zs, comp, pool, 8.0)

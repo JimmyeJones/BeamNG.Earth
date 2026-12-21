@@ -29,6 +29,24 @@ class MinimumBridgeClearanceTest(TestCase):
         self.assertGreater(float(np.diff(left[:, 0]).min()), 1e-9)
         self.assertAlmostEqual(float(z.max()), 11.0)
 
+    def test_a_crossing_at_no_height_asks_nothing(self):
+        # a road under the chain past the elevation given (its ground NaN) lost the whole chain to a ValueError
+        # (I-610 by the Galleria, Houston, 2026-12-21)
+        xy = line(800.0)
+        want, = roads.deck_profile([xy], flat, [(0, 401.0, 10.0)])
+        got, = roads.deck_profile([xy], flat, [(0, 0.0, float("nan")), (0, 795.0, float("nan")), (0, 401.0, 10.0)])
+        np.testing.assert_array_equal(got, want)
+
+    def test_a_deck_over_a_closed_loop_is_solved(self):
+        # two parts closing a ring have no abutment (deck_heights: NaN); the deck over them took that NaN as the height
+        # it had to clear and the whole chain was lost (by the Galleria, Houston, 2026-12-21)
+        xy = line(400.0)
+        t = np.linspace(0.0, np.pi, 31)
+        half = np.c_[200.0 + 20.0 * np.cos(t), 20.0 * np.sin(t), np.zeros(31)]
+        lines = [xy, half, np.c_[half[::-1, 0], -half[::-1, 1], half[::-1, 2]]]
+        zs = roads.deck_profile(lines, flat, [(0, 100.0, 10.0)], levels=[2.0, 1.0, 1.0], widths=[10.0, 8.0, 8.0])
+        self.assertTrue(np.isfinite(zs[0]).all())
+
     def test_clearance_floor_does_not_restore_a_sharp_crest(self):
         xy = line(800.0)
         z, = roads.deck_profile([xy], flat, [(0, 401.0, 10.0)])
