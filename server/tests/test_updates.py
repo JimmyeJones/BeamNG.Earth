@@ -100,13 +100,25 @@ class OpenPageTest(unittest.TestCase):
     """The update notice's 'Open releases page' (the game's openWebBrowser does nothing on native Linux, 2026-10-18):
     the server opens this project's GitHub pages only."""
 
+    def test_windows_falls_back_to_startfile(self):
+        """Windows: rundll32 that cannot start (OSError): os.startfile opens the page, as before the job."""
+        def popen(*a, **k):
+            raise OSError("no rundll32")
+        with mock.patch.object(updates.sys, "platform", "win32"), \
+                mock.patch.object(updates.os, "startfile", create=True) as startfile:
+            self.assertTrue(updates.open_page(updates.PAGE_URL, popen=popen))
+        startfile.assert_called_once_with(updates.PAGE_URL)
+
     def test_only_the_projects_pages(self):
         calls = []
         with mock.patch.object(updates.os, "startfile", create=True) as startfile:
             ok = updates.open_page(updates.PAGE_URL, popen=lambda *a, **k: calls.append(a))
             if updates.sys.platform == "win32":
+                # (rundll32 outside the server's kill-on-close job, launcher.kill_with_me; os.startfile its fallback)
                 self.assertTrue(ok)
-                startfile.assert_called_once_with(updates.PAGE_URL)
+                startfile.assert_not_called()
+                self.assertEqual(calls, [(["rundll32.exe", "url.dll,FileProtocolHandler", updates.PAGE_URL],)])
+                calls.clear()
         if updates.sys.platform != "win32":
             self.assertTrue(ok)
             self.assertEqual(calls[0][0][1], updates.PAGE_URL)
