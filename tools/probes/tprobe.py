@@ -7,13 +7,27 @@ OFFS=a,b,.. lane offsets (m), MESHES=dmesh,tmesh,barrier_mesh[,rmesh], MINRANK, 
 over the lane |off|<=4 m), XS=s,.. cross-sections, VFONLY=1 (walls from vertical faces only), TIEOLD=1 (the measured
 ramp tie before TIE_OVERLAP_DZ_M)."""
 import sys,os,queue,json,time
-repo,cache=sys.argv[1:3]; la0,lo0,la1,lo1=map(float,sys.argv[3:7]); EXT=float(sys.argv[7]) if len(sys.argv)>7 else 250.
-OUT=sys.argv[8] if len(sys.argv)>8 else None
-sys.path.insert(0,os.path.join(repo,"server"))
+if __name__=="__main__":
+    repo,cache=sys.argv[1:3]; la0,lo0,la1,lo1=map(float,sys.argv[3:7]); EXT=float(sys.argv[7]) if len(sys.argv)>7 else 250.
+    OUT=sys.argv[8] if len(sys.argv)>8 else None
+    sys.path.insert(0,os.path.join(repo,"server"))
 import numpy as np
 if os.environ.get("TIEOLD"):
     import roads as _r; _r.TIE_OVERLAP_DZ_M=_r.TIE_MEASURED_M
 STEP=0.30; CAR_H=1.4; DS=0.5
+# m round the run its tiles are loaded (TILEM): a wide deck's slab past a tile corner its line misses is drawn by the
+# tile its line is in, beside the run's; on the run's own tiles alone the lanes fell 24.7 m at Fort Pitt's lower deck
+# (midpoint anchor, s 183), the deck there in the game (2026-12-21)
+TILE_MARGIN_M=20.0
+def run_tiles(X,tile,margin):
+    """Sorted (tx, ty) of every tile whose box comes within margin m (per axis) of a point of the run X (k, 2). Pure."""
+    X=np.asarray(X,float)
+    out=set()
+    for x,y in X[:,:2]:
+        for tx in range(int(np.floor((x-margin)/tile)),int(np.floor((x+margin)/tile))+1):
+            for ty in range(int(np.floor((y-margin)/tile)),int(np.floor((y+margin)/tile))+1):
+                out.add((tx,ty))
+    return sorted(out)
 def tris_of(mesh, origin):
     if mesh is None: return None
     P=np.asarray(mesh[0],float)+np.asarray(origin,float); T=np.asarray(mesh[1],np.int64).reshape(-1,3)
@@ -117,7 +131,7 @@ def main():
     _b=np.cumsum([0]+[np.hypot(*np.diff(p,axis=0).T).sum() for p in path]); print("piece bounds s-sA",[round(float(v-s[np.hypot(*(xy-A).T).argmin()]),1) for v in _b],"z at bounds",[round(float(np.interp(v,s,zz)),2) for v in _b])
     print("path",ids,"len","len",round(s[-1]),"sA",round(sA),"sB",round(sB),"samples",len(q),flush=True)
     # tiles along the probed run
-    T=roads.TILE; tiles=sorted({(int(np.floor(x/T)),int(np.floor(y/T))) for x,y in X}|{(int(np.floor(x/T)),int(np.floor(y/T))) for x,y in X[-1:]})
+    tiles=run_tiles(X,roads.TILE,float(os.environ.get("TILEM",TILE_MARGIN_M)))
     print("tiles",tiles,flush=True)
     tris=[]; elev=None; grs=[]
     if os.environ.get("GRTRACE"):
@@ -252,4 +266,5 @@ def main():
         for e in ev[:40]: print("  ",{k:(round(v,2) if isinstance(v,float) else v) for k,v in e.items() if k not in("x","y")})
     print("RESULT walls %d into_ground %d guardrails_inside %d  t %.0f"%(len(res["walls_events"]),len(res["into_ground_events"]),len(res_gr),time.time()-t0))
     if OUT: json.dump(res,open(OUT,"w"),indent=0)
-main()
+if __name__=="__main__":
+    main()
