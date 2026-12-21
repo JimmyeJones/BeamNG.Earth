@@ -144,7 +144,7 @@ pub struct Pt {
     // over its shoulder: a lower road's ground blends in from the painted edge out): see pass 1. hrank2: the
     // second-highest rank there (equal to hrank when another road of its rank is at the point, so its carriageway
     // is not held over that one's)
-    hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64,
+    hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hedge: f64, hcar: bool, hdx: f64, hdy: f64,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL)
     hopen: bool,
     // the highest rank of a plan leading onto a bridge (abut) whose carriageway holds the point within ARANK_NEAR_M of
@@ -152,6 +152,10 @@ pub struct Pt {
     // not hold its carriageway whole over it (finish)
     arank: i64,
     az: f64,
+    // (rank) the highest-ranked built road whose own carriageway holds the point (equal ranks: the deeper; lrank2 the
+    // second, as hrank2), and its surface height there: inside a higher road's side band, not on that road's
+    // carriageway, its lanes are held whole as they are past the band (finish)
+    ldeep: f64, lrank: i64, lrank2: i64, lid: i64, lz: f64, ldx: f64, ldy: f64,
 }
 
 impl Pt {
@@ -161,7 +165,8 @@ impl Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
-            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, arank: i64::MIN, az: f64::NAN,
+            hyield: 0.0, hedge: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, arank: i64::MIN, az: f64::NAN,
+            ldeep: f64::INFINITY, lrank: i64::MIN, lrank2: i64::MIN, lid: -1, lz: f64::NAN, ldx: 0.0, ldy: 0.0,
         }
     }
 
@@ -184,15 +189,45 @@ impl Pt {
         let cut_off = self.arank >= self.hrank && (self.hid & LEG_ROAD_MASK) >= PIECES_RID
             && self.az - self.hz > ARANK_DZ_M && self.az - self.hz < ARANK_LEVEL_M;
         if self.hcar && self.hrank > self.hrank2 && !cut_off && self.hrank <= RANK_HOLD_MAX {
-            self.hz + lift
-        } else if self.den > 0.0 {
+            return self.hz + lift;
+        }
+        let blend = if self.den > 0.0 {
             self.beff + self.wmax * (self.num / self.den - self.beff + lift)
         } else {
             self.beff
+        };
+        // (a built road leaving a higher one, a side street's mouth, entering that road's side band off its
+        // carriageway: its lanes held whole at the band's outer edge, as past the band, where it is the point's highest
+        // road, and handed to the blend over BAND_EDGE_RUN_M inward. They fell to the blend at the edge itself: a 4-9 cm
+        // ledge across a 13 % street 17 m from the secondary it joins, Shockoe Bottom, Richmond, 2026-12-21. Deeper in
+        // the band the blend as before (a hold across the whole band stepped lanes whose plans did not land on the
+        // higher road: Porte Maillot, the Bowker Overpass). One running beside it eases onto its ground as before (the
+        // side ease's align, a service road along a street), and so does any road over an open tunnel section; a dirt
+        // road always)
+        let lcut = self.arank >= self.lrank && (self.lid & LEG_ROAD_MASK) >= PIECES_RID
+            && self.az - self.lz > ARANK_DZ_M && self.az - self.lz < ARANK_LEVEL_M;
+        if !self.hcar && !self.hopen && self.hrank > self.lrank && self.lrank >= RANK_BUILT
+            && self.lrank > self.lrank2 && !lcut && self.lrank >= BAND_EDGE_RANK.0 && self.lrank <= BAND_EDGE_RANK.1
+            && self.lz.is_finite() {
+            let c = (self.ldx * self.hdx + self.ldy * self.hdy).abs();
+            let beside = smooth((c - 0.5) / (0.866 - 0.5));
+            let held = self.lz + lift;
+            // (only a small gap: one of BAND_EDGE_GAP_M and more is a plan off the higher road's ground, not a ledge,
+            // a 4 m run would step it: Riva del Garda's service roads)
+            let far = smooth((((blend - held).abs() - BAND_EDGE_GAP_M) / BAND_EDGE_GAP_M).clamp(0.0, 1.0));
+            let give = beside.max(smooth((self.hedge / BAND_EDGE_RUN_M).clamp(0.0, 1.0))).max(far);
+            return held + give * (blend - held);
         }
+        blend
     }
 }
 
+const BAND_EDGE_RUN_M: f64 = 8.0;   // m (a side street's lanes handed from their hold to the blend inside a higher road's band: its rank_fade, the whole ease; 4 m left a 0.17 m sag at Shockoe)
+const BAND_EDGE_GAP_M: f64 = 0.08;  // m (the gap past which that hand-off fades out, gone at twice it)
+/// the built streets' grade ranks (grading.grade_rank: living_street's link 103 to unclassified 108) that hand off at a
+/// higher road's band edge: a service road or a tertiary and up kept the blend (Via Gardesana's service road, the
+/// M1's and Rautenweg's secondary and primary curves read harder with it)
+const BAND_EDGE_RANK: (i64, i64) = (103, 108);
 const OVERLAP_YIELD_M: f64 = 1.0;   // m (pass 1's overlap yield)
 /// m from its abutment end an approach's carriageway turns another road's hard hold off ...
 const ARANK_NEAR_M: f64 = 12.0;
@@ -398,6 +433,18 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     // pass 1's hs / drop: the same ground reaches there)
     let hs0 = if cwall.is_finite() { q.h.min(cwall) } else { q.h };
     let drop0 = cwall.is_finite() && !ctop.is_finite() && d > cwall;
+    if g.rk >= RANK_BUILT && !g.abut && !drop0 && d <= q.rh
+        && (g.rk > st.lrank || (g.rk == st.lrank && d - q.rh < st.ldeep)) {
+        st.ldeep = d - q.rh;
+        if g.rk > st.lrank || (st.lid != g.rid && g.rk == st.lrank) {
+            st.lrank2 = st.lrank;
+        }
+        st.lrank = g.rk;
+        st.lid = g.rid;
+        st.lz = target;
+        st.ldx = g.abx / g.len.max(1e-9);
+        st.ldy = g.aby / g.len.max(1e-9);
+    }
     if g.rk >= 0 && !g.abut && !drop0 && d - hs0 < p.rank_fade
         && (g.rk > st.hrank || (g.rk == st.hrank && d - hs0 < st.hdeep)) {
         st.hdeep = d - hs0;
@@ -412,6 +459,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         let shoulder = (hs0 - q.rh).max(0.0);
         let reach = shoulder + p.rank_fade;
         st.hyield = 1.0 - smooth(((d - q.rh) / reach).clamp(0.0, 1.0));
+        st.hedge = p.rank_fade - (d - hs0);   // (m inside the band's outer edge: the lane hold below)
         st.hcar = d <= q.rh;
         st.hopen = g.open;
         st.hdx = g.abx / g.len.max(1e-9);       // (its direction there: the side ease below)

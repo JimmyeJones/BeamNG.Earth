@@ -2034,3 +2034,40 @@ class ApproachPlansTest(unittest.TestCase):
         for q in beds:
             self.assertGreater(float(np.abs(q.xy[:, 1]).min()), 7.0)         # (none of it on the carriageway)
         self.assertIs([q for f, q in out if f == grading.RAIL_TAG + "b"][0], far)
+
+
+class SideBandCarriagewayTest(unittest.TestCase):
+    """A paved street's lanes inside a higher road's side band (its core plus RANK_SIDE_FADE_M, where a lower road eases
+    onto its ground) are on the street's plan at the band's edge, as outside it, and reach the blend a few metres in: past
+    the band the street was the point's highest road and held its carriageway whole, inside it the higher road took the
+    rank and the street's lanes fell to the blend, 4 cm lower at once: a ledge across the street where the band ended (Shockoe Bottom, Richmond: 0.05-0.09 m
+    across a 13 % street 17 m from the secondary it joins, by the rail crossing there; 2026-12-21)."""
+
+    def plans(self, surface="paved"):
+        x = np.arange(-120.0, 121.0, 4.0)
+        left, right = x[x <= 0], x[x >= 0]
+        a = grading.Plan(np.stack([left, 0 * left], 1), 5.6 + 0 * left, 9.05, road_half=4.0)
+        b = grading.Plan(np.stack([right, 0 * right], 1), 5.6 + 0 * right, 9.05, road_half=4.0)
+        a.rank = b.rank = grading.grade_rank(roads.Spec(10.0, "paved", False, "secondary"))
+        a.rid, b.rid = 11, 12                                   # (mapped in two pieces meeting at the junction)
+        s = np.arange(0.0, 80.1, 3.9)
+        z = 5.6 + np.interp(s, [0, 6, 10, 14, 18, 22, 80], [0, 0, 0.04, 0.3, 0.56, 1.0, 8.6])
+        st = grading.Plan(np.stack([0 * s, s], 1), z, 6.3, road_half=4.0)
+        st.rank = grading.grade_rank(roads.Spec(8.0, surface, False, "residential"))
+        st.rid = 2
+        return [a, b, st], s, z
+
+    def test_no_ledge_where_the_higher_roads_band_ends(self):
+        ps, s, z = self.plans()
+        y = np.arange(10.0, 26.0, 0.25)
+        for off in (0.0, -3.0):
+            got = grading.grade_points(0 * y + off, y, np.full(len(y), 3.0), ps) - np.interp(y, s, z)
+            self.assertLess(float(np.abs(np.diff(got)).max()), 0.012, f"off {off}: a ledge across the lanes")
+            edge = y >= 9.05 + grading.RANK_SIDE_FADE_M - 0.3
+            np.testing.assert_allclose(got[edge], 0.0, atol=0.005, err_msg=f"off {off}: the lanes on their plan at the edge")
+
+    def test_a_dirt_road_still_eases_onto_the_higher_road(self):
+        ps, s, z = self.plans("unpaved")
+        y = np.arange(10.0, 16.0, 0.5)
+        got = grading.grade_points(0 * y, y, np.full(len(y), 3.0), ps) - np.interp(y, s, z)
+        self.assertLess(float(got.min()), -0.02, "eased toward the secondary's ground near it")
