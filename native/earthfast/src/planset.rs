@@ -404,11 +404,22 @@ type Over = Vec<Option<(Vec<[f64; 2]>, Vec<f64>, TrimAt)>>;
 
 /// plan_trim_mouths' work: (trimmed plans, the end trimmed of each, every plan's new line and heights); boxes updated.
 #[allow(clippy::too_many_arguments)]
-fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], rank: &[i64], boxes: &mut [[f64; 4]],
-             widens: &[Option<Vec<f64>>], reach: f64, ramp_m: f64, t_max: f64) -> (Vec<usize>, Vec<usize>, Over) {
+fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], rank: &[i64], rid: &[i64],
+             banks: &[Option<Vec<f64>>], boxes: &mut [[f64; 4]], widens: &[Option<Vec<f64>>], reach: f64, ramp_m: f64, t_max: f64) -> (Vec<usize>, Vec<usize>, Over) {
     let n = p.n();
     {
         let longs: Vec<bool> = (0..n).map(|j| p.xy(j).len() >= 2).collect();
+        // (a road's foot: a plan ranked under another piece of its own road, grading.ramp_feet_rank)
+        let mut top: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+        for j in 0..n {
+            if rid[j] >= 0 {
+                let e = top.entry(rid[j]).or_insert(rank[j]);
+                if rank[j] > *e {
+                    *e = rank[j];
+                }
+            }
+        }
+        let foot: Vec<bool> = (0..n).map(|j| rid[j] >= 0 && top.get(&rid[j]).is_some_and(|&t| t > rank[j])).collect();
         let mut grid = BoxGrid::new(boxes, &longs);
         // (a trimmed plan's new line and heights)
         let mut over: Over = vec![None; n];
@@ -430,7 +441,9 @@ fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], ran
                 for &k in &cand {
                     let k = k as usize;
                     let b = boxes[k];
-                    if k == i || !longs[k] || rank[k] <= rank[i]
+                    // (never onto another piece of its own road: a ramp's foot ranked under its body, grading.ramp_feet,
+                    // was trimmed as a side mouth onto the body's end, a 7 m gap at the cut; kernel 704)
+                    if k == i || !longs[k] || rank[k] <= rank[i] || (rid[i] >= 0 && rid[k] == rid[i])
                         || !(b[0] <= q[0] && q[0] <= b[2] && b[1] <= q[1] && q[1] <= b[3]) {
                         continue;
                     }
@@ -477,7 +490,29 @@ fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], ran
                 let (da, db) = (dist[j - 1], dist[j]);
                 let f = if db == da { 0.0 } else { (rh - da) / (db - da) };
                 let c = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-                let z_edge = nearest(kxy, kz, c[0], c[1]).1;
+                // (a foot's end on the road's surface there: its centre's height and its bank at the edge's offset; at
+                // the centre's height a loop ramp's foot met a trunk banked 2 % away from it 0.25 m over its edge lane,
+                // US 11W in Kingsport TN; kernel 705)
+                let (_, zc, bi, bt) = nearest(kxy, kz, c[0], c[1]);
+                let kb = if !foot[i] {
+                    None
+                } else {
+                    match (&banks[k], &over[k]) {
+                        (Some(b), Some((_, _, at))) => trim_vals(b, at),
+                        (Some(b), None) => Some(b.clone()),
+                        _ => None,
+                    }
+                };
+                let z_edge = match kb {
+                    Some(b) if b.len() == kxy.len() && bi + 1 < b.len() => {
+                        let (a0, a1) = (kxy[bi], kxy[bi + 1]);
+                        let (dx, dy) = (a1[0] - a0[0], a1[1] - a0[1]);
+                        let l = dx.dhypot(dy);
+                        let off = if l > 1e-9 { ((c[1] - a0[1]) * dx - (c[0] - a0[0]) * dy) / l } else { 0.0 };
+                        zc + (b[bi] + (b[bi + 1] - b[bi]) * bt) * clip(off, -rh, rh)
+                    }
+                    _ => zc,
+                };
                 let mut k0 = j;
                 if (qq[j][0] - c[0]).dhypot(qq[j][1] - c[1]) < 0.05 {
                     k0 += 1;
@@ -1171,7 +1206,7 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
         let (mut out_i, mut out_e) = (Vec::new(), Vec::new());
         let mut q = None;
         if trim {
-            let (oi, oe, over) = trim_core(&p, &inp.half, &inp.road_half, &inp.abut, &inp.rank, &mut inp.bbox,
+            let (oi, oe, over) = trim_core(&p, &inp.half, &inp.road_half, &inp.abut, &inp.rank, &inp.rid, &inp.banks, &mut inp.bbox,
                                            &inp.widens, reach, ramp_m, t_max);
             if !oi.is_empty() {
                 // (the trimmed plans' lines in the plans packed; their cuttings dropped)
@@ -1371,6 +1406,50 @@ mod tests {
             assert_eq!(round1_key(x), Some(k), "round({x}, 1)");
         }
         assert_eq!(round1_key(f64::NAN), None);
+    }
+
+    #[test]
+    fn trim_core_never_trims_a_piece_onto_its_own_road() {
+        // (a ramp's body (rank 118) and its foot (rank 112) meeting at (30, 0), and a street's piece (rank 113) ending
+        // on another road's end the same way: only the other road's piece is trimmed)
+        let line = |x0: f64, x1: f64| -> Vec<[f64; 2]> { (0..=10).map(|i| [x0 + (x1 - x0) * i as f64 / 10.0, 0.0]).collect() };
+        let mut xy = line(-30.0, 0.0);
+        xy.extend(line(0.0, 30.0));
+        let p = Plans { z: vec![100.0; xy.len()], xy, off: vec![0, 11, 22] };
+        let (half, rh, abut) = ([9.0, 9.0], [7.0, 7.0], [[false; 2]; 2]);
+        let widens = vec![None, None];
+        let mut boxes = [[-39.0, -9.0, 9.0, 9.0], [-9.0, -9.0, 39.0, 9.0]];
+        let (oi, _, _) = trim_core(&p, &half, &rh, &abut, &[118, 112], &[5, 5], &[None, None], &mut boxes, &widens,
+                                   3.0, 15.0, 0.6);
+        assert!(oi.is_empty(), "a foot trimmed onto its own body: {oi:?}");
+        let mut boxes = [[-39.0, -9.0, 9.0, 9.0], [-9.0, -9.0, 39.0, 9.0]];
+        let (oi, _, _) = trim_core(&p, &half, &rh, &abut, &[118, 112], &[5, 6], &[None, None], &mut boxes, &widens,
+                                   3.0, 15.0, 0.6);
+        assert_eq!(oi, vec![1], "another road's piece is trimmed as before");
+    }
+
+    #[test]
+    fn a_foot_meets_a_banked_road_on_its_surface() {
+        // (a trunk along x, 12 m to its edge, banked 2 % down to its left (+y); a ramp's foot coming from +y ends on
+        // it at its centre's height; plan 2 is the foot's body, ranked over it; without it the plan is no foot)
+        let mut xy: Vec<[f64; 2]> = (0..=12).map(|i| [-30.0 + 5.0 * i as f64, 0.0]).collect();
+        xy.extend((0..=7).map(|i| [0.0, 30.0 - 4.0 * i as f64]));
+        xy.extend([[0.0, 60.0], [0.0, 30.0]]);
+        let p = Plans { z: vec![100.0; xy.len()], xy, off: vec![0, 13, 21, 23] };
+        let (half, rh, abut) = ([14.0, 5.0, 5.0], [12.0, 3.5, 3.5], [[false; 2]; 3]);
+        let widens = vec![None, None, None];
+        let banks = vec![Some(vec![-0.02; 13]), None, None];
+        let edge = |rank: [i64; 3]| {
+            let mut boxes = [[-44.0, -14.0, 44.0, 14.0], [-5.0, -3.0, 5.0, 35.0], [-5.0, 25.0, 5.0, 65.0]];
+            let (oi, _, over) = trim_core(&p, &half, &rh, &abut, &rank, &[7, 5, 5], &banks, &mut boxes, &widens, 3.0,
+                                          15.0, 0.6);
+            assert_eq!(oi, vec![1]);
+            let (nxy, nz, _) = over[1].as_ref().unwrap();
+            assert!((nxy[nxy.len() - 1][1] - 12.0).abs() < 1e-9, "cut at the trunk's edge");
+            nz[nz.len() - 1]
+        };
+        assert!((edge([116, 112, 118]) - 99.76).abs() < 1e-9, "a foot: on the trunk's banked surface");
+        assert!((edge([116, 112, 112]) - 100.0).abs() < 1e-9, "no foot: at the trunk's centre height, as before");
     }
 
     #[test]
