@@ -624,7 +624,10 @@ def entrance_checks(res, mouth_pts, tun, cells, graded_xy, ll):
                 d = b - a
                 L2 = np.maximum((d * d).sum(1), 1e-12)
                 t = ((q[:, None, :] - a[None]) * d[None]).sum(2) / L2[None]
-                inside = (t >= 0.0) & (t <= 1.0)
+                # (a road's ribbon: a metre on past each piece's ends, round the outside of a bend where two
+                # pieces meet: a face over the joint between a bore's floor and its approach is over the road)
+                slack = 0.0 if ribbons is None else 1.0 / np.sqrt(L2)[None]
+                inside = (t >= -slack) & (t <= 1.0 + slack)
                 pr = a[None] + np.clip(t, 0, 1)[..., None] * d[None]
                 dist = np.hypot(*(q[:, None, :] - pr).transpose(2, 0, 1))
                 ok = (dist <= hw + 0.3) & inside

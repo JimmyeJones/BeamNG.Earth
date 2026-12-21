@@ -422,6 +422,38 @@ class TwinTunnels(unittest.TestCase):
         a, b = self.parts()
         self.assertEqual(len(roads.twin_tunnels([a, b])), 1, "twins of one length still")
 
+    def test_staggered_twins_each_keep_a_tube_past_the_shared_one(self):
+        # (TWIN_OVERHANG, Shuto Ukishima / Ted Williams / Fort McHenry, 2026-12-21: where one twin's portal stands
+        # past the other's, its floor ran on without a tube (the pair's floors are built without one, the shared tube
+        # only where both run side by side): the ground cut away round it showed the void, 50-100 open squares a mouth)
+        a, b = self.parts()
+        b = ("b", b[1], np.array([[200.0, 9.5], [-40.0, 9.5]]), np.array([10.9, 9.8]), 0.0)
+        T = types.SimpleNamespace(parts=lambda cells, box: [a, b])
+
+        def bare(fid):
+            xy = {"a": a, "b": b}[fid][2]
+            q = np.c_[np.linspace(xy[0, 0], xy[-1, 0], 121), np.linspace(xy[0, 1], xy[-1, 1], 121)]
+            tubes = [c for c in roads._tunnel_chunks(T, [], (-60.0, -30.0, 240.0, 40.0))
+                     if c.get("tunnel") and not c.get("no_tube")]
+            hit = np.zeros(len(q), bool)
+            for c in tubes:
+                n = np.asarray(c["n"], np.float64)
+                for p0, p1 in zip(n[:-1, :2], n[1:, :2]):
+                    d = p1 - p0
+                    t = np.clip(((q - p0) @ d) / max(float(d @ d), 1e-9), 0.0, 1.0)
+                    hit |= np.hypot(*(q - p0 - t[:, None] * d).T) <= float(c["w"]) / 2 - 5.5 + 1e-6
+            return q[~hit]
+
+        self.assertEqual(len(bare("a")), 0, bare("a"))
+        self.assertEqual(len(bare("b")), 0, bare("b"))
+        with mock.patch.object(roads, "TWIN_OVERHANG", False):
+            self.assertGreater(len(bare("b")), 10, "as before: b's 40 m past a's portal open")
+        # (a piece twinned all its length: none)
+        self.assertEqual(roads.twin_overhangs(np.c_[a[2], a[3]], [np.c_[a[2], a[3]]]), [])
+        runs = roads.twin_overhangs(np.c_[b[2], b[3]], [np.array([[0.0, 4.75, 10.0], [200.0, 4.75, 11.0]])])
+        self.assertEqual(len(runs), 1)
+        self.assertTrue(np.allclose(runs[0][[0, -1], :2], [[0.0, 9.5], [-40.0, 9.5]]), runs[0])
+
     def test_unequal_twins_tube_reaches_both_outer_edges(self):
         # (TWIN_SPAN, the Ted Williams Tunnel, 2026-12-21: a 30 m wide carriageway and a 13 m ramp 1.5 m off its line
         # got a 23 m tube round them, 7 m of the wider's lanes outside it)

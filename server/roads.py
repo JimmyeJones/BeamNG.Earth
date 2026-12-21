@@ -13869,6 +13869,12 @@ TWIN_BOTH = os.environ.get("BNE_TWIN_BOTH", "on").strip().lower() not in ("0", "
 # (TWIN_SPAN) twins of unequal widths: their tube from the one's outer edge to the other's (_twin_pairs), 2026-12-21.
 # BNE_TWIN_SPAN=off: as before.
 TWIN_SPAN = os.environ.get("BNE_TWIN_SPAN", "on").strip().lower() not in ("0", "off", "false", "no")
+# (TWIN_OVERHANG) a twin's floor out past its pair's shared tube (staggered portals: the shared line runs only where both
+# are side by side) has its own tube there, with its own portal (twin_overhangs): the pair's floors are built without a
+# tube, so 8 m of the Shuto Ukishima ramp 6719ce58 lay open before the shared tube began, the ground cut away round it
+# showing the void (53 open squares), 2026-12-21. BNE_TWIN_OVERHANG=off: as before.
+TWIN_OVERHANG = os.environ.get("BNE_TWIN_OVERHANG", "on").strip().lower() not in ("0", "off", "false", "no")
+TWIN_OVERHANG_MIN_M = 2.0
 TWIN_JOIN_M = 1.0       # m: parts with ends this near, heading away from there opposite ways, are one tube going on
 # (BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) side-by-side underwater floors held at one floor ("twin_floor") and their
 # row's tube simplified to this vertically (_tunnel_chunks), not SIMPLIFY_Z_M: each floor simplified on its own came
@@ -13979,6 +13985,36 @@ def _twin_pairs(parts, both):
             out.append((i, j, mid[k0:k1 + 1], width))
             taken.update((i, j))
             break
+    return out
+
+
+def twin_overhangs(pts, mids):
+    """(TWIN_OVERHANG) The stretches [(k, 3)] of a twin's floor line pts (k, 3) that none of its pairs' shared tube
+    lines mids ([(k, 3)]; twin_tunnels': where the two run side by side) runs beside: its own tube there (a twin's
+    floor is built without one). Each shared line covers the floor between the points nearest its two ends; stretches
+    under TWIN_OVERHANG_MIN_M are dropped. Pure."""
+    pts = np.asarray(pts, np.float64)
+    if len(pts) < 2:
+        return []
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts[:, :2], axis=0).T))]
+    dense = max(int(s[-1] / 0.5), 1) + 1
+    sd = np.linspace(0.0, s[-1], dense)
+    pd = np.c_[dnp.interp(sd, s, pts[:, 0]), dnp.interp(sd, s, pts[:, 1])]
+    cover = []
+    for mid in mids:
+        mid = np.asarray(mid, np.float64)
+        if len(mid) < 2:
+            continue
+        at = [float(sd[int(np.argmin(dnp.hypot(pd[:, 0] - e[0], pd[:, 1] - e[1])))]) for e in (mid[0], mid[-1])]
+        cover.append((min(at), max(at)))
+    cover.sort()
+    out, s0 = [], 0.0
+    for lo, hi in cover + [(s[-1], s[-1])]:
+        if lo - s0 > TWIN_OVERHANG_MIN_M:
+            inner = (s > s0) & (s < lo)
+            ss = np.r_[s0, s[inner], lo]
+            out.append(np.c_[dnp.interp(ss, s, pts[:, 0]), dnp.interp(ss, s, pts[:, 1]), dnp.interp(ss, s, pts[:, 2])])
+        s0 = max(s0, hi)
     return out
 
 
@@ -14135,6 +14171,15 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
             if str(parts[i][0]).split("#")[0] in subsea and str(parts[j][0]).split("#")[0] in subsea:
                 twin_floors[parts[i][0]] = tuple(np.ascontiguousarray(np.c_[parts[q][2], parts[q][3]]) for q in (i, j))
             shared_job((i, j), i, mid, width, False)
+    if TWIN_OVERHANG:
+        for q in sorted(twinned - in_row):
+            fid, spec = parts[q][:2]
+            if str(fid).split("#")[0] in subsea:
+                continue
+            pts_q = np.c_[np.asarray(parts[q][2], np.float64)[:, :2], np.asarray(parts[q][3], np.float64)]
+            for run in twin_overhangs(pts_q, [mid for i, j, mid, _w in twins if q in (i, j)]):
+                jobs.append((fid, (pts_q[0, :2], pts_q[-1, :2]),
+                             [({**TUNNEL, "tunnel": True, "tube_only": True}, spec.width, run)], spec))
     for n, (fid, spec, xy, z, lon) in enumerate(parts):
         pts = np.c_[xy, z]
         # A covered road needs its own colliding floor even when its mapped surface normally belongs to the
