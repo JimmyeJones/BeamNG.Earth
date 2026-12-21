@@ -1110,8 +1110,47 @@ def field_heights(frame, elev, xy, r, sigma):
     return (wts[:, None] * z).sum(axis=0)
 
 
+PORTAL_WALL_ON = True      # a road's raw ground climbing a wall at a tunnel's mouth is not its road (portal_wall):
+PORTAL_WALL_M = 4.0         # a rise within this far of the portal (along the part) ...
+PORTAL_WALL_MIN_M = 5.0     # ... of this much or more over the ground's line beyond it (a structure's) ...
+PORTAL_WALL_BASE_M = 20.0   # ... that line fitted to this much of the road's ground from there on ...
+PORTAL_WALL_FIT_M = 0.5     # ... every sample of it within this of the line ...
+PORTAL_WALL_TREND = 0.15    # ... and the line's grade no steeper than this (a road's): the ground a road lies on
+
+
+def portal_wall(z, at_end, step):
+    """A part's profile samples z (each step m apart) with the wall at one end lowered: at_end, its last sample is a
+    tunnel's portal, else its first. Raw elevation at a mouth is the hill over the tube, its portal structure or a
+    retaining wall: the road's own samples there stood on it, and the end held at its height raised the whole approach
+    (a street's carriageway ramped 10 m up over its ground to the wall's top at Stuttgart's Heslach tunnel, the tube's
+    floor then climbing a 32 % stub to it). The wall: the portal's sample PORTAL_WALL_MIN_M or more over the line of
+    the ground beyond PORTAL_WALL_M (PORTAL_WALL_BASE_M of it, even within PORTAL_WALL_FIT_M, no steeper than
+    PORTAL_WALL_TREND): the samples nearer the portal are held no higher than that line carried on, the road graded
+    through the wall from the ground before it. Otherwise z as it is (a road climbing into the hill, a mountainside's
+    slope reaching the road: the ground's own). Pure."""
+    z = np.asarray(z, np.float64)
+    q = z[::-1] if at_end else z
+    d = np.arange(len(q), dtype=np.float64) * step
+    near = d < PORTAL_WALL_M - 1e-9
+    base = ~near & (d <= PORTAL_WALL_M + PORTAL_WALL_BASE_M + 1e-9)
+    if int(base.sum()) < 3:
+        return z
+    db, zb = d[base], q[base]
+    dm, zm = float(db.mean()), float(zb.mean())
+    var = float(dnp.sq(db - dm).sum())
+    sl = float(((db - dm) * (zb - zm)).sum()) / var
+    ref = zm + sl * (d - dm)
+    if (abs(sl) > PORTAL_WALL_TREND or float(np.abs(zb - ref[base]).max()) > PORTAL_WALL_FIT_M
+            or q[0] - ref[0] < PORTAL_WALL_MIN_M):
+        return z
+    q = q.copy()
+    q[near] = np.minimum(q[near], ref[near])
+    return q[::-1].copy() if at_end else q
+
+
 def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, coarse=False, obs=None, decks=None,
-               rings=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None):
+               rings=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None,
+               portals=None):
     """plan_road for many (lonlat, spec) parts with one elev call (its cost is per call); abut: per part (start, end)
     flags, the ends leading onto a bridge (fill_abutment); ext: per part (before, after), the lines (k, 2) in the frame
     from its start / end outward along the part the road goes on in (Grader._extensions), or None: their ground is in
@@ -1127,7 +1166,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     part (before, after), None unknown), whose samples a landing then takes by their road (gap_apply); bank_through(xy
     (2,)) -> bool (BNE_ROADSHAPE=decks: Grader._deck_end_simple): a banked road's end onto a bridge whose deck banks
     with it (a simple structure's, roadshape) keeps its curve's context and is not faded level there. Pure given elev,
-    obs and bank_through."""
+    obs and bank_through. portals: per part (start, end) flags, the ends at a tunnel's portal (_Planner._portal_ends):
+    a wall in the ground there is graded through (portal_wall)."""
     if not parts:
         return []
     ll = np.concatenate([lonlat for lonlat, _ in parts])
@@ -1220,6 +1260,13 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             if o is not None and len(o) == len(xy) and np.isfinite(o).any():
                 zx = zx.copy()
                 zx[nb:nb + len(xy)] = np.where(np.isfinite(o), o, zx[nb:nb + len(xy)])
+        if portals is not None and PORTAL_WALL_ON:
+            # (an end at a tunnel's portal with no road going on from it: its own samples alone, before the smoothing
+            # that holds its end)
+            for at_end, n_ext in ((False, nb), (True, na)):
+                onto_deck = abut is not None and ABUT_FILL_ON and bool(abut[j][int(at_end)])
+                if portals[j][int(at_end)] and not n_ext and not onto_deck:
+                    zx = portal_wall(zx, at_end, step)
         ab = (False, False)
         if abut is not None and ABUT_FILL_ON:
             ab = (bool(abut[j][0]), bool(abut[j][1]))
@@ -3353,6 +3400,13 @@ class _Planner:
                 except Exception as e:      # each part smoothed alone rather than no grading
                     _caught(e)
                     log.debug("grading: road chains of %s: %s: %s", key, type(e).__name__, e)
+            portals = None
+            if PORTAL_WALL_ON and parts:
+                try:
+                    portals = self._portal_ends(parts)
+                except Exception as e:      # the walls as the data has them rather than no grading
+                    _caught(e)
+                    log.debug("grading: tunnel portals of %s: %s: %s", key, type(e).__name__, e)
             landings = None
             if FAST_GAP and parts:
                 try:
@@ -3369,7 +3423,7 @@ class _Planner:
                                                                          decks=self._decks_near(key), rings=rings,
                                                                          landings=landings, part_ids=pids,
                                                                          ext_ids=ext_ids, bank_through=through,
-                                                                         rough=rough)):
+                                                                         rough=rough, portals=portals)):
                 if p is not None:
                     p.rid = road_id(fid)
                     import lanesections
@@ -3654,6 +3708,62 @@ class _Planner:
             self._marks_at("_chain_memo", key)
         return out
 
+    @_marked("_tunnel_end_memo", lambda self, key: key)
+    def _tunnel_ends(self, key):
+        """The ends (n, 2) in the frame of cell key's roads' tunnel parts (roads.tunnel_parts), as the portals at a node
+        in it are looked for (_portal_ends: every cell planning a part asks its ends' own cells). Kept per cell."""
+        memo = self.__dict__.setdefault("_tunnel_end_memo", {})
+        with self.lock:
+            got = memo.get(key)
+            self._marks_seen("_tunnel_end_memo", key)
+        if got is not None:
+            return got
+        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+        ends = []
+        if feats is not None and len(feats):
+            sub = feats.attrs.get("subtype")        # (the roads' tunnels: not a railway's)
+            cls = feats.attrs.get("class")
+            for i in range(len(feats)):
+                if (sub is not None and str(sub[i]) != "road") or (cls is not None and str(cls[i]) in UNGRADED):
+                    continue
+                for part in roadsmod.tunnel_parts(feats, i):
+                    if len(part) >= 2:
+                        ends += [part[0], part[-1]]
+        got = np.zeros((0, 2))
+        if ends:
+            ll = np.asarray(ends, np.float64)
+            e, n, _ = self.frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+            got = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+        with self.lock:
+            if len(memo) > 64:
+                memo.clear()
+            memo[key] = got
+            self._marks_at("_tunnel_end_memo", key)
+        return got
+
+    def _portal_ends(self, parts):
+        """plan_roads' portals of parts [(lonlat, spec)]: per part (start, end), True where that end lies within
+        CHAIN_JOIN_M of a tunnel part's end in its own cell (_tunnel_ends): the road goes into a tunnel there."""
+        out = []
+        if not parts or not PORTAL_WALL_ON:
+            return None
+        q = np.asarray([ll[k] for ll, _sp in parts for k in (0, -1)], np.float64).reshape(-1, 2)
+        cells = mapcells.cells_of(q[:, 1], q[:, 0])
+        qe, qn, _ = self.frame.geodetic_to_enu(q[:, 1], q[:, 0], 0.0)
+        qe, qn = np.asarray(qe, np.float64), np.asarray(qn, np.float64)
+        hit = np.zeros(len(q), bool)
+        for key in sorted(set(cells), key=str):
+            te = self._tunnel_ends(key)
+            if not len(te):
+                continue
+            for i in (i for i, c in enumerate(cells) if c == key):
+                hit[i] = bool((dnp.hypot(te[:, 0] - qe[i], te[:, 1] - qn[i]) <= CHAIN_JOIN_M).any())
+        if not hit.any():
+            return None
+        for j in range(len(parts)):
+            out.append((bool(hit[2 * j]), bool(hit[2 * j + 1])))
+        return out
+
     def _extensions(self, parts, ids, with_ids=False):
         """plan_roads' ext of a cell's parts [(lonlat, spec)] (ids: their features'): per part (before, after), the line
         from each end outward along the part the road goes on in there (earthfast.chain_extensions), 3 sigma of its
@@ -3827,7 +3937,7 @@ class _Planner:
                 # taken, and Castlegar's 0a58d21e differed by 5e-6 m between batch and alone, M5 round 7)
                 plans = plan_roads(self.frame, parts, self.elev, None, ext, cuts=False,
                                    landings=self._landings_of(parts), part_ids=[asks[n][0][6] for n, _p in jobs],
-                                   ext_ids=eids,
+                                   ext_ids=eids, portals=self._portal_ends(parts),
                                    **self._strong_args(cell, parts[0][0]))
                 for (n, (part, last, whole)), p in zip(jobs, plans):
                     self._strong_keep(asks[n][0], keys[n], p, last, whole)
@@ -3909,7 +4019,7 @@ class _Planner:
                 (self._extensions([(part, cand[4])], [cand[5]]), None)
             p = plan_roads(self.frame, [(part, cand[4])], self.elev, None, ext, cuts=False,
                            landings=self._landings_of([(part, cand[4])]), part_ids=[cand[6]], ext_ids=eids,
-                           **self._strong_args(cell, part))[0]
+                           portals=self._portal_ends([(part, cand[4])]), **self._strong_args(cell, part))[0]
             self._strong_keep(cand, k, p, last, whole)
         except Exception as e:      # not held rather than no grading
             _caught(e)

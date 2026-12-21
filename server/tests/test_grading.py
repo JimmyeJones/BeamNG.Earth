@@ -1056,6 +1056,58 @@ class GraderTest(unittest.TestCase):
         self.assertEqual(len(two), 2)
 
 
+class PortalWallTest(unittest.TestCase):
+    """A road's raw ground climbing a wall at a tunnel's mouth (the hill over the tube, its portal structure: 10 m in
+    the last 2 m at Stuttgart's Heslach tunnel) is not its road (grading.portal_wall): graded through it from the
+    ground before it, not held to the wall's top with the whole approach ramped up to it."""
+
+    @staticmethod
+    def ground(wall=10.0, climb=0.02):
+        def elev(la, lo):
+            e, _n, _ = FRAME.geodetic_to_enu(la, lo, 0.0)
+            e = np.asarray(e, np.float64)
+            return 100.0 + climb * e + np.where(e > -2.0, wall, 0.0) + np.where(e > 0.0, 0.1 * e, 0.0)
+        return elev
+
+    def plans(self, elev, tunnel=True, on=True):
+        # the street ends at (0, 0), where its tunnel goes on into the hill (or, without the tunnel, nothing does)
+        lines = [[(-150, 0), (0, 0)]] + ([[(0, 0), (300, 0)]] if tunnel else [])
+        f = features(lines, ["primary"] * len(lines), flags=[(1, "is_tunnel")] if tunnel else [])
+        with unittest.mock.patch.object(grading, "PORTAL_WALL_ON", on):
+            g = grading.Grader(FRAME, FakeMD(f), elev)
+            return {fid: p for fid, p in g._cell_plans(mapcells.cell_of(LAT, LON))}
+
+    def test_a_wall_at_a_portal_is_graded_through(self):
+        p = self.plans(self.ground())["id000"]
+        self.assertLess(abs(p.z[-1] - 100.0), 0.5, "the portal at the ground before the wall, not on its top")
+        far = p.xy[:, 0] < -40.0
+        self.assertLess(float(np.abs(p.z[far] - (100.0 + 0.02 * p.xy[far, 0])).max()), 0.3,
+                        "the approach on its ground")
+        self.assertGreater(self.plans(self.ground(), on=False)["id000"].z[-1], 108.0,
+                           "the data's wall, without the rule")
+
+    def test_a_road_climbing_into_its_portal_or_a_wall_without_one_keeps_its_ground(self):
+        steep = self.ground(wall=0.0, climb=0.12)       # a 12 % grade up to the mouth: the road's own
+        np.testing.assert_array_equal(self.plans(steep)["id000"].z, self.plans(steep, on=False)["id000"].z)
+        bare = self.ground()                             # the wall with no tunnel there: not this rule's
+        np.testing.assert_array_equal(self.plans(bare, tunnel=False)["id000"].z,
+                                      self.plans(bare, tunnel=False, on=False)["id000"].z)
+
+    def test_portal_wall_on_its_own(self):
+        z = np.r_[np.full(20, 50.0), 55.0, 60.0]         # 2 m steps, a 10 m wall in the last 2 m
+        got = grading.portal_wall(z, True, 2.0)
+        np.testing.assert_allclose(got[-2:], 50.0)
+        np.testing.assert_array_equal(got[:-2], z[:-2])
+        np.testing.assert_allclose(grading.portal_wall(z[::-1], False, 2.0), got[::-1])
+        low = np.r_[np.full(20, 50.0), 52.0, 54.0]       # 4 m: a ramp's, a kerb's or a deck's, not a structure's
+        np.testing.assert_array_equal(grading.portal_wall(low, True, 2.0), low)
+        slope = np.r_[np.full(20, 50.0), 51.5, 53.0, 55.0, 60.0]   # the slope's foot 8 m out: a hillside's, not a wall
+        np.testing.assert_array_equal(grading.portal_wall(slope, True, 2.0), slope)
+        ramp = np.r_[50.0 + 0.2 * 2.0 * np.arange(20), 70.0]      # the ground beyond at 20 %: no road's ground to go by
+        np.testing.assert_array_equal(grading.portal_wall(ramp, True, 2.0), ramp)
+        np.testing.assert_array_equal(grading.portal_wall(z[-4:], True, 2.0), z[-4:])     # too short for a line
+
+
 class ChainTest(unittest.TestCase):
     """A road split at a junction (GitHub #266, BR-381): its parts are smoothed as one road."""
 
