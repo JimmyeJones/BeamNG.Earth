@@ -2,6 +2,7 @@
 import os
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
 import autodrive_perf as ad  # noqa: E402
@@ -68,3 +69,47 @@ class HitchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlacementTest(unittest.TestCase):
+    """Manhattan 2026-12-20: in degraded loading the start snap took the car 1.28 km to a node whose ground had not
+    loaded (a surface 4.9 m under its road), the street arrived under the standing car and threw it up (a crash), and
+    each crash's RESET_PHYSICS put it back under the street."""
+    NODE = {"id": "n1", "x": 10.0, "y": 20.0, "z": 4.7, "dx": 1.0, "dy": 0.0, "d": 12.0, "surf": 4.65}
+
+    def test_a_near_node_on_its_loaded_ground_is_taken(self):
+        self.assertTrue(ad.placement(self.NODE)[0])
+
+    def test_a_far_node_is_refused(self):
+        self.assertFalse(ad.placement(dict(self.NODE, d=1277.1))[0])
+
+    def test_a_node_without_its_ground_is_refused(self):
+        self.assertFalse(ad.placement(dict(self.NODE, surf=None))[0])
+        self.assertFalse(ad.placement(dict(self.NODE, surf=-0.24))[0], "a lower surface 4.9 m under the road")
+        self.assertFalse(ad.placement({"err": "no node"})[0])
+
+    def test_place_waits_for_the_ground_then_sets_the_car_on_it(self):
+        answers = [dict(self.NODE, surf=-0.24), dict(self.NODE, d=900.0), dict(self.NODE)]
+        sent = []
+        with unittest.mock.patch.object(ad, "lua_json", side_effect=lambda code: answers.pop(0)), \
+                unittest.mock.patch.object(ad, "lua", side_effect=lambda code: sent.append(code) or "placed"), \
+                unittest.mock.patch.object(ad.time, "sleep"):
+            line = ad.place("snap", 5)
+        self.assertIn("node n1", line)
+        self.assertEqual(len(sent), 1, "placed once, on the third answer")
+        self.assertIn("5.15", sent[0], "0.5 m over the loaded surface")
+        self.assertIn("true)", sent[0], "repaired as it is set down")
+
+    def test_place_leaves_the_car_when_no_answer_is_taken(self):
+        sent = []
+        with unittest.mock.patch.object(ad, "lua_json", return_value=dict(self.NODE, surf=None)), \
+                unittest.mock.patch.object(ad, "lua", side_effect=lambda code: sent.append(code)), \
+                unittest.mock.patch.object(ad.time, "sleep"):
+            line = ad.place("snap", 3)
+        self.assertEqual(sent, [])
+        self.assertIn("not placed", line)
+
+    def test_a_crash_is_recovered_by_a_placement_not_reset_physics(self):
+        src = open(ad.__file__, encoding="utf-8").read()
+        self.assertNotIn("requestReset(RESET_PHYSICS)')", src)
+        self.assertIn('place(ROUTE_SNAP_LUA, 15, name="recovery")', src)

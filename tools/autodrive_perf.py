@@ -14,7 +14,7 @@ open) and writes <out>/drive.mp4 without its audio track (the microphone is in i
 Checks (the user, 2026-10-14: "add a check to see if the car crashes or stops"): a crash (the car's damage jumps by
 CRASH_DAMAGE between polls), a stop (slower than STALL_MS for STOP_S while the destination is still ahead) and
 leaving the route by OFF_ROUTE_M are events: events.jsonl, a screenshot each (event_<n>.jpg), listed in the
-summary. A crash or a stop ends the run (--keep-going drives on: after a crash the car is reset in place first).
+summary. A crash or a stop ends the run (--keep-going drives on: after a crash the car is repaired and set on its route's nearest node, on loaded ground).
 Writes <out>/samples.jsonl (one poll per line) and <out>/summary.json; prints the summary. The game's MCP server
 must be on (Options > Advanced) and the companion server running.
 """
@@ -351,24 +351,27 @@ def _causes(rows):
     return {k: list(v) for k, v in sorted(out.items(), key=lambda kv: -kv[1][0])}
 
 
+# A placement (the snaps below, a crash's recovery) is a road-graph node: the Lua finds the candidate and the surface
+# under it, placement() decides, PLACE_LUA moves the car. A node farther than SNAP_MAX_M from the car is refused (in
+# degraded loading the graph near the car was not there yet and the snap took the car 1.28 km to a place whose ground
+# had not loaded, Manhattan 2026-12-20), and so is a node with no surface within GROUND_TOL_M of its road's height (the
+# car stood 4.4 m under the street on a lower surface until the street arrived and threw it up): the caller waits and
+# asks again.
+SNAP_MAX_M = 150.0
+GROUND_TOL_M = 1.5
+
 # The car on the nearest road-graph node (a teleport lands it where the point is, a sidewalk or a field: the AI
 # then drove along a sidewalk into a pole, 2026-10-15), facing the linked node that points most toward the goal.
 SNAP_LUA = r"""
 local tlat, tlon, minSpeed = %r, %r, %r
 local m = map.getMap()
 local veh = getPlayerVehicle(0)
-if not (m and m.nodes and veh) then return 'snap: no graph' end
+if not (m and m.nodes and veh) then return jsonEncode({err = 'no graph'}) end
 local p = veh:getPosition()
 local st = beamngEarth_core and beamngEarth_core._state and beamngEarth_core._state()
 local a = st and st.anchor
 local gx, gy = 0, 0
 if a and a.geodeticToEnu then gx, gy = a:geodeticToEnu(tlat, tlon, 0) end
--- never a node in the water (the sea over its ground: Baltimore's harbour, 2026-12-20; gps.wetAt)
-local gps = require('beamngEarth/gps')
-local function wet(pos)
-  local g = be:getSurfaceHeightBelow(pos + vec3(0, 0, 3))
-  return gps.wetAt(pos.x, pos.y, (g and g > -1e6) and g or pos.z)
-end
 -- every edge both ways it may be driven (the game keeps an edge on one node only; one-way edges from their inNode),
 -- fast enough, running toward the goal: the nearest one's start
 local best, bd, bdir = nil, math.huge, nil
@@ -383,17 +386,16 @@ local function try(from, to, e)
   local T = math.sqrt(tx * tx + ty * ty)
   if L < 1 or (T > 0 and (dx * tx + dy * ty) / (L * T) < 0.3) then return end
   local d = (A.pos.x - p.x) ^ 2 + (A.pos.y - p.y) ^ 2
-  if d < bd and not wet(A.pos) then best, bd, bdir = from, d, vec3(dx / L, dy / L, 0) end
+  if d < bd then best, bd, bdir = from, d, {dx / L, dy / L} end
 end
 for id, n in pairs(m.nodes) do
   for other, e in pairs(n.links or {}) do try(id, other, e); try(other, id, e) end
 end
-if not best then return 'snap: no node' end
+if not best then return jsonEncode({err = 'no node'}) end
 local n = m.nodes[best]
-local rot = quatFromDir(bdir, vec3(0, 0, 1))
 local z = be:getSurfaceHeightBelow(n.pos + vec3(0, 0, 3))
-spawn.safeTeleport(veh, vec3(n.pos.x, n.pos.y, ((z and z > -1e6) and z or n.pos.z) + 0.5), rot)
-return string.format('snap: node %%s %%.1f m away', tostring(best), math.sqrt(bd))
+return jsonEncode({id = tostring(best), x = n.pos.x, y = n.pos.y, z = n.pos.z, dx = bdir[1], dy = bdir[2],
+  d = math.sqrt(bd), surf = (z and z > -1e6) and z or nil})
 """
 
 # On the GPS route: the car set at the route's node nearest it (not the last two), facing the next one (a start on the
@@ -405,30 +407,67 @@ ROUTE_SNAP_LUA = r"""
 local gm = rawget(_G, 'core_groundMarkers')
 local veh = getPlayerVehicle(0)
 local m = map.getMap()
-if not (gm and gm.routePlanner and veh and m and m.nodes) then return 'route snap: no route' end
-local gps = require('beamngEarth/gps')
-local ids = gps.pathNodes(gm.routePlanner.path)
+if not (gm and gm.routePlanner and veh and m and m.nodes) then return jsonEncode({err = 'no route'}) end
+local ids = require('beamngEarth/gps').pathNodes(gm.routePlanner.path)
 local p = veh:getPosition()
 local best, bd = nil, math.huge
-local function wet(pos)       -- (never onto a node in the water: Baltimore's harbour, 2026-12-20)
-  local g = be:getSurfaceHeightBelow(pos + vec3(0, 0, 3))
-  return gps.wetAt(pos.x, pos.y, (g and g > -1e6) and g or pos.z)
-end
 for k = 1, #ids - 2 do
   local n = m.nodes[ids[k]]
-  if n and n.pos and m.nodes[ids[k + 1]] and not wet(n.pos) then
+  if n and n.pos and m.nodes[ids[k + 1]] then
     local d = (n.pos.x - p.x) ^ 2 + (n.pos.y - p.y) ^ 2
     if d < bd then best, bd = k, d end
   end
 end
-if not best then return 'route snap: no node' end
+if not best then return jsonEncode({err = 'no node'}) end
 local A, B = m.nodes[ids[best]].pos, m.nodes[ids[best + 1]].pos
 local dir = vec3(B.x - A.x, B.y - A.y, 0):normalized()
-local rot = quatFromDir(dir, vec3(0, 0, 1))
 local z = be:getSurfaceHeightBelow(A + vec3(0, 0, 3))
-spawn.safeTeleport(veh, vec3(A.x, A.y, ((z and z > -1e6) and z or A.z) + 0.5), rot)
-return string.format('route snap: node %d of %d, %.1f m away', best, #ids, math.sqrt(bd))
+return jsonEncode({id = string.format('%d of %d', best, #ids), x = A.x, y = A.y, z = A.z, dx = dir.x, dy = dir.y,
+  d = math.sqrt(bd), surf = (z and z > -1e6) and z or nil})
 """
+
+# The car on a placement's node, 0.5 m over its surface, facing (dx, dy), repaired (safeTeleport's resetVehicle, as
+# core.lua's teleport: the reset is at the new place, which becomes the one a later reset returns to).
+PLACE_LUA = r"""
+local veh = getPlayerVehicle(0)
+local rot = quatFromDir(vec3(%r, %r, 0), vec3(0, 0, 1))
+spawn.safeTeleport(veh, vec3(%r, %r, %r), rot, nil, nil, false, nil, true)
+return 'placed'
+"""
+
+
+def placement(c, max_m=SNAP_MAX_M, tol_m=GROUND_TOL_M):
+    """(ok, why) for a candidate node c (the snaps' JSON: x, y, z the node, d m from the car, surf the surface height
+    under it or None; err when there is none): near enough, and its road's ground loaded under it."""
+    if not c or c.get("err"):
+        return False, (c or {}).get("err", "no answer")
+    if c.get("d") is None or c["d"] > max_m:
+        return False, "node %.0f m away (more than %.0f)" % (c.get("d") or -1, max_m)
+    if c.get("surf") is None:
+        return False, "no ground under the node yet"
+    if abs(c["surf"] - c["z"]) > tol_m:
+        return False, "the surface under the node is %.1f m off its road (%.1f vs %.1f): ground not loaded yet" % (
+            c["surf"] - c["z"], c["surf"], c["z"])
+    return True, "node %s %.1f m away" % (c.get("id"), c["d"])
+
+
+def place(lua_code, tries, wait_s=2.0, name="snap"):
+    """Ask lua_code (a snap) for a candidate up to tries times, wait_s apart, until placement() takes one; place the car
+    there. Returns the line to print (the car is left where it is when none is taken)."""
+    why = "no try"
+    for k in range(tries):
+        try:
+            c = lua_json(lua_code)
+        except (Exception, SystemExit) as e:
+            c = {"err": str(e)}
+        ok, why = placement(c)
+        if ok:
+            lua(PLACE_LUA % (c["dx"], c["dy"], c["x"], c["y"], c["surf"] + 0.5))
+            return "%s: %s" % (name, why)
+        if k + 1 < tries:
+            time.sleep(wait_s)
+    return "%s: not placed, %s" % (name, why)
+
 
 
 def main():
@@ -475,12 +514,8 @@ def main():
             print("the teleport did not happen within 300 s", file=sys.stderr)
         time.sleep(a.settle)
     if a.start:                     # on the road: the nearest graph node, facing along its edge toward the goal
-        for _ in range(30):         # (the new place's road graph can come a while after the settle)
-            r = lua(SNAP_LUA % (a.to[0], a.to[1], a.snap_kmh / 3.6))
-            if "snap: node" in r:
-                break
-            time.sleep(2)
-        print(r, flush=True)
+        # (the new place's road graph and ground can come a while after the settle: up to 3 min in degraded loading)
+        print(place(SNAP_LUA % (a.to[0], a.to[1], a.snap_kmh / 3.6), 90), flush=True)
         time.sleep(3)
     fast = repr(a.ai_mph * 0.44704) if a.ai_mph else "nil"
     lua("require('beamngEarth/gps').speedOverride = %s return 1" % (fast if not a.fast_after else "nil"))
@@ -506,7 +541,7 @@ def main():
             except (Exception, SystemExit):
                 g = None
             if g and g.get("off") is not None and not g.get("planning"):
-                print(lua(ROUTE_SNAP_LUA), flush=True)
+                print(place(ROUTE_SNAP_LUA, 30, name="route snap"), flush=True)
                 time.sleep(3)
                 break
     lua("return tostring(beamngEarth_settings.uiGpsAutodrive(true).autodrive)")
@@ -550,9 +585,11 @@ def main():
                             break
                         if ev["kind"] == "crash" and a.keep_going:
                             # (the user, 2026-10-29: "just reset the vehicle if the ai driver crashes during a test
-                            # run"): repaired in place, autodrive on again
+                            # run"): repaired and set on the route's node nearest it, on loaded ground, autodrive on
+                            # again. (RESET_PHYSICS put the car back where it had been spawned: under the street
+                            # once the ground had arrived over that spot, three more "crashes", Manhattan 2026-12-20)
                             time.sleep(1.5)
-                            lua("getPlayerVehicle(0):queueLuaCommand('obj:requestReset(RESET_PHYSICS)') return 1")
+                            print(place(ROUTE_SNAP_LUA, 15, name="recovery"), flush=True)
                             time.sleep(2.0)
                             lua("beamngEarth_settings.uiGpsAutodrive(true) return 1")
                             print("reset after the crash", flush=True)
