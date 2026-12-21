@@ -63,6 +63,7 @@ SIMPLIFY_Z_M = 0.05     # ... and the vertical one of lines drawn at their own h
 MAX_NODES = 100         # nodes per DecalRoad (Road Spline's chunk size)
 MAX_SPACING = 12.0      # m between nodes at most (official maps: median 11-12 m)
 BUILD_PER_POSE = 4      # tiles started per pose at most
+POSE_TICK_S = 1e-6      # a pose's time at least this much after the last one's (GeoTracker.on_pose: Windows' clock steps)
 # At speed the tiles reach along the car's path (the user, 2026-10-19: "Going high speeds the road texture can struggle
 # to keep up ... even if we have to sacrifice some things further away from the car"): above FAST_MS the tiles within
 # CORRIDOR_M of the path ahead are wanted too, up to LEAD_S of driving (LEAD_MAX_M at most), and every wanted tile is
@@ -17744,6 +17745,14 @@ class GeoTracker:
             self.pool = TileJobs(BUILD_PER_POSE, "roads-geo")
         self.clock = getattr(loop, "now", None) or time.monotonic
         now = self.clock()
+        # (each pose's own time, later than the last one's: road_geo stamps the tiles this pose wants with it (wanted_at)
+        # and _forget_left_shorts reads "wanted by this pose" as that stamp. Windows' monotonic clock moves in ~15.6 ms
+        # steps, so two poses in one step shared it and a tile the car had left still read as wanted, its short state
+        # kept; test_deckseat's left-unsent test failed there from the start, 2026-12-21)
+        last = self.__dict__.get("pose_now")
+        if last is not None and now <= last:
+            now = last + POSE_TICK_S
+        self.pose_now = now
         # (a tile the mod's deck guard waits on (deck_first: its bridge's collision) that is cooling down after a failed
         # build, most often one built speculatively: retried at once the first time it is waited on, not after up to
         # fail_retry_s's 5 min; once per tile until it builds or the anchor changes, Codex stallfix #10)

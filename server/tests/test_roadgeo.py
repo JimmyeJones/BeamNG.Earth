@@ -32,12 +32,18 @@ import fast  # noqa: E402
 import geodesy  # noqa: E402
 import geotiles  # noqa: E402
 import grading  # noqa: E402
+import netfetch  # noqa: E402
 import roads  # noqa: E402
 
 LAT, LON = 39.2834, -76.5934
 from geo_test_cache import SOURCE, work_cache
 
 HAVE_DATA = os.path.isdir(os.path.join(SOURCE, "mapdata")) and os.environ.get("BNGE_ROADGEO_REAL", "1") != "0"
+# (a map data cache without Fells Point's inputs for the current Overture release (overturepick.RELEASE: a cache from an
+# older release, or one that never went there) cannot build the tiles offline: skipped, not failed. HAVE_DATA alone
+# only saw the folder: a PC whose cache had nothing but the fuel and cip layers failed both tests on netfetch.Offline,
+# read as a determinism break, 2026-12-21)
+OFFLINE_SKIP = "the map data cache lacks Fells Point's inputs for this Overture release (built offline: netfetch.Offline)"
 
 
 def east(lat, lon, km):
@@ -302,6 +308,8 @@ class RealDataTest(unittest.TestCase):
                     r = subprocess.run([sys.executable, os.path.join(here, "roadgeo_content.py"), os.path.join(tmp, str(i)),
                                         str(LAT), str(LON), str(alat), str(alon)], env=dict(os.environ, BNGE_GEO_WORK_CACHE=cache), capture_output=True, text=True,
                                        timeout=900)
+                if r.returncode and "netfetch.Offline" in r.stderr:
+                    self.skipTest(OFFLINE_SKIP)
                 self.assertEqual(r.returncode, 0, r.stderr[-2000:])
                 outs.append(r.stdout)
             self.assertTrue(outs[0].strip(), "content written")
@@ -335,7 +343,10 @@ class RealDataTest(unittest.TestCase):
                 z = bw.ground(f, la, lo, bw._s.dem.sample(la, lo, 15))
                 return g.apply(la, lo, z, grading.ROAD_LIFT) if g is not None else z
             for k in keys:
-                r = bw.roads_geo(1, LAT, LON, 15, k[0], k[1], 15, out, "/x", True, 0.0, True, False, True, q, True)
+                try:
+                    r = bw.roads_geo(1, LAT, LON, 15, k[0], k[1], 15, out, "/x", True, 0.0, True, False, True, q, True)
+                except netfetch.Offline:
+                    self.skipTest(OFFLINE_SKIP)
                 data = json.load(open(os.path.join(out, os.path.basename(r["skin"][0]))))
                 self.assertIn("road", data)
                 d = cdae.read(os.path.join(out, os.path.basename(data["road"]["shape"])))
