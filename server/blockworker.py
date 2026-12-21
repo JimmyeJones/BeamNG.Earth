@@ -2582,6 +2582,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     racedig.tile_clear(frame, cells, props, wires, elev, _s.md)
     P.signs = signs
     P.chunks, P.ctx, P.walks, P.box, P.origin = chunks, ctx, walks, box, (x0, y0, 0.0)
+    P.cover = cover                 # (the skin's decks clamped off the ground carriageways as deck()'s: roadmesh._gore_clamp)
     P.custom, P.custom_entries = _custom, _entries
     if bands:
         # Wired supports have already been decided with the unowned conductor context.
@@ -2617,7 +2618,7 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
                     pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=out_dir, vfs_dir=vfs_dir,
                     de_junctions=de_junctions, towns_on=towns_on, wear=wear, seat=seat)
     mesh = roadmeshmod.build(frame, P.chunks, P.elev, P.origin, lift, clip=P.box, follow=True, q=q, drawn=P.drawn,
-                             context=P.ctx)
+                             context=P.ctx, ground=P.cover)
     mark("mesh")
     if not lift:                    # (detail mode, the road lift over the drawn block: the block draws the squares)
         mesh = _with_plazas(mesh, frame, P.box, P.elev, P.origin, getattr(_s, "surface", None))
@@ -2835,7 +2836,7 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         data["h"] = h
         text = json.dumps(data, separators=(",", ":"), sort_keys=True)
         _write_bytes(os.path.join(out_dir, names["json"]), text.encode("utf-8"))
-        inputs = {"chunks": P.chunks, "ctx": P.ctx, "walks": P.walks_raw, "h": h}
+        inputs = {"chunks": P.chunks, "ctx": P.ctx, "walks": P.walks_raw, "h": h, "cover": P.cover}
         if getattr(P, "cliff", None) is not None:
             inputs["cliff_strips"] = P.cliff.strip_inputs
         if getattr(P, "surface_until", None) is not None:
@@ -3434,7 +3435,8 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
         chunks = snowroad.remap_chunks(chunks, snow_lines, snow)
         mark("snow")
     mesh = roadmeshmod.build(frame, chunks, elev, origin, lift, clip=bbox, follow=True, q=q, drawn=drawn,
-                             context=ctx, clip_poly=quad)
+                             context=ctx, clip_poly=quad,
+                             ground=_map_chunks(tile.frame, frame, inputs.get("cover") or []))
     mark("mesh")
     if not lift:                    # (detail mode, the road lift over the drawn block: the block draws the squares)
         mesh = _with_plazas(mesh, frame, bbox, elev, origin, getattr(_s, "surface", None), quad=quad)
