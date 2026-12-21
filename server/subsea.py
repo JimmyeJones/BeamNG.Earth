@@ -42,6 +42,15 @@ YIELD_GRADE = .06
 # elevation shows on the surface where the real one lies in a cut (George Massey's south portal asked 0.7 m): such a
 # network stays left out.
 PIN_DROP_MAX_M = 0.25
+# ... and where nothing above solves it (default) or RELAX's reach does not: the least grade in PORTAL_GRADES (one
+# percent steps over GRADE, up to PORTAL_GRADE_MAX) that meets the bounds, the cover yielding near the portals as at
+# YIELD_GRADE. A portal whose elevation (and the road graded on it) stands on a hump over its approach's cut, the bank
+# close inside: the George Massey Tunnel's Richmond portal at 2.4 m, its cut 6 m lower 140 m out (what stands over it
+# read as ground), the bed at -4.4 m 70 m in: 9.7 % asked, a 1.1 m drop at 8 %, both bores and Highway 99 through them
+# left out (2026-12-21). Solved at 10 %: its floor leaves that portal at 10 % for ~110 m to -9.4 m. Not further: a
+# steeper floor is RELAX's STEEP_GRADE, opt-in, and a network that needs it is left out as before.
+PORTAL_GRADE_MAX = .10
+PORTAL_GRADES = (.09, PORTAL_GRADE_MAX)
 # A portal pins its floor to the raw elevation there, unless the roads' own graded surface meeting it (owner.ends: the
 # road plans alone, as a dry tunnel's ends) lies more than PIN_ROAD_M from it: then the elevation holds something the
 # road does not run on (a plaza's structure, a deck over the mouth), and the floor is pinned to the road. The Detroit-
@@ -659,11 +668,21 @@ def _profiles(owner, comp, pool, roads_ground=None):
                 if ok(info):
                     log.info("subsea profile at %s solved with its dry ground under its portals' reach",
                              chains[active[0]]["name"] or "an unnamed tunnel")
-            if not ok(info) and info["infeasible"] and not info["timed_out"]:
-                z, info = solve(pack(yields), [[STEEP_GRADE] + p[1:] for p in params])   # (the cover yielding as above)
-                if ok(info):
-                    log.info("subsea profile at %s solved at up to %.0f %%", chains[active[0]]["name"] or "an unnamed tunnel",
-                             100. * STEEP_GRADE)
+        # The least grade over GRADE, up to PORTAL_GRADE_MAX, that meets the bounds, the cover yielding near the portals
+        # as above: on by default, after every stage above (a network they solve is solved as before, the same call on
+        # the same bounds), before RELAX's last resort.
+        for portal_grade in PORTAL_GRADES:
+            if ok(info) or not info["infeasible"] or info["timed_out"]:
+                break
+            z, info = solve(pack(yields), [[portal_grade] + p[1:] for p in params])
+            if ok(info):
+                log.info("subsea profile at %s solved at up to %.0f %% (its floor leaving a portal on a hump over its "
+                         "approach)", chains[active[0]]["name"] or "an unnamed tunnel", 100. * portal_grade)
+        if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
+            z, info = solve(pack(yields), [[STEEP_GRADE] + p[1:] for p in params])   # (the cover yielding as above)
+            if ok(info):
+                log.info("subsea profile at %s solved at up to %.0f %%", chains[active[0]]["name"] or "an unnamed tunnel",
+                         100. * STEEP_GRADE)
         return z, info
 
     z, info = staged("road_portal")

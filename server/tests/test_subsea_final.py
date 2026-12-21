@@ -244,6 +244,33 @@ class SubseaInfeasibleTest(unittest.TestCase):
         self.assertAlmostEqual(float(z[-1]), 3.0 + subsea.GRADE * subsea.STEP, places=3)
         self.assertAlmostEqual(float(z[0]), 3.0, places=3)
 
+    def test_a_portal_on_a_hump_over_its_cut_leaves_it_at_a_steeper_grade_not_left_out(self):
+        # (the George Massey Tunnel, Highway 99 under the Fraser: its Richmond portal's elevation 2.4 m, on what stands
+        # over the approach's cut (the cut 6 m lower 140 m out), the river's bank 70 m in with the bed at -4.4 m: the
+        # floor gets under the bed from that portal at 9.7 %, a 1.1 m drop at 8 % (subsea.PIN_DROP_MAX_M 0.25 m), and
+        # both bores and the road through them were left out, 2026-12-21. Solved at the least grade up to
+        # subsea.PORTAL_GRADE_MAX that meets the bounds, the cover yielding near the portals as before.)
+        pool = _bore(1000.0)
+        ground = lambda x: np.where(x > 930.0, 2.4, np.where(x < 300.0, -8.0, -4.4))
+        wet = lambda x: (x > 300.0) & (x < 930.0)
+        with mock.patch.object(subsea, "RELAX", False):
+            got, b = self.solve(_bore_owner({self.cell}, ground, wet), pool)
+        self.assertTrue(b.complete)
+        self.assertIsNot(got, subsea.LEFT_OUT, "both bores and the road through them left out")
+        self.assertIsNotNone(got)
+        z = got[0][("f", 1)]
+        self.assertAlmostEqual(float(z[-1]), 2.4, places=3, msg="the portal where the road meets it: no step")
+        self.assertAlmostEqual(float(z[0]), -8.0, places=3)
+
+    def test_no_steeper_grade_where_none_meets_the_bounds(self):
+        # (a portal 20 m over the bed 70 m in: no floor at subsea.PORTAL_GRADE_MAX either; left out as before)
+        pool = _bore(1000.0)
+        ground = lambda x: np.where(x > 930.0, 20.0, np.where(x < 300.0, -8.0, -4.4))
+        wet = lambda x: (x > 300.0) & (x < 930.0)
+        with mock.patch.object(subsea, "RELAX", False):
+            got, b = self.solve(_bore_owner({self.cell}, ground, wet), pool)
+        self.assertIs(got, subsea.LEFT_OUT)
+
     def test_a_portal_on_an_elevation_structure_is_pinned_to_its_road(self):
         # (the Detroit-Windsor Tunnel's Detroit portal: the elevation 5 m over the road graded to it there, a plaza's
         # structure: pinned to the road, not left out nor a 5 m step at the mouth; within PIN_ROAD_M the raw pin)
@@ -321,13 +348,20 @@ class SubseaInfeasibleTest(unittest.TestCase):
         self.assertLessEqual(float(z[(x > 400.0) & (x < 1000.0)].max()), -5.0 - subsea.COVER + 0.05)  # (its cover)
 
     def test_a_bed_too_deep_past_a_level_island_is_solved_steeper_with_relax(self):
-        # (as above, the bed 9 m down: under the bed itself 92 m out asks ~10 % of the portal's floor)
+        # (as above, the bed 9 m down: under the bed itself 92 m out asks ~10 % of the portal's floor. Left out
+        # without RELAX until 2026-12-21; since then solved at subsea.PORTAL_GRADE_MAX by default, as the George Massey
+        # Tunnel's Richmond portal)
         line = np.c_[np.linspace(0.0, 1400.0, 351), np.zeros(351)]
         pool = {("f", 1): (types.SimpleNamespace(width=7.0), line, None, 0, 351)}
         ground = lambda x: np.where((x > 90.0) & (x < 1200.0), -9.0, 0.0)
         wet = lambda x: (x > 90.0) & (x < 1200.0)
         with mock.patch.object(subsea, "RELAX", False):
-            self.assertIs(self.solve(_bore_owner({self.cell}, ground, wet), pool)[0], subsea.LEFT_OUT)
+            got, _ = self.solve(_bore_owner({self.cell}, ground, wet), pool)
+        self.assertIsNot(got, subsea.LEFT_OUT)
+        z = got[0][("f", 1)]
+        x = np.linspace(0.0, 1400.0, len(z))
+        self.assertLessEqual(np.abs(np.diff(z) / np.diff(x)).max(), subsea.PORTAL_GRADE_MAX + 1e-3)
+        self.assertLessEqual(float(z[(x > 90.0) & (x < 1200.0)].max()), -9.0 + 1e-6)          # (never over the bed)
         with mock.patch.object(subsea, "RELAX", True):
             got, b = self.solve(_bore_owner({self.cell}, ground, wet), pool)
         self.assertTrue(b.complete)
