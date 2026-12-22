@@ -5446,6 +5446,36 @@ def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
     return out
 
 
+def _rejoin(lines, zs, ends, deg, tol=0.01):
+    """Heights zs of parts lines with the ends at each joint (a node of ends, (start node, end node) per part, met by
+    deg[node] > 1 part ends) brought to those ends' mean, each part eased to it from its own heights (deck_blend at
+    OBS_BLEND_DG, as _observed eases to its joints). Parts already meeting within tol m, free ends and parts at no
+    height stay as given. Pure."""
+    import fast
+    at = {}
+    for (a, b), z in zip(ends, zs):
+        z = np.asarray(z, np.float64)
+        if len(z) and np.isfinite(z).all():
+            at.setdefault(a, []).append(float(z[0]))
+            at.setdefault(b, []).append(float(z[-1]))
+    target = {nd: float(np.mean(v)) for nd, v in at.items() if deg.get(nd, 0) > 1 and len(v) > 1
+              and max(v) - min(v) > tol}
+    if not target:
+        return zs
+    out = []
+    for ln, z, (a, b) in zip(lines, zs, ends):
+        z = np.asarray(z, np.float64)
+        if not len(z) or not np.isfinite(z).all() or (a not in target and b not in target):
+            out.append(z)
+            continue
+        xy = np.asarray(ln, np.float64)[:, :2]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        out.append(np.asarray(fast._ef.deck_blend(s, np.ascontiguousarray(z), float(target.get(a, z[0])),
+                                                  float(target.get(b, z[-1])), OBS_BLEND_DG, OBS_BLEND_MIN_M, 0.5),
+                              np.float64))
+    return out
+
+
 DUAL_DECK_M = 30.0      # m: parts of one level parallel within this are one deck's carriageways (_merge_overlaps)
 # BNE_DECK_STRUCT=shadow (RS S2b): set in a thread solving a chain's profile WITHOUT the pairwise mechanisms
 # (_merge_overlaps here, _tie_beside after), the input of the joint height solve (BridgeProfiles._raw_solve). Never set
@@ -8760,6 +8790,11 @@ OBS_HID_SAME_M = 2.0
 OBS_STACK_CAP_ON = os.environ.get("BNE_OBS_STACK_CAP", "on") != "off"   # (_cap_hidden_under)
 OBS_STACK_FLOOR_ON = os.environ.get("BNE_OBS_STACK_FLOOR", "on") != "off"   # (_cap_hidden_under: not onto a deck under it)
 OBS_REMERGE_ON = os.environ.get("BNE_OBS_REMERGE", "on") != "off"   # (_observed: _merge_overlaps again)
+# (_observed: the parts at a joint made to meet again after that merge (_rejoin). The merge averages each part with the
+# decks beside it on its own, so two parts of one ramp meeting end to end left it at two heights: I-95's northbound
+# link deck 1f347c8a in downtown Richmond stepped 1.45 m up (26.98 -> 28.43 m) and 0.31 m, 0415dfe1 0.84 m, a wall
+# across every lane, 2026-12-22)
+OBS_REJOIN_ON = os.environ.get("BNE_OBS_REJOIN", "on") != "off"
 OBS_STACK_GAP_M = 4.5   # m: a hidden deck nearer than this under the one over it (its slab trimmed: roadmesh.TRIM_DZ)
 OBS_HID_CARRY_M = 10.0      # m: ... and only from a sample this near the end (a longer carry stays no measurement)
 OBS_UNDER_SHARE = 0.7       # a sample this share of the two half widths from a higher deck's line is under it
@@ -9744,6 +9779,8 @@ class BridgeProfiles:
             # solve, the other a height carried from past the deck, 2 m higher 25 m off their joint; the slabs, cut
             # to the line between them, left the lanes a 2 m wall and a hole, 2026-12-21)
             out = _merge_overlaps(lines, out, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], pins=pins)
+            if OBS_REJOIN_ON:
+                out = _rejoin(lines, out, ends, deg)
         if OBS_STACK_CAP_ON and len(lines) > 1:
             out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)))
         return out
