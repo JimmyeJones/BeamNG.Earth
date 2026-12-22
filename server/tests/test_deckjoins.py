@@ -327,6 +327,26 @@ class MergeAfterLidarTest(unittest.TestCase):
         self.assertGreater(self.run_merge(), 0.3, "(the case the rule is for)")
 
 
+@unittest.skipUnless(NATIVE, "earthfast deck_blend")
+class RejoinTest(unittest.TestCase):
+    """After the lidar's overlap merge the parts of a deck meeting end to end meet at one height again (roads._rejoin):
+    I-95's northbound link deck in downtown Richmond stepped 1.45 m at a joint of its own parts, a wall on every lane."""
+
+    def test_parts_meet_at_their_joint(self):
+        lines = [np.array([(-200.0, 0.0), (-100.0, 0.0), (0.0, 0.0)]), np.array([(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)])]
+        zs = [np.array([20.0, 25.0, 26.98]), np.array([28.43, 26.0, 20.0])]
+        ends, deg = [(0, 1), (1, 2)], {0: 1, 1: 2, 2: 1}
+        out = roads._rejoin(lines, zs, ends, deg)
+        self.assertAlmostEqual(float(out[0][-1]), float(out[1][0]), places=6)
+        self.assertAlmostEqual(float(out[0][-1]), (26.98 + 28.43) / 2, places=6)
+        self.assertEqual((float(out[0][0]), float(out[1][-1])), (20.0, 20.0), "(free ends stay)")
+
+    def test_meeting_parts_untouched(self):
+        lines = [np.array([(-100.0, 0.0), (0.0, 0.0)]), np.array([(0.0, 0.0), (100.0, 0.0)])]
+        zs = [np.array([20.0, 25.0]), np.array([25.0, 20.0])]
+        self.assertIs(roads._rejoin(lines, zs, [(0, 1), (1, 2)], {0: 1, 1: 2, 2: 1}), zs)
+
+
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 110, "earthfast 110 (deck_pad)")
 class JunctionPadTest(unittest.TestCase):
     """A street (ground, half 5.2 m) going north onto a bridge: a deck north (half 6.85) and a one-lane deck leaving
