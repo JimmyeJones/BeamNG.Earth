@@ -1836,6 +1836,44 @@ class NamelessCarriagewaysTest(unittest.TestCase):
         self.assertAlmostEqual(got[1].width, 6.4, 1)
         self.assertIsNone(got[0].median, "no town median between them")
 
+    def test_a_nameless_motorway_s_carriageways_do_not_overlap(self):
+        """I-581 in Roanoke (earthfast 780): two nameless one-way motorway carriageways 11.5 m apart, 4 and 3 lanes,
+        drawn 22 m and 18 m: the median rail stood in both sides' lanes. They share the room by their lanes now; far
+        apart they keep their widths."""
+        a = roads.Spec(22.0, "paved", True, "motorway", True, dir=1, kmh=100.0, lanes=4)
+        b = roads.Spec(18.0, "paved", True, "motorway", True, dir=1, kmh=100.0, lanes=3)
+        for gap, capped in ((11.5, True), (40.0, False)):
+            f = features([[(0, 0), (0, 400)], [(gap, 400), (gap, 0)]], ["motorway", "motorway"], subtypes=["road", "road"])
+            f.attrs["name"] = np.array(["", ""], dtype=object)
+            got = roads.dual_carriageways(f, [a, b])
+            if capped:
+                self.assertLessEqual((got[0].width + got[1].width) / 2.0 + roads.DUAL_MIN_MEDIAN_M, gap + 0.05)   # (3 cm: the 3 lanes keep 3 m each)
+                self.assertGreater(got[0].width, got[1].width)
+            else:
+                self.assertEqual([got[0].width, got[1].width], [22.0, 18.0])
+
+    def test_a_nameless_motorway_beside_the_other_side_s_short_pieces(self):
+        """I-581 in Roanoke (earthfast 780): one side whole, the other cut in short pieces where its lanes change (none
+        DUAL_SHARE of the long side), the gap 24 m narrowing to 14: the long side takes the narrow gap's room, never
+        under its lanes; a piece going on from another of the same side is not beside it."""
+        def sp(lanes):
+            return roads.Spec(18.0, "paved", True, "motorway", True, dir=1, kmh=100.0, lanes=lanes)
+        long = [(0, 0), (0, 900), (0, 1200)]
+        back = [[(14, 1200), (14, 900)], [(14, 900), (24, 500)], [(24, 500), (24, 0)]]
+        f = features([long] + back, ["motorway"] * 4, subtypes=["road"] * 4)
+        f.attrs["name"] = np.array([""] * 4, dtype=object)
+        got = roads.dual_carriageways(f, [sp(3)] * 4)
+        self.assertLessEqual((got[0].width + got[1].width) / 2.0 + roads.DUAL_MIN_MEDIAN_M, 14.0 + 0.1)
+        self.assertGreaterEqual(got[0].width, 3 * 3.0)
+        self.assertEqual(got[3].width, 18.0, "24 m apart: its own width")
+        f = features([[(0, 0), (0, 400)], [(0, 400), (0, 800)]], ["motorway"] * 2, subtypes=["road"] * 2)
+        f.attrs["name"] = np.array(["", ""], dtype=object)
+        self.assertEqual([s.width for s in roads.dual_carriageways(f, [sp(3)] * 2)], [18.0, 18.0], "end to end")
+        # (a pinch at a gore keeps the lanes)
+        f = features([[(0, 0), (0, 400)], [(5, 400), (5, 0)]], ["motorway"] * 2, subtypes=["road"] * 2)
+        f.attrs["name"] = np.array(["", ""], dtype=object)
+        self.assertGreaterEqual(min(s.width for s in roads.dual_carriageways(f, [sp(3)] * 2)), 3 * 3.0)
+
     def test_a_fast_carriageway_past_houses_has_no_sidewalks(self):
         sp = roads.Spec(7.0, "paved", True, "primary", True, 2.5, 1, 100.0)
         self.assertFalse(roads.has_sidewalks(sp))
