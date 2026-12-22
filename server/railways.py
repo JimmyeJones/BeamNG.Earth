@@ -12,10 +12,13 @@ around the tile). The ballast's sides go down past the ground, a low
 embankment on the flat and a tall one on a ramp. Short mapped road tunnels also create supported spans when the upper rail lacks a bridge tag.
 Where a road crosses at grade, the track stops either side of the
 carriageway (a level crossing: the road's own surface across it). Tunnels are left out. Pure given its inputs."""
+import collections
+import hashlib
 import math
 import re
 
 import os
+import threading
 import weakref
 
 import numpy as np
@@ -631,7 +634,43 @@ SEG_HITS_PAIRS = 1 << 18    # segment pairs _seg_hits tests at once (its arrays 
 SEG_HITS_PAD_M = 1.0        # m: a segment farther than this outside the other line's box is not tested (cannot cross it)
 
 
+# _seg_hits' answers kept by the exact bytes (dtype, shape, values) of both lines: it is pure (numpy alone, no state read), so a
+# kept answer is the list a call returns. railprofile's nodes are made again at every ask while a layer is on the lidar
+# rule (never kept: _node), and each make asks the same road / viaduct pairs again: 139,223 calls for 255 distinct pairs
+# in one Manhattan road tile (2026-12-22). BNGE_SEG_HITS_MEMO=off: every call computed (the same lists).
+SEG_HITS_MEMO_ON = os.environ.get("BNGE_SEG_HITS_MEMO", "on") not in ("off", "0", "false")
+SEG_HITS_MEMO_N = 8192      # answers kept (least recently used let go)
+_SEG_MEMO = collections.OrderedDict()
+_SEG_MEMO_LOCK = threading.Lock()
+
+
+def _seg_key(a, b):
+    h = hashlib.blake2b(digest_size=20)
+    for x in (a, b):
+        h.update(f"{x.dtype.str}{x.shape};".encode())
+        h.update(np.ascontiguousarray(x).data)
+    return h.digest()
+
+
 def _seg_hits(a, b):
+    """_seg_hits_calc(a, b), kept by its arguments' bytes (SEG_HITS_MEMO_ON); a new list each call."""
+    if not SEG_HITS_MEMO_ON or not isinstance(a, np.ndarray) or not isinstance(b, np.ndarray):
+        return _seg_hits_calc(a, b)
+    k = _seg_key(a, b)
+    with _SEG_MEMO_LOCK:
+        got = _SEG_MEMO.get(k)
+        if got is not None:
+            _SEG_MEMO.move_to_end(k)
+            return list(got)
+    got = tuple(_seg_hits_calc(a, b))
+    with _SEG_MEMO_LOCK:
+        _SEG_MEMO[k] = got
+        while len(_SEG_MEMO) > SEG_HITS_MEMO_N:
+            _SEG_MEMO.popitem(last=False)
+    return list(got)
+
+
+def _seg_hits_calc(a, b):
     """Arc positions along polyline a where it crosses polyline b (proper segment intersections). Every segment of b
     at once per run of a's segments, the hits in the order the loop over both gave them (a's segment, then b's), the
     same products per pair. Only the segments within SEG_HITS_PAD_M of the other line's box are tested (a road against
