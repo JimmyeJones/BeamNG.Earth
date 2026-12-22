@@ -1804,20 +1804,20 @@
   }
  },
  "vienna_a23_1083": {
-  "steps": 110,
+  "steps": 49,
   "parts": {
    "bridge:28b927b9-f784-426e-9940-5203d45563b4": {
-    "step_m": 0.0286,
+    "step_m": 0.0293,
     "grade": 0.046,
-    "lift_g": 1.0767
+    "lift_g": 1.0954
    },
    "bridge:a2f92c75-b1bc-4d47-8afa-f96b96bd2209": {
-    "step_m": 0.0126,
-    "grade": 0.025,
-    "lift_g": 0.4447
+    "step_m": 0.0165,
+    "grade": 0.0255,
+    "lift_g": 0.4832
    },
    "ground:07fd728e-a04b-4b96-88bd-bc1951d90556": {
-    "step_m": 6.1544,
+    "step_m": 6.1528,
     "grade": 0.0641,
     "lift_g": 0.2417
    },
@@ -1827,7 +1827,7 @@
     "lift_g": 2.3307
    },
    "ground:73a77ad1-12be-421d-8a3d-1fb7faccf20a": {
-    "step_m": 0.4195,
+    "step_m": 0.4198,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -1842,9 +1842,9 @@
     "lift_g": 0.5089
    },
    "ground:a2f92c75-b1bc-4d47-8afa-f96b96bd2209": {
-    "step_m": 0.296,
-    "grade": 0.0338,
-    "lift_g": 0.5794
+    "step_m": 0.1048,
+    "grade": 0.0342,
+    "lift_g": 0.5853
    },
    "ground:c1614c39-5953-4fb7-aeab-0298934d8803": {
     "step_m": 0.2398,
@@ -1857,9 +1857,9 @@
     "lift_g": 0.6558
    },
    "ground:ce590ac8-ef29-4688-af6d-2bb2052cc5f3": {
-    "step_m": 0.3454,
+    "step_m": 0.2084,
     "grade": 0.1255,
-    "lift_g": 1.776
+    "lift_g": 1.7781
    },
    "ground:osm-busway-000035078669": {
     "step_m": 0.1084,
