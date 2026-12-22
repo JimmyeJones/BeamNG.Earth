@@ -128,6 +128,18 @@ def _deck_level_hint(feats, i):
     return None
 
 
+def _raised_level(feats, i):
+    """Whether barrier i's Overture level (its OSM layer; the kept tags may leave the layer out) is above the ground."""
+    level = feats.attrs.get("level")
+    if level is None:
+        return False
+    try:
+        lv = float(level[i])
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(lv) and lv > 0.0
+
+
 # Mapped rails on a bridge deck's edge are dropped: bridge_rows() builds the deck's own rails from its
 # geometry, so a mapped rail there would only double them (and z-fight with them).
 BRIDGE_SIDE_CLEARANCE_M = 1.5   # m beyond the deck's road edge (its 0.45 m parapet strip is part of that)
@@ -1015,6 +1027,7 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
             seen.add(fid)
             two_sided = rail and _is_two_sided(feats, i)
             deck_hint = _deck_level_hint(feats, i)
+            raised = _raised_level(feats, i)
             for part_no, part in enumerate(feats.parts(i)):
                 if not part:
                     continue
@@ -1109,7 +1122,10 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                         rel = _relate(mid, segs, direction) if segs is not None else None
                         # An untagged rail belongs to the carriageway it actually follows. A shallow angle
                         # still clears the deck's parallel test; the closer alignment keeps the rail on that road.
+                        # (one on that road's centre line, mapped on a level over the ground, belongs to the deck it
+                        # runs along: a ground road's centre barrier it is not; Fort Pitt Boulevard's in Pittsburgh)
                         road_claims = (road is not None and deck_hint is not True and
+                                       not (raised and rel is not None and abs(road["lat"]) <= LANE_CENTER_M) and
                                        (rel is None or road["dot"] > rel["dot"]))
                         if rel is not None and not road_claims:
                             edge_band = rel["lat"] > rel["half"] - INTERIOR_MARGIN_M
