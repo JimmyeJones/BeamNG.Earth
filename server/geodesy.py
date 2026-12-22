@@ -40,6 +40,34 @@ def _rust3(kernel, a, b, c, origin, rot):
     return tuple(v.reshape(shape) for v in got)
 
 
+# ITRF2008 -> NAD83(2011) (NGS, epoch 1997.0; coordinate-frame rotation), the datum of the US's and Canada's lidar
+# (NAD83(CSRS) agrees with NAD83(2011) to centimetres): nad83_delta. Checked 2026-12-21 against USGS EPQS's WGS84 and
+# NAD83 readings in Virginia (0.27 m east, 0.87 m south; dem.nad83_points) and Mapterhorn against NRCan's HRDEM at
+# North Vancouver (1.18 m east, 0.67 m south).
+_NAD83_T = (0.99343, -1.90331, -0.52655)                    # m
+_NAD83_R = tuple(-v * math.pi / (180.0 * 3600.0 * 1000.0) for v in (25.91467, 9.42645, 11.59935))   # mas -> rad
+
+
+def nad83_delta(lat, lon):
+    """(dlat, dlon) degrees float64 arrays: a WGS84 point's NAD83 coordinates minus its WGS84 ones (~0.9-1.5 m over
+    North America). Deterministic maths (dnp)."""
+    a, e2 = 6378137.0, 0.00669438002290
+    la = np.radians(np.asarray(lat, np.float64))
+    lo = np.radians(np.asarray(lon, np.float64))
+    sla, cla, slo, clo = dnp.sin(la), dnp.cos(la), dnp.sin(lo), dnp.cos(lo)
+    w = np.sqrt(1.0 - e2 * sla * sla)
+    rn = a / w                                  # prime vertical radius
+    rm = a * (1.0 - e2) / (w * w * w)           # meridian radius
+    x, y, z = rn * cla * clo, rn * cla * slo, rn * (1.0 - e2) * sla
+    rx, ry, rz = _NAD83_R
+    dx = _NAD83_T[0] - rz * y + ry * z
+    dy = _NAD83_T[1] + rz * x - rx * z
+    dz = _NAD83_T[2] - ry * x + rx * y
+    de = -slo * dx + clo * dy
+    dn = -sla * clo * dx - sla * slo * dy + cla * dz
+    return np.degrees(dn / rm), np.degrees(de / (rn * cla))
+
+
 def geodetic_to_ecef(lat, lon, h=0.0):
     return _rust3("geodetic_to_enu", lat, lon, h, _ZERO, _EYE)
 
