@@ -142,6 +142,115 @@ class IslandsTest(unittest.TestCase):
         past = np.asarray(bw.far_base(holder, dem, seacarve.CARVE_MAX_LEVEL + 1).sample(la, lo, 15))
         self.assertLess(float(past[0]), 1.0, "past the carved levels: no map data, sunk as before")
 
+    def test_an_end_on_higher_ground_asks_for_no_water(self):
+        # (a city's street tunnels: the DEM alone says no, no cell's water raster is built, or read short, for them)
+        carver = FakeCarver(dem_h=seaislands.DEM_MAX_M + 2.0)
+        carver.water = mock.Mock(side_effect=AssertionError("water asked"))
+        end = _ll(0.0, 240.0)
+        i = self.isl(carver, [(float(end[0]), float(end[1]))])
+        la, lo = _ll(np.array([0.0]), np.array([-100.0]))
+        self.assertEqual(float(np.asarray(i.apply(la, lo, np.full(1, 3.0)))[0]), 3.0)
+        self.assertEqual((len(i.islands), len(i._done)), (0, 9))       # (each cell round it settled)
+
+    def high_of(self, tile, line=None, **k):
+        """_high of a road along line [(x, y) m] over DEM tiles tile(z, x, y) gives."""
+        from types import SimpleNamespace
+        lo_la = [(float(lo), float(la)) for la, lo in (_ll(x, y) for x, y in (line or [(0.0, 0.0), (0.0, 120.0)]))]
+        asked = []
+
+        def tiles(keys):
+            asked.extend(keys)
+            return {k: tile(*k) for k in keys}
+        carver = FakeCarver()
+        carver.dem.tiles = tiles
+        i = seaislands.Islands(carver)
+        feats = SimpleNamespace(parts=lambda _i: [[np.array(lo_la)]])
+        return i._high(feats, 0), i._high(feats, 0), asked
+
+    def test_a_road_on_high_tiles_only_is_left_out(self):
+        high = np.full((512, 512), 30.0, np.float32)
+        low = high.copy()
+        low[17, 400] = 0.5
+        got, again, asked = self.high_of(lambda *_k: high)
+        self.assertEqual((got, again), (True, True))
+        self.assertEqual(len(asked), len(set(asked)))              # (each tile read once, its lowest kept)
+        for z, x, y in asked:
+            self.assertEqual(z, seaislands.DEM_ZOOM)
+        self.assertEqual(self.high_of(lambda *_k: low)[:2], (False, False))       # (one low pixel anywhere: end by end)
+        at = np.full((512, 512), seaislands.DEM_MAX_M, np.float32)
+        self.assertFalse(self.high_of(lambda *_k: at)[0])
+        nan = high.copy()
+        nan[0, 0] = np.nan
+        self.assertFalse(self.high_of(lambda *_k: nan)[0])
+        self.assertFalse(self.high_of(lambda *_k: high, [(0.0, 0.0), (0.0, 9000.0)])[0])      # (too long a road)
+
+        def gone(*_k):
+            raise OSError("offline")
+        self.assertFalse(self.high_of(gone)[0])
+
+    def test_a_tile_read_short_is_no_fault_of_the_build_round_it(self):
+        import revisit
+
+        def short(*_k):
+            revisit.fault()
+            return np.full((512, 512), 30.0, np.float32)
+
+        def gone(*_k):
+            revisit.fault()
+            raise OSError("offline")
+        for tile in (short, gone):
+            with revisit.scope() as b:
+                n = revisit.thread_faults()
+                self.assertFalse(self.high_of(tile)[0])
+                self.assertEqual((b.n, revisit.thread_faults() - n), (0, 0))
+                revisit.fault()             # (the build's own are its own as before)
+                self.assertEqual((b.n, revisit.thread_faults() - n), (1, 1))
+
+    def test_a_window_read_short_is_not_made_again_at_every_read(self):
+        import revisit
+        c = FakeCarver()
+        plain, asked, broken = c.water, [], [True]
+
+        def water(la, lo):
+            asked.append(len(np.atleast_1d(la)))
+            if broken[0] and asked[-1] > 1:         # (the window's, not the end's own point)
+                revisit.fault()
+            return plain(la, lo)
+        c.water = water
+        ends = [tuple(float(v) for v in _ll(0.0, y)) for y in (240.0, -240.0)]      # (two ends in one window)
+        i = self.isl(c, ends)
+        la, lo = _ll(np.array([0.0]), np.array([-100.0]))
+        with mock.patch.object(seaislands.time, "monotonic", lambda: now[0]):
+            now = [1000.0]
+            for k in range(5):
+                if k == 1:
+                    made = sum(n > 1 for n in asked)        # (one for each window the ends lie in)
+                with revisit.scope() as b:          # (each reader's build is short, the first and those told so)
+                    self.assertEqual(float(np.asarray(i.apply(la, lo, np.zeros(1)))[0]), 0.0)
+                self.assertFalse(b.complete)
+            self.assertEqual(sum(n > 1 for n in asked), made)
+            broken[0] = False
+            now[0] += seaislands.SHORT_RETRY_S      # (then looked at again, whole)
+            with revisit.scope() as b:
+                z = float(np.asarray(i.apply(la, lo, np.zeros(1)))[0])
+            self.assertAlmostEqual(z, seaislands.ABOVE_M, places=6)
+            self.assertTrue(b.complete)
+            self.assertGreater(sum(n > 1 for n in asked), made)
+
+    def test_every_tile_an_end_can_read_is_looked_at(self):
+        # (the least a bilinear read of any end within the margin's reach touches is a tile _high read)
+        high = np.full((512, 512), 30.0, np.float32)
+        line = [(-130.0, 40.0), (15.0, 160.0), (90.0, 420.0)]
+        _g, _a, asked = self.high_of(lambda *_k: high, line)
+        n = 1 << seaislands.DEM_ZOOM
+        for (x0, y0), (x1, y1) in zip(line, line[1:]):
+            for t in np.linspace(0.0, 1.0, 40):
+                for dx, dy in ((0, 0), (30, 0), (-30, 0), (0, 30), (0, -30)):
+                    la, lo = _ll(x0 + t * (x1 - x0) + dx, y0 + t * (y1 - y0) + dy)
+                    k = (seaislands.DEM_ZOOM, int((float(lo) + 180.0) / 360.0 * n),
+                         int((1.0 - np.arcsinh(np.tan(np.radians(float(la)))) / np.pi) / 2.0 * n))
+                    self.assertIn(k, asked)
+
     def test_measured_land_the_mainland_and_a_lake_island_are_not(self):
         end = _ll(0.0, 140.0)
         seed = [(float(end[0]), float(end[1]))]

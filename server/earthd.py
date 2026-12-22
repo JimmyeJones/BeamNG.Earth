@@ -930,15 +930,17 @@ def sharing_machine():
     stages shared, 2026-11-13): there, and on machines between not measured yet, everything is as before."""
     if "on" in (os.environ.get("BNE_STAGE_SHARE"), os.environ.get("BNE_FIRST_FANOUT")):
         return True
-    # Off by default for now (2026-11-13): reviews found a shared stage can carry another process's fallback deck
-    # corrections into kept plans; on again once that fix (share-fix) is in. BNE_STAGE_SHARE=on turns it on.
-    return False
+    # (off from 2026-11-13, when reviews found a shared stage could carry another process's fallback deck corrections
+    # into kept plans; that fix is in since 07d23dd90, and it is on again since 2026-12-22: the same files at Richmond
+    # with it on and off. BNE_STAGE_SHARE=off / BNE_FIRST_FANOUT=off turn either off)
+    import budget
+    return (os.cpu_count() or 0) >= PREFETCH_PROCS_CPUS and not budget.small()
 
 
 def _first_fanout_closed(anchor, gate, cpus=None, lanes=None):
     """(Server.plan_first) 0, its cells left to the block's process, and one line saying which gate kept them: switch_off
     (BNE_FIRST_FANOUT=off), no_grading, no_run (no run plan cache), no_lanes (no other worker process), few_cpus
-    (server_threads under FIRST_FANOUT_CPUS), sharing_off (sharing_machine false: the default since 2026-11-13).
+    (server_threads under FIRST_FANOUT_CPUS), sharing_off (sharing_machine false: a small machine).
     A log line only (tq420 S0): nothing about the gate changes."""
     log.info("anchor %s: first block's cells not handed out: gate %s (cpus %s, lanes %s)", getattr(anchor, "id", "?"),
              gate, "?" if cpus is None else cpus, "?" if lanes is None else lanes)
@@ -4713,7 +4715,7 @@ class Server:
         road tiles read the plans from the run's plan cache (plancache claim: they wait for the cell's planner). A
         cell no process is free for is planned by the block's process as before. BNE_FIRST_FANOUT=off: none.
         Returns the cells tried (as before); logs once a call which gate kept them (_first_fanout_closed), or how many
-        were submitted (tq420 S0: the gate was silent, and is closed by default since sharing_machine went off)."""
+        were submitted (tq420 S0: the gate was silent)."""
         if not FIRST_FANOUT:
             return _first_fanout_closed(anchor, "switch_off")
         if not self.grading:

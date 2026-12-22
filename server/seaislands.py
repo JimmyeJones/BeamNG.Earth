@@ -38,6 +38,7 @@ round a seed's tile holds every island it can accept), so every process and cell
 import math
 import os
 import threading
+import time
 from collections import OrderedDict
 
 import numpy as np
@@ -55,7 +56,13 @@ EDGE_M = 10.0           # m in from the shore where it reaches ABOVE_M (smoothst
 PORTAL_M = 150.0        # m from a tunnel end on it where it reaches ABOVE_M (smoothstep: at most 1.5 * 5 / 150 = 5 %)
 DONE_KEPT = 4096        # cells whose seeds were looked at, kept
 WINDOWS_KEPT = 4        # seeds' windows kept (3 x TILE_NODES square, ~3 MB each)
+SHORT_RETRY_S = 20.0    # s a look that read something short is answered "short" before it is made again (_short_look)
+SHORT_KEPT = 4096       # such looks kept
 DEM_ZOOM = 16           # the DEM's zoom read for "measured or not"
+HIGH_MARGIN_M = 60.0    # m round a road its tunnel ends can lie (roads.PORTAL_EXTEND_MAX_M past a mapped end, a grid node,
+                        # the datum shift): _high's tiles
+HIGH_TILES = 9          # a road touching more DEM tiles than this is looked at end by end instead (_high)
+LOWS_KEPT = 4096        # DEM tiles whose lowest height is kept
 
 
 def _smooth(x):
@@ -86,6 +93,8 @@ class Islands:
         self._done = OrderedDict()      # (cell x, y) z14 -> True: its tunnel ends looked at
         self._tiles = set()             # (tile i, j, seed row, col) looked at
         self._wins = OrderedDict()      # (tile i, j) -> its window's (kind, DEM) (_window)
+        self._shorts = OrderedDict()    # a look that read something short -> when it ended (_short_look)
+        self._lows = OrderedDict()      # (tile x, y) z16 -> its lowest height (_high)
         self.islands = {}               # (r0, c0) global node -> (r0, c0, lift (rows, cols) m over SEA_E, padded by 1,
                                         # the lift with its portals' ramps: _portal)
 
@@ -140,9 +149,15 @@ class Islands:
             if key in self._done:
                 self._done.move_to_end(key)
                 return
+        if self._short_look(("cell", key)):
+            return
+        import revisit
+        f0 = revisit.thread_faults()
         seeds = self._seeds(key)
-        if seeds is None:
-            return                          # (its roads not at hand: asked again next time)
+        if seeds is None:                   # (its roads not at hand: asked again next time)
+            if revisit.thread_faults() != f0:
+                self._was_short(("cell", key))
+            return
         ok = True
         for lat, lon in seeds:
             ok &= self._seed(lat, lon)
@@ -151,6 +166,8 @@ class Islands:
                 self._done[key] = True
                 while len(self._done) > DONE_KEPT:
                     self._done.popitem(last=False)
+        elif revisit.thread_faults() != f0:
+            self._was_short(("cell", key))
 
     def _seeds(self, key):
         """[(lat, lon)] of the ends of the tunnel parts in z14 cell key (x, y), or None when its roads failed."""
@@ -171,11 +188,100 @@ class Islands:
         for i in range(len(feats)):
             if not any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i)):
                 continue
+            if self._high(feats, i):
+                continue                    # (no end of it can be on such an island: its parts not asked for)
             for part in roadsmod.tunnel_parts(feats, i):
                 if len(part) >= 2:
                     out.append((float(part[0][1]), float(part[0][0])))
                     out.append((float(part[-1][1]), float(part[-1][0])))
         return sorted(set(out))
+
+    def _high(self, feats, i):
+        """Is the DEM over DEM_MAX_M everywhere feature i's tunnel ends can lie? Then none of them is on such an island
+        (_seed's own test: a bilinear height is never under its tile's lowest pixel), and its tunnel parts need not be
+        made. They need every level of the roads of the cell and of the cells round it (gradesep's spans, the lidar's
+        gaps, the road specs): a city's first tiles made them for ~40 cells where 6 were planned, and fetched those
+        cells' map data, for street tunnels tens of metres over the sea (Richmond, Baltimore, 2026-12-22)."""
+
+        import revisit
+        dem = self.carver.dem
+        tiles = getattr(dem, "tiles", None)
+        if tiles is None:
+            return False
+        keys = set()
+        n = 1 << DEM_ZOOM
+        for part in feats.parts(i):
+            for ring in part:
+                p = np.asarray(ring, np.float64)
+                if not len(p) or not np.isfinite(p).all() or np.abs(p[:, 1]).max() > 80.0:
+                    return False            # (the polar DEM's: end by end)
+                x = (p[:, 0] + 180.0) / 360.0 * n
+                y = (1.0 - dnp.arcsinh(dnp.tan(np.radians(p[:, 1]))) / math.pi) / 2.0 * n
+                pad = HIGH_MARGIN_M * n / (2 * math.pi * 6378137.0 * dmath.cos(math.radians(float(np.abs(p[:, 1]).max()))))
+                p0 = np.column_stack([x, y])
+                a, b = p0[:-1], p0[1:]
+                if not len(a):
+                    a = b = p0
+                lo = np.floor(np.minimum(a, b) - pad).astype(np.int64)
+                hi = np.floor(np.maximum(a, b) + pad).astype(np.int64)
+                if ((hi - lo + 1).prod(axis=1) > HIGH_TILES).any():
+                    return False
+                for (x0, y0), (x1, y1) in zip(lo.tolist(), hi.tolist()):
+                    keys.update((u % n, v) for u in range(x0, x1 + 1) for v in range(y0, y1 + 1))
+                if len(keys) > HIGH_TILES:
+                    return False
+        for k in sorted(keys):
+            with self._lock:
+                low = self._lows.get(k)
+            if low is None:
+                # (a tile the ends themselves may never read: one not to be had is no fault of the build round this)
+                try:
+                    a, whole = revisit.unsaid(lambda k=k: tiles([(DEM_ZOOM, *k)])[(DEM_ZOOM, *k)])
+                except Exception as e:
+                    if type(e).__name__ == "Abandoned":
+                        raise
+                    return False            # (not to be had: end by end, which says what it misses itself)
+                if not whole:
+                    return False
+                low = float(np.min(np.asarray(a, np.float32)))
+                with self._lock:
+                    self._lows[k] = low
+                    while len(self._lows) > LOWS_KEPT:
+                        self._lows.popitem(last=False)
+            if not low > DEM_MAX_M + 1e-3:      # (the bilinear's own rounding)
+                return False
+        return bool(keys)
+
+    def _surface(self, la, lo):
+        """(wet, level) at the points, without the sea's bathymetry (SeaCarver.surface): asked with it, every read of
+        heights near a tunnel end by the sea was short until NOAA's server had answered for its cell, so nothing planned
+        there was kept, and all of it was made again and again (Norfolk, 2026-12-22)."""
+        f = getattr(self.carver, "surface", None)
+        if f is not None:
+            return f(la, lo)
+        d, lv = self.carver.water(la, lo)
+        return np.asarray(d) > 0, lv
+
+    def _short_look(self, key):
+        """Did look key (a cell's ends, a window) read something short less than SHORT_RETRY_S ago? Then its fault is
+        said again to this reader (whose build is short, as if it had looked itself) and nothing is made: every read of
+        heights near an end whose window was short made the whole window again, 385 times for 2 windows in one road
+        tile's build (Norfolk, 2026-12-22: 74 of its 143 CPU-s)."""
+        import revisit
+        with self._lock:
+            t = self._shorts.get(key)
+        if t is None or time.monotonic() - t >= SHORT_RETRY_S:
+            return False
+        revisit.fault(here=True)
+        return True
+
+    def _was_short(self, key):
+        """Look key read something short just now (_short_look)."""
+        with self._lock:
+            self._shorts[key] = time.monotonic()
+            self._shorts.move_to_end(key)
+            while len(self._shorts) > SHORT_KEPT:
+                self._shorts.popitem(last=False)
 
     def _seed(self, lat, lon):
         """Look for the island under one tunnel end; False when what it read was short (not kept)."""
@@ -192,11 +298,18 @@ class Islands:
         f0 = revisit.thread_faults()
         # (a cheap look first: the end on low land at all)
         la1, lo1 = seacarve._lonlat(np.array([ni * NODE_PX], np.float64), np.array([nj * NODE_PX], np.float64))
-        d1, _lv1 = self.carver.water(la1, lo1)
+        # (the DEM before the water: an end over DEM_MAX_M is on no such island whatever the water there, and the water
+        # may have to build a whole cell's raster, read short where a cell beside it is missing: a city's many street
+        # tunnels were looked at again at every read of their cells, 2026-12-22)
         z1 = np.asarray(self.carver.dem.sample(la1, lo1, DEM_ZOOM), np.float64)
         if revisit.thread_faults() != f0:
             return False
-        if float(d1[0]) > 0 or not (float(z1[0]) <= DEM_MAX_M):
+        if not (float(z1[0]) <= DEM_MAX_M):
+            return True
+        wet1, _lv1 = self._surface(la1, lo1)
+        if revisit.thread_faults() != f0:
+            return False
+        if wet1[0]:
             return True
         ti, tj = ni // TILE_NODES, nj // TILE_NODES
         tk = (ti, tj, nj, ni)
@@ -240,18 +353,21 @@ class Islands:
             got = self._wins.get((ti, tj))
             if got is not None:
                 return got
+        if self._short_look(("window", ti, tj)):
+            return None
         f0 = revisit.thread_faults()
         cols = (c0 + np.arange(n, dtype=np.float64)) * NODE_PX
         rows = (r0 + np.arange(n, dtype=np.float64)) * NODE_PX
         MX, MY = np.meshgrid(cols, rows)
         la, lo = seacarve._lonlat(MX.reshape(-1), MY.reshape(-1))
-        d, lv = self.carver.water(la, lo)
+        wet, lv = self._surface(la, lo)
         dem = np.ascontiguousarray(np.asarray(self.carver.dem.sample(la, lo, DEM_ZOOM), np.float64).reshape(-1))
         if revisit.thread_faults() != f0:
+            self._was_short(("window", ti, tj))
             return None
-        d = np.asarray(d, np.float64).reshape(-1)
+        wet = np.asarray(wet, bool).reshape(-1)
         lv = np.asarray(lv, np.float64).reshape(-1)
-        kind = np.ascontiguousarray(np.where(d > 0, np.where(np.abs(lv - seacarve.SEA_E) < SEA_TOL_M, 0, 2), 1)
+        kind = np.ascontiguousarray(np.where(wet, np.where(np.abs(lv - seacarve.SEA_E) < SEA_TOL_M, 0, 2), 1)
                                     .astype(np.uint8))
         with self._lock:
             self._wins[(ti, tj)] = (kind, dem)

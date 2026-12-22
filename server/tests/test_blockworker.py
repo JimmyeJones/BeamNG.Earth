@@ -802,7 +802,7 @@ class FirstCellsTest(unittest.TestCase):
                 self.assertTrue(earthd.sharing_machine(), "asked for")
                 os.environ.pop("BNE_FIRST_FANOUT")
             with mock.patch.object(os, "cpu_count", return_value=16), mock.patch.object(budget, "small", return_value=False):
-                self.assertFalse(earthd.sharing_machine(), "off by default (2026-11-13) until the share fixes are in")
+                self.assertTrue(earthd.sharing_machine())
             with mock.patch.object(os, "cpu_count", return_value=16), mock.patch.object(budget, "small", return_value=True):
                 self.assertFalse(earthd.sharing_machine())
 

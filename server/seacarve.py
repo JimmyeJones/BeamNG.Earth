@@ -2082,12 +2082,20 @@ class SeaCarver:
                 self._warm_thread.start()
             self._warm_cv.notify()
 
-    def water(self, lat, lon, wait=True, held_only=False):
+    def surface(self, lat, lon):
+        """(wet, level) at the points: water()'s depth > 0 and its level, without waiting for the sea's bathymetry nor
+        short for want of it. The floor is the only thing the bathymetry changes (_finish: every sea pixel's depth is
+        over 0 with it and without, the levels are the same array), so who asks only for water and its level gets the
+        same answer from the cell built without it (land_raster)."""
+        d, lv = self.water(lat, lon, floor=False)
+        return d > 0, lv
+
+    def water(self, lat, lon, wait=True, held_only=False, floor=True):
         """(floor depth below the surface, the surface's level) at the points: depth 0 and level NaN on
         land; the depth bilinear (continuous across the shore), the level of the nearest pixel.
         wait=False: cells not at hand are left out (and built in the background); a third array then
         says which points were known. held_only (with wait=False): only the cells held in memory, nothing read from
-        disk nor built (the far tiles' sea_at)."""
+        disk nor built (the far tiles' sea_at). floor=False: the sea's depth is only over 0, not its floor's (surface)."""
         lat = np.asarray(lat, np.float64)
         lon = np.asarray(lon, np.float64)
         d = np.zeros(lat.shape, np.float32)
@@ -2135,7 +2143,7 @@ class SeaCarver:
                 full = False
             if r is None:
                 continue
-            if not _lookup(r, pts, int(kx), int(ky), out, not full):
+            if not _lookup(r, pts, int(kx), int(ky), out, not full and floor):
                 if not wait:                        # (by the sea: not at hand until its bathymetry is in)
                     if not held_only:
                         later.append((int(kx), int(ky)))

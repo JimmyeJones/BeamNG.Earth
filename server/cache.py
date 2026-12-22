@@ -56,6 +56,7 @@ import math
 import os
 import ioprofiler
 import missindex
+import quickthread
 from mtrelease import mapterhorn_cache_prefix
 import shutil
 import threading
@@ -688,7 +689,8 @@ class Cache(NoCache):
             self._disk_check(now)
         elif now - self._disk_at >= DISK_CHECK_S and not self._disk_busy:
             self._disk_busy = True
-            threading.Thread(target=self._disk_check, args=(now,), name="cache disk check", daemon=True).start()
+            # (not waited for: on a starved PC its start alone held the loop 2-12 s, 2026-12-22)
+            quickthread.QuickThread(target=self._disk_check, args=(now,), name="cache disk check", daemon=True).start()
         return self._disk_short
 
     def _disk_check(self, now):
