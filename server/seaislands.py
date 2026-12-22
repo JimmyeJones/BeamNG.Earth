@@ -42,6 +42,7 @@ from collections import OrderedDict
 
 import numpy as np
 import dmath
+import dnp
 
 ON = os.environ.get("BNE_SEA_ISLANDS", "on") != "off"
 NATIVE = 770            # earthfast.VERSION of island_dist
@@ -71,7 +72,7 @@ def _portal(grid, r0, c0, ni, nj):
     mlat, _ = seacarve._lonlat(np.array([0.0]), np.array([mid_my]))
     node_m = NODE_PX * 2 * math.pi * 6378137.0 / (256 << seacarve.PX_ZOOM) * dmath.cos(math.radians(float(mlat[0])))
     jj, ii = np.mgrid[0:h, 0:w]
-    d = np.sqrt((ii + (c0 - 1) - ni) ** 2.0 + (jj + (r0 - 1) - nj) ** 2.0) * node_m
+    d = dnp.hypot((ii + (c0 - 1) - ni).astype(np.float64), (jj + (r0 - 1) - nj).astype(np.float64)) * node_m
     return np.minimum(grid, ABOVE_M * _smooth(d / PORTAL_M))
 
 
