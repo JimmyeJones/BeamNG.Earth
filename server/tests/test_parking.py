@@ -277,8 +277,45 @@ class HitsTest(unittest.TestCase):
         self.assertEqual(len(parking._hits([], [])), 0)
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+class FinishMarkingsTest(unittest.TestCase):
+    """The aisles' stall lines (marks) by the mapped lot they lie in (finish_markings)."""
+    LOT = [(20.0, 20.0), (80.0, 20.0), (80.0, 60.0), (20.0, 60.0)]
+    IN, OUT = (50.0, 40.0), (150.0, 40.0)
+
+    def run_with(self, surface):
+        import geodesy
+        import mapcells
+        import mapgeom
+        frame = geodesy.EnuFrame(37.0177, -79.8854)
+        la, lo, _ = frame.enu_to_geodetic(np.array([p[0] for p in self.LOT]), np.array([p[1] for p in self.LOT]), 0.0)
+        f = mapgeom.build("infrastructure", mapgeom.text_column(["lot"]),
+                          [(mapgeom.POLYGON, [[np.column_stack((lo, la))]])])
+        f.attrs = {"class": mapgeom.text_column(["parking"]), "surface": mapgeom.text_column([surface])}
+        home = mapcells.cell_of(37.0177, -79.8854)
+
+        class Cell:
+            def __init__(self, layers):
+                self.layers = layers
+
+        class MD:
+            def cell(self, key, layers=(), kind="demand"):
+                return Cell({"infrastructure": f if key == home else None})
+        marks = [{"n": [[x - 2.0, y, 0.0], [x + 2.0, y, 0.0]], "w": 0.1, "aisle": k}
+                 for k, (x, y) in (("in", self.IN), ("out", self.OUT))]
+        got = parking.finish_markings(frame, 0, 0, MD(), lambda la, lo: np.zeros(len(np.atleast_1d(la))), marks=marks)
+        return {c["aisle"] for c in got if "aisle" in c}, [c for c in got if "aisle" not in c]
+
+    def test_an_unpaved_lot_gets_no_stall_lines(self):
+        for surface in ("gravel", "grass", "dirt"):
+            aisles, lot = self.run_with(surface)
+            self.assertEqual(aisles, {"out"}, surface)          # (only the aisle outside the lot keeps its lines)
+            self.assertEqual(lot, [], surface)
+
+    def test_a_paved_lot_has_its_own_lines_instead(self):
+        aisles, lot = self.run_with("asphalt")
+        self.assertEqual(aisles, {"out"})
+        self.assertTrue(lot)
 
 
 class HelipadTest(unittest.TestCase):
@@ -302,3 +339,7 @@ class HelipadTest(unittest.TestCase):
         ring = np.array([(0.0, 0.0), (14.0, 0.0), (14.0, 14.0), (0.0, 14.0)])
         self.assertEqual(parking.helipad_markings([ring], (100.0, 100.0, 200.0, 200.0),
                                                   lambda x, y: np.zeros(np.shape(x))), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
