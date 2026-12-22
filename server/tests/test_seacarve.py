@@ -5,14 +5,17 @@ import math
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
+import revisit  # noqa: E402
 import seacarve  # noqa: E402
 import staging  # noqa: E402
 
@@ -710,6 +713,34 @@ class SinkTest(unittest.TestCase):
         lat, lon = np.array([south(-50), south(50)]), np.full(2, LON0)
         np.testing.assert_allclose(seacarve.SeaDem(Flat(), sc).sample(lat, lon, 15), [0.0, -seacarve.DEPTH_CAP])
         np.testing.assert_allclose(seacarve.SeaDem(Flat()).sample(lat, lon, 15), [-seacarve.SINK_M] * 2)
+
+    def test_land_cover_keeps_low_land(self):
+        """(COVER_*) the band's low ground WorldCover calls land (trees, wetland, crops, towns) is not sunk; its water,
+        bare ground (beaches, tidal flats) and no data (the open ocean) are, as before (Cape Canaveral, 2026-12-21)."""
+        e = np.array([0.0, 0.1, -0.2, 0.2, 0.0, 0.0, 5.0])
+        cls = np.array([10, 90, 40, 80, 60, 0, 10], np.uint8)
+        lat = np.arange(len(e), dtype=np.float64)
+        lon = np.zeros(len(e))
+        asked = []
+
+        def cover(la, lo):
+            asked.append(len(la))
+            return cls[np.asarray(la, np.int64)]
+        out = seacarve.sink(e, lat, lon, cover)
+        np.testing.assert_array_equal(out[:3], e[:3])                       # (land: kept)
+        np.testing.assert_array_equal(out[3:6], [-seacarve.SINK_M] * 3)      # (water, bare, no data: the sea)
+        self.assertEqual(out[6], 5.0)
+        self.assertEqual(asked, [6])                                         # (only the band's points asked)
+        np.testing.assert_array_equal(seacarve.sink(e), seacarve.sink(e, lat, lon, None))
+
+        def broken(la, lo):
+            raise OSError("WorldCover down")
+        f0 = revisit.faults()
+        np.testing.assert_array_equal(seacarve.sink(e, lat, lon, broken), seacarve.sink(e))     # (unknown: the band)
+        self.assertGreater(revisit.faults(), f0)                             # (... and not kept)
+        with mock.patch.object(seacarve, "COVER_ON", False):
+            self.assertIsNone(seacarve.cover_of(types.SimpleNamespace(rasters=types.SimpleNamespace(
+                worldcover_coarse=cover))))
 
 
 class SeaAtTest(unittest.TestCase):

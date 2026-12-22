@@ -37,6 +37,7 @@ WORLDCOVER_URL = ("https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/202
                   "ESA_WorldCover_10m_2021_v200_{tile}_Map.tif")
 WORLDCOVER_PPD = 12000              # pixels per degree
 WORLDCOVER_FILE_DEG = 3
+WORLDCOVER_COARSE_LEVEL = 3         # the overview worldcover_coarse reads (2^3 native pixels: ~75 m)
 CLASSES = {0: "no data", 10: "tree cover", 20: "shrubland", 30: "grassland", 40: "cropland",
            50: "built-up", 60: "bare / sparse vegetation", 70: "snow and ice",
            80: "permanent water bodies", 90: "herbaceous wetland", 95: "mangroves",
@@ -136,9 +137,9 @@ class Rasters:
         self._cogs = OrderedDict()
         self._lock = threading.Lock()
 
-    def _cog(self, source, release, name, url, kind):
-        """The parsed COG of one file, or None if the file does not exist."""
-        key = (source, name)
+    def _cog(self, source, release, name, url, kind, level=0):
+        """The parsed COG of one file (level: its n-th overview), or None if the file does not exist."""
+        key = (source, name) if level == 0 else (source, name, level)
         with self._lock:
             c = self._cogs.get(key)
             if c is not None:
@@ -146,7 +147,7 @@ class Rasters:
                 return c
         remote = rangeread.RemoteFile(url, None, os.path.join(self.raw_dir, source, release, name), self.fetcher)
         try:
-            c = cogmod.Cog(remote, kind)
+            c = cogmod.Cog(remote, kind, level=level)
         except rangeread.Missing:
             return None
         with self._lock:
@@ -154,6 +155,35 @@ class Rasters:
             while len(self._cogs) > COG_CACHE:
                 self._cogs.popitem(last=False)
         return c
+
+    def worldcover_coarse(self, lat, lon, kind="background"):
+        """WorldCover's class at the points (lat, lon arrays) from its WORLDCOVER_COARSE_LEVEL overview (~75 m pixels:
+        a far view's land and water, seacarve.sink's and sea_at's band rule; no cell's raster needed): 0 where no file
+        exists (the open ocean). A failed read raises (the caller's: unknown)."""
+        lat = np.asarray(lat, np.float64).reshape(-1)
+        lon = np.asarray(lon, np.float64).reshape(-1)
+        out = np.zeros(lat.shape, np.uint8)
+        if not lat.size:
+            return out
+        k = 1 << WORLDCOVER_COARSE_LEVEL
+        f = WORLDCOVER_FILE_DEG
+        fr = np.floor((90.0 - lat) / f).astype(np.int64)
+        fc = np.floor((lon + 180.0) / f).astype(np.int64)
+        for a, b in sorted({(int(x), int(y)) for x, y in zip(fr.tolist(), fc.tolist())}):
+            sel = (fr == a) & (fc == b)
+            lat_sw, lon_sw = 90 - (a + 1) * f, b * f - 180
+            name = worldcover_tile_name(lat_sw, lon_sw)
+            c = self._cog("worldcover", WORLDCOVER_RELEASE, name, WORLDCOVER_URL.format(tile=name), kind,
+                          level=WORLDCOVER_COARSE_LEVEL)
+            if c is None:
+                continue
+            p = WORLDCOVER_PPD / k              # (the overview's pixels per degree)
+            col = np.clip(np.floor((lon[sel] - lon_sw) * p).astype(np.int64), 0, c.width - 1)
+            row = np.clip(np.floor((lat_sw + f - lat[sel]) * p).astype(np.int64), 0, c.height - 1)
+            c0, r0 = int(col.min()), int(row.min())
+            win = c.read_window(c0, r0, int(col.max()) - c0 + 1, int(row.max()) - r0 + 1)
+            out[sel] = np.asarray(win)[row - r0, col - c0]
+        return out
 
     def worldcover(self, cell, kind="demand"):
         """The cell's land-cover Raster (uint8 classes, EPSG:4326 native pixels)."""

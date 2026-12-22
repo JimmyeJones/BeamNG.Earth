@@ -4941,7 +4941,7 @@ def _far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     import revisit
     return (*revisit.frame_parts(lat, lon), (tile.level, tile.i, tile.j), zoom,
             None if q is None else float(q), ref_zoom, bool(with_sink), repr(layout),
-            _s.md.versions() if _s.md is not None else None, _s.sea is not None,
+            _s.md.versions() if _s.md is not None else None, _s.sea is not None, seacarvemod.SINK_RULE,
             far_tag(_s.airports, lat, lon, tile, grading=bool(getattr(_s, "grading", False)), rules=_ground_rules))
 
 
@@ -4974,7 +4974,8 @@ def _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     import airportgrade
     base = _far_dem(airportgrade.graded_level(tile.level))
     if _s.sea is not None:
-        base = seacarvemod.SeaDem(base, _s.sea if tile.level <= seacarvemod.CARVE_MAX_LEVEL else None)
+        base = seacarvemod.SeaDem(base, _s.sea if tile.level <= seacarvemod.CARVE_MAX_LEVEL else None,
+                                  cover=seacarvemod.cover_of(getattr(_s, "md", None)))
     # (past the graded levels: the bridges the elevation holds under decks taken out where already found, DeckGroundDem)
     src = (gradingmod.GradedDem(base, g) if tile.level <= 0 else gradingmod.DeckGroundDem(base, g)) \
         if g is not None else base

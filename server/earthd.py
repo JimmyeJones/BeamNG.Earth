@@ -8307,7 +8307,8 @@ class Server:
         else:
             with revisitmod.scope() as b:
                 if self.sea is not None:
-                    base = seacarvemod.SeaDem(base, self.sea if lvl <= seacarvemod.CARVE_MAX_LEVEL else None)
+                    base = seacarvemod.SeaDem(base, self.sea if lvl <= seacarvemod.CARVE_MAX_LEVEL else None,
+                                              cover=seacarvemod.cover_of(self.mapdata))
                 grader = self.grader_for(anchor)
                 src = (gradingmod.GradedDem(base, grader) if lvl <= 0 else gradingmod.DeckGroundDem(base, grader)) \
                     if grader is not None else base
