@@ -104,6 +104,9 @@ class _MainState:
                           lambda self, v: self._server() is not None and setattr(self._server(), "bus_grader", v))
     lot_grader = property(lambda self: getattr(self._server(), "lot_grader", None),     # (lotlevel's, likewise)
                           lambda self, v: self._server() is not None and setattr(self._server(), "lot_grader", v))
+    plan_lot_grader = property(lambda self: getattr(self._server(), "plan_lot_grader", None),
+                               lambda self, v: self._server() is not None
+                               and setattr(self._server(), "plan_lot_grader", v))
 
 
 def attach_main(server):
@@ -828,15 +831,28 @@ def _level_yards_of(holder, z, la, lo):
 
 
 def _level_lots_of(holder, z, la, lo):
-    """z with the mapped parking lots levelled (lotlevel.LotGrader: Surface.lots' cached cells); holder: the worker's
+    """z with the mapped parking lots levelled (lotlevel.LotGrader: Surface.mapped_lots' cached cells); holder: the worker's
     state or earthd.Server (its surface and DEM)."""
     import lotlevel
     surf = getattr(holder, "surface", None)
-    if not lotlevel.ON or surf is None or not hasattr(surf, "lots") or getattr(holder, "dem", None) is None:
+    if not lotlevel.ON or surf is None or not hasattr(surf, "mapped_lots") or getattr(holder, "dem", None) is None:
         return z
     grader = getattr(holder, "lot_grader", None)
     if grader is None:
         grader = holder.lot_grader = lotlevel.LotGrader(holder.dem, surf)
+    return grader.apply(la, lo, z)
+
+
+def _plan_lots_of(holder, z, la, lo):
+    """The road plans' ground z with the mapped lots levelled, as the ground under the roads is (_level_lots_of), their
+    cells waited for (lotlevel.MapLots); holder: the worker's state (md) or earthd.Server (mapdata)."""
+    import lotlevel
+    md = getattr(holder, "md", None) or getattr(holder, "mapdata", None)
+    if not lotlevel.ON or md is None:
+        return z
+    grader = getattr(holder, "plan_lot_grader", None)
+    if grader is None:
+        grader = holder.plan_lot_grader = lotlevel.LotGrader(holder.dem, lotlevel.MapLots(md))
     return grader.apply(la, lo, z)
 
 
@@ -929,14 +945,16 @@ def ground(frame, la, lo, z, grader=None, yards=True, airports=True, islands=Tru
 
 def plan_elev(la, lo):
     """The road plans' ground (PlanStore's elev): the DEM at grading.PROFILE_ZOOM with the tunnels' lids
-    (tunnellids), as earthd.Server._plan_elev (roadsys.GROUND in every process: the server's own reads its state,
+    (tunnellids) and the mapped lots level (lotlevel), as earthd.Server._plan_elev (roadsys.GROUND in every process: the server's own reads its state,
     _st)."""
     st = _st()
     z = st.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)
     emb = embankfield.of(st)          # (M5 round 8: a road's embankment the surface model's filter cut; off by default)
     if emb is not None:
         z = emb.apply(la, lo, z)
-    z = st.lids.apply(la, lo, z) if getattr(st, "lids", None) is not None else z
+    if getattr(st, "lids", None) is not None:
+        z = st.lids.apply(la, lo, z)
+    z = _plan_lots_of(st, z, la, lo)       # (before the islands, as ground does)
     return seaislands.apply(getattr(st, "sea", None), la, lo, z, portals=True)    # (as ground's, down to its portals)
 
 
@@ -1204,6 +1222,9 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
             if land:
                 idx = surfacemod.paint_natural(idx, keep["lat"], keep["lon"], land)
         lots = _s.surface.lots(keep["lat"], keep["lon"]) if hasattr(_s.surface, "lots") else None
+        if hasattr(_s.surface, "aprons"):
+            more, keep["surface_until"] = _s.surface.aprons(keep["lat"], keep["lon"])
+            lots = list(lots or ()) + more
         if lots:                        # farmland under the carriageways (a field does not cover the asphalt)
             idx = surfacemod.paint_fields(idx, keep["lat"], keep["lon"], lots)
             idx = surfacemod.paint_grass(idx, keep["lat"], keep["lon"], lots)  # (PR #505's mapped lawns, Europe on)
@@ -2572,7 +2593,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             log.warning("lights and fans: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         try:           # (solar farms, container terminals, marinas, trailer parks, construction sites)
             props.extend(places.tile_rows(frame, box, _s.md, elev, near_roads, country,
-                                          clearance=clearance[0] if clearance else None))
+                                          clearance=clearance[0] if clearance else None,
+                                          water_at=_s.sea.water if getattr(_s, "sea", None) is not None else None))
         except fast.NativeMissing:
             raise
         except Exception as ex:
@@ -2650,6 +2672,7 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
     mesh = roadmeshmod.build(frame, P.chunks, P.elev, P.origin, lift, clip=P.box, follow=True, q=q, drawn=P.drawn,
                              context=P.ctx, ground=getattr(P, "cover", ()))
     mark("mesh")
+    mesh = _with_docks(mesh, frame, P.box, P.elev, P.origin, getattr(_s, "md", None))
     if not lift:                    # (detail mode, the road lift over the drawn block: the block draws the squares)
         mesh = _with_plazas(mesh, frame, P.box, P.elev, P.origin, getattr(_s, "surface", None))
     mesh = _with_stations(mesh, frame, P.box, P.elev, P.origin, getattr(_s, "md", None),
@@ -3468,6 +3491,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
                              context=ctx, clip_poly=quad,
                              ground=_map_chunks(tile.frame, frame, inputs.get("cover") or []))
     mark("mesh")
+    mesh = _with_docks(mesh, frame, bbox, elev, origin, getattr(_s, "md", None), quad=quad)
     if not lift:                    # (detail mode, the road lift over the drawn block: the block draws the squares)
         mesh = _with_plazas(mesh, frame, bbox, elev, origin, getattr(_s, "surface", None), quad=quad)
     mesh = _with_rail_stations(mesh, frame, bbox, elev, origin, getattr(_s, "md", None), quad=quad,
@@ -4345,8 +4369,8 @@ def _bay_lines(frame, tx, ty, md):
 
 
 def _station_collision(frame, box, elev, md):
-    """(mesh, boxes) of the bus stations' and the railway stations' lean collision in the tile (busstationmesh.collision,
-    railstationmesh.collision), or None."""
+    """(mesh, boxes) of the bus stations', the railway stations' and the docks' lean collision in the tile
+    (busstationmesh.collision, railstationmesh.collision, docks.collision), or None."""
     if md is None:
         return None
     import busstations
@@ -4373,7 +4397,33 @@ def _station_collision(frame, box, elev, md):
                     got = rc if got is None else (plazas.merge(got[0], rc[0]), list(got[1]) + list(rc[1]))
         except Exception:
             log.exception("rail station collision of the tile at %s", tuple(round(float(v), 1) for v in box[:2]))
+    import docks
+    sea = getattr(_st(), "sea", None)
+    if docks.ON and sea is not None:
+        try:
+            dc = docks.collision(frame, md, sea.water, elev, tuple(box), (float(box[0]), float(box[1]), 0.0))
+            if dc[0] is not None:
+                import plazas
+                got = dc if got is None else (plazas.merge(got[0], dc[0]), list(got[1]) + list(dc[1]))
+        except Exception:
+            log.exception("dock collision of the tile at %s", tuple(round(float(v), 1) for v in box[:2]))
     return got
+
+
+def _with_docks(mesh, frame, box, elev, origin, md, quad=None):
+    """The road mesh with the piers over the water near the tile built into it (docks.py): the tile's own triangles only.
+    quad as _with_plazas'."""
+    import docks
+    sea = getattr(_st(), "sea", None)
+    if md is None or sea is None or not docks.ON:
+        return mesh
+    try:
+        import plazas
+        dm = docks.mesh(frame, md, sea.water, elev, tuple(box), origin, overlap=quad is not None)
+        return plazas.merge(mesh, _clip_mesh(dm, origin, quad) if quad is not None else dm)
+    except Exception:                   # no docks rather than no road tile
+        log.exception("docks of the tile at %s", tuple(round(float(v), 1) for v in box[:2]))
+        return mesh
 
 
 def _with_rail_stations(mesh, frame, box, elev, origin, md, quad=None, drawn_fn=None):
@@ -5252,21 +5302,22 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
         mask_here = surfacemod.put_road_mask(tex["path"], blobs.get("mask.dds")) if mask else None
         revisit.place(blobs["tex.dds"], tex["path"])
         built, got = _built_from(blobs["built.npz"], extra), (int(extra["tex_bytes"]), extra["used"])
-        built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
+        built.revisit_faults = (0, 0, extra.get(revisit.UNTIL_KEY))     # (kept: whole; the server's revisit.received)
         if not quick:
             _keep_fin(k, built, tex, mask_here, got, lat, lon, revisit.taken(built.revisit_faults))
         return built, got
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         built, got = _far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask)
     mask_here = getattr(built, "road_mask", None)       # (the render's own mask: _far_tile_, put_road_mask)
-    if got is not None and revisit.ON and f0.complete and not quick:
+    whole, until = f0.kept_until()
+    if got is not None and revisit.ON and whole and not quick:
         try:
             blob, meta = _built_blob(built)
             blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}     # (linked in, not copied)
             if mask_here is not None:
                 blobs["mask.dds"] = revisit.Side(mask_here)
             meta.update(tex_bytes=int(got[0]), used={str(n): int(c) for n, c in (got[1] or {}).items()})
-            revisit.store(_s.cache_dir, "far", k, blobs, meta,
+            revisit.store(_s.cache_dir, "far", k, blobs, meta, until=until,
                           where=_where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),
                                            chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
                                            season_mode=tex["season_mode"],
@@ -5642,13 +5693,18 @@ def _square_disk():
 def _ground_state(st):
     """(689, tq240 Codex r240c) The optional inputs of plan_elev, the squares' ground, as key parts: the tunnels' lids
     (state.lids: made only where grading is on, so with BNE_TUNNEL_LIDS=on a server grading and one not shared a key
-    over different ground) and the embankments (embankfield.of: with the road widths or without). () when neither:
+    over different ground) and the embankments (embankfield.of: with the road widths or without), the level lots (lotlevel), the lifted islands (seaislands). () when none:
     the keys as before."""
     out = ()
     if getattr(st, "lids", None) is not None:
         out += ("lids",)
     if embankfield.of(st) is not None:
         out += ("embank", "widths" if (getattr(st, "widths", None) or getattr(st, "road_widths", None)) else "")
+    import lotlevel
+    if lotlevel.ON and (getattr(st, "md", None) or getattr(st, "mapdata", None)) is not None:
+        out += ("lots",)
+    if seaislands.ON and getattr(st, "sea", None) is not None:      # (plan_elev lifts them only where the sea is on)
+        out += ("islands",)
     return out
 
 

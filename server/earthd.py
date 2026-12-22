@@ -4077,6 +4077,7 @@ class Server:
                                  DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
                                  clip=box, follow=True, q=self.anchor_q(anchor), drawn=drawn,
                                  context=() if roadsys.STRUCTURES else ctx)
+        mesh = blockworker._with_docks(mesh, anchor.frame, box, elev, (x0, y0, 0.0), self.mapdata)
         if self.near_visual != "detail":        # (detail mode: the drawn block paints the squares)
             mesh = blockworker._with_plazas(mesh, anchor.frame, roadsmod.tile_bbox(tx, ty), elev, (x0, y0, 0.0),
                                             self.surface)
@@ -4178,7 +4179,8 @@ class Server:
                 log.warning("lights and fans: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
             try:       # (solar farms, container terminals, marinas, trailer parks, construction sites)
                 props.extend(places.tile_rows(anchor.frame, box, self.mapdata, elev, near_roads, self.country(anchor),
-                                              clearance=clearance[0] if clearance else None))
+                                              clearance=clearance[0] if clearance else None,
+                                              water_at=self.sea.water if self.sea is not None else None))
             except fast.NativeMissing:
                 raise
             except Exception as ex:
@@ -4572,13 +4574,16 @@ class Server:
         return round(float(anchor.frame.geodetic_to_enu(la, lo, z)[2]), 3)
 
     def _plan_elev(self, la, lo):
-        """The road plans' ground: the DEM at grading.PROFILE_ZOOM with the tunnels' lids (tunnellids)."""
+        """The road plans' ground: the DEM at grading.PROFILE_ZOOM with the tunnels' lids (tunnellids) and the mapped
+        lots level (lotlevel): blockworker.plan_elev's."""
         z = self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)
         import embankfield
         emb = embankfield.of(self)        # (M5 round 8: a road's embankment, blockworker.plan_elev's)
         if emb is not None:
             z = emb.apply(la, lo, z)
-        z = self.lids.apply(la, lo, z) if getattr(self, "lids", None) is not None else z
+        if getattr(self, "lids", None) is not None:
+            z = self.lids.apply(la, lo, z)
+        z = blockworker._plan_lots_of(self, z, la, lo)
         import seaislands
         return seaislands.apply(getattr(self, "sea", None), la, lo, z, portals=True)    # (blockworker.plan_elev's)
 
@@ -4612,8 +4617,7 @@ class Server:
                 # (every anchor's view of one store: the plans are the planning regions', whatever the anchor)
                 if getattr(self, "plan_store", None) is None:
                     self.plan_store = gradingmod.PlanStore(
-                        self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
-                        else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths)
+                        self.mapdata, self._plan_elev, self.road_widths)
                     if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
                         self.plan_store.delegate = self.plan_elsewhere
                 # (plan_elsewhere: an anchor for the worker's store settings)
@@ -5425,6 +5429,9 @@ class Server:
                 if land:
                     idx = surfacemod.paint_natural(idx, keep["lat"], keep["lon"], land)
             lots = (self.surface.lots(keep["lat"], keep["lon"]) if hasattr(self.surface, "lots") else None)
+            if hasattr(self.surface, "aprons"):
+                more, keep["surface_until"] = self.surface.aprons(keep["lat"], keep["lon"])
+                lots = list(lots or ()) + more
             if lots:                    # farmland under the carriageways (a field does not cover the asphalt)
                 idx = surfacemod.paint_fields(idx, keep["lat"], keep["lon"], lots)
                 idx = surfacemod.paint_grass(idx, keep["lat"], keep["lon"], lots)  # (PR #505's mapped lawns)
@@ -6002,7 +6009,8 @@ class Server:
         """The block's photo just made kept in the revisit cache when it is final (see base_revisit_key); canopy:
         (its rgb, its canopy version) (write_base canopy_out), kept with it."""
         key = (anchor.id, cx, cy)
-        if self.base_pending.get(key) or key in self.base_stale or not revisitmod.all_complete(f0):
+        whole, until = revisitmod.saveable_until(f0)
+        if self.base_pending.get(key) or key in self.base_stale or not whole:
             return
         size = self.layout.block * heightmap.SQUARE
         if not self._photo_data_cached(anchor, cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M, size):
@@ -6021,7 +6029,7 @@ class Server:
             except Exception as e:      # (kept without it: its stand-ins unfaded)
                 log.debug("revisit: canopy version of %s: %s: %s", key, type(e).__name__, e)
         if os.path.exists(path):
-            revisitmod.store(self.cache_dir, "basephoto", bk, blobs)
+            revisitmod.store(self.cache_dir, "basephoto", bk, blobs, until=until)
 
     def _base_elsewhere(self, anchor, cx, cy, pool, photo, plain=False, rev=0, canopy_out=None, snow=SNOW_LIVE):
         """write_base in a block process (blockworker.base_photo): the file name, or None when it lacked an imagery
@@ -8062,7 +8070,8 @@ class Server:
         are ready, as one rendered now): the global far tiles waited on regions that were still queued at every
         visit, and their textures were rendered twice each time (2026-11-12). mask: the render's road mask file
         (finish_tile_texture's masks, surface.put_road_mask; None: it has none), kept beside it (Codex r276a P1)."""
-        if not revisitmod.ON or not revisitmod.saveable(f0):
+        whole, until = revisitmod.saveable_until([f0])
+        if not revisitmod.ON or not whole:
             return
         regions = []
         for rk in pending or ():
@@ -8077,7 +8086,7 @@ class Server:
             extra = {"tex_bytes": int(tex_bytes), "used": {str(n): int(c) for n, c in (used or {}).items()}}
             if regions:
                 extra["pending"] = sorted(regions, key=str)
-            revisitmod.store(self.cache_dir, "fartex", tk, blobs, extra)
+            revisitmod.store(self.cache_dir, "fartex", tk, blobs, extra, until=until)
         except Exception as e:          # (not kept rather than no tile)
             log.debug("revisit: far texture %s not kept: %s: %s", texture, type(e).__name__, e)
 

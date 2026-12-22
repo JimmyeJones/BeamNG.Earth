@@ -32,7 +32,7 @@ class FakeSurface:
         self.f.attrs = {"class": mapgeom.text_column(["parking"] * len(rings)),
                         "subtype": mapgeom.text_column(subtypes or [""] * len(rings))}
 
-    def lots(self, lat, lon):
+    def mapped_lots(self, lat, lon, pad_m=0.0):
         return [self.f]
 
 
@@ -79,6 +79,38 @@ class LotLevelTest(unittest.TestCase):
         _, out = self.grade([box(0, 0, 40, 30), box(40, 0, 40, 30)], line,
                             fn=lambda x, y: 100.0 + 0.0005 * x * x + 0.3 * np.sin(x / 2.0))
         self.assertLess(np.abs(np.diff(out)).max(), 0.05)       # (0.25 m apart: no jump at x = 40)
+
+    def test_same_heights_whatever_asks(self):
+        """Six hundred lots, one point or a fine square: the same heights, each lot's plane fitted once."""
+        rings = [box(60 * i, 50 * j, 40, 30) for i in range(-12, 13) for j in range(-12, 12)]
+        dem = FakeDem(bumpy)
+        fits = []
+        sample = dem.sample
+        dem.sample = lambda *a: fits.append(1) or sample(*a)
+        g = lotlevel.LotGrader(dem, FakeSurface(rings))
+        X, Y = np.meshgrid(np.arange(-300, 300, 4.0), np.arange(-300, 300, 4.0))
+        la, lo = at(np.column_stack((X.ravel(), Y.ravel())))
+        z = bumpy(X.ravel(), Y.ravel())
+        whole = g.apply(la.reshape(X.shape), lo.reshape(X.shape), z.reshape(X.shape)).ravel()
+        n = len(fits)
+        self.assertLessEqual(n, len(rings))
+        again = g.apply(la.reshape(X.shape), lo.reshape(X.shape), z.reshape(X.shape)).ravel()
+        self.assertEqual(len(fits), n)                          # (no thrash past 256 lots)
+        self.assertTrue(np.array_equal(whole, again))
+        for k in range(0, len(la), 997):
+            self.assertEqual(float(g.apply(la[k:k + 1], lo[k:k + 1], z[k:k + 1])[0]), float(whole[k]))
+
+    def test_a_plane_read_short_is_not_kept(self):
+        import revisit
+        dem = FakeDem(bumpy)
+        good = dem.sample
+        dem.sample = lambda *a: (revisit.fault(here=True), good(*a))[1]
+        g = lotlevel.LotGrader(dem, FakeSurface([box(0, 0, 40, 30)]))
+        la, lo = at([(10.0, 10.0)])
+        with revisit.scope() as b:
+            g.apply(la, lo, np.array([100.0]))
+        self.assertFalse(b.complete)
+        self.assertEqual(len(g._plans), 0)
 
     def test_aprons_and_terraces_left_alone(self):
         pts = np.array([(10.0, 10.0), (20.0, 15.0)])

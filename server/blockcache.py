@@ -46,6 +46,7 @@ import json
 import logging
 import os
 import threading
+import time
 
 import numpy as np
 
@@ -535,7 +536,7 @@ class Build:
             return None
         idx, holes, meta = got
         meta = json.loads(bytes(meta).decode("utf-8"))
-        if bool(meta.get("surface")) != bool(with_surface):
+        if bool(meta.get("surface")) != bool(with_surface) or (meta.get("until") or np.inf) <= time.time():
             return None
         u = heightmap.chunk_grid(self.cx, self.cy, self.size, chunks, disk)
         if u is None:
@@ -590,6 +591,8 @@ class Build:
             holes = h if h.any() else None
         meta = {"surface": idx_pre is not None, "surfaceComplete": info.get("surfaceComplete"),
                 "roadsComplete": info.get("roadsComplete")}
+        if keep.get("surface_until") is not None:       # (painted without a source that failed, aprons.py: kept till then)
+            meta["until"] = float(keep["surface_until"])
         block = (self.block_key, int(self.size),
                  None if idx_pre is None else np.ascontiguousarray(idx_pre, np.uint8),
                  None if holes is None else np.ascontiguousarray(holes), json.dumps(meta, sort_keys=True).encode())

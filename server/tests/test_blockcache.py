@@ -62,7 +62,8 @@ class _Built:
     """One block built the way blockworker._build does it (heights through the chunk cache and the disk, material
     index, masks, tunnel holes, .ter), and the cache's Build of it."""
 
-    def __init__(self, test, cache_dir, chunks, cx, cy, out, holes=False, surface=None, frame=None, fault=False):
+    def __init__(self, test, cache_dir, chunks, cx, cy, out, holes=False, surface=None, frame=None, fault=False,
+                 until=None):
         frame = frame or test.frame
         name, ter = f"hm_{int(cx)}_{int(cy)}.png", f"hm_{int(cx)}_{int(cy)}.ter"
         self.bc = blockcache.begin(cache_dir, frame, 16, cx, cy, SIZE, test.q, ("test",), None, surface, chunks)
@@ -92,6 +93,7 @@ class _Built:
         info["ter"], mats = surfacemod.write_ter(out, ter, keep["qgrid"], idx)
         if mats is not None:
             info["mats"] = mats
+        keep["surface_until"] = until
         self.kept = self.bc.finish(info, keep, pre, idx, None) if self.bc is not None else False
         self.info = info
 
@@ -156,6 +158,16 @@ class BlockCacheTest(unittest.TestCase):
             self.assertEqual(sorted(got), sorted(want))
             for n in want:
                 self.assertEqual(got[n], want[n], n)
+
+    def test_block_painted_without_a_source_is_kept_for_a_while(self):
+        """A source of the unmapped lots down (aprons.py): the block is kept, and built again once its time is up."""
+        soon = time.time() + 3600
+        self.assertTrue(_Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"), until=soon).kept)
+        self.assertIsNotNone(_Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b")).hit)
+        with mock.patch.object(blockcache, "time", mock.Mock(time=lambda: soon + 1)):
+            late = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("c"))
+        self.assertIsNone(late.hit)
+        self.assertEqual(late.calls, 0)                 # (its heights are as good as ever)
 
     def test_moved_block_reads_old_chunks(self):
         """A block 128 m on, in a new process: 56 of its 64 chunks from the disk, 8 computed; its heights the ones a

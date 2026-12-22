@@ -1,7 +1,10 @@
 """aprons.py: the unmapped lots round businesses and along parking aisles (the BeamMP test 2026-12-21)."""
 import math
 import sys
+import threading
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import aprons  # noqa: E402
 import mapcells  # noqa: E402
 import mapgeom  # noqa: E402
+import revisit  # noqa: E402
 from polygon import Path as PPath  # noqa: E402
 
 LAT0, LON0 = 37.1273, -79.6983
@@ -51,6 +55,23 @@ class FakeMD:
         home = mapcells.cell_of(LAT0, LON0)
         return _Cell({l: (self.data.get(l) if key == home else None) for l in layers})
 
+    def prefetch(self, key, layers):
+        raise OSError("source down")
+
+
+def cover(cls_of):
+    """A WorldCover raster of the cell, 10 m: cls_of(x, y) -> class (local metres)."""
+    import maprasters
+    lon0, lat0, lon1, lat1 = mapcells.cell_of(LAT0, LON0).bounds()
+    d = 10 / 110574.0
+    lon, lat = np.arange(lon0, lon1, d) + d / 2, np.arange(lat1, lat0, -d) - d / 2
+    x, y = np.meshgrid((lon - LON0) * KX, (lat - LAT0) * 110574.0)
+    return maprasters.Raster(cls_of(x, y).astype(np.uint8), "EPSG:4326", lon0, lat1, d, d)
+
+
+def covers(f, pts):
+    return np.any([PPath(r).contains_points(np.asarray(pts, float)) for r in rings_of(f)], axis=0)
+
 
 def street(y=-40.0):
     return feats("roads", [(mapgeom.LINE, [(-200, y), (200, y)])], **{"class": ["residential"], "subtype": ["road"],
@@ -84,6 +105,7 @@ class ApronTest(unittest.TestCase):
     def setUp(self):
         aprons._memo.clear()
         aprons._waiting.clear()
+        aprons._asked.clear()
         self.key = mapcells.cell_of(LAT0, LON0)
 
     def test_business_apron_reaches_the_street(self):
@@ -136,6 +158,143 @@ class ApronTest(unittest.TestCase):
         md = md_with([box(-10, -10, 20, 20)], ["commercial"], missing=("places",))
         self.assertIsNone(aprons.cell_features(md, self.key))
         self.assertTrue(aprons.missing(md, self.key))
+
+    def test_never_across_a_street_water_or_rails(self):
+        """The review's finds (37.16006,-79.66413; 37.14606,-79.70711): paving over the lake, the street's far side
+        and the tracks."""
+        roads = feats("roads", [(mapgeom.LINE, [(-200, -20), (200, -20)]), (mapgeom.LINE, [(-200, 30), (200, 30)])],
+                      **{"class": ["residential", ""], "subtype": ["road", "rail"], "subclass": ["", ""]})
+        md = md_with([box(-10, -10, 20, 20)], ["commercial"], roads=roads)
+        md.data["water"] = feats("water", [(mapgeom.POLYGON, box(20, -100, 100, 200))], **{"class": ["lake"]})
+        f = aprons.cell_features(md, self.key)
+        self.assertTrue(covers(f, [(0, -15), (0, 18), (-20, 0)]).all())
+        self.assertFalse(covers(f, [(0, -25), (5, -24), (0, 31), (0, 40), (24, 0), (40, 5)]).any())
+
+    def test_aisle_pad_keeps_off_the_water(self):
+        roads = feats("roads", [(mapgeom.LINE, [(0, 0), (40, 0)])],
+                      **{"class": ["service"], "subtype": ["road"], "subclass": ["parking_aisle"]})
+        md = md_with([box(300, 300, 20, 20)], ["house"], roads=roads)
+        md.data["water"] = feats("water", [(mapgeom.POLYGON, box(-50, 6, 200, 50))], **{"class": ["lake"]})
+        f = aprons.cell_features(md, self.key)
+        self.assertTrue(covers(f, [(20, -8), (20, 2.5)]).all())
+        self.assertFalse(covers(f, [(20, 8), (10, 7.5)]).any())
+
+    def test_a_building_on_the_water(self):
+        """A boathouse in the lake has no lot; a shop hanging over the shore only one on its land side."""
+        for x, n in ((-15, 0), (0, 1)):
+            md = md_with([box(x - 10, -10, 20, 20)], ["commercial"])
+            md.data["water"] = feats("water", [(mapgeom.POLYGON, box(-200, -200, 202, 400))], **{"class": ["lake"]})
+            f = aprons.cell_features(md, self.key)
+            self.assertEqual(len(f), n)
+            if n:
+                self.assertTrue(covers(f, [(20, 0)]).all())
+                self.assertFalse(covers(f, [(-11, 0), (-6, 1), (-9, -9)]).any())
+
+    def test_grass_ends_a_lot(self):
+        """The church lawn at Burnt Chimney (37.0654,-79.7112): paved, its real lot on the other side."""
+        md = md_with([box(-10, -10, 20, 20)], ["church"], roads=street(-200.0))
+        md.data["landcover"] = cover(lambda x, y: np.where(x > 0, 50, 30))
+        f = aprons.cell_features(md, self.key)
+        self.assertTrue(covers(f, [(25, 0), (35, 5)]).all())
+        self.assertFalse(covers(f, [(-25, 0), (-35, 5)]).any())
+
+    def test_ends_at_the_cells_edge(self):
+        """A cell's aprons are the same whatever is known of its neighbours: they are its own layers' and end with it."""
+        lon0, lat0, _, _ = self.key.bounds()
+        x0, y0 = (lon0 - LON0) * KX, (lat0 - LAT0) * 110574.0
+        md = md_with([box(x0 + 8, y0 + 100, 20, 20)], ["commercial"])
+        r = np.vstack(rings_of(aprons.cell_features(md, self.key)))
+        self.assertAlmostEqual(r[:, 0].min(), x0, delta=0.01)
+
+    def test_a_place_makes_only_its_own_house_a_business(self):
+        md = md_with([box(-10, -10, 20, 20), box(14, -10, 20, 20)], ["", ""], places=[((8.0, 0.0), "restaurant")])
+        self.assertEqual([str(i) for i in aprons.cell_features(md, self.key).ids], ["apron-buildings0"])
+
+    def test_one_build_for_many_threads(self):
+        md = md_with([box(-10, -10, 20, 20)], ["commercial"])
+        made, build = [], aprons._build
+
+        def slow(*a):
+            made.append(1)
+            time.sleep(0.2)
+            return build(*a)
+        got = []
+        with mock.patch.object(aprons, "_build", slow):
+            th = [threading.Thread(target=lambda: got.append(aprons.cell_features(md, self.key))) for _ in range(6)]
+            [t.start() for t in th]
+            [t.join() for t in th]
+        self.assertEqual((len(made), [len(f) for f in got]), (1, [1] * 6))
+
+    def test_a_source_that_is_down_is_done_without_for_a_while(self):
+        md = md_with([box(-10, -10, 20, 20)], ["commercial"], missing=("places", "water"))
+        end = time.monotonic() + 10
+        with mock.patch.object(aprons, "RECHECK_S", 0.0):
+            got = (None, None)
+            while got[0] is None and time.monotonic() < end:
+                got = aprons.cell_aprons(md, self.key)
+                time.sleep(0.02)
+        self.assertEqual(len(got[0]), 1)                            # (its class says a business: no place needed)
+        self.assertGreater(got[1], time.time() + 60)                # ... and good only for a while
+        with mock.patch.object(aprons, "time") as t:
+            t.time.return_value, t.monotonic.return_value = got[1] + 1, time.monotonic() + 1
+            self.assertIsNone(aprons._kept((id(md), self.key)))
+
+    def test_only_the_cells_own_layers(self):
+        md, asked = md_with([box(-10, -10, 20, 20)], ["commercial"]), []
+        has = md.has
+        md.has = lambda key, layer: asked.append(key) or has(key, layer)
+        aprons.cell_features(md, self.key)
+        self.assertEqual(set(asked), {self.key})
+
+    def test_kept_on_disk(self):
+        import tempfile
+        md = md_with([box(-10, -10, 20, 20)], ["commercial"])
+        md.versions = lambda: {"overture": "x"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(revisit, "CACHE_DIR", d), \
+                mock.patch.object(revisit, "ON", True):
+            f = aprons.cell_features(md, self.key)
+            aprons._memo.clear()
+            with mock.patch.object(aprons, "_build", side_effect=AssertionError("built again")):
+                g = aprons.cell_features(md, self.key)
+            import revisitpack
+            revisitpack.close_all() if hasattr(revisitpack, "close_all") else None
+        self.assertEqual([str(i) for i in g.ids], [str(i) for i in f.ids])
+        self.assertTrue(np.array_equal(g.lonlat, f.lonlat))
+
+
+class SurfaceTest(unittest.TestCase):
+    def setUp(self):
+        ApronTest.setUp(self)
+
+    def test_lots_and_mapped_lots_leave_aprons_alone(self):
+        """The lots' levelling, the squares' mesh and the far photos ask for no apron and mark no fault for one."""
+        import surface
+        lot = feats("infrastructure", [(mapgeom.POLYGON, box(100, -10, 30, 20))], **{"class": ["parking"]})
+        md = md_with([box(-10, -10, 20, 20)], ["retail"], infra=lot, missing=("places", "buildings"))
+        md.data["land_use"] = mapgeom.empty("land_use")
+        s = surface.Surface(md)
+        try:
+            with mock.patch.object(aprons, "cell_aprons", side_effect=AssertionError("asked")), revisit.scope() as b:
+                s.lots([LAT0], [LON0])
+                self.assertEqual(len(s.mapped_lots([LAT0], [LON0], 10.0)), 1)
+            self.assertTrue(b.complete)
+            with revisit.scope() as b:
+                self.assertEqual(s.aprons([LAT0], [LON0]), ([], None))
+            self.assertFalse(b.complete)                            # (its layers on their way: not kept)
+        finally:
+            s.close()
+
+    def test_airfield_pads_go_with_their_features(self):
+        import gc
+        import weakref
+        import surface
+        f = feats("infrastructure", [(mapgeom.POLYGON, box(0, 0, 50, 50))], **{"class": ["apron"]})
+        self.assertEqual(len(surface.airfield_pads([f])), 1)
+        self.assertIs(surface.airfield_pads([f])[0], surface.airfield_pads([f])[0])
+        w = weakref.ref(f)
+        del f
+        gc.collect()
+        self.assertIsNone(w())
 
 
 if __name__ == "__main__":

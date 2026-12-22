@@ -654,8 +654,9 @@ def terminal_rows(frame, places, box, elev, seg, blds, water, parking=None):
     return rows
 
 
-def marina_rows(frame, places, box, elev, md, keys, water):
-    """Boats along the piers of the marinas meeting box."""
+def marina_rows(frame, places, box, elev, md, keys, water, water_at=None):
+    """Boats along the piers of the marinas meeting box, afloat at the water's level (water_at(lat, lon) -> (depth, level),
+    SeaCarver.water: the ground there is the carved floor, 3.35 m under Smith Mountain Lake's surface at Bridgewater)."""
     marinas = places.get("marina", ())
     if not marinas or not len(water[0]):
         return []
@@ -686,6 +687,11 @@ def marina_rows(frame, places, box, elev, md, keys, water):
     if not len(got):
         return rows
     z = _z(frame, elev, got[:, 0], got[:, 1])
+    if water_at is not None:
+        la, lo, _ = frame.enu_to_geodetic(got[:, 0], got[:, 1], np.zeros(len(got)))
+        lv = np.asarray(water_at(la, lo)[1], np.float64)
+        wet = np.isfinite(lv)
+        z = np.where(wet, frame.geodetic_to_enu(la, lo, np.where(wet, lv, 0.0))[2], z)
     for (x, y, yaw, key), zz in zip(got.tolist(), z.tolist()):
         if _h01(key, "keep") >= BOAT_KEEP:
             continue
@@ -1115,10 +1121,10 @@ def _keys_of(frame, box):
         return []
 
 
-def tile_rows(frame, box, md, elev, roads=(), country=None, keys=None, clearance=None):
+def tile_rows(frame, box, md, elev, roads=(), country=None, keys=None, clearance=None, water_at=None):
     """Forest rows of the places in a road tile's box (x0, y0, x1, y1) in frame. roads: build_tile's roads_out rows
     (the carriageways near the tile); country: ISO alpha-2 of the tile; clearance: its furniture.RoadClearance (the
-    tower cranes kept off every drawn carriageway and deck). md None: none."""
+    tower cranes kept off every drawn carriageway and deck); water_at: the drawn water (marina_rows). md None: none."""
     if md is None or not ENABLED:
         return []
     if keys is None:
@@ -1143,7 +1149,7 @@ def tile_rows(frame, box, md, elev, roads=(), country=None, keys=None, clearance
     parking = _parking(frame, md, keys, box) if "terminal" in places else None
     for name, fn in (("solar", lambda: solar_rows(frame, places, box, elev, seg, blds, lat, md)),
                      ("terminal", lambda: terminal_rows(frame, places, box, elev, seg, blds, water, parking)),
-                     ("marina", lambda: marina_rows(frame, places, box, elev, md, keys, water)),
+                     ("marina", lambda: marina_rows(frame, places, box, elev, md, keys, water, water_at)),
                      ("trailer", lambda: trailer_rows(frame, places, box, elev, seg, blds, country, md)),
                      ("construction", lambda: construction_rows(frame, places, box, elev, seg, clearance))):
         try:

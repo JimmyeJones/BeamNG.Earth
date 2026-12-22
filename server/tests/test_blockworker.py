@@ -961,14 +961,15 @@ class SquareDiskKeyTest(unittest.TestCase):
         with mock.patch.object(revisit, "ON", True), mock.patch.object(revisit, "key", fake_key), \
                 mock.patch.object(revisit, "load", lambda *a: None), \
                 mock.patch.object(blockworker, "_main", None):
-            for lids, emb in ((None, None), (object(), None), (None, object())):
-                with mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir="/nonexistent", md=md, lids=lids, widths=None)), \
+            for lids, emb, sea in ((None, None, None), (object(), None, None), (None, object(), None), (None, None, object())):
+                with mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir="/nonexistent", md=md, lids=lids, widths=None, sea=sea)), \
                         mock.patch.object(blockworker.embankfield, "of", lambda st, _e=emb: _e):
                     load, _save = blockworker._square_disk()
                     self.assertIsNone(load("sq"))
-        self.assertEqual(keys[0], ("rssq", "sq", {"osm": 1}))
-        self.assertEqual(keys[1], ("rssq", "sq", {"osm": 1}, "lids"))
-        self.assertEqual(keys[2], ("rssq", "sq", {"osm": 1}, "embank", ""))
+        self.assertEqual(keys[0], ("rssq", "sq", {"osm": 1}, "lots"))
+        self.assertEqual(keys[1], ("rssq", "sq", {"osm": 1}, "lids", "lots"))
+        self.assertEqual(keys[2], ("rssq", "sq", {"osm": 1}, "embank", "", "lots"))
+        self.assertEqual(keys[3], ("rssq", "sq", {"osm": 1}, "lots", "islands"))
 
 
 class SquareMemoGroundTest(unittest.TestCase):

@@ -5,57 +5,83 @@ of every shop a lawn or dirt).
 Why: OpenStreetMap leaves most small-town lots unmapped (none of the five reported spots has a parking polygon within
 150 m; the school has two parking_aisle ways and nothing round them; Bojangles is a lone restaurant point). Sentinel-2
 cannot find them either: at 10 m a lot round a 300 m2 restaurant is a few mixed pixels, the colour of the dormant
-grass beside it (the six spots' lots 2g - r - b 7-16, the grass round them 14-21, the same chroma), and genground's
-s2_paving paved 0-8 % of each real lot (the 1 m orthophoto's paving, tools: lotcheck).
+grass beside it, and genground's s2_paving paved 0-8 % of each real lot.
 
 What: virtual parking polygons (Overture's infrastructure class "parking", subtype "apron"; the ids "apron-...") that
-Surface.lots hands the painters with the mapped ones (the photo's asphalt, the asphalt layer, the road mask), never the
-stall lines' lot_rings:
+Surface.aprons hands the ground's painters after the mapped ones, never the stall lines' lot_rings, the lots' levelling
+(lotlevel.py), the squares' mesh or an aerial photo (which shows the real lot):
 - a business's apron: a footprint of at least MIN_AREA_M2 whose class or subtype is a business's (BUS_CLASSES,
-  BUS_SUBTYPES), or which holds an open place of a customer-facing category (a home business's are left out:
-  HOME_CATS), gets a star of APRON_RAYS rays from its centre reaching APRON_K * sqrt(area) (APRON_M) past its wall,
-  each stopped short of tree canopy (CANOPY_TREE_M), a green land use (a park, a pitch, a cemetery) or another
-  footprint that is not a business's (a house next to a church keeps its yard). A footprint with a mapped lot within
-  MAPPED_NEAR_M has its lot and no apron. Scored on the six reported spots against the orthophoto: 33-79 % of each
-  real lot paved, half of the apron on it (most of the rest the lawn strips and tan gravel the photo test misses);
-  nothing on two residential blocks.
-- a parking aisle's pad (OSM service=parking_aisle, outside any mapped lot): its line buffered by its half width and
-  one stall's depth each side (parking's aisle_markings put the stalls there), so its stall lines stand on asphalt.
+  BUS_SUBTYPES), or that holds an open place of a customer-facing category (or is the nearest within PLACE_NEAR_M; a
+  home business's are left out: HOME_CATS), gets a star of APRON_RAYS rays from its centre reaching APRON_K *
+  sqrt(area) (within APRON_M) past its wall. A footprint with a mapped lot within MAPPED_NEAR_M has its lot and none.
+- a parking aisle's pad (OSM service=parking_aisle, outside any mapped lot): its half width and a stall's depth each
+  side (parking's aisle_markings put the stalls there), so its stall lines stand on asphalt.
+Both stop at what no lot crosses: a street's line, a railway, water, a green land use, HOUSE_CLEAR_M short of a
+footprint that is not a business's; a business's rays also where the land cover (WorldCover, 10 m) turns to grass,
+trees or crops for SOFT_RUN_M: near a business its built-up ground is paving four times in five, its grass one in three.
 
-Per map cell (the footprints, places and aisles whose first point lies in it; the canopy and land use of the cell and
-its neighbours), memoized. Deterministic: a function of the cached map data. BNE_APRONS=off: none."""
+A cell's aprons are made from that cell's own layers and end at its edge (a lot reaching into the next cell is cut on
+the line), so whatever tile or block asks, and whichever neighbours are cached, a place has the same ones. The obstacles
+are drawn into one GRID_M grid of the cell and every ray reads it: the work grows with the cell's footprints, not their
+square (one Richmond cell took 11 s of CPU). Made once a cell: one thread makes it while the others wait, kept in memory
+(MEMO) and on the disk (the revisit cache, kind "aprons").
+
+A layer not here yet: None, asked for in this module's own thread (never the one that fetches the land cover and roads
+by the car), and what is built meanwhile is not kept (the caller's revisit.fault). A source that fails (or has not
+answered in GIVE_UP_S) is done without: aprons from the other layers, and what is painted with them is kept, until
+RETRY_S later (cell_aprons' until: blockcache's surface_until, revisit.expires).
+Deterministic: a function of the cached map data. BNE_APRONS=off: none."""
+import io
+import logging
 import math
 import os
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+from PIL import Image, ImageDraw
 
 import dmath
 import dnp
 import mapcells
 import mapgeom
+import revisit
+
+log = logging.getLogger("earthd.aprons")
 
 ON = (os.environ.get("BNE_APRONS") or "on").strip().lower() not in ("off", "0", "no", "false")
 MIN_AREA_M2 = 150.0
-APRON_K = 1.1
-APRON_M = (24.0, 70.0)
+APRON_K = 2.2
+APRON_M = (24.0, 90.0)
 APRON_RAYS = 48
-FRONT_DEG = 50.0            # ... within this of the way to the nearest one
-ROAD_REACH_M = 80.0         # a ray that meets a drawn road this near reaches it (the lot meets the street in front)
+FRONT_DEG = 50.0            # the rays within this of the way to the nearest street ...
+FRONT_REACH_M = 30.0        # ... reach it when it is this near (the lot between the door and the road)
 NO_ROAD = frozenset({"footway", "path", "cycleway", "steps", "bridleway", "pedestrian", "track", "corridor"})
-RAY_STEP_M = 2.0
-CANOPY_TREE_M = 3
-HOUSE_CLEAR_M = 4.0         # a ray stops this short of another (not a business's) footprint
-MAPPED_NEAR_M = 25.0
-PLACE_NEAR_M = 6.0          # a place this near a footprint's wall is its (bldpois.POI_EDGE_M)
+LOT_ROAD = frozenset({"service"})       # (driveways and aisles run through a lot: they stop nothing)
+GRID_M = 2.0                # the grid's cells, and a ray's steps
+AFLOAT = 0.9                # a footprint with this share of it over water stands on it: no lot of its own
+INSIDE_N = 16               # samples of each ray inside the walls
+STREET_HALF_M = 2.0         # a street's line in the grid (its carriageway is painted over the lot's edge)
+RAIL_HALF_M = 4.0
+HOUSE_CLEAR_M = 4.0         # a lot stops this short of another (not a business's) footprint
+MAPPED_NEAR_M = 10.0        # (to the lot's edge: at 24 m whole city blocks lost their lots, half the recall of Munster)
+PLACE_NEAR_M = 6.0          # a place this near a footprint is its, the nearest one's (bldpois.POI_EDGE_M)
 MIN_CONF = 0.6
+SOFT_CLASSES = (10, 20, 30, 40, 90, 95, 100)     # WorldCover's trees, shrub, grass, crops, wetland, mangrove, moss
+SOFT_NEAR_M = 4.0           # (the walls' own mixed pixels)
+SOFT_RUN_M = 8.0
 AISLE_HALF_M = 3.0          # a parking aisle's half width (genground.SERVICE_HALF) ...
 STALL_D_M = 5.5             # ... and a stall's depth (parking.LOT_SPOT_D_M) each side
 AISLE_MARGIN_M = 0.5
-MEMO = 256
-RECHECK_S = 2.0           # (a cell still lacking layers: cell_features looks again after this)
+AISLE_STEP_M = 4.0
+MEMO = 128
+KIND = "aprons"             # (the revisit cache's)
+LAYERS = ("buildings", "roads", "places", "infrastructure", "land_use", "landcover", "water")
+GIVE_UP_S = 45.0            # a layer asked for this long, or whose source failed, is done without ...
+RETRY_S = 1800.0            # ... until this much later
+RECHECK_S = 1.0             # (a cell still lacking layers: looked at again after this)
 BUS_CLASSES = frozenset({
     "commercial", "retail", "office", "industrial", "warehouse", "supermarket", "kiosk", "hotel", "school", "college",
     "university", "kindergarten", "church", "chapel", "cathedral", "mosque", "synagogue", "temple", "religious", "civic",
@@ -70,64 +96,13 @@ HOME_CATS = ("real_estate", "contractor", "agent", "consultant", "insurance", "l
 GREEN_CLASSES = frozenset({"park", "grass", "garden", "cemetery", "golf_course", "pitch", "playground", "recreation_ground",
                            "meadow", "village_green", "nature_reserve", "forest", "wood", "orchard", "vineyard",
                            "farmland", "allotments"})
-R_MERC = 6378137.0
 
-_memo = OrderedDict()
-_waiting = OrderedDict()    # ((id(md), key) -> (monotonic time, missing list)): cells still lacking layers
+_memo = OrderedDict()       # (id(md), key) -> (Features, until or None)
+_waiting = {}               # (id(md), key) -> (monotonic time looked at, missing list)
+_asked = {}                 # (id(md), key, layer) -> {since: monotonic, gone: unix time given up or None, busy}
 _lock = threading.Lock()
-
-
-def _enu(lat0, lon0, lon, lat):
-    kx = 111320.0 * dmath.cos(math.radians(lat0))
-    return np.column_stack(((np.asarray(lon, np.float64) - lon0) * kx, (np.asarray(lat, np.float64) - lat0) * 110574.0)), kx
-
-
-def _lonlat(lat0, lon0, kx, xy):
-    return np.column_stack((lon0 + xy[:, 0] / kx, lat0 + xy[:, 1] / 110574.0))
-
-
-def _ring_dist(ring, pts):
-    """Distance (k,) from points (k, 2) to a closed ring's edges."""
-    a = ring
-    b = np.roll(ring, -1, axis=0)
-    ab = b - a
-    ab2 = np.maximum((ab * ab).sum(1), 1e-9)
-    t = np.clip(((pts[:, None, 0] - a[None, :, 0]) * ab[None, :, 0] + (pts[:, None, 1] - a[None, :, 1]) * ab[None, :, 1])
-                / ab2[None, :], 0.0, 1.0)
-    return dnp.hypot(a[None, :, 0] + t * ab[None, :, 0] - pts[:, None, 0],
-                     a[None, :, 1] + t * ab[None, :, 1] - pts[:, None, 1]).min(1)
-
-
-def _inside(ring, pts):
-    """Even-odd point-in-polygon (k,) of points in a ring."""
-    x, y = pts[:, 0][:, None], pts[:, 1][:, None]
-    ax, ay = ring[:, 0][None, :], ring[:, 1][None, :]
-    bx, by = np.roll(ring[:, 0], -1)[None, :], np.roll(ring[:, 1], -1)[None, :]
-    cross = (ay > y) != (by > y)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        xi = ax + (y - ay) * (bx - ax) / np.where(by - ay == 0, 1e-12, by - ay)
-    return ((cross & (x < xi)).sum(1) % 2) == 1
-
-
-def _area(ring):
-    x, y = ring[:, 0], ring[:, 1]
-    return 0.5 * abs(float(dnp.dot(x, np.roll(y, -1)) - dnp.dot(np.roll(x, -1), y)))
-
-
-def _ray_exit(ring, c, u):
-    """Distance from c along unit u to the ring's farthest edge crossing (0 when none)."""
-    a = ring
-    b = np.roll(ring, -1, axis=0)
-    e = b - a
-    den = u[0] * e[:, 1] - u[1] * e[:, 0]
-    ok = np.abs(den) > 1e-12
-    ac = a - c
-    t = np.where(ok, (ac[:, 0] * e[:, 1] - ac[:, 1] * e[:, 0]) / np.where(ok, den, 1.0), -1.0)
-    s = np.where(ok, (ac[:, 0] * u[1] - ac[:, 1] * u[0]) / np.where(ok, den, 1.0), -1.0)
-    hit = ok & (t >= 0) & (s >= 0) & (s <= 1)
-    return float(t[hit].max()) if hit.any() else 0.0
-
-
+_building = [threading.Lock() for _ in range(16)]
+_pool = None
 def _is_business(cls, sub):
     return str(cls or "").lower() in BUS_CLASSES or str(sub or "").lower() in BUS_SUBTYPES
 
@@ -145,276 +120,518 @@ def _customer_place(cat, conf, status):
     return str(status or "") != "permanently_closed"
 
 
+
+
+def place_points(f):
+    """(n, 2) lon/lat of the places layer f's customer-facing places (_customer_place). mapdata.slim_places finds them
+    while it has the whole layer decoded and keeps them on the slim one (_apron_places)."""
+    if f is None or not len(f):
+        return np.zeros((0, 2))
+    got = f.__dict__.get("_apron_places")
+    if got is not None:
+        return got
+    a = f.attrs
+    n = len(f)
+    cat = a.get("basic_category")
+    if cat is None:
+        return np.zeros((0, 2))
+    names, at = np.unique(np.asarray(cat).astype(str), return_inverse=True)
+    ok = np.array([_customer_place(c, None, None) for c in names], bool)[at.ravel()]
+    if a.get("confidence") is not None:
+        try:
+            ok &= np.asarray(a["confidence"], np.float64) >= MIN_CONF      # (nan: not)
+        except (TypeError, ValueError):
+            ok &= np.array([_customer_place("x", c if c is not None else -1.0, None) for c in a["confidence"]], bool)
+    if a.get("operating_status") is not None:
+        ok &= np.asarray(a["operating_status"]).astype(str) != "permanently_closed"
+    part_off, ring_off = np.asarray(f.part_off, np.int64), np.asarray(f.ring_off, np.int64)
+    coord_off = np.asarray(f.coord_off, np.int64)
+    rows = np.flatnonzero(ok & (part_off[1:n + 1] > part_off[:n]))
+    return np.array(np.asarray(f.lonlat)[coord_off[ring_off[part_off[rows]]]], np.float64).reshape(-1, 2)
+
+
+# ---- the cells' layers ------------------------------------------------------------------------------------------------
+
 def _layer(md, key, layer):
-    if md is None or not md.has(key, layer):
+    """The cell's cached layer, or None (absent, unreadable). Decoded for this once: kept in the decoded layers'
+    memory only when it was there."""
+    if not md.has(key, layer):
         return None
     try:
+        if layer == "places":
+            import mapdata
+            return mapdata.places_of(md, key, "background")
+        unkept = getattr(md, "layer_unkept", None)
+        if unkept is not None:
+            return unkept(key, layer)
         return md.cell(key, layers=(layer,), kind="background").layers.get(layer)
-    except Exception:           # an unreadable cache file: like a missing one
+    except Exception as e:      # an unreadable cache file: like a missing one
+        log.debug("aprons: %s of %s: %s: %s", layer, key, type(e).__name__, e)
         return None
-
-
-def _rings(f, i):
-    parts = f.parts(i)
-    return [np.asarray(p[0], np.float64) for p in parts if p and len(p[0]) >= 3]
-
-
-def cell_features(md, key):
-    """The aprons and aisle pads of map cell key as infrastructure Features (class "parking", subtype "apron"), or
-    None while a layer it reads (missing()) is not cached yet (never waits: nothing is fetched here). Memoized: a
-    function of the cached cells, which are complete when it is made."""
-    if not ON or md is None:
-        return None
-    k = (id(md), key)
-    with _lock:
-        if k in _memo:
-            _memo.move_to_end(k)
-            return _memo[k]
-    now = time.monotonic()
-    with _lock:
-        held = _waiting.get(k)
-    if held is not None and now - held[0] < RECHECK_S:
-        return None
-    lack = missing(md, key)
-    if lack:
-        with _lock:
-            _waiting[k] = (now, lack)
-            while len(_waiting) > MEMO:
-                _waiting.popitem(last=False)
-        return None
-    with _lock:
-        _waiting.pop(k, None)
-    try:
-        feats = _build(md, key)
-    except Exception:           # (no aprons rather than no ground)
-        import logging
-        logging.getLogger("earthd.aprons").debug("aprons of %s failed", key, exc_info=True)
-        feats = mapgeom.empty("infrastructure")
-    with _lock:
-        _memo[k] = feats
-        while len(_memo) > MEMO:
-            _memo.popitem(last=False)
-    return feats
-
-
-LAYERS = ("buildings", "roads", "places", "infrastructure", "land_use", "canopy")
-
-
-def _around(key):
-    lon0_, lat0_, lon1_, lat1_ = key.bounds()
-    return mapcells.cells_for_bbox(lat0_ - 0.002, lon0_ - 0.003, lat1_ + 0.002, lon1_ + 0.003)
 
 
 def missing(md, key):
-    """[(cell, layer)] cell_features of key still needs on the disk (its own and its neighbours'; the list
-    cell_features last found for 2 s, RECHECK_S, so a block's many ground calls do not stat 55 files each)."""
+    """[(cell, layer)] cell_features of key still needs on the disk (as last looked at within RECHECK_S)."""
     with _lock:
         held = _waiting.get((id(md), key))
     if held is not None and time.monotonic() - held[0] < RECHECK_S:
         return list(held[1])
-    return [(k2, layer) for k2 in _around(key) for layer in LAYERS if not md.has(k2, layer)]
+    return [(key, layer) for layer in LAYERS if not md.has(key, layer)]
+
+
+def _ask(md, key, layer):
+    """The layer asked for in this module's thread, once at a time. True: done without (its source failed, or has not
+    answered in GIVE_UP_S), asked again RETRY_S after that."""
+    global _pool
+    k = (id(md), key, layer)
+    now = time.monotonic()
+    with _lock:
+        st = _asked.get(k)
+        if st is None or (st["gone"] is not None and time.time() >= st["gone"] + RETRY_S):
+            st = _asked[k] = {"since": now, "gone": None, "busy": False}
+            while len(_asked) > 4096:
+                _asked.pop(next(iter(_asked)))
+        if st["gone"] is None and now - st["since"] > GIVE_UP_S:
+            st["gone"] = time.time()
+        if st["gone"] is not None:
+            return True
+        if st["busy"]:
+            return False
+        st["busy"] = True
+        if _pool is None:
+            _pool = ThreadPoolExecutor(1, thread_name_prefix="aprons-fetch")
+
+    def run():
+        try:
+            md.prefetch(key, (layer,))      # (False: put off by the fetch limiter, no failure: asked again)
+        except Exception as e:
+            log.debug("aprons: %s of %s: %s: %s", layer, key, type(e).__name__, e)
+            st["gone"] = time.time()
+        st["busy"] = False
+    _pool.submit(run)
+    return False
+
+
+def _disk_key(md, key):
+    try:
+        v = md.versions()
+    except Exception:
+        return None
+    return revisit.key(KIND, str(key), sorted((str(a), repr(b)) for a, b in v.items()))
+
+
+def _load(k):
+    got = revisit.load(revisit.CACHE_DIR, KIND, k) if k is not None and revisit.CACHE_DIR is not None else None
+    if got is None:
+        return None
+    try:
+        with np.load(io.BytesIO(got[0]["aprons.npz"]), allow_pickle=False) as z:
+            return mapgeom.Features.from_arrays("infrastructure", {n: z[n] for n in z.files}, "")
+    except Exception:
+        return None
+
+
+def _store(k, f):
+    if k is None or revisit.CACHE_DIR is None:
+        return
+    b = io.BytesIO()
+    np.savez(b, **f.to_arrays(""))
+    revisit.store(revisit.CACHE_DIR, KIND, k, {"aprons.npz": b.getvalue()})
+
+
+def cell_features(md, key):
+    """cell_aprons' Features."""
+    return cell_aprons(md, key)[0]
+
+
+def ahead(md, keys):
+    """What the aprons of these cells read asked for now (a teleport's cells: Surface.ready)."""
+    if ON and md is not None:
+        for key in keys:
+            for layer in LAYERS:
+                if not md.has(key, layer):
+                    _ask(md, key, layer)
+
+
+def cell_aprons(md, key):
+    """(the aprons and aisle pads of map cell key as infrastructure Features, class "parking", subtype "apron"; until).
+    None for the Features while a layer it reads is on its way (asked for here; the caller says revisit.fault): never
+    waits for a fetch. until (unix s, else None): made without a source that failed, good till then."""
+    if not ON or md is None:
+        return None, None
+    k = (id(md), key)
+    got = _kept(k)
+    if got is None:
+        now = time.monotonic()
+        with _lock:
+            held = _waiting.get(k)
+        if held is not None and now - held[0] < RECHECK_S:
+            return None, None
+        with _building[hash(k) % len(_building)]:
+            got = _kept(k)                  # (another thread made it meanwhile)
+            if got is None:
+                got = _make(md, key, k)
+        if got is None:
+            return None, None
+    return got
+
+
+def _kept(k):
+    with _lock:
+        got = _memo.get(k)
+        if got is None:
+            return None
+        if got[1] is not None and time.time() >= got[1]:
+            del _memo[k]
+            return None
+        _memo.move_to_end(k)
+        return got
+
+
+def _make(md, key, k):
+    lack = [layer for layer in LAYERS if not md.has(key, layer)]
+    gone = [layer for layer in lack if _ask(md, key, layer)]
+    if len(gone) < len(lack):
+        with _lock:
+            _waiting[k] = (time.monotonic(), [(key, layer) for layer in lack if layer not in gone])
+            while len(_waiting) > 1024:
+                _waiting.pop(next(iter(_waiting)))
+        return None
+    with _lock:
+        _waiting.pop(k, None)
+        until = time.time() + RETRY_S if gone else None
+    dk = _disk_key(md, key) if not gone else None
+    feats = _load(dk)
+    if feats is None:
+        with revisit.scope() as b:
+            try:
+                t0 = time.perf_counter()
+                feats = _build(md, key)
+                log.debug("aprons of %s: %d in %.0f ms", key, len(feats), 1000 * (time.perf_counter() - t0))
+                whole = b.complete
+            except Exception:           # (no aprons rather than no ground)
+                log.debug("aprons of %s failed", key, exc_info=True)
+                feats, whole = mapgeom.empty("infrastructure"), False
+        if whole and not gone:
+            _store(dk, feats)
+        elif not whole and until is None:
+            until = time.time() + RETRY_S
+    got = (feats, until)
+    with _lock:
+        _memo[k] = got
+        while len(_memo) > MEMO:
+            _memo.popitem(last=False)
+    return got
+
+
+# ---- the build --------------------------------------------------------------------------------------------------------
+
+class _Grid:
+    """The cell in GRID_M squares (row 0 the south edge), its local metres round its centre."""
+
+    def __init__(self, key):
+        lon0, lat0, lon1, lat1 = key.bounds()
+        self.lat0, self.lon0 = (lat0 + lat1) / 2, (lon0 + lon1) / 2
+        self.kx = 111320.0 * dmath.cos(math.radians(self.lat0))
+        self.hi = np.array([(lon1 - lon0) / 2 * self.kx, (lat1 - lat0) / 2 * 110574.0])
+        self.lo = -self.hi
+        self.nx, self.ny = (int(math.ceil(v)) for v in (self.hi - self.lo) / GRID_M)
+
+    def xy(self, lonlat):
+        ll = np.asarray(lonlat, np.float64)
+        return np.column_stack(((ll[:, 0] - self.lon0) * self.kx, (ll[:, 1] - self.lat0) * 110574.0))
+
+    def lonlat(self, xy):
+        return np.column_stack((self.lon0 + xy[:, 0] / self.kx, self.lat0 + xy[:, 1] / 110574.0))
+
+    def box(self):
+        return float(self.lo[0]), float(self.lo[1]), float(self.hi[0]), float(self.hi[1])
+
+    def _px(self, xy):
+        return [tuple(p) for p in ((xy - self.lo) / GRID_M - 0.5).tolist()]
+
+    def polygons(self, rings, values=None):
+        """The grid with rings (local metres) filled, with 1 or their value."""
+        im = Image.new("L" if values is None else "I", (self.nx, self.ny), 0)
+        d = ImageDraw.Draw(im)
+        for i, r in enumerate(rings):
+            if len(r) >= 3:
+                d.polygon(self._px(r), fill=1 if values is None else int(values[i]))
+        return np.asarray(im) if values is not None else np.asarray(im) > 0
+
+    def lines(self, lines, half):
+        out = Image.new("L", (self.nx, self.ny), 0)
+        d = ImageDraw.Draw(out)
+        w = max(int(round(2 * half / GRID_M)), 1)
+        for ln in lines:
+            if len(ln) >= 2:
+                d.line(self._px(ln), fill=1, width=w)
+        return np.asarray(out) > 0
+
+    def at(self, a, xy, outside):
+        """a's values at points (..., 2); outside the cell: outside."""
+        c = np.floor((xy[..., 0] - self.lo[0]) / GRID_M).astype(np.int64)
+        r = np.floor((xy[..., 1] - self.lo[1]) / GRID_M).astype(np.int64)
+        ok = (c >= 0) & (c < self.nx) & (r >= 0) & (r < self.ny)
+        out = np.full(c.shape, outside, a.dtype)
+        out[ok] = a[r[ok], c[ok]]
+        return out
+
+    def raster(self, r):
+        """A lat/lon raster's values at the grid's centres (0 where it has none)."""
+        lon = self.lon0 + (self.lo[0] + (np.arange(self.nx) + 0.5) * GRID_M) / self.kx
+        lat = self.lat0 + (self.lo[1] + (np.arange(self.ny) + 0.5) * GRID_M) / 110574.0
+        c = np.floor((lon - r.x0) / r.dx).astype(np.int64)
+        w = np.floor((r.y0 - lat) / r.dy).astype(np.int64)
+        h_, w_ = r.data.shape
+        out = np.asarray(r.data)[np.ix_(np.clip(w, 0, h_ - 1), np.clip(c, 0, w_ - 1))].copy()
+        out[(w < 0) | (w >= h_)] = 0
+        out[:, (c < 0) | (c >= w_)] = 0
+        return out
+
+
+def _spread(m, cells):
+    """Mask m grown by cells squares each way."""
+    out = m.copy()
+    for ax in (0, 1):
+        a = np.moveaxis(out, ax, 0)
+        b = a.copy()
+        for k in range(1, cells + 1):
+            b[k:] |= a[:-k]
+            b[:-k] |= a[k:]
+        out = np.moveaxis(b, 0, ax)
+    return np.ascontiguousarray(out)
+
+
+def _outer(f, g, rows):
+    """The first rings (local metres) of the polygons rows of f."""
+    if not len(rows):
+        return []
+    part_off, ring_off = np.asarray(f.part_off, np.int64), np.asarray(f.ring_off, np.int64)
+    coord_off = np.asarray(f.coord_off, np.int64)
+    out = []
+    for i in rows:
+        p = part_off[i]
+        a, b = coord_off[ring_off[p]], coord_off[ring_off[p] + 1]
+        out.append(g.xy(np.asarray(f.lonlat)[a:b]))
+    return out
+
+
+def _all_outer(f, g, rows):
+    out = []
+    for i in rows:
+        for part in f.parts(i):
+            if part and len(part[0]) >= 3:
+                out.append(g.xy(part[0]))
+    return out
+
+
+def _lines(f, g, rows):
+    return [g.xy(part[0]) for i in rows for part in f.parts(i) if part and len(part[0]) >= 2]
+
+
+def _col(f, name):
+    v = f.attrs.get(name)
+    return np.full(len(f), "") if v is None else np.asarray(v).astype(str)
+
+
+def _in_set(col, names):
+    u, at = np.unique(col, return_inverse=True)
+    return np.array([v.lower() in names for v in u], bool)[at.ravel()]
 
 
 def _build(md, key):
-    lon0_, lat0_, lon1_, lat1_ = key.bounds()
-    lat0, lon0 = (lat0_ + lat1_) / 2, (lon0_ + lon1_) / 2
-    around = _around(key)
-    # the footprints (this cell's own: their first point in it; the neighbours' as obstacles), the places, mapped lots,
-    # green land use and the canopy
-    blds, places, mapped, green, aisles, canopies, streets = [], [], [], [], [], [], []
-    for k2 in around:
-        own = k2 == key
-        b = _layer(md, k2, "buildings")
-        if b is not None and len(b):
-            cls, sub = b.attrs.get("class"), b.attrs.get("subtype")
-            for i in range(len(b)):
-                for r in _rings(b, i):
-                    xy, kx = _enu(lat0, lon0, r[:, 0], r[:, 1])
-                    first_in = own and lon0_ <= r[0, 0] < lon1_ and lat0_ <= r[0, 1] < lat1_
-                    blds.append((str(b.ids[i]), xy, _is_business(cls[i] if cls is not None else None,
-                                                                 sub[i] if sub is not None else None), first_in))
-                    break
-        p = _layer(md, k2, "places")
-        if p is not None and len(p):
-            a = p.attrs
-            for i in range(len(p)):
-                if not _customer_place(a["basic_category"][i] if "basic_category" in a else None,
-                                       a["confidence"][i] if "confidence" in a else None,
-                                       a["operating_status"][i] if "operating_status" in a else None):
-                    continue
-                pt = np.asarray(p.parts(i)[0][0], np.float64)[:1]
-                places.append(_enu(lat0, lon0, pt[:, 0], pt[:, 1])[0][0])
-        inf = _layer(md, k2, "infrastructure")
-        if inf is not None and len(inf) and inf.attrs.get("class") is not None:
-            for i in np.flatnonzero((inf.attrs["class"].astype(str) == "parking") & (inf.kind == mapgeom.POLYGON)):
-                for r in _rings(inf, i):
-                    mapped.append(_enu(lat0, lon0, r[:, 0], r[:, 1])[0])
-        lu = _layer(md, k2, "land_use")
-        if lu is not None and len(lu) and lu.attrs.get("class") is not None:
-            for i in np.flatnonzero(np.isin(lu.attrs["class"].astype(str), list(GREEN_CLASSES)) & (lu.kind == mapgeom.POLYGON)):
-                for r in _rings(lu, i):
-                    green.append(_enu(lat0, lon0, r[:, 0], r[:, 1])[0])
-        rd = _layer(md, k2, "roads")
-        if rd is not None and len(rd) and rd.attrs.get("class") is not None:
-            rc = rd.attrs["class"].astype(str)
-            for i in np.flatnonzero(~np.isin(rc, list(NO_ROAD))):
-                if rd.attrs.get("subtype") is not None and str(rd.attrs["subtype"][i]) != "road":
-                    continue
-                for part in rd.parts(i):
-                    if part and len(part[0]) >= 2:
-                        ln = np.asarray(part[0], np.float64)
-                        streets.append(_enu(lat0, lon0, ln[:, 0], ln[:, 1])[0])
-        if own:
-            if rd is not None and len(rd):
-                cls = rd.attrs.get("class")
-                sub = rd.attrs.get("osm_service") if "osm_service" in rd.attrs else None
-                subcls = rd.attrs.get("subclass")
-                for i in range(len(rd)):
-                    s = str(subcls[i] if subcls is not None else "") + "|" + str(sub[i] if sub is not None else "")
-                    if "parking_aisle" not in s:
-                        continue
-                    for part in rd.parts(i):
-                        if part and len(part[0]) >= 2:
-                            ln = np.asarray(part[0], np.float64)
-                            aisles.append((str(rd.ids[i]), _enu(lat0, lon0, ln[:, 0], ln[:, 1])[0]))
-        canopies.append(_layer(md, k2, "canopy"))
-    kx = 111320.0 * dmath.cos(math.radians(lat0))
-    place_xy = np.asarray(places, np.float64).reshape(-1, 2)
-    ids, geoms = [], []
-    others = [(xy, bus) for _, xy, bus, _ in blds]
-    seg_a = np.vstack([ln[:-1] for ln in streets]) if streets else np.zeros((0, 2))
-    seg_b = np.vstack([ln[1:] for ln in streets]) if streets else np.zeros((0, 2))
-    for fid, xy, bus, first_in in blds:
-        if not first_in:
-            continue
-        area = _area(xy)
-        if area < MIN_AREA_M2:
-            continue
-        if not bus and len(place_xy):
-            lo, hi = xy.min(0) - PLACE_NEAR_M, xy.max(0) + PLACE_NEAR_M
-            near = place_xy[np.all((place_xy >= lo) & (place_xy <= hi), 1)]
-            bus = bool(len(near)) and bool((_inside(xy, near) | (_ring_dist(xy, near) <= PLACE_NEAR_M)).any())
-        if not bus:
-            continue
-        if any(_ring_dist(m, xy).min() <= MAPPED_NEAR_M or _inside(m, xy[:1]).any() for m in mapped
-               if np.all(m.min(0) <= xy.max(0) + MAPPED_NEAR_M) and np.all(m.max(0) >= xy.min(0) - MAPPED_NEAR_M)):
-            continue
-        ring = _apron(xy, area, others, green, canopies, lat0, lon0, kx, seg_a, seg_b)
+    g = _Grid(key)
+    n0 = mapgeom.empty("infrastructure")
+    rd = _layer(md, key, "roads")
+    blds = _layer(md, key, "buildings")
+    rows = np.zeros(0, np.int64)
+    if blds is not None and len(blds):
+        rows = np.flatnonzero((np.asarray(blds.kind) == mapgeom.POLYGON) & (np.diff(np.asarray(blds.part_off)) > 0))
+    aisles = []
+    streets = rails = ()
+    if rd is not None and len(rd):
+        cls, sub = _col(rd, "class"), _col(rd, "subtype")
+        line = np.asarray(rd.kind) == mapgeom.LINE
+        road = line & np.isin(sub, ("", "road"))
+        streets = np.flatnonzero(road & ~_in_set(cls, NO_ROAD | LOT_ROAD))
+        rails = np.flatnonzero(line & (sub == "rail") & ~np.isin(cls, ("subway",)))
+        aisle = (_col(rd, "subclass") == "parking_aisle") | (_col(rd, "osm_service") == "parking_aisle")
+        aisles = [(f"{rd.ids[i]}" + (f"-{j}" if j else ""), g.xy(part[0])) for i in np.flatnonzero(line & aisle)
+                  for j, part in enumerate(rd.parts(i)) if part and len(part[0]) >= 2]
+    if not len(rows) and not aisles:
+        return n0
+
+    rings = _outer(blds, g, rows) if len(rows) else []
+    bus = (_in_set(_col(blds, "class")[rows], BUS_CLASSES) | _in_set(_col(blds, "subtype")[rows], BUS_SUBTYPES)) \
+        if len(rows) else np.zeros(0, bool)
+    which = g.polygons(rings, np.arange(1, len(rings) + 1)) if rings else None
+    pts = place_points(_layer(md, key, "places"))
+    if len(pts) and rings:
+        bus[_owners(g, which, g.xy(pts))] = True
+    if not bus.any() and not aisles:
+        return n0
+
+    # what no lot crosses
+    stop = g.lines(_lines(rd, g, streets), STREET_HALF_M) if len(streets) else np.zeros((g.ny, g.nx), bool)
+    street = stop
+    if len(rails):
+        stop = stop | g.lines(_lines(rd, g, rails), RAIL_HALF_M)
+    wat = _layer(md, key, "water")
+    wet = np.zeros((g.ny, g.nx), bool)
+    if wat is not None and len(wat):
+        wet = g.polygons(_all_outer(wat, g, np.flatnonzero(np.asarray(wat.kind) == mapgeom.POLYGON)))
+        holes = [g.xy(h) for i in np.flatnonzero(np.asarray(wat.kind) == mapgeom.POLYGON) for part in wat.parts(i)
+                 for h in part[1:] if len(h) >= 3]
+        if holes:
+            wet = wet & ~g.polygons(holes)
+        stop = stop | wet
+    lu = _layer(md, key, "land_use")
+    if lu is not None and len(lu):
+        stop = stop | g.polygons(_all_outer(lu, g, np.flatnonzero(_in_set(_col(lu, "class"), GREEN_CLASSES)
+                                                                  & (np.asarray(lu.kind) == mapgeom.POLYGON))))
+    if rings and not bus.all():
+        homes = g.polygons([r for r, b in zip(rings, bus) if not b])
+        stop = stop | _spread(homes, int(round(HOUSE_CLEAR_M / GRID_M)))
+    inf = _layer(md, key, "infrastructure")
+    lots = None
+    if inf is not None and len(inf):
+        lot = np.flatnonzero((_col(inf, "class") == "parking") & (np.asarray(inf.kind) == mapgeom.POLYGON))
+        if len(lot):
+            lots = g.polygons(_all_outer(inf, g, lot))
+    lc = _layer(md, key, "landcover")
+    soft = np.isin(g.raster(lc), SOFT_CLASSES) if lc is not None else np.zeros((g.ny, g.nx), bool)
+
+    out = {}
+    pick = [i for i in np.flatnonzero(bus) if _area(rings[i]) >= MIN_AREA_M2]
+    if pick and lots is not None:
+        near = _spread(lots, int(round(MAPPED_NEAR_M / GRID_M)))
+        pick = [i for i in pick if not g.at(near, rings[i], False).any()]
+    for i, ring in zip(pick, _stars(g, [rings[i] for i in pick], stop, street, soft, wet)):
         if ring is not None:
-            ids.append(f"apron-{fid}")
-            geoms.append((mapgeom.POLYGON, [[_lonlat(lat0, lon0, kx, ring)]]))
+            out[f"apron-{blds.ids[rows[i]]}"] = ring
     for fid, ln in aisles:
-        if any(_inside(m, ln).all() for m in mapped):
+        if lots is not None and g.at(lots, ln, True).all() and g.at(lots, ln, False).any():
             continue
-        ring = _buffer_line(ln, AISLE_HALF_M + STALL_D_M + AISLE_MARGIN_M)
+        ring = _aisle_pad(g, ln, stop)
         if ring is not None:
-            ids.append(f"apron-aisle-{fid}")
-            geoms.append((mapgeom.POLYGON, [[_lonlat(lat0, lon0, kx, ring)]]))
+            out[f"apron-aisle-{fid}"] = ring
+    ids, geoms = [], []
+    for fid in sorted(out):
+        ring = mapgeom.clip_ring(np.vstack((out[fid], out[fid][:1])), g.box())
+        if ring is not None:
+            ids.append(fid)
+            geoms.append((mapgeom.POLYGON, [[g.lonlat(ring)]]))
     if not ids:
-        return mapgeom.empty("infrastructure")
-    order = np.argsort(np.array(ids), kind="stable")
-    ids = [ids[i] for i in order]
-    geoms = [geoms[i] for i in order]
+        return n0
     feats = mapgeom.build("infrastructure", mapgeom.text_column(ids), geoms)
     feats.attrs = {"class": mapgeom.text_column(["parking"] * len(ids)),
                    "subtype": mapgeom.text_column(["apron"] * len(ids))}
     return feats
 
 
-def _street_hits(c, U, d0, a, b, far):
-    """Per ray: the distance past the wall d0 to the first street segment (a -> b) it crosses within far, else inf."""
-    out = np.full(len(U), np.inf)
-    if not len(a):
-        return out
-    near = (np.minimum(a, b) <= c + d0.max() + far).all(1) & (np.maximum(a, b) >= c - d0.max() - far).all(1)
-    a, b = a[near], b[near]
-    if not len(a):
-        return out
-    e = b - a
-    ac = a - c
-    for j, u in enumerate(U):
-        den = u[0] * e[:, 1] - u[1] * e[:, 0]
-        ok = np.abs(den) > 1e-12
-        dd = np.where(ok, den, 1.0)
-        t = (ac[:, 0] * e[:, 1] - ac[:, 1] * e[:, 0]) / dd
-        sp = (ac[:, 0] * u[1] - ac[:, 1] * u[0]) / dd
-        hit = ok & (sp >= 0) & (sp <= 1) & (t > d0[j]) & (t <= d0[j] + far)
-        if hit.any():
-            out[j] = float(t[hit].min()) - d0[j]
-    return out
+def _area(ring):
+    x, y = ring[:, 0], ring[:, 1]
+    return 0.5 * abs(float(dnp.dot(x, np.roll(y, -1)) - dnp.dot(np.roll(x, -1), y)))
 
 
-def _apron(xy, area, others, green, canopies, lat0, lon0, kx, seg_a=np.zeros((0, 2)), seg_b=np.zeros((0, 2))):
-    """The star ring (k, 2) of a business footprint's apron (local metres), or None. A ray reaches APRON_K * sqrt(area)
-    past the wall, or the first drawn street it meets within ROAD_REACH_M (the lot between the door and the road)."""
-    base = float(np.clip(APRON_K * math.sqrt(area), *APRON_M))
-    c = xy.mean(0)
+def _owners(g, which, pts):
+    """The footprints (indices) that hold the points, or are the nearest to them within PLACE_NEAR_M."""
+    got = g.at(which, pts, 0)
+    k = int(round(PLACE_NEAR_M / GRID_M))
+    off = np.array([(dx, dy) for dy in range(-k, k + 1) for dx in range(-k, k + 1)
+                    if 0 < dx * dx + dy * dy <= k * k], np.float64)
+    off = off[np.lexsort((off[:, 0], off[:, 1], (off * off).sum(1)))] * GRID_M
+    lone = np.flatnonzero(got == 0)
+    if len(lone):
+        ring = g.at(which, pts[lone][:, None, :] + off[None], 0)
+        hit = ring > 0
+        got[lone] = np.where(hit.any(1), ring[np.arange(len(lone)), hit.argmax(1)], 0)
+    return np.unique(got[got > 0]) - 1
+
+
+def _exits(ring, c, U):
+    """Per unit ray U from c: the distance to the ring's farthest edge crossing (0 when none)."""
+    e = np.roll(ring, -1, axis=0) - ring
+    ac = ring - c
+    den = U[:, :1] * e[None, :, 1] - U[:, 1:] * e[None, :, 0]
+    ok = np.abs(den) > 1e-12
+    dd = np.where(ok, den, 1.0)
+    t = (ac[:, 0] * e[:, 1] - ac[:, 1] * e[:, 0])[None, :] / dd
+    s = (ac[None, :, 0] * U[:, 1:] - ac[None, :, 1] * U[:, :1]) / dd
+    return np.where(ok & (t >= 0) & (s >= 0) & (s <= 1), t, 0.0).max(1)
+
+
+def _stars(g, rings, stop, street, soft, wet):
+    """Per footprint its apron's star ring (local metres), or None. One that stands on the water has none; one that
+    hangs over the shore (37.14606,-79.70711) has its land side only."""
+    if not rings:
+        return []
     ang = np.arange(APRON_RAYS) * (2 * math.pi / APRON_RAYS)
     U = np.column_stack((dnp.cos(ang), dnp.sin(ang)))
-    d0 = np.array([_ray_exit(xy, c, u) for u in U])
-    street = _street_hits(c, U, d0, seg_a, seg_b, ROAD_REACH_M)
-    front = np.zeros(len(U), bool)
-    if np.isfinite(street).any():          # (the side facing the nearest street: its rays reach it)
-        j = int(np.argmin(street))
-        diff = np.abs((ang - ang[j] + math.pi) % (2 * math.pi) - math.pi)
-        front = diff <= math.radians(FRONT_DEG)
-    ray_reach = np.where(front & np.isfinite(street), np.maximum(base, street), base)
-    reach = float(ray_reach.max())
-    steps = np.arange(RAY_STEP_M, reach + RAY_STEP_M / 2, RAY_STEP_M)
-    pts = c[None, None, :] + (d0[:, None, None] + steps[None, :, None]) * U[:, None, :]      # (rays, steps, 2)
-    flat = pts.reshape(-1, 2)
-    stop = np.zeros(len(flat), bool)
-    box_lo, box_hi = flat.min(0), flat.max(0)
-    for oxy, obus in others:
-        if obus or oxy is xy or np.any(oxy.min(0) > box_hi + HOUSE_CLEAR_M) or np.any(oxy.max(0) < box_lo - HOUSE_CLEAR_M):
-            continue
-        stop |= (_ring_dist(oxy, flat) <= HOUSE_CLEAR_M) | _inside(oxy, flat)
-    for g in green:
-        if np.any(g.min(0) > box_hi) or np.any(g.max(0) < box_lo):
-            continue
-        stop |= _inside(g, flat)
-    if any(r is not None for r in canopies):
-        lon = lon0 + flat[:, 0] / kx
-        lat = lat0 + flat[:, 1] / 110574.0
-        mx = R_MERC * np.radians(lon)
-        my = R_MERC * dnp.log(dnp.tan(np.pi / 4 + np.radians(lat) / 2))
-        h = _canopy(mx, my, canopies)
-        stop |= (h != 255) & (h >= CANOPY_TREE_M)
-    stop = stop.reshape(len(U), len(steps)) | (steps[None, :] > ray_reach[:, None])
-    first = np.where(stop.any(1), stop.argmax(1), len(steps))      # the first blocked step of each ray
-    r = d0 + np.where(first > 0, steps[np.maximum(first - 1, 0)], 0.0)
-    r = np.maximum(r, d0 + 1.0)                                     # (at least a kerb's width round the wall)
-    if (r - d0).max() < RAY_STEP_M * 2:
-        return None
-    return c[None, :] + r[:, None] * U
-
-
-def _canopy(mx, my, rasters):
-    out = np.full(mx.shape, 255, np.uint8)
-    for r in rasters:
-        if r is None:
-            continue
-        h, w = r.data.shape
-        inside = (mx >= r.x0) & (mx < r.x0 + w * r.dx) & (my <= r.y0) & (my > r.y0 - h * r.dy)
-        if inside.any():
-            out[inside] = r.sample(mx[inside], my[inside])
+    steps = np.arange(GRID_M, APRON_M[1] + GRID_M / 2, GRID_M)
+    run = max(int(round(SOFT_RUN_M / GRID_M)), 1)
+    out = []
+    for i0 in range(0, len(rings), 128):
+        part = rings[i0:i0 + 128]
+        c = np.array([r.mean(0) for r in part])
+        d0 = np.array([_exits(r, ci, U) for r, ci in zip(part, c)])
+        base = np.clip(APRON_K * np.sqrt([_area(r) for r in part]), *APRON_M)
+        pts = c[:, None, None, :] + (d0[:, :, None, None] + steps[None, None, :, None]) * U[None, :, None, :]
+        hit = g.at(stop, pts, False)
+        road = g.at(street, pts, False)
+        to_road = np.where(road.any(2), steps[road.argmax(2)], np.inf)
+        s = g.at(soft, pts, False)
+        long = s.copy()
+        for k in range(1, run):
+            long[:, :, :-k] &= s[:, :, k:]
+        long &= steps[None, None, :] > SOFT_NEAR_M
+        # (the side facing the nearest street: its rays reach it, the lawn strip along it included)
+        near = to_road.argmin(1)
+        diff = np.abs((ang[None, :] - ang[near][:, None] + math.pi) % (2 * math.pi) - math.pi)
+        front = (diff <= math.radians(FRONT_DEG)) & (to_road <= FRONT_REACH_M)
+        reach = np.where(front, np.maximum(base[:, None], to_road), base[:, None])
+        end = hit | long | (steps[None, None, :] > reach[:, :, None])
+        first = np.where(end.any(2), end.argmax(2), len(steps))        # the first blocked step of each ray
+        past = np.where(first > 0, steps[np.maximum(first - 1, 0)], 0.0)
+        # (inside the walls: where each ray meets water, for the sides that stand in it)
+        share = (np.arange(INSIDE_N) + 0.5) / INSIDE_N
+        inside = g.at(wet, c[:, None, None, :] + (d0[:, :, None] * share)[..., None] * U[None, :, None, :], False)
+        afloat = (inside * share).sum((1, 2)) > AFLOAT * share.sum() * len(U)
+        dry = np.where(inside.any(2), share[inside.argmax(2)] - 0.5 / INSIDE_N, 1.0) * d0
+        inwater = (past <= 0) & g.at(wet, pts[:, :, 0], False)
+        for j in range(len(part)):
+            if afloat[j] or past[j].max() < 2 * GRID_M:
+                out.append(None)
+            else:                                   # (at least a kerb's width round the wall)
+                far = np.where(inwater[j], dry[j], d0[j] + np.maximum(past[j], 1.0))
+                out.append(c[j][None, :] + far[:, None] * U)
     return out
 
 
-def _buffer_line(ln, half):
-    """A ring round a polyline (local metres) half wide each side, square ends; None for a degenerate line."""
+def _aisle_pad(g, ln, stop):
+    """A ring round an aisle's line: AISLE_HALF_M and a stall's depth each side, less where something stands in the
+    way; None for a degenerate line."""
+    d = np.diff(ln, axis=0)
+    ln = np.vstack([ln[:1], ln[1:][dnp.hypot(d[:, 0], d[:, 1]) > 0.05]])
+    if len(ln) < 2:
+        return None
     d = np.diff(ln, axis=0)
     L = dnp.hypot(d[:, 0], d[:, 1])
-    keep = L > 0.05
-    if not keep.any():
-        return None
-    ln = np.vstack([ln[:1], ln[1:][keep]])
-    d = np.diff(ln, axis=0)
-    t = d / dnp.hypot(d[:, 0], d[:, 1])[:, None]
-    tv = np.vstack([t[:1], t[:-1] + t[1:], t[-1:]])
+    s = np.concatenate(([0.0], np.cumsum(L)))
+    at = np.unique(np.concatenate((s, np.linspace(0.0, s[-1], max(int(math.ceil(s[-1] / AISLE_STEP_M)), 1) + 1))))
+    q = np.column_stack([dnp.interp(at, s, ln[:, a]) for a in (0, 1)])
+    t = d / L[:, None]
+    after = np.clip(np.searchsorted(s, at, side="right") - 1, 0, len(t) - 1)
+    before = np.clip(np.searchsorted(s, at, side="left") - 1, 0, len(t) - 1)
+    tv = t[after] + t[before]
     tv /= np.maximum(dnp.hypot(tv[:, 0], tv[:, 1]), 1e-9)[:, None]
     n = np.column_stack((-tv[:, 1], tv[:, 0]))
-    ln = ln.copy()
-    ln[0] -= t[0] * half
-    ln[-1] += t[-1] * half
-    return np.vstack([ln + n * half, (ln - n * half)[::-1]])
+    full = AISLE_HALF_M + STALL_D_M + AISLE_MARGIN_M
+    off = np.arange(1.0, full + 0.5, 1.0)
+    sides = []
+    for sg in (1.0, -1.0):
+        hit = g.at(stop, q[:, None, :] + sg * off[None, :, None] * n[:, None, :], False)
+        half = np.where(hit.any(1), np.maximum(off[hit.argmax(1)] - 1.0, AISLE_HALF_M), full)
+        sides.append(q + sg * half[:, None] * n)
+    return np.vstack([sides[0], sides[1][::-1]])
