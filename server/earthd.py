@@ -426,8 +426,11 @@ STANDIN_WAIT_S = 1.0
 # photo made for it then, and then goes without one (the stand-in follows as block_base, _quick_later). Unbounded, the
 # stand-in held a finished block 5.7-11 s on a busy first visit and the car was stopped at the edge (2026-12-21,
 # 37.14,-79.62 at 100 mph: "terrain ... in 9.01 s (... baseQuick 8.26 baseWait 8.26 baseLater 1.00)", the block sent
-# without its photo after all). A prefetched block (nobody waiting yet) still waits for it, unbounded.
+# without its photo after all; over the evening 225 of 966 blocks waited > 2 s for a stand-in, at most 27 s). A block
+# built ahead of a moving player (BOUND_STANDIN_V and faster) is bounded too: the car asks for it within seconds. A
+# prefetch for a player at rest or crawling still waits for it, unbounded.
 REQUEST_STANDIN_MAX_S = 1.5
+BOUND_STANDIN_V = 15.0          # m/s (34 mph)
 QUICK_SYNC_MAX_V = 150.0        # m/s (335 mph): slower, a block built ahead gets its stand-in photo before it is ready (224 mph left a player at 230 mph with brown flashes)
 RECENT_FULL = 2                 # full ground photos kept for the stand-ins' overlap (write_quick_base)
 QUICK_SHARE_WAIT_S = 30.0       # Server._quick_once: a caller waits this long for the stand-in being made
@@ -6171,7 +6174,7 @@ class Server:
                     and self.imagery is not None:     # (an early one tried: not again here, _quick_later)
                 quick, standin_late = Server._quick_bounded(self, anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy) or (
                     self._quick_elsewhere(anchor, cx, cy, lane) if lane == LANE_REQUEST else None)
-                    or self.write_quick_base(anchor, cx, cy), REQUEST_STANDIN_MAX_S if lane == LANE_REQUEST else None)
+                    or self.write_quick_base(anchor, cx, cy), Server._standin_bound(self, lane))
                 info["stages"]["baseQuick"] = time.perf_counter() - t1
                 if standin_late:
                     info["stages"]["standInLate"] = 1.0
@@ -6234,9 +6237,14 @@ class Server:
                 info.setdefault("stages", {})["standIn"] = time.perf_counter() - t1
             elif getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V:
                 # (in the block's own process when it can: just done with its heights; here it took 2-6 s, 2026-10-31)
-                info["base"] = self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy) or (
+                t1 = time.perf_counter()
+                info["base"], late = Server._quick_bounded(self, anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy) or (
                     self._quick_elsewhere(anchor, cx, cy, lane) if lane is not None else None)
-                    or self.write_quick_base(anchor, cx, cy))
+                    or self.write_quick_base(anchor, cx, cy), Server._standin_bound(self, lane))
+                if late:                    # (it follows as block_base once made)
+                    self.quick_pool.submit(self._quick_later, anchor, cx, cy)
+                    info.setdefault("stages", {})["standInLate"] = 1.0
+                info.setdefault("stages", {})["standIn"] = time.perf_counter() - t1
             else:
                 self.quick_pool.submit(self._quick_later, anchor, cx, cy)
         info["seconds"] = time.perf_counter() - t0
@@ -6398,6 +6406,13 @@ class Server:
         stand-ins at 2-9 s for 26 blocks of a 6 min drive (nyc_speed.py --cold, 2026-11-02)."""
         fast.require(578, "shared stand-in photo")
         return fast._ef.standin_once(self, (anchor.id, cx, cy), make, QUICK_SHARE_WAIT_S, QUICK_MADE_KEPT)
+
+    def _standin_bound(self, lane):
+        """How long a block waits for a stand-in photo made for it (None: as long as it takes): REQUEST_STANDIN_MAX_S
+        for one the game asked for, or any while the player moves at BOUND_STANDIN_V or faster."""
+        if lane == LANE_REQUEST or getattr(self, "speed", 0.0) >= BOUND_STANDIN_V:
+            return REQUEST_STANDIN_MAX_S
+        return None
 
     def _quick_bounded(self, anchor, cx, cy, make, wait):
         """_quick_once(make), waited for at most `wait` s (None: as long as it takes, here). -> (file name or None, late):
