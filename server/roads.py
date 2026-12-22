@@ -3081,8 +3081,6 @@ def road_tapers(feats, urban_fn=None, widths=None, left_hand=False):
 def _road_tapers_made(feats, urban_fn, widths, left_hand):
     specs = road_specs(feats, urban_fn, widths, left_hand)
     got = _tapers(feats, specs)
-    for i, t in fork_tapers(feats).items():     # (a deck's outer lanes at a fork carried on over the ground after it)
-        got[i] = tuple(got[i] or ()) + t[0]
     for i, sp in enumerate(specs):          # (a pass road's hairpins: hairpin_tapers)
         if sp is not None and sp.mountain:
             a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
@@ -3232,83 +3230,7 @@ def deck_tapers(feats):
     way: _tapers' deck mode), as road_tapers. A deck kept its width at such a joint: the I-95 viaduct by the Middle
     Branch stepped 1.8 m where a 24.0 m deck went on as a 20.4 m one (deckedges.py, the user 2026-10-31). Pure;
     remembered on feats (_layer_memo)."""
-    return _layer_memo(feats, "_deck_tapers", lambda: _deck_tapers_made(feats))
-
-
-def _deck_tapers_made(feats):
-    got = _tapers(feats, road_specs(feats), decks=True)
-    for i, t in fork_tapers(feats).items():
-        got[i] = tuple(got[i] or ()) + t[1]
-    return got
-
-
-# Forks on decks. The map draws every branch of a fork from one point, the middle of the road before it, and the kernel's
-# rule leaves a joint of three roads alone: I-264's 22 m deck in Norfolk ends where a 14 m carriageway and two 8.3 m ramps
-# go on, all on its middle line, and its outer lanes drove off the end of it, 6.9 m down (36.84475, -76.28454); the same
-# where two decks merge into a wider one (36.84448, -76.27747) and on I-95 in Richmond (37.53394, -77.42996). So the
-# branch going on (the widest that is no ramp) has the wide road's width at the fork and runs to its own over a taper,
-# deck and ground alike; the ramps leave it from inside. Only one-way roads (a two-way deck splitting into a divided
-# road's carriageways: East Pratt Street's reached over the river bank) and only with a deck at the fork: on the ground
-# there is ground beside the road. BNE_FORK_TAPERS=off: as before.
-FORK_TAPERS_ON = os.environ.get("BNE_FORK_TAPERS", "on") != "off"
-
-
-def fork_tapers(feats):
-    """{feature: (its ground's tapers, its deck's)} of the branches carrying a wider one-way road on from a fork or a
-    merge with a deck at it (FORK_TAPERS_ON), rows as road_tapers'. Pure; remembered on feats."""
-    return _layer_memo(feats, "_fork_tapers", lambda: _fork_tapers_made(feats)) if FORK_TAPERS_ON else {}
-
-
-def _fork_tapers_made(feats):
-    specs, bridge, ends, out = road_specs(feats), bridge_specs(feats), {}, {}
-    for i in range(len(feats)):
-        if specs[i] is None and bridge[i] is None:
-            continue
-        a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
-        b = feats.coord_off[feats.ring_off[feats.part_off[i + 1]]]
-        if b - a >= 2:
-            for e, v in ((0, a), (1, b - 1)):
-                lo, la = feats.lonlat[v]
-                ends.setdefault((round(float(lo) * 1e6), round(float(la) * 1e6)), []).append((i, e, int(a), int(b)))
-    for at in ends.values():
-        if len(at) < 3 or not any(bridge[i] is not None for i, *_ in at) or \
-                not all((specs[i] or bridge[i]).oneway for i, *_ in at) or len({i for i, *_ in at}) < len(at):
-            continue
-        rows = []                       # (feature, end, on a deck there, width there, direction away, length)
-        for i, e, a, b in at:
-            ll = np.asarray(feats.lonlat[a:b], np.float64)
-            if e:
-                ll = ll[::-1]
-            q = (ll - ll[0]) * (111320.0 * dmath.cos(math.radians(float(ll[0, 1]))), 110540.0)
-            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(q, axis=0).T))]
-            v = q[min(int(np.searchsorted(s, 10.0)), len(q) - 1)]
-            rng = [r for r in level_ranges(feats, i) if r[2] == "bridge"] if bridge[i] is not None else []
-            deck = any(r[0] <= 1e-3 if e == 0 else r[1] >= 1 - 1e-3 for r in rng)
-            sp = bridge[i] if deck else specs[i]
-            n = float(dnp.hypot(*v))
-            if sp is None or n < 1e-6:
-                break
-            rows.append((i, deck, float(sp.width), v / n, float(s[-1]), ll[0]))
-        if len(rows) < len(at) or not any(r[1] for r in rows):
-            continue
-        cos_ = dmath.cos(math.radians(TAPER_MAX_TURN))
-        for k, wide in enumerate(rows):
-            on = rows[:k] + rows[k + 1:]
-            if not all(float(r[3] @ wide[3]) <= -cos_ for r in on):
-                continue                # (every other road goes on from it: it is the one the fork splits)
-            i, deck, w, _v, length, p = min(on, key=lambda r: (
-                bool(getattr(specs[r[0]] or bridge[r[0]], "link", False)), -r[2], float(r[3] @ wide[3]), r[0]))
-            dw = wide[2] - w
-            if dw < TAPER_MIN_DW:
-                break
-            span = min(max(dw * TAPER_M_PER_M, TAPER_M[0]), TAPER_M[1], TAPER_SHARE * length)
-            # (the same metres on its deck and on its ground, each on its own width: one edge across its abutment)
-            row = [((float(p[0]), float(p[1]), float(sp.width) + dw, span),) if sp is not None else ()
-                   for sp in (specs[i], bridge[i])]
-            old = out.get(i, ((), ()))
-            out[i] = (old[0] + row[0], old[1] + row[1])
-            break
-    return out
+    return _layer_memo(feats, "_deck_tapers", lambda: _tapers(feats, road_specs(feats), decks=True))
 
 
 def deck_width_fn(frame, cells):
@@ -3568,6 +3490,9 @@ def _lane_shifts_made(feats, urban_fn, widths, left_hand):
             got = {}
             for r in rows:
                 got.setdefault(int(r[0]), []).append((float(r[1]), float(r[2]), float(r[3]), float(r[4])))
+            if RAMP_BESIDE_ON:
+                for i, t in _ramps_beside(feats, attrs, got).items():
+                    got.setdefault(i, []).extend(t)
             for i, t in got.items():
                 out[i] = tuple(t)
             for i in got:                       # (a placed end: its placement says where its lanes are there)
@@ -3579,6 +3504,79 @@ def _lane_shifts_made(feats, urban_fn, widths, left_hand):
         for i in range(n):
             if lanesections.profile(feats, i):
                 out[i] = ()                 # (a lane section's placement is in its line already: lanesections.split)
+    return out
+
+
+# A ramp's deck beside its road at a merge or split. The map draws the ramp from the middle of the road's line, and the
+# kernel's rule moves only the wide road there (toward the ramp, so its lanes go on in the road's): I-264's 22 m deck in
+# Norfolk went on as 14 m on its left and nothing on its right, the 13 m ramp drawn over the 14 m road, and the right
+# lanes drove off the end of it, 7.4 m down (36.84448, -76.27747); 21.6 m on I-95 in Richmond (37.53394, -77.42996).
+# So the ramp starts in the strip the road leaves of the wide one, its outer edge the wide one's, and is on its own line
+# again where that has moved as far aside. Only a ramp still on its deck there: the graded ground keeps the map's line.
+# BNE_RAMP_BESIDE=off: as before.
+RAMP_BESIDE_ON = os.environ.get("BNE_RAMP_BESIDE", "on") != "off"
+
+
+def _ramps_beside(feats, attrs, got):
+    """{ramp's row: [(lon, lat, shift m, + left of its geometry, length m)]} at the merges and splits where the kernel
+    moved the wide road (got: its rows; attrs: its input) toward its ramps (RAMP_BESIDE_ON)."""
+    index, keys = _end_index(feats)
+    cos_ = dmath.cos(math.radians(40.0))
+
+    def line(i, e):
+        """Road i's line in metres from its end e, its arcs, its direction there (over ~15 m)."""
+        ll = np.asarray(feats.lonlat[feats.coord_off[feats.ring_off[feats.part_off[i]]]:
+                                     feats.coord_off[feats.ring_off[feats.part_off[i + 1]]]], np.float64)
+        ll = ll[::-1] if e else ll
+        q = (ll - ll[0]) * (111320.0 * dmath.cos(math.radians(float(ll[0, 1]))), 110540.0)
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(q, axis=0).T))]
+        v = np.array([dnp.interp(min(15.0, s[-1]), s, q[:, k]) for k in (0, 1)])
+        return q, s, v / max(float(dnp.hypot(*v)), 1e-9), ll[0]
+
+    out = {}
+    for i in sorted(got):
+        for lon, lat, shift, _span in got[i]:
+            k = _end_key(lon, lat)
+            if keys[i] is None or attrs[i, 2] > 0.5 or keys[i][0] == keys[i][1] or k not in keys[i]:
+                continue
+            e = keys[i].index(k)
+            on = [(j, f) for j, f in index[k] if j != i and attrs[j, 0] != 0.0]
+            mains = [j for j, _ in on if attrs[j, 2] < 0.5]
+            ramps = [(j, f) for j, f in on if attrs[j, 2] > 0.5]
+            if len(mains) != 1 or not ramps or len(on) + 1 != len(index[k]):
+                continue
+            strip = float(attrs[i, 1] - attrs[mains[0], 1])
+            if strip < SHIFT_MIN_M or abs(abs(shift) - strip / 2.0) > 0.01:
+                continue                    # (moved for another reason)
+            _q, _s, d, _p = line(i, e)
+            # (across the wide road, + toward its ramps: left of its geometry is left of d at its start, right at its end)
+            n = np.array([-d[1], d[0]]) * (1.0 if e == 0 else -1.0) * math.copysign(1.0, shift)
+            outer = abs(shift) + float(attrs[i, 1]) / 2.0
+            lay = []
+            for j, f in ramps:
+                q, s, dj, p = line(j, f)
+                if float(dj @ d) > -cos_:
+                    lay = []
+                    break                   # (a road meeting at an angle: a junction)
+                side = q @ n
+                lay.append((float(dnp.interp(min(60.0, s[-1]), s, side)), j, f, q, s, dj, side, p))
+            lay.sort(key=lambda r: (r[0], r[1]))        # (nearest the road first)
+            total, before = sum(float(attrs[r[1], 1]) for r in lay), 0.0
+            for _far, j, f, q, s, dj, side, p in lay:
+                w = float(attrs[j, 1])
+                frac = before / (total - w) if total - w > 1e-6 else 1.0
+                before += w
+                c = outer - w / 2.0 - max(strip - w, 0.0) * (1.0 - frac)
+                past = np.flatnonzero(side >= c)
+                if c < SHIFT_MIN_M or not len(past):
+                    continue                # (its line never moves that far aside)
+                span = min(max(float(s[past[0]]), SHIFT_M[0]), SHIFT_M[1])
+                deck = max((float(b0 if f == 0 else 1.0 - a0) for a0, b0, kind in level_ranges(feats, j)
+                            if kind == "bridge" and (a0 <= 1e-3 if f == 0 else b0 >= 1 - 1e-3)), default=0.0)
+                if span > SHIFT_SHARE * float(s[-1]) or span > deck * float(s[-1]):
+                    continue
+                left = np.array([-dj[1], dj[0]]) * (1.0 if f == 0 else -1.0)
+                out.setdefault(j, []).append((float(p[0]), float(p[1]), c * math.copysign(1.0, float(left @ n)), span))
     return out
 
 
