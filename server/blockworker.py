@@ -1223,7 +1223,7 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                 idx = surfacemod.paint_natural(idx, keep["lat"], keep["lon"], land)
         lots = _s.surface.lots(keep["lat"], keep["lon"]) if hasattr(_s.surface, "lots") else None
         if hasattr(_s.surface, "aprons"):
-            more, keep["surface_until"] = _s.surface.aprons(keep["lat"], keep["lon"])
+            more, keep["surface_until"], keep["lots_short"] = _s.surface.aprons(keep["lat"], keep["lon"])
             lots = list(lots or ()) + more
         if lots:                        # farmland under the carriageways (a field does not cover the asphalt)
             idx = surfacemod.paint_fields(idx, keep["lat"], keep["lon"], lots)
@@ -1268,6 +1268,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                                 name, ter_name, heightmap.SQUARE, WATER_BED_M, True)
     if seat is not None and seat.key is None:
         info["seatComplete"] = False
+    if keep.get("lots_short") is not None:
+        info["lotsComplete"] = False
     info["started"], info["finished"] = started, time.time()
     return info
 

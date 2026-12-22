@@ -101,6 +101,7 @@ import credits as creditsmod  # noqa: E402
 import secrossings  # noqa: E402
 import covermap as covermapmod  # noqa: E402
 import areas as areasmod  # noqa: E402
+import aprons as apronsmod  # noqa: E402
 import surface as surfacemod  # noqa: E402
 import navgraph as navgraphmod  # noqa: E402
 import distanttraffic          # noqa: E402
@@ -867,6 +868,10 @@ SEAT_INPUT_MIN_S = 30.0
 # revision stayed for good)
 REPAINT_RETRY_S = 5           # (whole seconds, doubled by an integer shift: repaint_retry_s)
 REPAINT_RETRY_MAX_S = 120
+# the block in use painted before its unmapped lots were made (Server.lots_due): looked at this often, painted again at
+# most this many times (the block process may still hold what it made without a layer for a second: once more then)
+LOTS_LOOK_S = 1.0
+LOTS_REPAINTS = 2
 
 
 def seat_retry_s(n):
@@ -5430,7 +5435,7 @@ class Server:
                     idx = surfacemod.paint_natural(idx, keep["lat"], keep["lon"], land)
             lots = (self.surface.lots(keep["lat"], keep["lon"]) if hasattr(self.surface, "lots") else None)
             if hasattr(self.surface, "aprons"):
-                more, keep["surface_until"] = self.surface.aprons(keep["lat"], keep["lon"])
+                more, keep["surface_until"], keep["lots_short"] = self.surface.aprons(keep["lat"], keep["lon"])
                 lots = list(lots or ()) + more
             if lots:                    # farmland under the carriageways (a field does not cover the asphalt)
                 idx = surfacemod.paint_fields(idx, keep["lat"], keep["lon"], lots)
@@ -5457,6 +5462,8 @@ class Server:
                                     False)
         if seat is not None and seat.key is None:
             info["seatComplete"] = False
+        if keep.get("lots_short") is not None:
+            info["lotsComplete"] = False
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)
 
@@ -5908,6 +5915,10 @@ class Server:
             bk = self.base_revisit_key(anchor, cx, cy, snow=snow)
             if bk is None:
                 return None, None
+            again = getattr(self, "lots_photos", None)
+            if again and (aid, cx, cy) in again:
+                again.discard((aid, cx, cy))        # (kept without its unmapped lots, which are here now: lots_due)
+                return None, bk
             name = self._base_revisited(anchor, cx, cy, bk, photo, rev)
             if name is not None and revisitmod.take_stale_hit() is not None and aid is not None:
                 self.base_stale.add((aid, cx, cy))
@@ -6909,16 +6920,18 @@ class Server:
             tries.pop(key, None)
         # (its roads and land cover painted once their cells are here: Connection.roads_refresh. A first visit's blocks
         # came before the land cover and kept bare dirt for good, no grass, Harz 2026-10-27, GitHub #316)
-        if any(info.get(k) is False for k in ("roadsComplete", "surfaceComplete", "seatComplete")):
+        # (painted before its unmapped lots could be made, aprons.py: again once they are, if one reaches it)
+        if any(info.get(k) is False for k in ("roadsComplete", "surfaceComplete", "seatComplete", "lotsComplete")):
             if key not in self.roads_rebuild:
-                log.info("block %s built before its map cells were here (roads %s, surface %s): painted again later",
-                         key, info.get("roadsComplete"), info.get("surfaceComplete"))
+                log.info("block %s built before its map cells were here (roads %s, surface %s, lots %s): painted again "
+                         "later", key, info.get("roadsComplete"), info.get("surfaceComplete"), info.get("lotsComplete"))
             self.roads_rebuild.add(key)
             # (a block without its roads is painted again once they are here, not once the land cover is too: a cell
             # whose land cover was slow or never came kept the roads of the block grass and dirt under their markings
             # for good, Discord 2026-11-09, the Tomei at Kaisei; the land cover then repaints it again when it comes)
             self.roads_need[key] = ("seat" if info.get("seatComplete") is False else
-                                    "roads" if info.get("roadsComplete") is False else "landcover")
+                                    "roads" if info.get("roadsComplete") is False else
+                                    "landcover" if info.get("surfaceComplete") is False else "lots")
         else:
             self.roads_rebuild.discard(key)
             self.roads_need.pop(key, None)
@@ -6940,6 +6953,29 @@ class Server:
         """Is block key's cooldown after a failed repaint over (repaint_failed)?"""
         r = getattr(self, "repaint_retry", {}).get(key)
         return r is None or (time.monotonic() if now is None else now) >= r[1]
+
+    def lots_due(self, anchor, key, cells):
+        """Is block key, painted before the unmapped lots of its cells were made (aprons.py; lotsComplete False), to be
+        painted again now? Once they are made with all they read, and only when one reaches it (else its mark goes);
+        LOTS_REPAINTS times at most, looked at every LOTS_LOOK_S. Never waits."""
+        seen = self.__dict__.setdefault("lots_seen", {})
+        now = time.monotonic()
+        n, last = seen.get(key, (0, -math.inf))
+        if now - last < LOTS_LOOK_S:
+            return False
+        seen[key] = (n, now)
+        lots = apronsmod.settled(self.mapdata, cells) if n < LOTS_REPAINTS else []
+        if lots is None:
+            return False
+        half = self.layout.block * heightmap.SQUARE / 2
+        if apronsmod.reach(lots, anchor.frame, key[1] - half, key[2] - half, key[1] + half, key[2] + half):
+            seen[key] = (n + 1, now)
+            # (its photo kept on disk was painted without them too: drawn anew, _base_from_revisit)
+            self.__dict__.setdefault("lots_photos", set()).add(key)
+            return True
+        self.roads_rebuild.discard(key)
+        self.roads_need.pop(key, None)
+        return False
 
     def repainting(self, key):
         """Is a repaint of block key under way (repaint_terrain)? Then roads_refresh / pads_refresh leave their marks
@@ -7022,6 +7058,8 @@ class Server:
             Server._none_tries(self).pop(key, None)
             getattr(self, "seat_tries", {}).pop(key, None)
             getattr(self, "repaint_retry", {}).pop(key, None)
+            getattr(self, "lots_seen", {}).pop(key, None)
+            getattr(self, "lots_photos", set()).discard(key)
             # its photos (the base, a refreshed one, the stand-in) with their packed copies in the game's terrain
             # texture cache
             for name in sorted({self.base_name(key), info.get("base") or self.base_name(key), self.quick_base_name(key),
@@ -13394,7 +13432,9 @@ class Connection:
         need = s.roads_need.get(key, "landcover")
         if need == "seat" and not Server.seat_retry_due(s, key):
             return                          # (backing off: _hm_done)
-        if need != "seat" and not all(s.mapdata.has(k, "roads") and (need == "roads" or s.surface is None or s.mapdata.has(k, "landcover"))
+        if need == "lots" and not Server.lots_due(s, anchor, key, cells):
+            return
+        if need not in ("seat", "lots") and not all(s.mapdata.has(k, "roads") and (need == "roads" or s.surface is None or s.mapdata.has(k, "landcover"))
                    for k in cells):
             return                          # (not here yet: asked again at the next pose)
         self.roads_busy, self.roads_key = True, key

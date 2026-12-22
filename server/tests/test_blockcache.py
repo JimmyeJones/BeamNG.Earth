@@ -169,6 +169,21 @@ class BlockCacheTest(unittest.TestCase):
         self.assertIsNone(late.hit)
         self.assertEqual(late.calls, 0)                 # (its heights are as good as ever)
 
+    def test_block_painted_without_a_layer_that_has_come(self):
+        """... and at once when that layer is here: the repaint got its own short copy back from the disk."""
+        import mapcells
+        import types
+        k, here = mapcells.cell_of(39.28, -76.59), set()
+        md = types.SimpleNamespace(has=lambda key, layer: (key, layer) in here)
+        first = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"), until=time.time() + 3600)
+        got = first.bc._read(first.bc.block_key, heightmap.ChunkCache(), first.bc.disk, True)
+        self.assertIsNotNone(got)
+        meta = dict(got[2], without=[[int(k.z), int(k.x), int(k.y), "places"]])
+        with mock.patch.object(blockcache.json, "loads", return_value=meta), mock.patch.object(first.bc, "md", md):
+            self.assertIsNotNone(first.bc._read(first.bc.block_key, heightmap.ChunkCache(), first.bc.disk, True))
+            here.add((k, "places"))
+            self.assertIsNone(first.bc._read(first.bc.block_key, heightmap.ChunkCache(), first.bc.disk, True))
+
     def test_moved_block_reads_old_chunks(self):
         """A block 128 m on, in a new process: 56 of its 64 chunks from the disk, 8 computed; its heights the ones a
         build from scratch gives, bit for bit."""
