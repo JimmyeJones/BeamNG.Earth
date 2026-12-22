@@ -2656,6 +2656,7 @@ M.YIELD_AGAIN_S = 5     -- s before the same commit is let through again, if it 
 -- level-start flat block, before any anchor: no server at all).
 local function updateGuard()
   local g = st.guard
+  simhold.tick()          -- (BeamMP: a car held with its gravity on kept still, simhold.lua)
   -- a rebase / resync updateWorld would commit but for the pause (yieldWanted): it moves the car with physics running, so
   -- a guard pause gives way to it (it re-centres the block on the car) and the guard pauses nothing before it (g.yieldTo,
   -- edgeguard.update): the commit runs in the first unpaused frame. Bounded: YIELD_FRAMES unpaused frames without the
@@ -2699,10 +2700,15 @@ local function updateGuard()
     log('E', 'beamngEarth', 'edge guard turned off: ' .. tostring(err))
     return
   end
-  -- (the setting's soft slow-down while the next block is late: softdrag.lua; never during the guard's own pause)
-  if g.healthy and not g.pausedByUs and g.mode ~= 'hold' then
-    local okd, errd = pcall(require('beamngEarth/softdrag').update, veh, box, g.warnCap, st.clock)
+  -- (the soft slow-down while the next block is late: softdrag.lua, the setting or a BeamMP session; never during the
+  -- guard's own pause. warnCap: the server answers, the block merely late; not g.healthy, whose STUCK_S guess turned
+  -- the braking off on a CPU-bound block and left the car to the pause)
+  local sd = require('beamngEarth/softdrag')
+  if g.warnCap and not g.pausedByUs and g.mode ~= 'hold' then
+    local okd, errd = pcall(sd.update, veh, box, g.warnCap, st.clock)
     if not okd then log('W', 'beamngEarth', 'soft drag: ' .. tostring(errd)) end
+  else
+    sd.reset()
   end
 end
 
@@ -2778,6 +2784,8 @@ local function updateBanner(dt)
   local late = ((m == 'warn' or m == 'hold') and M._blockLate()) and m or nil
   i.edge = (late and not answering) and late or nil
   i.building = answering and (late or (g.pausedByUs and 'hold')) or nil
+  -- (softdrag.lua braking the car for the late block: said, the 2026-12-21 testers had no warning before the stop)
+  if answering and i.building ~= 'hold' and require('beamngEarth/softdrag').active() then i.building = 'slow' end
   i.dropHold = dropHold.active or nil
   local dm = st.deck.mode       -- (the deck guard slowing the car for, or holding it before, a bridge not loaded yet)
   i.deck = (dm == 'slow' or dm == 'wait' or dm == 'hold') and dm or nil

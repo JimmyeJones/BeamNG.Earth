@@ -42,6 +42,7 @@
   "hud.banner.edgeWarnStuck": "Вы у края загруженного рельефа. Машина остановится там, пока сервер BeamNG.Earth снова не начнёт отвечать на запросы рельефа.",
   "hud.banner.groundBuilding": "Следующий участок местности ещё создаётся",
   "hud.banner.groundBuildingPaused": "Следующий участок местности ещё создаётся. Игра приостановлена до его готовности.",
+  "hud.banner.groundSlowing": "Замедление: земля впереди ещё загружается",
   "hud.banner.handshake": "Подключено. Ожидание сервера BeamNG.Earth…",
   "hud.banner.lost": "Потеряна связь с локальным сервером BeamNG.Earth. Повторное подключение (попытка {attempt}). Окно лаунчера ещё открыто?",
   "hud.banner.noServer": "Сервер BeamNG.Earth не запущен на этом ПК. Запустите BeamNG.Earth через лаунчер или командой {command}.",

@@ -42,6 +42,7 @@
   "hud.banner.edgeWarnStuck": "接近已加载地面边缘，车辆会在那里等待 BeamNG.Earth 服务器再次响应地形请求。",
   "hud.banner.groundBuilding": "正在生成下一段地形",
   "hud.banner.groundBuildingPaused": "正在生成下一段地形。游戏将暂停至地形就绪。",
+  "hud.banner.groundSlowing": "正在减速：前方地面仍在加载",
   "hud.banner.handshake": "已连接，正在等待 BeamNG.Earth 服务器响应…",
   "hud.banner.lost": "与本机 BeamNG.Earth 服务器的连接已断开，正在重连（第 {attempt} 次尝试）。启动器窗口是否仍然打开？",
   "hud.banner.noServer": "此电脑未运行 BeamNG.Earth 服务器。请通过启动器或 {command} 启动 BeamNG.Earth。",

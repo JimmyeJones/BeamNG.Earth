@@ -42,6 +42,7 @@
   "hud.banner.edgeWarnStuck": "Near the edge of the loaded ground: the car will be held there until the BeamNG.Earth server answers terrain requests again",
   "hud.banner.groundBuilding": "Next ground is still building",
   "hud.banner.groundBuildingPaused": "Next ground is still building: paused until it is ready",
+  "hud.banner.groundSlowing": "Slowing down: the ground ahead is still loading",
   "hud.banner.handshake": "Connected - waiting for the BeamNG.Earth server ...",
   "hud.banner.lost": "Lost the BeamNG.Earth server on this PC - reconnecting (attempt {attempt}). Is its launcher window still open?",
   "hud.banner.noServer": "BeamNG.Earth server not running on this PC - start BeamNG.Earth with its launcher (or:  {command})",

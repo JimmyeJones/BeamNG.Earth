@@ -10,6 +10,7 @@
 local M = {}
 
 local heldId = nil          -- the vehicle id held (BeamMP), nil when none
+local heldGravity = false   -- ... held with its gravity on (an edge hold: the car stands on loaded ground; M.tick)
 
 function M.mpSession()
   local n = rawget(_G, 'MPCoreNetwork')
@@ -26,12 +27,17 @@ function M.paused()
 end
 
 -- Hold (on) or let go: the game's pause, or in a BeamMP session the player's own car only.
-function M.pause(on)
+-- keepGravity (BeamMP only): the car stands on loaded ground (the edge guard's hold), so its gravity stays on and its
+-- velocity is zeroed every frame instead (M.tick). With gravity off a car whose springs were loaded rose off the road
+-- ("car stopped, then floated slowly into the air", the 2026-12-21 two-player test at the HRBT). Gravity off is kept
+-- for the holds over ground not there yet (a drop, a generation swap).
+function M.pause(on, keepGravity)
   if on then
     if M.mpSession() then
       local veh = rawget(_G, 'getPlayerVehicle') and getPlayerVehicle(0)
       if veh and veh.queueLuaCommand then
-        veh:queueLuaCommand('obj:setGravity(0)')
+        heldGravity = keepGravity == true
+        if not heldGravity then veh:queueLuaCommand('obj:setGravity(0)') end
         if veh.getRefNodeId and veh.applyClusterVelocityScaleAdd then
           veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), 0, 0, 0, 0)
         end
@@ -51,8 +57,8 @@ function M.pause(on)
     local veh = get and get(heldId)
     local env = rawget(_G, 'core_environment')
     local g = env and env.getGravity and env.getGravity() or -9.81
-    if veh and veh.queueLuaCommand then veh:queueLuaCommand('obj:setGravity(' .. tostring(g) .. ')') end
-    heldId = nil
+    if veh and veh.queueLuaCommand and not heldGravity then veh:queueLuaCommand('obj:setGravity(' .. tostring(g) .. ')') end
+    heldId, heldGravity = nil, false
     log('I', 'beamngEarth', 'BeamMP: our car let go')
     return
   end
@@ -62,5 +68,16 @@ end
 
 -- Our own car held (BeamMP), rather than the game paused?
 function M.carHeld() return heldId ~= nil end
+
+-- Every frame while held (core.lua): a car held with its gravity on is kept still (its velocity zeroed: the
+-- player's throttle cannot drive it off the edge meanwhile).
+function M.tick()
+  if not (heldId and heldGravity) then return end
+  local get = rawget(_G, 'getObjectByID')
+  local veh = get and get(heldId)
+  if veh and veh.getRefNodeId and veh.applyClusterVelocityScaleAdd then
+    veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), 0, 0, 0, 0)
+  end
+end
 
 return M
