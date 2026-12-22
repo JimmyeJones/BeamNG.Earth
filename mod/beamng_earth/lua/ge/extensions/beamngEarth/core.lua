@@ -2785,7 +2785,7 @@ local function updateBanner(dt)
   i.edge = (late and not answering) and late or nil
   i.building = answering and (late or (g.pausedByUs and 'hold')) or nil
   -- (softdrag.lua braking the car for the late block: said, the 2026-12-21 testers had no warning before the stop)
-  if answering and i.building ~= 'hold' and require('beamngEarth/softdrag').active() then i.building = 'slow' end
+  if answering and i.building ~= 'hold' and m ~= 'off' and require('beamngEarth/softdrag').active() then i.building = 'slow' end
   i.dropHold = dropHold.active or nil
   local dm = st.deck.mode       -- (the deck guard slowing the car for, or holding it before, a bridge not loaded yet)
   i.deck = (dm == 'slow' or dm == 'wait' or dm == 'hold') and dm or nil
