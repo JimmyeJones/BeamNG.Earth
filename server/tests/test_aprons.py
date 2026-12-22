@@ -83,6 +83,7 @@ def rings_of(f, kind=None):
 class ApronTest(unittest.TestCase):
     def setUp(self):
         aprons._memo.clear()
+        aprons._waiting.clear()
         self.key = mapcells.cell_of(LAT0, LON0)
 
     def test_business_apron_reaches_the_street(self):

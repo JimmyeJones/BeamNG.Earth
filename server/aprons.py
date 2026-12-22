@@ -27,6 +27,7 @@ its neighbours), memoized. Deterministic: a function of the cached map data. BNE
 import math
 import os
 import threading
+import time
 from collections import OrderedDict
 
 import numpy as np
@@ -54,6 +55,7 @@ AISLE_HALF_M = 3.0          # a parking aisle's half width (genground.SERVICE_HA
 STALL_D_M = 5.5             # ... and a stall's depth (parking.LOT_SPOT_D_M) each side
 AISLE_MARGIN_M = 0.5
 MEMO = 256
+RECHECK_S = 2.0           # (a cell still lacking layers: cell_features looks again after this)
 BUS_CLASSES = frozenset({
     "commercial", "retail", "office", "industrial", "warehouse", "supermarket", "kiosk", "hotel", "school", "college",
     "university", "kindergarten", "church", "chapel", "cathedral", "mosque", "synagogue", "temple", "religious", "civic",
@@ -71,6 +73,7 @@ GREEN_CLASSES = frozenset({"park", "grass", "garden", "cemetery", "golf_course",
 R_MERC = 6378137.0
 
 _memo = OrderedDict()
+_waiting = OrderedDict()    # ((id(md), key) -> (monotonic time, missing list)): cells still lacking layers
 _lock = threading.Lock()
 
 
@@ -167,8 +170,20 @@ def cell_features(md, key):
         if k in _memo:
             _memo.move_to_end(k)
             return _memo[k]
-    if missing(md, key):
+    now = time.monotonic()
+    with _lock:
+        held = _waiting.get(k)
+    if held is not None and now - held[0] < RECHECK_S:
         return None
+    lack = missing(md, key)
+    if lack:
+        with _lock:
+            _waiting[k] = (now, lack)
+            while len(_waiting) > MEMO:
+                _waiting.popitem(last=False)
+        return None
+    with _lock:
+        _waiting.pop(k, None)
     try:
         feats = _build(md, key)
     except Exception:           # (no aprons rather than no ground)
@@ -191,7 +206,12 @@ def _around(key):
 
 
 def missing(md, key):
-    """[(cell, layer)] cell_features of key still needs on the disk (its own and its neighbours')."""
+    """[(cell, layer)] cell_features of key still needs on the disk (its own and its neighbours'; the list
+    cell_features last found for 2 s, RECHECK_S, so a block's many ground calls do not stat 55 files each)."""
+    with _lock:
+        held = _waiting.get((id(md), key))
+    if held is not None and time.monotonic() - held[0] < RECHECK_S:
+        return list(held[1])
     return [(k2, layer) for k2 in _around(key) for layer in LAYERS if not md.has(k2, layer)]
 
 
