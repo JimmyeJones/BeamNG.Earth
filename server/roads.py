@@ -5227,11 +5227,6 @@ TIE_OVERLAP_DZ_M = 1.0      # m: ... but where their slabs overlap in plan (edge
                             # and an AI car took 1101 damage at 58 km/h (2026-12-20)
 
 
-# (_tie_beside: a point past the other part's end is not beside it. A deck going on end to end from a wider one was held at
-# that one's end height for its last 20 m: level, then a 13 % step down to its own slope, 1 m off the ramp beside it (the
-# West Seattle Bridge's fa9b050b at its 4-lane part, 2026-12-22). BNE_TIE_PAST_END=off: the nearest end's height, as before)
-TIE_PAST_END_ON = os.environ.get("BNE_TIE_PAST_END", "on") != "off"
-TIE_JOINT_DZ_M = 0.05   # m: ... and a part going on from one is not pulled off their joint to a third beside it
 
 
 def _tie_beside(lines, zs, specs, measured=None):
@@ -5253,17 +5248,6 @@ def _tie_beside(lines, zs, specs, measured=None):
         k = int(np.argmin(d))
         return float(d[k]), float(zs[j][k] + t[k] * (zs[j][k + 1] - zs[j][k]))
 
-    def past(j, q):
-        """Whether q lies past an end of part j's line (its square end), not beside it."""
-        if not TIE_PAST_END_ON:
-            return False
-        P, ab = pts[j][:-1], np.diff(pts[j], axis=0)
-        L2 = np.maximum((ab * ab).sum(1), 1e-12)
-        raw = ((q - P) * ab).sum(1) / L2
-        k = int(np.argmin(dnp.hypot(*(q - P - np.clip(raw, 0.0, 1.0)[:, None] * ab).T)))
-        off = math.sqrt(float(L2[k]))
-        return bool((k == 0 and raw[k] * off < -0.5) or (k == len(P) - 1 and (raw[k] - 1.0) * off > 0.5))
-
     own = [z.copy() for z in zs]
 
     def fixed(i, e, j):
@@ -5284,7 +5268,7 @@ def _tie_beside(lines, zs, specs, measured=None):
         wi = float(specs[i].width)
         for e in (0, -1):
             p = pts[i][e]
-            best, on_from = None, False
+            best = None
             for j in range(n):
                 if j == i or len(pts[j]) < 2:
                     continue
@@ -5302,16 +5286,11 @@ def _tie_beside(lines, zs, specs, measured=None):
                 a = 15.0 if e == 0 else arcs[i][-1] - 15.0
                 q = np.array([dnp.interp(a, arcs[i], pts[i][:, 0]), dnp.interp(a, arcs[i], pts[i][:, 1])])
                 d, _ = project(j, q[None])
-                if past(j, q[None]):
-                    on_from = True          # (it goes on from the other's end: nothing beside it)
-                    continue
                 if best is None or d < best[0]:
                     best = (d, j, wj)
             if best is None:
                 continue
             _, j, wj = best
-            if on_from and abs(project(j, p[None])[1] - zs[i][e]) > TIE_JOINT_DZ_M:
-                continue                    # (beside a third part at another height: its joint's height stays)
             # (its other end an abutment or a joint: held no nearer it than its ease back to its own profile takes,
             # its own height there kept. A ramp beside its road the whole way from the fork to its abutment had been
             # held at the road's height to its very start, 4.9 m over the ground road going on from it (MLK

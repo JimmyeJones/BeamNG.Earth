@@ -896,10 +896,13 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     tl_all, tr_all = fast._ef.deck_trim_overlaps(*args, np.array(
         [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS]
         + ([0.0, 1.0] if TRIM_PAST_END_ON else []), np.float64))
+    opc = None
     if TRIM_OPPOSITE_ON and TRIM_PAST_END_ON:
+        dz_cut = np.c_[tl_all, tr_all]
         tl_all, tr_all = np.array(tl_all, np.float64), np.array(tr_all, np.float64)
         _opposite_cuts([(a + b) / 2 for a, b in zip(lefts, rights)], vecs,
                        [dnp.hypot(*(a - b).T) / 2 for a, b in zip(lefts, rights)], targets, args, bool(shared), tl_all, tr_all)
+        opc = np.c_[tl_all, tr_all] > dz_cut        # (the rows whose edge an opposite deck cut: _opposite_reach)
     # (keep_edges: a tunnel's floor inside its own tube, roads._tunnel_chunks, is not pulled in under another deck
     # over it: its tube is built at the floor's whole width, and the pulled-in edge stood 0.25-0.5 m off its own tube's
     # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes; t1k)
@@ -978,6 +981,9 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
         tr = np.minimum(tr, np.where(cp[:, 1], hw, 0.9 * hw) if cp is not None else 0.9 * hw)
         if cp is not None and cp.any():
             c = dict(c, cop=cp.copy())
+        oc = opc[at - k:at] if opc is not None else None
+        if oc is not None and oc.any() and c.get("deck"):
+            c = dict(c, opc=np.where(oc, np.c_[tl, tr], 0.0))
         out.append(((left - u * tl[:, None], right + u * tr[:, None], v, m, layer, z), c))
     return out
 
@@ -1169,6 +1175,16 @@ def _trim_skin_ribbons(rbc, chunks, context, junctions):
         else:
             out.append(next(rest))
     return out
+
+
+def _opposite_reach(c, rl, rr):
+    """The slab's reach of a deck ribbon with the rows an opposite deck cut (trim_overlaps' "opc": m cut per side): a
+    median barrier in the overlap's middle (_opposite: a reach inside the road's edge) counts from the uncut edge. Both
+    added up left a hole along the seam where the overlap is about MEDIAN_BARRIER_M wide."""
+    opc = c.get("opc")
+    if opc is None:
+        return rl, rr
+    return tuple(np.where((r < 0.0) & (x > 0.0), np.minimum(r + x, 0.0), r) for r, x in ((rl, opc[:, 0]), (rr, opc[:, 1])))
 
 
 def _cop_reach(c, rl, rr, cl, cr):
@@ -2988,6 +3004,7 @@ def _slab_edges(r, c, med):
     wide = 0.0 if c.get("tunnel") else PARAPET_W
     sl, sr = _sheet_reach(c, left, right)
     rl, rr, cl, cr, nl, nr = _slab_reach(c, v, med, sl, sr, wide, left, right)
+    rl, rr = _opposite_reach(c, rl, rr)
     rl, rr, cl, cr = _cop_reach(c, rl, rr, cl, cr)
     el = left + u * _sheet_max(rl, sl)[:, None]
     er = right - u * _sheet_max(rr, sr)[:, None]

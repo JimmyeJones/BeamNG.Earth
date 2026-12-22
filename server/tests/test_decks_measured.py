@@ -105,35 +105,6 @@ class HiddenJointTest(unittest.TestCase):
         self.assertEqual((float(out[0][-1]), float(out[1][0])), (243.3, 243.3))
 
 
-class TiePastEndTest(unittest.TestCase):
-    """A deck going on end to end from a wider one is not beside it: its last 20 m were held level at the wider one's end
-    height, then stepped down to its own slope."""
-
-    def tied(self, on):
-        wide, on_ = flat((0, 0), (200, 0)), flat((200, 0), (400, 0))
-        zw, z = np.full(len(wide), 33.6), 33.6 - 0.065 * (on_[:, 0] - 200.0)
-        with mock.patch.object(roads, "TIE_PAST_END_ON", on):
-            return z, roads._tie_beside([wide, on_], [zw, z], [spec(22.0), spec(18.0)], [True, True])[1]
-
-    def test_its_own_slope_from_the_joint(self):
-        z, got = self.tied(True)
-        np.testing.assert_allclose(got, z, atol=1e-9)
-
-    def test_off_the_bug(self):
-        z, got = self.tied(False)
-        self.assertGreater(float(np.abs(got - z).max()), 0.3)
-
-
-    def test_not_pulled_off_the_joint_to_a_third_deck(self):
-        # (Fort Pitt's north forks: a ramp going on from the wide deck, beside a third deck 0.6 m lower at its joint)
-        third = flat((150, 6), (400, 6))
-        wide, on_ = flat((0, 0), (200, 0)), flat((200, 0), (400, 0))
-        z = [np.full(len(wide), 37.5), np.full(len(on_), 37.5), np.full(len(third), 36.9)]
-        with mock.patch.object(roads, "TIE_PAST_END_ON", True):
-            got = roads._tie_beside([wide, on_, third], z, [spec(22.0), spec(8.0, link=True), spec(13.0)])
-        self.assertAlmostEqual(float(got[1][0]), 37.5)
-
-
 class OppositeTrimTest(unittest.TestCase):
     """The West Seattle Bridge's two directions, 10 m apart and 18 m wide, at nearly one height: each slab whole, 8 m into
     the other's lanes."""
@@ -168,6 +139,23 @@ class OppositeTrimTest(unittest.TestCase):
     def test_apart_in_height_or_plan_as_before(self):
         for k in ({"dz": 1.0}, {"dz": 8.0}, {"gap": 20.0}, {"gap": 16.0}):   # (16: the barrier's own overlap)
             self.assertEqual(self.cut(**k), self.cut(on=False, **k))
+
+    def test_cut_and_median_barrier_do_not_add_up(self):
+        # (Richmond's I-95: rows cut to the seam whose nearest edge, 2.4 m in, pulls the slab in for the barrier too:
+        # a hole along the seam, the lane falling 8.8 m)
+        import roadmesh
+        x = np.arange(0.0, 101.0, 4.0)
+        rb = []
+        for n, (y, d) in enumerate(((0.0, 1), (15.4, -1))):         # (overlapping 2.6 m: cut 1.3 m each)
+            c = {"m": "x", "w": 18.0, "tl": 10.0, "p": 20, "deck": True, "fixed": True, "fid": f"d{n}", "tdir": d,
+                 "n": np.c_[x, np.full(len(x), y), np.full(len(x), 40.0)].tolist()}
+            rb.append((roadmesh.ribbons([c])[0], c))
+        r, c = roadmesh.trim_overlaps(rb)[0]
+        k = len(r[0])
+        self.assertAlmostEqual(float(r[0][k // 2, 1]), 7.7)
+        g, no, yes = np.full(k, 2.4), np.zeros(k, bool), np.ones(k, bool)
+        el = roadmesh._slab_edges(r, c, (g, np.zeros(k), yes, no, yes, no))[1]
+        np.testing.assert_allclose(el[:, 1], 7.7, atol=1e-6)
 
 
 if __name__ == "__main__":
