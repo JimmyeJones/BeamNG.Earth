@@ -634,7 +634,13 @@ UNDER_LIDAR_ON = os.environ.get("BNE_UNDER_LIDAR", "on") != "off"
 # ends' line or over it (lower is the ground under a removed deck, not a deck).
 UNDER_MEASURED_ON = os.environ.get("BNE_UNDER_MEASURED", "on") != "off"
 UNDER_CLIMB = os.environ.get("BNE_UNDER_CLIMB", "on") != "off"  # the deck as the dips see it climbs from its ends (under_deck_reach)
-UNDER_MEASURED_HEADROOM_M = 4.5     # m: Europe's least on main roads; the game's tallest trucks are about 4 m
+# m under a measured deck's girders: the game's tallest trucks (about 4 m) and a margin, not Europe's least on main
+# roads (4.5 m): the deck as drawn is a guess at its depth (roads.deck_depth of the mapped part's length as one span:
+# 1.2-2.2 m over an interstate, where the real deck is thinner, its pier in the median). With 4.5 m under it I-95 /
+# I-64 through Richmond dipped 0.1-1.5 m under almost every overpass and I-581 0.9 m under one in Roanoke (37.2904 N
+# 79.9416 W), against a measured 5.0-6.0 m from deck to road (the tester's "highways dip under overpasses",
+# 2026-12-21). BNE_UNDER_MEASURED_HEADROOM=4.5: as before.
+UNDER_MEASURED_HEADROOM_M = float(os.environ.get("BNE_UNDER_MEASURED_HEADROOM", "4.2"))
 UNDER_MEASURED_TOL_M = 0.5
 UNDER_LIDAR_DECK_M = roadsmod.AT_GRADE_M
 # A road's ground where a deck crosses over it is read from beside the deck (deck_capped): the elevation under a deck is
