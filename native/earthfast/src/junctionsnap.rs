@@ -438,3 +438,250 @@ pub fn hold_junction_corridors<'py>(
     }
     Ok((zz.into_pyarray(py), held_by.into_pyarray(py)))
 }
+
+/// (distance, height, unit direction) of the nearest point of polyline q / qz to (x, y): the first nearest segment
+/// (numpy argmin), its height linear along it.
+fn seg_near_dir(q: &[[f64; 2]], qz: &[f64], x: f64, y: f64) -> (f64, f64, [f64; 2]) {
+    let (mut bd, mut bz, mut bu) = (f64::INFINITY, f64::NAN, [0.0, 0.0]);
+    for g in 0..q.len() - 1 {
+        let (a, b) = (q[g], q[g + 1]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let ll = (dx * dx + dy * dy).max(1e-12);
+        let t = (((x - a[0]) * dx + (y - a[1]) * dy) / ll).clamp(0.0, 1.0);
+        let d = (a[0] + t * dx - x).dhypot(a[1] + t * dy - y);
+        if g == 0 || d < bd {
+            let l = ll.sqrt();
+            bd = d;
+            bz = qz[g] + t * (qz[g + 1] - qz[g]);
+            bu = [dx / l, dy / l];
+        }
+    }
+    (bd, bz, bu)
+}
+
+/// Per vertex of p: seg_near_dir against q, for the vertices within r of q's box (the others infinitely far: every
+/// decision here asks for a distance of r or less).
+fn near_all(p: &[[f64; 2]], q: &[[f64; 2]], qz: &[f64], r: f64) -> (Vec<f64>, Vec<f64>, Vec<[f64; 2]>) {
+    let n = p.len();
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for v in q {
+        for a in 0..2 {
+            lo[a] = lo[a].min(v[a]);
+            hi[a] = hi[a].max(v[a]);
+        }
+    }
+    let mut dist = vec![f64::INFINITY; n];
+    let mut zq = vec![f64::NAN; n];
+    let mut u = vec![[0.0, 0.0]; n];
+    for i in 0..n {
+        let (x, y) = (p[i][0], p[i][1]);
+        if x < lo[0] - r || x > hi[0] + r || y < lo[1] - r || y > hi[1] + r {
+            continue;
+        }
+        let (d, z, uu) = seg_near_dir(q, qz, x, y);
+        dist[i] = d;
+        zq[i] = z;
+        u[i] = uu;
+    }
+    (dist, zq, u)
+}
+
+/// z with vertices a..=b at zq's heights, eased back to z past them (cosine over le: |step| pi / (2 grade), from
+/// min_m to taper_m, never past the plan's end) on the sides asked (before a, after b).
+#[allow(clippy::too_many_arguments)]
+fn held_run(z: &[f64], zq: &[f64], s: &[f64], a: usize, b: usize, sides: (bool, bool), grade: f64, min_m: f64,
+            taper_m: f64) -> Vec<f64> {
+    let n = z.len();
+    let length = s[n - 1];
+    let mut out = z.to_vec();
+    out[a..=b].copy_from_slice(&zq[a..=b]);
+    for (e, before, on) in [(a, true, sides.0), (b, false, sides.1)] {
+        let d0 = zq[e] - z[e];
+        if !on || d0.abs() < 1e-4 {
+            continue;
+        }
+        let mut le = (d0.abs() * std::f64::consts::PI / (2.0 * grade)).clamp(min_m, taper_m);
+        le = le.min(if before { s[e] } else { length - s[e] });
+        let idx: Vec<usize> = if before { (0..e).rev().collect() } else { (e + 1..n).collect() };
+        for i in idx {
+            let w = ((s[i] - s[e]).abs() / le.max(1e-6)).clamp(0.0, 1.0);
+            out[i] += d0 * 0.5 * (1.0 + (std::f64::consts::PI * w).dcos());
+        }
+    }
+    out
+}
+
+/// grading._hold_crossings: a street (street: per plan) crossing a higher-ranked road away from its own ends (end_m
+/// plus the hold), within max_m of its height there, holds that road's height at its vertices across the road's
+/// carriageway (half) + pad_m, eased back to its own profile either side (held_run: ease_grade, ease_min_m, taper_m);
+/// not one running along it (|cos| over max_cos, or a hold longer than 4 holds). With equal: a street's end on a
+/// street of its own rank, away from that one's ends (end_m + its half), within its half + reach, is held the same
+/// way from the end (the end hold, hold_junction_corridors, takes a higher road's only). Streets in plan order, each
+/// on the heights as changed so far. The arrays as snap_junctions'. Returns (z, changed per plan). Pure.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn hold_crossings<'py>(
+    py: Python<'py>,
+    xy: PyReadonlyArray2<'py, f64>,
+    z: PyReadonlyArray1<'py, f64>,
+    off: PyReadonlyArray1<'py, i64>,
+    rank: PyReadonlyArray1<'py, i64>,
+    half: PyReadonlyArray1<'py, f64>,
+    abut: PyReadonlyArray2<'py, u8>,
+    bbox: PyReadonlyArray2<'py, f64>,
+    street: PyReadonlyArray1<'py, u8>,
+    end_m: f64,
+    reach: f64,
+    pad_m: f64,
+    max_m: f64,
+    ease_grade: f64,
+    ease_min_m: f64,
+    taper_m: f64,
+    max_cos: f64,
+    equal: bool,
+    min_delta: f64,
+) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<u8>>)> {
+    let xa = xy.as_array();
+    let n = xa.nrows();
+    let pts: Vec<[f64; 2]> = (0..n).map(|i| [xa[[i, 0]], xa[[i, 1]]]).collect();
+    let mut zz: Vec<f64> = z.as_array().to_vec();
+    let off: Vec<usize> = off.as_array().iter().map(|&v| v.max(0) as usize).collect();
+    let rank: Vec<i64> = rank.as_array().to_vec();
+    let half: Vec<f64> = half.as_array().to_vec();
+    let st: Vec<u8> = street.as_array().to_vec();
+    let ab = abut.as_array();
+    let bb = bbox.as_array();
+    let np = rank.len();
+    if off.len() != np + 1 || zz.len() != n || half.len() != np || ab.nrows() != np || bb.nrows() != np
+        || st.len() != np || off[np] > n || (0..np).any(|j| off[j] > off[j + 1])
+    {
+        return Err(pyo3::exceptions::PyValueError::new_err("hold_crossings: array sizes differ"));
+    }
+    let boxes: Vec<[f64; 4]> = (0..np).map(|k| [bb[[k, 0]], bb[[k, 1]], bb[[k, 2]], bb[[k, 3]]]).collect();
+    let mut changed = vec![0u8; np];
+    for j in 0..np {
+        if st[j] == 0 {
+            continue;
+        }
+        let (o0, o1) = (off[j], off[j + 1]);
+        let len = o1 - o0;
+        if len < 4 {
+            continue;
+        }
+        let p = &pts[o0..o1];
+        let mut s = vec![0.0; len];
+        for i in 1..len {
+            s[i] = s[i - 1] + (p[i][0] - p[i - 1][0]).dhypot(p[i][1] - p[i - 1][1]);
+        }
+        let length = s[len - 1];
+        // unit tangents (numpy's gradient: central inside, one-sided at the ends)
+        let tj: Vec<[f64; 2]> = (0..len)
+            .map(|i| {
+                let (a, b, f) = if i == 0 { (0, 1, 1.0) } else if i == len - 1 { (len - 2, len - 1, 1.0) } else { (i - 1, i + 1, 0.5) };
+                let (tx, ty) = ((p[b][0] - p[a][0]) * f, (p[b][1] - p[a][1]) * f);
+                let l = tx.dhypot(ty).max(1e-9);
+                [tx / l, ty / l]
+            })
+            .collect();
+        let b = boxes[j];
+        for k in 0..np {
+            let bk = boxes[k];
+            if !(rank[k] > rank[j] && bk[0] <= b[2] && bk[2] >= b[0] && bk[1] <= b[3] && bk[3] >= b[1]) {
+                continue;
+            }
+            let (q0, q1) = (off[k], off[k + 1]);
+            if q1 - q0 < 2 {
+                continue;
+            }
+            let hold = half[k] + pad_m;
+            let (dist, zq, u) = near_all(p, &pts[q0..q1], &zz[q0..q1], hold + 1.0);
+            let mut c: Option<usize> = None;
+            for i in 0..len {
+                if s[i] > end_m + hold && s[i] < length - end_m - hold && dist[i] <= half[k]
+                    && c.map_or(true, |cc| dist[i] < dist[cc])
+                {
+                    c = Some(i);
+                }
+            }
+            let Some(c) = c else { continue };
+            let zj = zz[o0..o1].to_vec();
+            if (tj[c][0] * u[c][0] + tj[c][1] * u[c][1]).abs() > max_cos || (zj[c] - zq[c]).abs() > max_m {
+                continue;
+            }
+            let (mut a_, mut b_) = (c, c);
+            while a_ > 0 && dist[a_ - 1] <= hold {
+                a_ -= 1;
+            }
+            while b_ < len - 1 && dist[b_ + 1] <= hold {
+                b_ += 1;
+            }
+            if s[b_] - s[a_] > 4.0 * hold || s[a_] < end_m || s[b_] > length - end_m {
+                continue; // along it, or into the street's end
+            }
+            let new = held_run(&zj, &zq, &s, a_, b_, (true, true), ease_grade, ease_min_m, taper_m);
+            if new.iter().zip(&zj).any(|(x, y)| (x - y).abs() >= min_delta) {
+                zz[o0..o1].copy_from_slice(&new);
+                changed[j] = 1;
+            }
+        }
+        if !equal {
+            continue;
+        }
+        for e in 0..2 {
+            if ab[[j, e]] != 0 {
+                continue;
+            }
+            let i0 = if e == 0 { 0 } else { len - 1 };
+            let (x0, y0) = (p[i0][0], p[i0][1]);
+            let mut best: Option<(f64, usize)> = None;
+            for k in 0..np {
+                let bk = boxes[k];
+                if k == j || st[k] == 0 || rank[k] != rank[j]
+                    || !(bk[0] <= x0 && bk[2] >= x0 && bk[1] <= y0 && bk[3] >= y0)
+                {
+                    continue;
+                }
+                let (q0, q1) = (off[k], off[k + 1]);
+                if q1 - q0 < 2 {
+                    continue;
+                }
+                let q = &pts[q0..q1];
+                let de = (q[0][0] - x0).dhypot(q[0][1] - y0).min((q[q.len() - 1][0] - x0).dhypot(q[q.len() - 1][1] - y0));
+                if de < end_m + half[k] {
+                    continue; // end to end: a continuation, or a corner of two ends
+                }
+                let (d, _, _) = seg_near_dir(q, &zz[q0..q1], x0, y0);
+                if d <= half[k] + reach && best.map_or(true, |bs| d < bs.0) {
+                    best = Some((d, k));
+                }
+            }
+            let Some((_, k)) = best else { continue };
+            let (q0, q1) = (off[k], off[k + 1]);
+            let hold = half[k] + pad_m;
+            let (dist, zq, _) = near_all(p, &pts[q0..q1], &zz[q0..q1], hold + 1.0);
+            let zj = zz[o0..o1].to_vec();
+            if !((zj[i0] - zq[i0]).abs() <= max_m) {
+                continue;
+            }
+            let (mut a_, mut b_) = (i0, i0);
+            if e == 0 {
+                while b_ < len - 1 && dist[b_ + 1] <= hold {
+                    b_ += 1;
+                }
+            } else {
+                while a_ > 0 && dist[a_ - 1] <= hold {
+                    a_ -= 1;
+                }
+            }
+            if s[b_] - s[a_] > 3.0 * hold || length < 3.0 * hold + end_m {
+                continue;
+            }
+            let new = held_run(&zj, &zq, &s, a_, b_, (e == 1, e == 0), ease_grade, ease_min_m, taper_m);
+            if new.iter().zip(&zj).any(|(x, y)| (x - y).abs() >= min_delta) {
+                zz[o0..o1].copy_from_slice(&new);
+                changed[j] = 1;
+            }
+        }
+    }
+    Ok((zz.into_pyarray(py), changed.into_pyarray(py)))
+}
