@@ -422,6 +422,12 @@ COP_TOL_M = 0.03
 # the other's end height: the Fort Pitt Bridge's 22 m decks were 9-11 m wide for 6 m by their north forks, the outer
 # lanes falling 10-15 m to the deck under them (2026-12-21). (The coplanar trim has done this since P3d.)
 TRIM_PAST_END_ON = os.environ.get("BNE_TRIM_PAST_END", "on") != "off"
+# The decks of a divided road's two directions overlapping less than TRIM_DZ apart in height are cut between their centre
+# lines too, with no gap: each direction's traffic on its own slab, both outer edges where they were. The West Seattle
+# Bridge's carriageways, mapped 9.4-13.9 m apart and drawn 18 and 22 m wide, lay 5-9 m into each other: whole slabs up to
+# 0.3 m apart in height, a kerb along each one's inner lanes, 2026-12-22. (Not narrower decks: that takes the outer lanes
+# away, over the water.) BNE_TRIM_OPPOSITE=off: only from TRIM_DZ[0] apart
+TRIM_OPPOSITE_ON = os.environ.get("BNE_TRIM_OPPOSITE", "on") != "off"
 
 
 def _coplanar_decks():
@@ -790,6 +796,54 @@ def _pad_without_ground(p, t, uv, material, origin, ground, centre):
     return p[used], inverse.reshape(-1, 3), uv[used], material
 
 
+def _opposite_cuts(mids, vecs, half, targets, args, shared, tl_all, tr_all):
+    """trim_overlaps' cuts (tl_all, tr_all: per row of the targets, in place) with those between decks of opposite
+    traffic under TRIM_DZ[0] apart in height (TRIM_OPPOSITE_ON), where they overlap more than MEDIAN_BARRIER_M: up to
+    there the slabs' reach already ends each at the median barrier in the overlap's middle (_opposite). mids, vecs, half: each ribbon's centre line, its
+    traffic's direction (_travel_vec) and half widths; args: the native trim's arrays; shared: its junctions count."""
+    import fast
+    left, right, z, off, oid, gid, sh = args[:7]
+    at = 0
+    for t in targets:
+        m, tv = mids[t], vecs[t]
+        k = len(m)
+        a, at = at, at + k
+        if not k or not tv.any():
+            continue
+        others = []
+        for o, (om, ov) in enumerate(zip(mids, vecs)):
+            if oid[o] == oid[t] or len(om) < 2 or not ov.any():
+                continue
+            reach = float(half[t].max() + half[o].max())
+            if (om.min(0) > m.max(0) + reach).any() or (om.max(0) < m.min(0) - reach).any():
+                continue
+            d = dnp.hypot(m[:, None, 0] - om[None, :, 0], m[:, None, 1] - om[None, :, 1])
+            i, j = np.unravel_index(int(d.argmin()), d.shape)
+            if float((tv[i] * ov[j]).sum()) <= -TRIM_ALONG_COS:
+                others.append(o)
+        if not others:
+            continue
+        pick = [t] + others
+        rows = np.concatenate([np.arange(off[n], off[n + 1]) for n in pick])
+        n = len(pick)
+        xl, xr = fast._ef.deck_trim_overlaps(
+            np.ascontiguousarray(left[rows]), np.ascontiguousarray(right[rows]), np.ascontiguousarray(z[rows]),
+            np.r_[0, np.cumsum([off[q + 1] - off[q] for q in pick])].astype(np.int64), np.arange(n, dtype=np.int64),
+            gid[pick], sh[pick], np.zeros(1, np.int64),
+            np.array([0.0, TRIM_DZ[0], 0.0, 1.0 if shared else 0.0, TRIM_ALONG_COS, 0.0, 1.0], np.float64))
+        over = np.zeros(k)              # (m each row's slab lies over an opposite one)
+        for o in others:
+            om, seg = mids[o], np.diff(mids[o], axis=0)
+            f = np.clip(((m[:, None] - om[None, :-1]) * seg[None]).sum(2) / np.maximum((seg * seg).sum(1), 1e-12), 0.0, 1.0)
+            gap = m[:, None] - om[None, :-1] - f[..., None] * seg[None]
+            d = dnp.hypot(gap[..., 0], gap[..., 1])
+            j = d.argmin(1)
+            over = np.maximum(over, half[t] + np.maximum(half[o][j], half[o][j + 1]) - d[np.arange(k), j])
+        far = over > MEDIAN_BARRIER_M
+        tl_all[a:at] = np.maximum(tl_all[a:at], np.where(far, xl, 0.0))
+        tr_all[a:at] = np.maximum(tr_all[a:at], np.where(far, xr, 0.0))
+
+
 def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     """The deck ribbons rb ([(ribbon, chunk)]: ribbons()' (left, right, v, m, layer, z) of "fixed" decks) with each
     edge pulled in where another deck (rb's or the context's, the decks around the tile: the same trim in every tile)
@@ -807,7 +861,7 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     # (the cuts are native: earthfast deck_trim_overlaps, meshtrim.rs; each deck against every other deck near it was
     # a numpy round of a few rows, hundreds a tile)
     owners, groups, lefts, rights, zs, lens, own_in, targets = {}, {}, [], [], [], [], [], []
-    oid, gid, sh, bks, pes = [], [], [], [], []
+    oid, gid, sh, bks, pes, vecs = [], [], [], [], [], []
     for n, ((left, right, v, m, layer, z), c) in enumerate(list(rb) + list(context)):
         # Paint on the higher carriageway of a divided road can run above the neighbouring
         # carriageway. Only physical surfaces own an edge that can trim another surface.
@@ -831,6 +885,7 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
             sh.append(False)
         lefts.append(np.asarray(left, np.float64)[:, :2])
         rights.append(np.asarray(right, np.float64)[:, :2])
+        vecs.append(_travel_vec(lefts[-1], rights[-1], c.get("tdir", 0) if c.get("deck") and not c.get("tunnel") else 0))
         zs.append(np.asarray(z, np.float64).reshape(-1))
         lens.append(len(lefts[-1]))
     if not targets:
@@ -841,6 +896,13 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     tl_all, tr_all = fast._ef.deck_trim_overlaps(*args, np.array(
         [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS]
         + ([0.0, 1.0] if TRIM_PAST_END_ON else []), np.float64))
+    opc = None
+    if TRIM_OPPOSITE_ON and TRIM_PAST_END_ON:
+        dz_cut = np.c_[tl_all, tr_all]
+        tl_all, tr_all = np.array(tl_all, np.float64), np.array(tr_all, np.float64)
+        _opposite_cuts([(a + b) / 2 for a, b in zip(lefts, rights)], vecs,
+                       [dnp.hypot(*(a - b).T) / 2 for a, b in zip(lefts, rights)], targets, args, bool(shared), tl_all, tr_all)
+        opc = np.c_[tl_all, tr_all] > dz_cut        # (the rows whose edge an opposite deck cut: _opposite_reach)
     # (keep_edges: a tunnel's floor inside its own tube, roads._tunnel_chunks, is not pulled in under another deck
     # over it: its tube is built at the floor's whole width, and the pulled-in edge stood 0.25-0.5 m off its own tube's
     # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes; t1k)
@@ -919,6 +981,9 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
         tr = np.minimum(tr, np.where(cp[:, 1], hw, 0.9 * hw) if cp is not None else 0.9 * hw)
         if cp is not None and cp.any():
             c = dict(c, cop=cp.copy())
+        oc = opc[at - k:at] if opc is not None else None
+        if oc is not None and oc.any() and c.get("deck"):
+            c = dict(c, opc=np.where(oc, np.c_[tl, tr], 0.0))
         out.append(((left - u * tl[:, None], right + u * tr[:, None], v, m, layer, z), c))
     return out
 
@@ -1110,6 +1175,16 @@ def _trim_skin_ribbons(rbc, chunks, context, junctions):
         else:
             out.append(next(rest))
     return out
+
+
+def _opposite_reach(c, rl, rr):
+    """The slab's reach of a deck ribbon with the rows an opposite deck cut (trim_overlaps' "opc": m cut per side): a
+    median barrier in the overlap's middle (_opposite: a reach inside the road's edge) counts from the uncut edge. Both
+    added up left a hole along the seam where the overlap is about MEDIAN_BARRIER_M wide."""
+    opc = c.get("opc")
+    if opc is None:
+        return rl, rr
+    return tuple(np.where((r < 0.0) & (x > 0.0), np.minimum(r + x, 0.0), r) for r, x in ((rl, opc[:, 0]), (rr, opc[:, 1])))
 
 
 def _cop_reach(c, rl, rr, cl, cr):
@@ -2929,6 +3004,7 @@ def _slab_edges(r, c, med):
     wide = 0.0 if c.get("tunnel") else PARAPET_W
     sl, sr = _sheet_reach(c, left, right)
     rl, rr, cl, cr, nl, nr = _slab_reach(c, v, med, sl, sr, wide, left, right)
+    rl, rr = _opposite_reach(c, rl, rr)
     rl, rr, cl, cr = _cop_reach(c, rl, rr, cl, cr)
     el = left + u * _sheet_max(rl, sl)[:, None]
     er = right - u * _sheet_max(rr, sr)[:, None]
