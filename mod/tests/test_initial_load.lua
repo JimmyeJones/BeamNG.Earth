@@ -11,7 +11,8 @@ ui_imgui = setmetatable({ Begin = function() return true end,
   FloatPtr = function(v) return { [0] = v } end, Button = function() return false end },
   { __index = function() return function() end end })
 local incoming, sent = {}, {}
-local net = { PORT = 47613, attempts = function() return 1 end, everConnected = function() return true end }
+local net = { PORT = 47613, attempts = function() return 1 end, everConnected = function() return true end,
+  problem = function() return nil end }
 net.isConnected = function() return true end
 net.state = function() return 'connected' end
 net.send = function(msg) sent[#sent + 1] = msg; return true end
