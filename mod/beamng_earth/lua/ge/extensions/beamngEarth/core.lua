@@ -3232,6 +3232,9 @@ local function perfContext()
   c.doing = table.concat(d, ', ')
   c.extra = string.format('Lua %.0f MB%s%s', collectgarbage('count') / 1024,
     st.terrainLatency and string.format(', last block %.1fs', st.terrainLatency) or '', M._alloc.text())
+  -- (the game's RAM, the video memory and what spilled, object counts: memstat.lua, sampled at most every 30 s)
+  local okM, mt = pcall(require('beamngEarth/memstat').text, st.clock)
+  if okM and mt ~= '' then c.extra = c.extra .. ' | ' .. mt end
   return c
 end
 local machineSent = false       -- the machine's lines sent to this server connection
