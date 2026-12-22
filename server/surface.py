@@ -30,6 +30,7 @@ from runtimeprofiler import ThreadPoolExecutor
 import numpy as np
 from PIL import Image, ImageDraw
 
+import aprons
 import beaches
 import fast
 import dmath
@@ -2176,6 +2177,14 @@ class Surface:
                     out.append(self.md.cell(key, layers=(layer,), kind="background").layers.get(layer))
                 except Exception as e:      # an unreadable cache file: like a missing one
                     log.debug("surface: %s of %s: %s: %s", layer, key, type(e).__name__, e)
+            if aprons.ON:               # (the unmapped lots round businesses and along aisles, painted as mapped ones)
+                got = aprons.cell_features(self.md, key)
+                if got is None:
+                    for k2, layer in aprons.missing(self.md, key):
+                        self._queue(k2, (layer,))
+                    revisit.fault()     # (left out: nothing built now is kept)
+                elif len(got):
+                    out.append(got)
         return out
 
     def natural_land(self, lat, lon):

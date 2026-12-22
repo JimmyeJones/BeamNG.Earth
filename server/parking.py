@@ -690,7 +690,9 @@ def helipad_markings(rings, box, z_at):
 
 def finish_markings(frame, tx, ty, md, elev, items=None, marks=(), separate_bays=False):
     """A road tile's stall-line chunks: the aisle lines (marks, from build_tile) that are not inside a
-    building or a mapped lot, plus lot_markings of the paved lots under the tile. elev(lat, lon) the ground."""
+    building or a mapped lot (paved or not: an unpaved one gets none), plus lot_markings of the paved lots under the
+    tile. An aisle outside every mapped lot stands in its own asphalt pad (aprons.py), so its lines are on paving.
+    elev(lat, lon) the ground."""
     import roads
     box = roads.tile_bbox(tx, ty)
     blockers = [spec.ring + np.array(box[:2]) for spec, *_ in (items or ()) if getattr(spec, "ring", None) is not None]
@@ -699,14 +701,16 @@ def finish_markings(frame, tx, ty, md, elev, items=None, marks=(), separate_bays
         feats = [md.cell(k, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
                  for k in roads.cells_of_tile(frame, tx, ty, margin=0.0)]
         rings = lot_rings(frame, feats, paved_only=True, bay_rings=bays)
+        # (a gravel or grass lot's aisles: no stall lines either, the BeamMP test 2026-12-21's "stall lines on dirt")
+        unpaved = [r for r in lot_rings(frame, feats) if not any(r is q or np.array_equal(r, q) for q in rings)]
         pads = helipad_rings(frame, feats)
     except Exception:
-        rings, pads = [], []
+        rings, unpaved, pads = [], [], []
     blockers.extend(bays or [])
 
     def z_at(x, y):
         la, lo, _ = frame.enu_to_geodetic(np.asarray(x, np.float64), np.asarray(y, np.float64), 0.0)
         return frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2]
 
-    return (drop_covered(marks, blockers + rings + pads) + lot_markings(rings, box, z_at, blockers)
+    return (drop_covered(marks, blockers + rings + unpaved + pads) + lot_markings(rings, box, z_at, blockers)
             + helipad_markings(pads, box, z_at))
