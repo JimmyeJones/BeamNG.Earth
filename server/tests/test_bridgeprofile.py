@@ -337,6 +337,22 @@ class CausewayTest(unittest.TestCase):
         short = np.c_[np.linspace(0.0, 800.0, 41), np.zeros(41)]
         self.assertEqual(bp._water([short], measured=8.7), bp._water([short]), "not a causeway: as before")
 
+    def test_an_unmeasured_causeway_clears_the_surface_not_the_bed(self):
+        # a 10 m deep bay: 5 m over the bed was under the sea, the floor held the deck 2.5 m over it (2026-12-22)
+        import geodesy
+        frame = geodesy.EnuFrame(37.01, -76.09)
+        bp = roads.BridgeProfiles(frame, lambda key: None, lambda la, lo: np.full(np.shape(la), -10.0))
+        bp.wet = lambda la, lo: np.full(np.shape(la), 10.0)
+        bp._ground = lambda xy: np.full(len(np.asarray(xy)), -10.0)
+        line = np.c_[np.linspace(0.0, 4000.0, 201), np.zeros(201)]
+        got = bp._water([line])
+        self.assertTrue(got)
+        for _k, sc, floor, cc in got:
+            self.assertAlmostEqual(floor + cc, roads.WATER_CAUSEWAY_CLEAR, delta=0.05, msg=sc)
+        short = np.c_[np.linspace(0.0, 800.0, 41), np.zeros(41)]
+        for _k, sc, floor, cc in bp._water([short]):
+            self.assertAlmostEqual(floor, -10.0, delta=1e-9, msg="a short bridge's clearance as before: over the bed")
+
 
 class OffWaterTest(unittest.TestCase):
     """A measured deck over water at the water's surface is the water (BridgeProfiles._off_water): a lake bridge whose

@@ -5702,6 +5702,8 @@ WATER_CAUSEWAY_M = 1500.0
 WATER_CAUSEWAY_CLEAR = 5.0
 WATER_STEP_M = 16.0         # m between a wet run's clearance points
 CAUSEWAY_MEASURED_ON = os.environ.get("BNE_CAUSEWAY_MEASURED", "on") != "off"   # (BridgeProfiles._causeway_clear)
+CAUSEWAY_SURFACE_ON = os.environ.get("BNE_CAUSEWAY_SURFACE", "on") != "off"     # (BridgeProfiles._water: an
+                                # unmeasured causeway's WATER_CAUSEWAY_CLEAR from the water's surface, not its bed)
 CAUSEWAY_PIECE_M = 400.0        # m pieces a causeway's part is asked of the lidar by
 CAUSEWAY_MEASURED_MIN_M = 200.0     # m of measured wet deck its height is taken from at least
 WATER_SEA_CLEAR_M = WATER_CLEAR_MIN     # m a deck over a wet run stands over the sea's surface at least (BridgeProfiles._water)
@@ -9096,7 +9098,8 @@ class BridgeProfiles:
                 continue
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
             la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
-            w = np.asarray(self.wet(la, lo), np.float64) > 0.5
+            dep = np.asarray(self.wet(la, lo), np.float64).reshape(-1)
+            w = dep > 0.5
             if not w.any():
                 continue
             g = self._ground(xy)
@@ -9115,6 +9118,12 @@ class BridgeProfiles:
                     # (a causeway stands at one height over the water along it: where the lidar saw a stretch of it,
                     # that height, from the sea's surface; the rest of it is out at sea, past the lidar's flights)
                     c, base = float(measured), np.maximum(g, sea)
+                elif CAUSEWAY_SURFACE_ON and nav <= 0 and s[j] - s[i] + (s[1] - s[0]) > WATER_CAUSEWAY_M:
+                    # (an unmeasured causeway's clearance from the water's surface, the carved bed plus its depth,
+                    # not from the bed: over a 10 m deep bay 5 m over the bed was under the sea, and the floor below
+                    # held the Chesapeake Bay Bridge-Tunnel's middle trestles 2.5 m over it, the bay's waves over
+                    # the deck, 2026-12-22)
+                    base = np.maximum(g, g + dep)
                 if nav > 0:
                     # the inventory's clearance decides over the share-of-span rule, from the water's surface (sea
                     # level) not the carved bed: a causeway's 100 m channel bridge with 3.8 m of clearance was asked
