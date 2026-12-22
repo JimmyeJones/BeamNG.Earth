@@ -422,6 +422,15 @@ def photo_process(cpus=None, small=None):
 # A block waits at most this long for its stand-in photo started beside it (cold: the photo process queued behind
 # imagery downloads and a block built in 1.4 s waited 99.5 s for it, nyc_speed.py --cold 2026-11-02)
 STANDIN_WAIT_S = 1.0
+# A block the game asked for (LANE_REQUEST: the car is driving towards its edge) waits at most this long for a stand-in
+# photo made for it then, and then goes without one (the stand-in follows as block_base, _quick_later). Unbounded, the
+# stand-in held a finished block 5.7-11 s on a busy first visit and the car was stopped at the edge (2026-12-21,
+# 37.14,-79.62 at 100 mph: "terrain ... in 9.01 s (... baseQuick 8.26 baseWait 8.26 baseLater 1.00)", the block sent
+# without its photo after all; over the evening 225 of 966 blocks waited > 2 s for a stand-in, at most 27 s). A block
+# built ahead of a moving player (BOUND_STANDIN_V and faster) is bounded too: the car asks for it within seconds. A
+# prefetch for a player at rest or crawling still waits for it, unbounded.
+REQUEST_STANDIN_MAX_S = 1.5
+BOUND_STANDIN_V = 15.0          # m/s (34 mph)
 QUICK_SYNC_MAX_V = 150.0        # m/s (335 mph): slower, a block built ahead gets its stand-in photo before it is ready (224 mph left a player at 230 mph with brown flashes)
 RECENT_FULL = 2                 # full ground photos kept for the stand-ins' overlap (write_quick_base)
 QUICK_SHARE_WAIT_S = 30.0       # Server._quick_once: a caller waits this long for the stand-in being made
@@ -1311,6 +1320,16 @@ ROUTE_ALIGN = 0.7           # ... and heading along it (cos of the angle) is on 
 ROUTE_STEP_M = 16.0         # m between the route points the mod's follow rule is tried at
 ROUTE_AHEAD_S = 20.0        # s of driving along the route looked at, at most ...
 ROUTE_AHEAD_MAX_M = 3000.0  # ... and this far
+
+
+# Slower than FAST_BASE_V on the GPS route (the tester, 2026-12-21: "build the blocks along the route ahead, not a
+# straight line"): the next ROUTE_BUILD_N blocks along the route past the one the car will ask for next, looked for at
+# most ROUTE_BUILD_MAX_M along it, built on the prefetch lane only while the live world has nothing else in flight
+# (Server.live_busy: no block, road, far tile or far building job, every loading line full), one at a time (the gate
+# is shut while one builds). A first visit keeps every core it had (37.0125,-76.3235 hit max CPU, 2026-12-21).
+ROUTE_BUILD_N = 2
+ROUTE_BUILD_MIN_V = 4.0     # m/s: moving along it
+ROUTE_BUILD_MAX_M = 2500.0  # m along the route
 
 
 def predict_route_chain(xy, px, py, vx, vy, cx, cy, rule, n, at=None):
@@ -6160,12 +6179,15 @@ class Server:
                 except Exception as e:
                     log.info("stand-in photo %s: %s", (anchor.id, cx, cy), e)
                 info["stages"]["baseQuick"] = time.perf_counter() - t1
+            standin_late = False
             if not base.done() and not quick and early is None and getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V \
                     and self.imagery is not None:     # (an early one tried: not again here, _quick_later)
-                quick = self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy) or (
+                quick, standin_late = Server._quick_bounded(self, anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy) or (
                     self._quick_elsewhere(anchor, cx, cy, lane) if lane == LANE_REQUEST else None)
-                    or self.write_quick_base(anchor, cx, cy))
+                    or self.write_quick_base(anchor, cx, cy), Server._standin_bound(self, lane))
                 info["stages"]["baseQuick"] = time.perf_counter() - t1
+                if standin_late:
+                    info["stages"]["standInLate"] = 1.0
             if not quick and ground and not base.done():
                 # (a teleport's first block, no imagery stand-in (its imagery not on disk, or the early one late): the
                 # stand-in from its own ground layers, l0roads.py; the car is placed now and the photo comes as
@@ -6174,7 +6196,8 @@ class Server:
                 info["stages"]["baseGround"] = time.perf_counter() - t1
             if not base.done() and not quick and early is None and getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V \
                     and self.imagery is not None:
-                if not quick and not self.fast:
+                if not quick and not self.fast and not standin_late:
+                    # (a stand-in merely late, for a block the car waits on: not waited for, it follows as block_base)
                     # (no stand-in to show: slower, the photo is waited for, BASE_NO_STANDIN_MAX_S at most: without a
                     # limit an imagery host that kept failing held the block and the car at the edge for good,
                     # "paused until the server answers terrain requests", a player in Nova Scotia, 2026-11-03)
@@ -6224,9 +6247,14 @@ class Server:
                 info.setdefault("stages", {})["standIn"] = time.perf_counter() - t1
             elif getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V:
                 # (in the block's own process when it can: just done with its heights; here it took 2-6 s, 2026-10-31)
-                info["base"] = self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy) or (
+                t1 = time.perf_counter()
+                info["base"], late = Server._quick_bounded(self, anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy) or (
                     self._quick_elsewhere(anchor, cx, cy, lane) if lane is not None else None)
-                    or self.write_quick_base(anchor, cx, cy))
+                    or self.write_quick_base(anchor, cx, cy), Server._standin_bound(self, lane))
+                if late:                    # (it follows as block_base once made)
+                    self.quick_pool.submit(self._quick_later, anchor, cx, cy)
+                    info.setdefault("stages", {})["standInLate"] = 1.0
+                info.setdefault("stages", {})["standIn"] = time.perf_counter() - t1
             else:
                 self.quick_pool.submit(self._quick_later, anchor, cx, cy)
         info["seconds"] = time.perf_counter() - t0
@@ -6388,6 +6416,35 @@ class Server:
         stand-ins at 2-9 s for 26 blocks of a 6 min drive (nyc_speed.py --cold, 2026-11-02)."""
         fast.require(578, "shared stand-in photo")
         return fast._ef.standin_once(self, (anchor.id, cx, cy), make, QUICK_SHARE_WAIT_S, QUICK_MADE_KEPT)
+
+    def _standin_bound(self, lane):
+        """How long a block waits for a stand-in photo made for it (None: as long as it takes): REQUEST_STANDIN_MAX_S
+        for one the game asked for, or any while the player moves at BOUND_STANDIN_V or faster."""
+        if lane == LANE_REQUEST or getattr(self, "speed", 0.0) >= BOUND_STANDIN_V:
+            return REQUEST_STANDIN_MAX_S
+        return None
+
+    def _quick_bounded(self, anchor, cx, cy, make, wait):
+        """_quick_once(make), waited for at most `wait` s (None: as long as it takes, here). -> (file name or None, late):
+        late True when it is still being made after `wait` s (it goes on in the background; _quick_later, sharing it
+        through _quick_once, sends it to the mod as block_base once made). Called as Server._quick_bounded(self, ...)."""
+        once = getattr(self, "_quick_once", None) or (lambda *a: Server._quick_once(self, *a))
+        if wait is None:
+            return once(anchor, cx, cy, make), False
+        pool = self.__dict__.get("standin_sync_pool")
+        if pool is None:
+            pool = self.__dict__.setdefault("standin_sync_pool",
+                                            ThreadPoolExecutor(2, thread_name_prefix="standin-sync"))
+        fut = pool.submit(once, anchor, cx, cy, make)
+        try:
+            return fut.result(timeout=wait), False
+        except concurrent.futures.TimeoutError:
+            log.info("stand-in photo %s not made in %.1f s: the block goes without it, the photo after",
+                     (anchor.id, cx, cy), wait)
+            return None, True
+        except Exception as e:
+            log.info("stand-in photo %s: %s", (anchor.id, cx, cy), e)
+            return None, False
 
     def _quick_elsewhere(self, anchor, cx, cy, lane, pool=None):
         """write_quick_base in the block's own lane process (idle once its heights are built: blockworker.base_photo
@@ -12696,6 +12753,7 @@ class Connection:
                                     (ROUTE_NEAR_M, ROUTE_ALIGN, ROUTE_STEP_M, ROUTE_AHEAD_S, ROUTE_AHEAD_MAX_M))
 
     def _pose_refresh(self, aid, tree):
+        self.route_build_ahead(aid)
         self.maybe_prefetch()
         self.send_ready_set()
         first = self.bridge_lane(aid, tree)
@@ -12777,6 +12835,45 @@ class Connection:
                 del self.nav_wait[k]
         done, wanted = self.roads.progress() if self.roads is not None else (0, 0)
         return (wanted > 0 and done * 2 >= wanted) or time.monotonic() - t0 >= NAV_WAIT_S
+
+    def route_build_ahead(self, aid):
+        """On the GPS route below the fast chain's speed, with the live world idle: the blocks along the route ahead
+        (ROUTE_BUILD_N past the next one) as the predicted chain, and the next block the route's own (a turn: the
+        straight prediction's block is not the one asked for). The blocks maybe_prefetch then builds. Whether it did."""
+        if not ROUTE_BUILD_N or aid != self.active or not self.following or getattr(self, "predicted_chain", None):
+            return False
+        vx, vy = self.vel
+        speed = math.hypot(vx, vy)
+        if not ROUTE_BUILD_MIN_V <= speed <= FAST_BASE_V:
+            return False
+        base = self.pending_block or self.block
+        if base is None:
+            return False
+        xy = self.route_xy(aid)
+        if xy is None:
+            return False
+        live_busy = getattr(self.s, "live_busy", None)
+        if live_busy is None or live_busy():
+            return False
+        fast.require(578, "terrain route prediction")
+        at = {}
+        px, py = self.focus
+        cs = fast._ef.follow_route(self.s.follow, np.asarray(xy, np.float64), (px, py), (vx, vy), (base.cx, base.cy),
+                                   ROUTE_BUILD_N + 1, FRAME_S, (ROUTE_NEAR_M, ROUTE_ALIGN, ROUTE_STEP_M,
+                                                                ROUTE_BUILD_MAX_M / speed, ROUTE_BUILD_MAX_M), at)
+        if not cs:
+            return False
+        layout = self.s.layout
+        blocks = [layout.block_at(*c) for c in cs]
+        if self.predicted_block is not None:
+            self.predicted_block, blocks = blocks[0], blocks[1:]
+        pat = getattr(self, "predicted_at", None)
+        if isinstance(pat, dict):
+            pat.update(at)
+        else:
+            self.predicted_at = at
+        self.predicted_chain = blocks
+        return True
 
     def route_xy(self, aid):
         """The last planned GPS route's line in anchor aid's frame ((k, 2), kept per route and anchor), or None."""

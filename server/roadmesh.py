@@ -16,6 +16,7 @@ ribbons in one mesh draw in a fixed order and do not flicker). No collision: the
 terrain, whose surface masks carry the asphalt / dirt ground models. Pure given elev.
 """
 from runtimeprofiler import step as profile_step
+import logging
 import math
 import os
 
@@ -28,6 +29,8 @@ import heightmap
 import portals
 import shells
 import roadshape as _roadshape
+
+log = logging.getLogger("earthd.roadmesh")
 
 DRAPE_STEP = 2.0        # m between ribbon cross-sections (the physics block's lattice)
 # Metres above the physics ground, which grading.ROAD_LIFT raises under roads.
@@ -3765,6 +3768,19 @@ def write(path, mesh, close=True, collider=False, materials=None):
     straight N-S / E-W deck's rows are a degenerate input for the Windows collision build, 8k triangles ~200 ms)."""
     P, T, UV, mats, M = mesh[:5]
     uvs2 = mesh[5] if len(mesh) > 5 else None
+    # (a non-finite vertex failed the whole tile's write: 2026-12-22, the HRBT tile 1,-1,-1 lost every road for one
+    # edge-dirt vertex at z = inf on its corner. Its triangles are dropped, the rest written.)
+    P = np.asarray(P)
+    if len(P) and len(T) and not np.isfinite(P).all():
+        bad = ~np.isfinite(P).all(axis=1)
+        T = np.asarray(T)
+        keep = ~bad[T].any(axis=1)
+        log.warning("road mesh %s: %d non-finite vertices, %d triangles dropped (%s)", os.path.basename(path),
+                    int(bad.sum()), int((~keep).sum()),
+                    sorted({str(mats[int(m)]) for m in np.asarray(M)[~keep]}) if M is not None and len(mats) else "")
+        T = T[keep]
+        M = None if M is None else np.asarray(M)[keep]
+        P = np.where(np.isfinite(P), P, 0.0)        # (unreferenced now; finite for the bounds)
     colors = None if uvs2 is None else np.full((len(P), 4), 255, np.uint8)
     over = np.array([overlay_material(m) for m in mats], bool) if len(mats) else np.zeros(0, bool)
     open_tris = over[np.asarray(M, np.int64)] if over.any() and M is not None else None

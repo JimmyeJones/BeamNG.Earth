@@ -691,9 +691,11 @@ def _us_share(lat, lon):
     r0 = np.minimum(np.floor(fr).astype(np.int64), rows - 2)
     c0 = np.minimum(np.floor(fc).astype(np.int64), cols - 2)
     tr, tc = fr - r0, fc - c0
-    v = g.astype(np.float64) / 255.0
-    inside = ((v[r0, c0] * (1.0 - tc) + v[r0, c0 + 1] * tc) * (1.0 - tr)
-              + (v[r0 + 1, c0] * (1.0 - tc) + v[r0 + 1, c0 + 1] * tc) * tr)
+
+    def v(r, c):        # (the 4 corners only: the whole 1.3 M-cell grid made float each call took ~14 ms, 15 s of CPU
+        return g[r, c].astype(np.float64) / 255.0       # in 9 road tiles of a first visit, 2026-12-22)
+    inside = ((v(r0, c0) * (1.0 - tc) + v(r0, c0 + 1) * tc) * (1.0 - tr)
+              + (v(r0 + 1, c0) * (1.0 - tc) + v(r0 + 1, c0 + 1) * tc) * tr)
     return np.where(lat < lat0, 1.0, np.where((lat > lat1) | (lon > lon1) | (lon < lon0), 0.0, inside))
 
 

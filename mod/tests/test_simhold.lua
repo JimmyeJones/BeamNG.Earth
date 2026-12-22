@@ -30,5 +30,23 @@ T.check(car.active == 1 and car.cmds[1] == 'obj:setGravity(0)' and car.vel == 0,
 H.pause(false)
 T.check(car.active == 1 and car.cmds[2] == 'obj:setGravity(-9.81)' and not H.paused() and not H.carHeld(),
   'BeamMP: our car let go, the level\'s gravity back')
+-- an edge hold (keepGravity): the car stands on loaded ground: gravity left on (gravity off floated a car whose springs
+-- were loaded, 2026-12-21), kept still every frame instead
+car.cmds, car.vel = {}, 5
+H.pause(true, true)
+T.check(H.carHeld() and #car.cmds == 0 and car.vel == 0, 'BeamMP edge hold: gravity left on, velocity zeroed')
+car.vel = 3
+H.tick()
+T.check(car.vel == 0, 'BeamMP edge hold: kept still every frame')
+H.pause(false)
+T.check(#car.cmds == 0 and not H.carHeld(), 'BeamMP edge hold let go: no gravity command (never changed)')
+car.vel = 3
+H.tick()
+T.check(car.vel == 3, 'let go: tick does nothing')
+H.pause(true)
+car.vel = 3
+H.tick()
+T.check(car.vel == 3 and car.cmds[1] == 'obj:setGravity(0)', 'a gravity-off hold (a drop): tick leaves it')
+H.pause(false)
 MPCoreNetwork = nil
 T.done('test_simhold')

@@ -42,6 +42,7 @@
   "hud.banner.edgeWarnStuck": "로드된 지형 끝에 가까워졌습니다. BeamNG.Earth 서버가 지형 요청에 다시 응답할 때까지 차량은 그곳에 정지합니다.",
   "hud.banner.groundBuilding": "다음 지형 구역을 생성 중입니다",
   "hud.banner.groundBuildingPaused": "다음 지형 구역을 생성 중입니다. 완료될 때까지 게임을 일시 정지합니다.",
+  "hud.banner.groundSlowing": "감속 중: 앞쪽 지면을 아직 불러오는 중입니다",
   "hud.banner.handshake": "연결됨. BeamNG.Earth 서버 응답을 기다리는 중…",
   "hud.banner.lost": "로컬 BeamNG.Earth 서버 연결이 끊겼습니다. 다시 연결하는 중(시도 {attempt}). 런처 창이 열려 있나요?",
   "hud.banner.noServer": "이 PC에서 BeamNG.Earth 서버가 실행 중이 아닙니다. 런처 또는 {command}로 BeamNG.Earth를 시작하세요.",

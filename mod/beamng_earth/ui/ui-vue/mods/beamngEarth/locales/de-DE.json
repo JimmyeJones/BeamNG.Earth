@@ -42,6 +42,7 @@
   "hud.banner.edgeWarnStuck": "Rand des geladenen Geländes in der Nähe. Das Auto hält dort, bis der BeamNG.Earth-Server wieder auf Geländeanfragen antwortet.",
   "hud.banner.groundBuilding": "Der nächste Geländeabschnitt wird noch erstellt",
   "hud.banner.groundBuildingPaused": "Der nächste Geländeabschnitt wird noch erstellt. Das Spiel bleibt bis dahin pausiert.",
+  "hud.banner.groundSlowing": "Bremse ab: der Boden voraus lädt noch",
   "hud.banner.handshake": "Verbunden. Warte auf den BeamNG.Earth-Server …",
   "hud.banner.lost": "Verbindung zum lokalen BeamNG.Earth-Server verloren. Neuer Verbindungsversuch ({attempt}). Ist das Launcher-Fenster noch offen?",
   "hud.banner.noServer": "Auf diesem PC läuft kein BeamNG.Earth-Server. Starte BeamNG.Earth über den Launcher (oder mit {command}).",

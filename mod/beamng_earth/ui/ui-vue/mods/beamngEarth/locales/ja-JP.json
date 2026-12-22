@@ -42,6 +42,7 @@
   "hud.banner.edgeWarnStuck": "読込済み地形の端に近づいています。BeamNG.Earth サーバーが地形リクエストに再び応答するまで車は端で停止します。",
   "hud.banner.groundBuilding": "次の地形を生成中です",
   "hud.banner.groundBuildingPaused": "次の地形を生成中です。完了するまでゲームを一時停止します。",
+  "hud.banner.groundSlowing": "減速中：前方の地面を読み込み中です",
   "hud.banner.handshake": "接続済み。BeamNG.Earth サーバーの応答を待っています…",
   "hud.banner.lost": "ローカルの BeamNG.Earth サーバーとの接続が切断されました。再接続を試行中（{attempt} 回目）。ランチャーのウィンドウは開いていますか？",
   "hud.banner.noServer": "この PC では BeamNG.Earth サーバーが起動していません。ランチャー（または {command}）で BeamNG.Earth を起動してください。",

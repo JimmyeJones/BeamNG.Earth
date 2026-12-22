@@ -37,6 +37,14 @@ local mode = 'real'
 -- seconds per real second (0: it stays), epoch = when it started (os.time) }. In 'real' mode the sky then shows that
 -- local time instead of the real one, on the real date at the player's place; nil: the real clock.
 local serverClock = nil
+-- A BeamMP server's settings came (bngeConfig, its time rule real or fixed): the sky follows the server whatever this
+-- player's Sky setting, and a time change here is undone (one toast) instead of switching this player to Manual. In
+-- the 2026-12-21 two-player test the owner changed the time in the pause menu at 23:28, was switched to Manual (saved),
+-- and from then on saw dusk while the tester, at the same moment and place, saw midday: the server is "time real",
+-- "time of day for everyone on the server" (the plugin's G.TIME). Cleared when the level ends (leaving the server).
+local serverRules = false
+local rulesNoticeAt = nil  -- clock of the last "the server sets the time" toast
+M.RULES_NOTICE_S = 60
 local timer = RESYNC_S -- sync on the first update
 local realTz = nil     -- { hours, lat, lon }: the real UTC offset at a point (setRealUtcOffset)
 local clock, graceUntil, bigMapUntil = 0, M.GRACE_S, 0
@@ -203,6 +211,18 @@ end
 
 function M.serverClock() return serverClock end
 
+-- The BeamMP server's settings came (on) or the session ended (off). Synced at once.
+function M.setServerRules(on)
+  serverRules = on == true
+  pending = nil
+  timer = RESYNC_S
+  return serverRules
+end
+function M.serverRules() return serverRules end
+-- The mode in force: 'real' while a BeamMP server rules the time, else the setting's.
+local function effMode() return serverRules and 'real' or mode end
+M.effectiveMode = effMode
+
 function M.setMode(m)
   if m ~= 'real' and m ~= 'manual' then return 'mode must be "real" or "manual"' end
   if m == 'manual' and mode ~= 'manual' then M.manualBy = debug.traceback('', 2) end   -- (who: the MP status)
@@ -256,7 +276,7 @@ function M.status()
   end
   return {
     sunElev = sunElev,
-    mode = mode, pending = pending, switched = switched, inOurLevel = inOurLevel,
+    mode = mode, pending = pending, switched = switched, inOurLevel = inOurLevel, serverRules = serverRules,
     grace = math.max(0, graceUntil - clock), mission = mission, lat = tod.latitude, lon = tod.longitude,
     date = string.format('%04d-%02d-%02d', tod.year or 0, tod.month or 0, tod.day or 0),
     localTime = string.format('%02d:%02d', math.floor(h), math.floor((h % 1) * 60)),
@@ -414,7 +434,7 @@ end
 -- core_environment's hook (setTimeOfDay passes the whole TimeOfDay table, setState whatever its
 -- caller gave), fired before the change is applied.
 function M.onEnvironmentChanged(changes)
-  if mode ~= 'real' or pending or serverClock or type(changes) ~= 'table' then return end
+  if effMode() ~= 'real' or pending or serverClock or type(changes) ~= 'table' then return end
   local any = false
   for k in pairs(TIME_KEYS) do if changes[k] ~= nil then any = true; break end end
   if not any then return end -- most hooks are weather (ours at 4 Hz): nothing to read
@@ -449,7 +469,7 @@ local function onLevel()
   inOurLevel = getCurrentLevelIdentifier and getCurrentLevelIdentifier() == M.LEVEL_ID or false
 end
 M.onClientStartMission = onLevel
-function M.onClientEndMission() inOurLevel, pending = false, nil end
+function M.onClientEndMission() inOurLevel, pending, serverRules = false, nil, false end
 -- A Lua reload mid-level: settings.lua loads (and applies) before this extension, and no level
 -- start follows to apply again, so the saved mode is read here.
 function M.onExtensionLoaded()
@@ -466,8 +486,18 @@ function M.onUpdate(dtReal)
   if not inOurLevel then return end
   local ok, err = pcall(updateClouds, dtReal)
   if not ok then log('W', 'beamngEarth', 'clouds: ' .. tostring(err)) end
-  if pending and clock >= pending.at + M.MISSION_SETUP_S then switchToManual() end
-  if mode ~= 'real' or pending or mission or bigMapBusy() then return end
+  if pending and clock >= pending.at + M.MISSION_SETUP_S then
+    if serverRules then           -- (a BeamMP server sets the time: put back, said once a minute at most)
+      pending, timer = nil, RESYNC_S
+      if not rulesNoticeAt or clock - rulesNoticeAt >= M.RULES_NOTICE_S then
+        rulesNoticeAt = clock
+        notify('This multiplayer server sets the time of day, so every player sees the same sky: the time was put back.')
+      end
+    else
+      switchToManual()
+    end
+  end
+  if effMode() ~= 'real' or pending or mission or bigMapBusy() then return end
   timer = timer + (dtReal or 0)
   if timer < RESYNC_S then return end
   timer = 0

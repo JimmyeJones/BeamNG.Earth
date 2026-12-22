@@ -46,6 +46,28 @@ class QuickOnceTest(unittest.TestCase):
         self.assertEqual(s.quick_made, {})
         self.assertEqual(s.quick_running, {})
 
+    def test_bounded_for_a_waiting_block(self):
+        """A block the game waits on goes without a slow stand-in (REQUEST_STANDIN_MAX_S, 2026-12-21: 8 s held), which
+        is still made once and taken by the next caller (_quick_later); a prefetched block (wait None) waits for it."""
+        s, anchor = self.server(), types.SimpleNamespace(id=3)
+        made = []
+
+        def make():
+            made.append(1)
+            time.sleep(0.5)
+            open(os.path.join(s.out_dir, "q.png"), "w").close()
+            return "q.png"
+        t0 = time.perf_counter()
+        name, late = earthd.Server._quick_bounded(s, anchor, 1.0, 2.0, make, 0.1)
+        self.assertLess(time.perf_counter() - t0, 0.4)
+        self.assertEqual((name, late), (None, True))
+        self.assertEqual(earthd.Server._quick_once(s, anchor, 1.0, 2.0, make), "q.png")    # (shared: _quick_later)
+        self.assertEqual(len(made), 1)
+        name, late = earthd.Server._quick_bounded(s, anchor, 5.0, 6.0, lambda: (time.sleep(0.2), "r.png")[1], None)
+        self.assertEqual((name, late), ("r.png", False))
+        name, late = earthd.Server._quick_bounded(s, anchor, 7.0, 8.0, lambda: "s.png", 2.0)
+        self.assertEqual((name, late), ("s.png", False))
+
 
 if __name__ == "__main__":
     unittest.main()

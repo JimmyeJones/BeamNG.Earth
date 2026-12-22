@@ -42,6 +42,7 @@
   "hud.banner.edgeWarnStuck": "Vous approchez de la limite du terrain chargé. Le véhicule y sera immobilisé jusqu’à ce que le serveur BeamNG.Earth réponde à nouveau aux demandes de terrain.",
   "hud.banner.groundBuilding": "La prochaine zone du terrain est en cours de génération",
   "hud.banner.groundBuildingPaused": "La prochaine zone du terrain est en cours de génération. Le jeu reste en pause jusque-là.",
+  "hud.banner.groundSlowing": "Ralentissement : le sol devant charge encore",
   "hud.banner.handshake": "Connexion établie. En attente du serveur BeamNG.Earth…",
   "hud.banner.lost": "Connexion au serveur local de BeamNG.Earth perdue. Reconnexion (tentative {attempt}). La fenêtre du lanceur est-elle toujours ouverte ?",
   "hud.banner.noServer": "Le serveur BeamNG.Earth n’est pas actif sur ce PC. Démarrez BeamNG.Earth avec son lanceur (ou avec {command}).",

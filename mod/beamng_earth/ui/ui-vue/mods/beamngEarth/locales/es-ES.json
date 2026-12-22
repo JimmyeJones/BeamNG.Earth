@@ -42,6 +42,7 @@
   "hud.banner.edgeWarnStuck": "Te acercas al borde del terreno cargado. El coche se detendrá allí hasta que el servidor de BeamNG.Earth vuelva a responder a las solicitudes de terreno.",
   "hud.banner.groundBuilding": "Se está generando el siguiente tramo de terreno",
   "hud.banner.groundBuildingPaused": "Se está generando el siguiente tramo de terreno. El juego queda pausado hasta que esté listo.",
+  "hud.banner.groundSlowing": "Frenando: el suelo de delante aún está cargando",
   "hud.banner.handshake": "Conectado. Esperando al servidor de BeamNG.Earth…",
   "hud.banner.lost": "Se perdió la conexión con el servidor local de BeamNG.Earth. Reconectando (intento {attempt}). ¿Sigue abierta la ventana del lanzador?",
   "hud.banner.noServer": "El servidor de BeamNG.Earth no se está ejecutando en este PC. Inicia BeamNG.Earth con su lanzador (o con {command}).",

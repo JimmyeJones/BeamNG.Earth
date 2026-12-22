@@ -42,6 +42,7 @@
   "hud.banner.edgeWarnStuck": "Zbliżasz się do końca wczytanego terenu. Pojazd zatrzyma się na krawędzi, aż serwer ponownie zacznie dostarczać teren.",
   "hud.banner.groundBuilding": "Trwa przygotowywanie następnego fragmentu terenu",
   "hud.banner.groundBuildingPaused": "Trwa przygotowywanie następnego fragmentu terenu. Gra jest wstrzymana do zakończenia.",
+  "hud.banner.groundSlowing": "Zwalnianie: teren przed tobą wciąż się wczytuje",
   "hud.banner.handshake": "Połączono. Oczekiwanie na serwer BeamNG.Earth…",
   "hud.banner.lost": "Utracono połączenie z lokalnym serwerem BeamNG.Earth. Ponawianie (próba {attempt}). Sprawdź, czy okno aplikacji jest otwarte.",
   "hud.banner.noServer": "Serwer BeamNG.Earth nie działa na tym komputerze. Uruchom aplikację BeamNG.Earth lub polecenie {command}.",

@@ -68,6 +68,9 @@ id, level, text = banner.compute(info({ net = 'connected', session = true, everC
 T.check(id == 'building' and level == 'info' and text == 'Next ground is still building: paused until it is ready',
   'answering, held at the edge: the building line ' .. tostring(id) .. ' ' .. tostring(level) .. ' ' .. tostring(text))
 T.check(not text:find('resume', 1, true) and not text:find('answers terrain requests', 1, true), '... no resume, no blame')
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, building = 'slow' }), 100)
+T.check(id == 'building' and level == 'info' and text:find('Slowing down: the ground ahead is still loading', 1, true),
+  'braking for a late block (softdrag): said, calmly ' .. tostring(id) .. ' ' .. tostring(level) .. ' ' .. tostring(text))
 id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, building = 'warn' }), 100)
 T.check(id == 'building' and level == 'info' and text == 'Next ground is still building', 'answering, near the edge: info')
 id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, note = 'degraded',

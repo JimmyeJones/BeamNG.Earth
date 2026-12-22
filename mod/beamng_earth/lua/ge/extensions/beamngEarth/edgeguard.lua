@@ -283,7 +283,7 @@ function M.update(g, veh, box, clock)
   -- (a grace never lets the car past the edge: EDGE_STOP_M pauses it regardless. g.yieldTo: core.lua let go of the pause
   -- for a rebase / resync commit that runs in the next unpaused frame; no pause before it, it is the car's ground)
   if pause and not simPaused() and not g.yieldTo and (edge or not M.inGrace(g, box)) then
-    simPause(true)
+    simhold.pause(true, true)   -- (BeamMP: gravity kept, the car stands on loaded ground: simhold.tick keeps it still)
     g.pausedByUs = true
   end
   if rescue then

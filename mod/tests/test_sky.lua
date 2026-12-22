@@ -290,6 +290,27 @@ check(math.abs(sky.serverHours({ hours = 23, speed = 60, epoch = 1000 }, 1000 + 
 check(sky.setServerClock({ hours = 21, speed = 0 }) ~= nil and sky.serverClock().hours == 21, 'server clock set')
 check(sky.setServerClock(nil) == nil and sky.serverClock() == nil, 'cleared: the real clock again')
 
+-- a BeamMP server's rules (2026-12-21: one player Manual since a pause-menu change saw dusk, the other midday, at the
+-- same moment on a "time real" server): the sky follows the server whatever the setting, a change is put back
+getCurrentLevelIdentifier = function() return sky.LEVEL_ID end
+sky.onClientStartMission()
+sky.setMode('manual')
+toasts, saved = {}, {}
+check(sky.setServerRules(true) == true and sky.effectiveMode() == 'real', 'server rules: real in force over Manual')
+run(sky.GRACE_S + 1)
+check(near(tod.time, realTime(), 1e-9), 'server rules, Manual setting: synced to the real clock')
+core_environment.setTimeOfDay({ time = 0.3 })
+run(sky.MISSION_SETUP_S + 1)
+check(sky.getMode() == 'manual' and #saved == 0 and near(tod.time, realTime(), 1e-9) and #toasts == 1
+  and tostring(toasts[1].msg):find('sets the time of day', 1, true),
+  'a change under server rules: put back at once, one toast, the setting not touched')
+core_environment.setTimeOfDay({ time = 0.3 })
+run(sky.MISSION_SETUP_S + 1)
+check(#toasts == 1 and near(tod.time, realTime(), 1e-9), 'again within a minute: put back, no second toast')
+sky.onClientEndMission()
+check(not sky.serverRules() and sky.effectiveMode() == 'manual', 'the session over: the player\'s own mode again')
+sky.setMode('real')
+
 -- the sun's elevation (GitHub #874: the map's badge shows the moon at night). Paris on the June solstice: about
 -- 64.5 degrees up at 14:00 CEST (its solar noon ~13:50), well under the horizon at local midnight; Sydney's winter
 -- noon about 32.7 degrees; the Grand Canyon at 21:20 MDT in October is night

@@ -49,6 +49,7 @@ M.DROP_HOLD_TEXT = 'Waiting for collision to load here: the car is held in place
 M.BUILDING_TEXT = {           -- the edge guard's modes while the server answers and the next block is late
   warn = 'Next ground is still building',
   hold = 'Next ground is still building: paused until it is ready',
+  slow = 'Slowing down: the ground ahead is still loading',
 }
 M.DECK_TEXT = {               -- deckguard.lua's modes
   slow = 'Slowing down: the bridge ahead is still loading',
@@ -178,6 +179,7 @@ function M.compute(info, t)
   local bt = info.building and M.BUILDING_TEXT[info.building]
   if bt and not e then          -- (the server answers: no red, no instruction; the game's pause says the rest)
     bt = info.building == 'hold' and i18n.critical('hud.banner.groundBuildingPaused', nil, bt)
+      or info.building == 'slow' and i18n.t('hud.banner.groundSlowing', nil, bt)
       or i18n.t('hud.banner.groundBuilding', nil, bt)
     text = (text ~= '') and (text .. '\n' .. bt) or bt
     if M.LEVEL_RANK.info > M.LEVEL_RANK[level] then level = 'info' end
