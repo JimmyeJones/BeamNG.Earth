@@ -14025,6 +14025,13 @@ TWIN_SPAN = os.environ.get("BNE_TWIN_SPAN", "on").strip().lower() not in ("0", "
 # showing the void (53 open squares), 2026-12-21. BNE_TWIN_OVERHANG=off: as before.
 TWIN_OVERHANG = os.environ.get("BNE_TWIN_OVERHANG", "on").strip().lower() not in ("0", "off", "false", "no")
 TWIN_OVERHANG_MIN_M = 2.0
+# (TWIN_TAPER) a dry twin tube widened where its two floors' outer edges lie wider apart than its one width (the median
+# over where they run side by side: _twin_pairs), row by row along it ("ws", roadmesh.tunnel / portals.fit), never
+# narrower: two ramps converging to one joint inside the Shuto's Ukishima tunnel, 20.5 m across at their mouths, got an
+# 18.1 m tube, each floor's edge 1.2 m through its wall and the ground cut round it showing the void (18 open squares a
+# mouth), 2026-12-22. BNE_TWIN_TAPER=off: as before.
+TWIN_TAPER = os.environ.get("BNE_TWIN_TAPER", "on").strip().lower() not in ("0", "off", "false", "no")
+TWIN_TAPER_MIN_M = 0.1     # m wider than its width somewhere along it, or no taper (every pair running parallel: none)
 TWIN_JOIN_M = 1.0       # m: parts with ends this near, heading away from there opposite ways, are one tube going on
 # (BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) side-by-side underwater floors held at one floor ("twin_floor") and their
 # row's tube simplified to this vertically (_tunnel_chunks), not SIMPLIFY_Z_M: each floor simplified on its own came
@@ -14168,6 +14175,29 @@ def twin_overhangs(pts, mids):
     return out
 
 
+def twin_taper(pts, members, width):
+    """(TWIN_TAPER) The width [k] of a twin tube along its line pts (k, >=2) to hold both floors members ([(xy (n, 2),
+    width)]) side to side: twice the farthest of their edges from the line on the normal at each point (each floor's
+    line at its nearest point), never under `width`; None where it is nowhere TWIN_TAPER_MIN_M over `width`. Pure."""
+    pts = np.asarray(pts, np.float64)[:, :2]
+    if len(pts) < 2:
+        return None
+    tg = np.gradient(pts, axis=0)
+    tg = tg / np.maximum(dnp.hypot(tg[:, 0], tg[:, 1]), 1e-9)[:, None]
+    nrm = np.c_[-tg[:, 1], tg[:, 0]]
+    need = np.full(len(pts), float(width))
+    for xy, w in members:
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if len(xy) < 2:
+            continue
+        _d, q = _line_near(pts, xy)
+        o = np.abs((q[:, 0] - pts[:, 0]) * nrm[:, 0] + (q[:, 1] - pts[:, 1]) * nrm[:, 1])
+        need = np.maximum(need, 2.0 * o + float(w))
+    if float(need.max()) < float(width) + TWIN_TAPER_MIN_M:
+        return None
+    return need
+
+
 def bore_rows(parts, subsea):
     """(BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) Rows of three or more side-by-side bores among the solved underwater
     parts of `parts` ([(fid, spec, xy, z, lon)]; subsea: their part ids, TunnelProfiles.subsea): [(members (their
@@ -14304,6 +14334,8 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
             look = {**TUNNEL, "tunnel": True, "tube_only": True}
             if shared and row:
                 look["row"] = True
+            if TWIN_TAPER and shared and not row and not wet:
+                look["_taper"] = [(np.asarray(parts[m][2], np.float64), float(parts[m][1].width)) for m in members]
             if wet:
                 look["uw_cover"] = True
                 look["_fit_shoulders"] = shared and fid in twin_floors
@@ -14372,6 +14404,10 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                     if len(c) >= 2:
                         ch = _chunk(look, w, c)
                         ch["fixed"] = True
+                        if look.get("_taper"):
+                            ws = twin_taper(c, look["_taper"], ch["w"])
+                            if ws is not None:
+                                ch["ws"] = [round(float(v), 3) for v in ws]
                         if any(look.get("_cut_ends", ())):
                             ch["shell_stop"] = [bool(cut and dnp.hypot(*(c[at, :2] - line[at, :2])) < 1e-3)
                                                 for cut, at in zip(look["_cut_ends"], (0, -1))]

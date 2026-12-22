@@ -479,6 +479,40 @@ class TwinTunnels(unittest.TestCase):
         tw = roads.twin_tunnels(self.parts())
         self.assertTrue(np.allclose(tw[0][2][:, 1], 4.75), "twins of one width as before")
 
+    def test_converging_twins_tube_widens_to_both_floors(self):
+        # (TWIN_TAPER, the Shuto Expressway's Ukishima junction, 2026-12-22: two ramps 13.1 m and 15.5 m wide meeting
+        # at one joint 65 m inside, 10.6 m apart at their mouths, got one 18.1 m tube (the median of their spans): each
+        # floor's outer edge 1.2 m through its wall, the ground cut round it open to the void, 18 squares a mouth)
+        a = ("a", Spec(13.0, "paved", False, "motorway"), np.array([[0.0, 0.0], [120.0, 0.0]]),
+             np.array([10.0, 11.0]), 0.0)
+        b = ("b", Spec(15.0, "paved", False, "motorway"), np.array([[120.0, 0.5], [0.0, 10.0]]),
+             np.array([11.0, 10.0]), 0.0)
+        T = types.SimpleNamespace(parts=lambda cells, box: [a, b])
+        (_i, _j, _mid, width), = roads.twin_tunnels([a, b])
+
+        def outside(chunks):
+            """The floors' outer edge points (every 2 m) farther from the tube's line than its walls."""
+            shell, = [c for c in chunks if c.get("tube_only")]
+            verts = roadmesh.tunnel([shell], (0.0, 0.0, 0.0))[0]
+            bad = 0
+            for x in np.arange(2.0, 110.0, 2.0):
+                at = verts[np.abs(verts[:, 0] - x) < 1.0]
+                lo, hi = float(at[:, 1].min()), float(at[:, 1].max())
+                yb = 10.0 - 9.5 * x / 120.0
+                bad += (-6.5 - roadmesh.TUNNEL_SHOULDER < lo - 0.05) + (yb + 7.5 + roadmesh.TUNNEL_SHOULDER > hi + 0.05)
+            return bad
+        box = (-10.0, -30.0, 130.0, 40.0)
+        self.assertEqual(outside(roads._tunnel_chunks(T, [], box)), 0)
+        with mock.patch.object(roads, "TWIN_TAPER", False):
+            self.assertGreater(outside(roads._tunnel_chunks(T, [], box)), 5, "as before: the edges through its walls")
+        shell, = [c for c in roads._tunnel_chunks(T, [], box) if c.get("tube_only")]
+        self.assertGreaterEqual(min(shell["ws"]), width - 1e-6, "never narrower than its width")
+        # (twins running parallel: no taper, as before)
+        p, q = self.parts()
+        T2 = types.SimpleNamespace(parts=lambda cells, box: [p, q])
+        shell, = [c for c in roads._tunnel_chunks(T2, [], (-10.0, -30.0, 210.0, 40.0)) if c.get("tube_only")]
+        self.assertNotIn("ws", shell)
+
     def test_own_sections_and_continuations_not_twins(self):
         # CA-1's northbound Tom Lantos bore: a 4 m low-arch section at its portal, then the 1.3 km tube, paired as
         # twins, the tube left out (2026-11-09)
