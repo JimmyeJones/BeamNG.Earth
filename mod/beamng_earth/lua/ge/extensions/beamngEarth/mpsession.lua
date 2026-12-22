@@ -529,6 +529,8 @@ function M.applyServerSky(d)
   local time = type(d) == 'table' and type(d.time) == 'table' and d.time or nil
   local weather = type(d) == 'table' and type(d.weather) == 'string' and d.weather or nil
   if sk and sk.setServerClock then pcall(sk.setServerClock, time) end
+  -- (the sky follows the server's rule, real or fixed, whatever this player's Sky setting: sky.setServerRules)
+  if sk and sk.setServerRules then pcall(sk.setServerRules, type(d) == 'table') end
   if wx and wx.setPreset then pcall(wx.setPreset, weather, type(d) == 'table' and d.weatherHost == true) end
   if time or weather then
     log('I', 'beamngEarth', string.format('BeamMP: the server\'s time %s, weather %s',
