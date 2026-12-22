@@ -1608,6 +1608,92 @@ class NightWindowsTest(unittest.TestCase):
         self.assertGreater(len(starts), 3)
 
 
+def lshape(w, d, cut_w, cut_d):
+    """An L: a w x d box with a cut_w x cut_d corner taken off its north-east."""
+    return np.array([(0, 0), (w, 0), (w, d - cut_d), (w - cut_w, d - cut_d), (w - cut_w, d), (0, d)], np.float64)
+
+
+ML = {"class": "", "height_src": "Microsoft ML Buildings"}
+SML = (37.14, -79.71)       # Smith Mountain Lake, VA (us_east)
+
+
+class UnclassedOutsideTownsTest(unittest.TestCase):
+    """The BeamMP test of 2026-12-21 round Smith Mountain Lake: Microsoft's ML footprints (a height, no class)."""
+
+    def test_rural_l_shaped_house_is_a_house(self):
+        # 295 m2, 25 x 19 L, ML 4.9 m: a flat two-storey plaster block before ("lol", 37.1433,-79.7107)
+        sp = bld.plan(lshape(25.1, 19.2, 12.0, 9.5), dict(ML, height=4.86), 0, *SML, town=True)
+        self.assertNotEqual(sp.roof, "flat")
+        self.assertEqual(sp.floors, 1)
+
+    def test_rural_ranch_of_350_m2_is_a_house(self):
+        sp = bld.plan(rect(0, 0, 31.0, 11.3), dict(ML, height=5.04), 0, *SML, town=True)
+        self.assertNotEqual(sp.roof, "flat")
+        self.assertEqual(sp.floors, 1)
+
+    def test_same_footprint_in_a_town_centre_stays_a_block(self):
+        sp = bld.plan(rect(0, 0, 31.0, 11.3), dict(ML, height=5.04), 0, *SML, town=False, dense=True)
+        self.assertEqual(sp.roof, "flat")
+
+    def test_small_footprint_without_height_is_one_storey(self):
+        # 43 m2, no ML height: a two-storey 6.2 m house before (an open shelter, 37.1402,-79.7092)
+        sp = bld.plan(rect(0, 0, 7.1, 6.1), dict(ML), 0, *SML, town=True)
+        self.assertEqual(sp.floors, 1)
+        self.assertLess(sp.height, 4.0)
+
+    def test_single_wide_is_a_mobile_home(self):
+        sp = bld.plan(rect(0, 0, 21.0, 4.6), dict(ML, height=3.9), 0, *SML, town=True)
+        self.assertEqual((sp.floors, sp.roof), (1, "gabled"))
+        self.assertAlmostEqual(sp.height, bld.MOBILE_WALL_M)
+        self.assertAlmostEqual(sp.pitch, bld.MOBILE_PITCH)
+        self.assertFalse(sp.porch)
+        tagged = bld.plan(rect(0, 0, 21.0, 8.5), {"class": "static_caravan"}, 0, *SML)
+        self.assertEqual((tagged.floors, tagged.height, tagged.pitch), (1, bld.MOBILE_WALL_M, bld.MOBILE_PITCH))
+
+    def test_low_restaurant_is_one_storey(self):
+        # Bojangles', Moneta: 470 m2, ML 4.0 m: two storeys of 2.35 m before
+        sp = bld.plan(rect(0, 0, 34.8, 13.5), dict(ML, height=4.01, **{"class": "restaurant"}), 0, *SML, town=True)
+        self.assertEqual(sp.floors, 1)
+
+    def test_church_walls_stand_under_a_fitted_roof(self):
+        # Epworth UMC: 31.5 x 25.5, ML 3.96 m: walls 2.5 m under an 8 m gable before
+        sp = bld.plan(rect(0, 0, 31.5, 25.5), dict(ML, height=3.96, **{"class": "church"}), 0, *SML, town=True)
+        self.assertGreaterEqual(sp.height, bld.CHURCH_WALL_M)
+        self.assertLess(sp.pitch, bld.PITCH["gabled"])
+
+    def test_resort_condos_take_house_walls(self):
+        # (Bridgewater Pointe, a dark city block before: most of them the region's siding now; some brick or plaster)
+        walls = sum(bld.plan(rect(0, 0, 76.0, 30.0), dict(ML, height=15.5, seed_id=f"c{k}", **{"class": "residential"}),
+                             0, *SML, town=True).wall is not None for k in range(20))
+        self.assertGreaterEqual(walls, 8)
+        city = sum(bld.plan(rect(0, 0, 76.0, 30.0), dict(ML, height=15.5, seed_id=f"c{k}", **{"class": "residential"}),
+                            0, *SML, dense=True).wall is not None for k in range(20))
+        self.assertEqual(city, 0)
+
+
+class BuildingPlacesTest(unittest.TestCase):
+    def test_kinds(self):
+        import bldpois
+        self.assertEqual(bldpois.kind_of("christian_place_of_worship", "christian_place_of_worship"), "church")
+        self.assertEqual(bldpois.kind_of("restaurant", "chicken_restaurant"), "restaurant")
+        self.assertEqual(bldpois.kind_of("shopping", "shopping"), "retail")
+        self.assertEqual(bldpois.kind_of("hotel", "hotel"), "hotel")
+        self.assertIsNone(bldpois.kind_of("real_estate_service", "real_estate_agent"))     # (home businesses)
+
+    def test_classes(self):
+        import bldpois
+        rings = [rect(0, 0, 20, 20), rect(40, 0, 20, 20), rect(80, 0, 60, 20)]
+        pts = [(10, 10, "church"), (12, 10, "restaurant"), (63, -3, "restaurant"), (90, 5, "retail"),
+               (120, 5, "restaurant"), (200, 200, "retail")]
+        got = bldpois.classes(rings, pts)
+        self.assertEqual(got[0], ("church", 2))         # (a church's cafe)
+        self.assertEqual(got[1], ("restaurant", 1))     # (3 m off its wall)
+        self.assertEqual(got[2], ("retail", 2))         # (a strip)
+        self.assertEqual(len(got), 3)
+        strip = bldpois.classes([rect(0, 0, 60, 20)], [(5, 5, "church"), (20, 5, "retail"), (40, 5, "restaurant")])
+        self.assertEqual(strip[0][0], "retail")         # (a storefront church in a strip)
+
+
 class DoorTest(unittest.TestCase):
     def test_door_faces_the_road(self):
         spec = bld.plan(rect(0, 0, 10, 8), {"class": "house"})
@@ -1618,6 +1704,20 @@ class DoorTest(unittest.TestCase):
         self.assertEqual(g, "door")
         self.assertAlmostEqual(y, -bld.DOOR_OUT_M, places=2)            # on the south wall (its panel just out of it)
         self.assertAlmostEqual(yaw, 0.0)                               # the wall runs +x
+
+    def test_set_back_house_door_faces_its_street_by_the_driveway(self):
+        # a lake lot's house 40 m back from its street (no door past DOOR_ROAD_M before), its driveway up the east side
+        # and a track nearer its west wall: the door on the south wall, toward the driveway's end (the owner, 2026-12-21)
+        spec = bld.plan(rect(0, 0, 14, 10), {"class": "house"})
+        spec.roof = "gabled"
+        street = (np.array([(-80.0, -40.0), (80.0, -40.0)]), 4.0, "residential")
+        drive = (np.array([(16.0, -40.0), (16.0, 2.0)]), 1.5, "service")
+        track = (np.array([(-3.0, -30.0), (-3.0, 30.0)]), 1.5, "track")
+        rows = [r for r in bld.doors([(spec, 0.0, 0.0)], [street, drive, track], 0.0, 0.0) if r[0] == "door"]
+        self.assertEqual(len(rows), 1)
+        _g, x, y, _z, yaw, *_ = rows[0]
+        self.assertAlmostEqual(y, -bld.DOOR_OUT_M, places=2)            # the south wall, facing the street
+        self.assertAlmostEqual(x, 14 * (1 - bld.DOOR_DRIVE_F), places=1)    # its driveway's end
 
     def test_no_door_under_a_building_off_the_ground(self):
         # a building over the street (OSM min_level 1, a passage's part over its way): its door stood alone in the road
