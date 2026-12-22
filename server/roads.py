@@ -5022,7 +5022,7 @@ def _motorway_rooms(feats, out):
 # Now the paved strips go first, down to nothing, while less than DIVIDED_MEDIAN_M is left between the sides; the lanes
 # keep LANE_W; only lines too near for the lanes themselves are shared by their lanes (no overlap). The gap is measured
 # on the lines in every cell the road spans (_context_layers), its map's lanes from all its copies: one width and one
-# median in every copy (the kernel's dual pairs a road with what its own cell holds, so the same US-220 segment was
+# median in every copy (the kernel's dual paired a road with what its own cell held, so the same US-220 segment was
 # 9.2 m in one cell and 9.6 m, no median, in the next). A mapped width stands. BNE_DIVIDED_ROOMS=off: none.
 DIVIDED_ROOM_ON = os.environ.get("BNE_DIVIDED_ROOMS", "on").lower() not in ("off", "0", "false")
 DIVIDED_CLASSES = {"trunk", "primary", "secondary", "tertiary"}

@@ -6,6 +6,7 @@ heights (roadz)."""
 import os
 import sys
 import unittest
+import unittest.mock
 
 import numpy as np
 
@@ -324,7 +325,8 @@ class MergeAfterLidarTest(unittest.TestCase):
 
     def test_apart_without_the_rule(self):
         roads.OBS_REMERGE_ON = False
-        self.assertGreater(self.run_merge(), 0.3, "(the case the rule is for)")
+        with unittest.mock.patch.object(roads, "TIE_ORDER_ON", False):      # (ties in the roads' order join them too)
+            self.assertGreater(self.run_merge(), 0.3, "(the case the rule is for)")
 
 
 @unittest.skipUnless(NATIVE, "earthfast deck_blend")
