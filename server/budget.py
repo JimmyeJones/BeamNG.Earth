@@ -9,8 +9,10 @@ desktop sizes.
 
     budget.apply()          # in each process before its caches are made (earthd main, blockworker.init)
 """
+import contextlib
 import os
 import sys
+import threading
 
 SMALL_GB = 20.0             # below this much RAM: the small profile (a Steam Deck shows ~14.5 GB)
 TINY_GB = 13.0              # ... and below this (an 8 or 12 GB PC) its smaller sizes (TINY_*)
@@ -1308,6 +1310,81 @@ def raise_thread():
     if not k32.SetThreadPriority(k32.GetCurrentThread(), WIN_THREAD_ABOVE_NORMAL):
         raise OSError("SetThreadPriority(above normal) failed")
     return "thread above normal"
+
+
+# A terrain block's job in its worker process, one step above the server's other work while it runs. The block workers
+# are meant to win the server's few cores (earthd.NICE_ROADS / NICE_FAR: the others' niceness on top of the server's),
+# but Windows has no niceness and every worker ran at the same class: with 13 server threads on 4 logical CPUs a block
+# of 1.5-3 s of CPU took 6-12 s, and the edge guard stopped the car 11 times in an evening's drive at 94-149 mph
+# (2026-12-22). Raising the block's own threads and not lowering the others' (an "idle" far field got nothing at all,
+# WIN_BELOW_NORMAL above): one job a process, so never more than a CPU or so of each block process. Still below the
+# game's "normal" class; nothing at that class (--nice 0: a raised thread would run over the game's own), nor on fewer
+# than RAISE_MIN_CPUS of the server's own CPUs (the block processes could fill them). BNGE_BLOCK_RAISE=off: as before.
+BLOCK_RAISE = os.environ.get("BNGE_BLOCK_RAISE", "on") != "off"
+RAISE_MIN_CPUS = 4
+_RAISED = threading.local()     # .n: raised() blocks this thread is in
+
+
+def _win_threads():
+    """kernel32 with the thread priority calls' types (64-bit handles, as lower_priority's)."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentThread.restype = k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.GetThreadPriority.argtypes = k32.GetPriorityClass.argtypes = (wintypes.HANDLE,)
+    k32.GetPriorityClass.restype = wintypes.DWORD
+    k32.SetThreadPriority.argtypes = (wintypes.HANDLE, ctypes.c_int)
+    k32.SetThreadPriority.restype = wintypes.BOOL
+    k32.GetProcessAffinityMask.argtypes = (wintypes.HANDLE, ctypes.POINTER(ctypes.c_size_t),
+                                           ctypes.POINTER(ctypes.c_size_t))
+    k32.GetProcessAffinityMask.restype = wintypes.BOOL
+    return k32
+
+
+def may_raise():
+    """Whether a block's threads run a step up in this process now (raised): Windows, the server's "below normal"
+    class, RAISE_MIN_CPUS or more CPUs of its own (asked each time: the loading boost changes them)."""
+    if not BLOCK_RAISE or sys.platform != "win32":
+        return False
+    import ctypes
+    k32 = _win_threads()
+    me, a, b = k32.GetCurrentProcess(), ctypes.c_size_t(), ctypes.c_size_t()
+    if k32.GetPriorityClass(me) != WIN_BELOW_NORMAL or not k32.GetProcessAffinityMask(me, ctypes.byref(a),
+                                                                                       ctypes.byref(b)):
+        return False
+    return bin(a.value).count("1") >= RAISE_MIN_CPUS
+
+
+def thread_raised():
+    """Is the calling thread inside raised() with its priority up? (Its helper threads take it over: raised(True).)"""
+    return getattr(_RAISED, "n", 0) > 0
+
+
+@contextlib.contextmanager
+def raised(want=None):
+    """The calling thread one step above the others of its class meanwhile (want None: when may_raise), back as it was
+    after. Never an error: at its own priority then."""
+    if thread_raised():
+        yield True
+        return
+    k32 = was = None
+    try:
+        if may_raise() if want is None else want:
+            k32 = _win_threads()
+            was = k32.GetThreadPriority(k32.GetCurrentThread())
+            if was != 0 or not k32.SetThreadPriority(k32.GetCurrentThread(), WIN_THREAD_ABOVE_NORMAL):
+                was = None
+    except Exception:
+        was = None
+    if was is None:
+        yield False
+        return
+    _RAISED.n = 1
+    try:
+        yield True
+    finally:
+        _RAISED.n = 0
+        k32.SetThreadPriority(k32.GetCurrentThread(), was)
 
 
 def road_processes(cpus=None, gb=None):

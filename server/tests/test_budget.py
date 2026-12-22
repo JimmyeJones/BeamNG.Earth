@@ -376,5 +376,42 @@ class RaiseThreadTest(unittest.TestCase):
         self.assertEqual(got, [("thread above normal", 1)])
 
 
+class BlockRaiseTest(unittest.TestCase):
+    """raised: a block job's thread one step up while it runs, and back; never at the game's own class, on few CPUs, with
+    the switch off, or elsewhere than on Windows."""
+    CODE = ("import ctypes, threading; k=budget._win_threads(); cur=lambda: k.GetThreadPriority(k.GetCurrentThread())\n"
+            "k.SetPriorityClass.argtypes=(ctypes.c_void_p, ctypes.c_uint32)\n"
+            "k.SetProcessAffinityMask.argtypes=(ctypes.c_void_p, ctypes.c_size_t)\n"
+            "k.SetPriorityClass(k.GetCurrentProcess(), {cls}); k.SetProcessAffinityMask(k.GetCurrentProcess(), {mask})\n"
+            "budget.BLOCK_RAISE={on}; out=[]\n"
+            "with budget.raised() as up:\n"
+            "    out += [up, cur(), budget.thread_raised()]\n"
+            "    with budget.raised(): pass\n"
+            "    out.append(cur())\n"
+            "    def helper(u):\n"
+            "        with budget.raised(u): out.append(cur())\n"
+            "    t=threading.Thread(target=helper, args=(budget.thread_raised(),)); t.start(); t.join()\n"
+            "print(out, cur(), budget.thread_raised())")
+
+    def run_child(self, **k):
+        return PriorityTest.run_child(self, self.CODE.format(**{"cls": 0x4000, "mask": 0xF, "on": True, **k}))
+
+    @unittest.skipUnless(sys.platform == "win32" and (os.cpu_count() or 1) >= 4, "Windows' thread priorities, 4 CPUs")
+    def test_windows(self):
+        self.assertEqual(self.run_child(), "[True, 1, True, 1, 1] 0 False")
+        for k in ({"cls": 0x20}, {"mask": 0x3}, {"on": False}):
+            with self.subTest(**k):
+                self.assertEqual(self.run_child(**k), "[False, 0, False, 0, 0] 0 False")
+
+    def test_an_error_leaves_it_as_it_was(self):
+        with mock.patch.object(budget, "may_raise", side_effect=OSError("no")):
+            with budget.raised() as up:
+                self.assertFalse(up)
+        with self.assertRaises(ValueError):
+            with budget.raised():
+                raise ValueError("the job's own")
+        self.assertFalse(budget.thread_raised())
+
+
 if __name__ == "__main__":
     unittest.main()

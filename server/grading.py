@@ -8569,11 +8569,15 @@ class _Planner:
         dem = getattr(self, "dem", None)
         urgent = dem is not None and getattr(dem, "is_urgent", lambda: False)()
 
+        import budget
+        up = budget.thread_raised()     # (a block's job waits for them: at its priority, budget.raised)
+
         def one(k):
-            if urgent:
-                with dem.urgent():
-                    return self._cell_plans(k)
-            return self._cell_plans(k)
+            with budget.raised(up):
+                if urgent:
+                    with dem.urgent():
+                        return self._cell_plans(k)
+                return self._cell_plans(k)
         n = min(len(missing), PLAN_THREADS)
         with _STAGE_CROWD_LOCK:         # (their road stages made side by side: none of them claimed, _road_stage)
             _STAGE_CROWD[0] += n

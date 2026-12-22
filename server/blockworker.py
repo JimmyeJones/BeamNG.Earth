@@ -806,9 +806,13 @@ def plan_ahead(g, frame, cx, cy, half):
     X, Y = np.meshgrid(xs, ys)
     la, lo, _ = frame.enu_to_geodetic(X.ravel(), Y.ravel(), 0.0)
 
+    import budget
+    up = budget.thread_raised()     # (the block's own priority: it waits for these plans)
+
     def run():
         try:
-            g.prepare(np.asarray(la), np.asarray(lo))
+            with budget.raised(up):
+                g.prepare(np.asarray(la), np.asarray(lo))
         except Exception as e:      # the builder plans them itself then
             log.debug("plans ahead of block (%s, %s): %s: %s", cx, cy, type(e).__name__, e)
     if jobtrace.ON:     # (BNGE_JOBTRACE: its plan waits count for the job that started it; tq420 S0)
@@ -1075,7 +1079,8 @@ def build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None,
     import revisit
     depth = revisit.depth()         # (the block cache's scope, blockcache.Build: closed if the build raised)
     try:
-        with _abandon_check(out_dir, aid):
+        import budget
+        with _abandon_check(out_dir, aid), budget.raised():     # (ahead of the server's other work: budget.BLOCK_RAISE)
             return _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name, fuel_pads, provisional,
                           ground_at)
     finally:
