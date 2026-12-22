@@ -375,6 +375,15 @@ class PoleTest(unittest.TestCase):
         self.assertIn(furniture.G_POLE, [x[0] for x in rows])
         self.assertNotIn(furniture.G_POLELAMP, [x[0] for x in rows])
 
+    def test_na_dense_core_lights_its_main_streets_both_sides(self):
+        """A North American dense core (town False) lights its downtown grid's main streets closer than the suburban
+        arterials (the tester, 2026-12-21: "Big cities don't feel like big cities")."""
+        for cls in ("tertiary", "secondary", "primary"):
+            n = {town: [x for x in furniture.place([road("d", cls, True)], [], (0, 0, 256, 256), buried=1.0,
+                                                   town=town, region="na") if x[0] == furniture.G_LAMP]
+                 for town in (True, False)}
+            self.assertGreater(len(n[False]), 1.4 * len(n[True]), cls)
+
     def test_buried_lines_no_poles(self):
         """The country's low-voltage lines underground (furniture.BURIED_LV, the user 2026-10-26: poles "almost
         everywhere"): that share of the roads (hashed) have no poles; all of them in the Netherlands."""

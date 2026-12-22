@@ -2765,6 +2765,29 @@ class FarLampTest(unittest.TestCase):
         country = bld.far_lamps(FRAME, [f], 0.0, 0.0, 256.0, {(5, 5)}, ground)
         self.assertTrue(country and all(abs(p[1] - 150) < 10 for p in country), "elsewhere built-up: the ramp only")
 
+    def test_far_lamps_of_a_dense_core(self):
+        """A dense core's squares (dense_squares: footprints over POLES_COVERAGE) lit at the dense cores' spacing, as
+        the near road tiles light them (furniture.place town False), the other built squares at the usual one."""
+        import furniture
+        from test_roads import features, FRAME
+        f = features([[(-100, 50), (700, 50)]], ["tertiary"])
+        ground = lambda la, lo: np.zeros(np.shape(la))          # noqa: E731
+        blocks = [(bld.plan(rect(x, y, 40, 40), {"class": "", "height": 20.0}, 0), 0.0, 0.0)
+                  for x in range(0, 256, 50) for y in range(60, 256, 50)]
+        self.assertEqual(bld.dense_squares(blocks), {(0, 0)})
+        self.assertEqual(bld.dense_squares(blocks[:3]), set(), "a few buildings: not a dense core")
+        built = {(0, 0), (1, 0)}
+        lamps = bld.far_lamps(FRAME, [f], 0.0, 0.0, 512.0, built, ground, "na", dense=bld.dense_squares(blocks))
+        core = [p for p in lamps if p[0] < 256]
+        rest = [p for p in lamps if p[0] >= 256]
+        every_d, both_d = furniture.lamp_spacing("na", dense=True)["tertiary"]
+        every, both = furniture.lamp_spacing("na")["tertiary"]
+        self.assertTrue(both_d and not both)
+        self.assertAlmostEqual(len(core), 2 * 256 / every_d, delta=2)
+        self.assertAlmostEqual(len(rest), 256 / every, delta=1)
+        plain = bld.far_lamps(FRAME, [f], 0.0, 0.0, 512.0, built, ground, "na")
+        self.assertEqual(sorted(p for p in plain if p[0] >= 256), sorted(rest), "the usual squares as before")
+
     def test_skyline_windows(self):
         spec = bld.plan(rect(0, 0, 30, 20), {"class": "", "height": 30.0}, 0)
         (P, UV, T, M, mats, C), = bld._sky_mesh([(spec, 0.0, 0.0)])

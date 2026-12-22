@@ -33,9 +33,12 @@ LAMP_SPACING = {"trunk": (60.0, True), "primary": (60.0, True), "secondary": (30
 # (Liberty MO, Moorhead MN; Queen Creek up to 500 ft); on utility poles every other pole (TOWN_POLE_SPACING x 2)
 LAMP_SPACING_NA = {"trunk": (70.0, True), "primary": (70.0, True), "secondary": (76.0, True), "tertiary": (76.0, False),
                    "residential": (76.0, False), "unclassified": (90.0, False), "living_street": (45.0, False)}
-# ... and their dense cores (a tile not `town`: building coverage POLES_COVERAGE or more) closer on the side streets:
-# Washington DC 60-150 ft (DDOT), Columbus' post tops 150-170 ft, Chicago's davits opposite or staggered
-LAMP_SPACING_NA_DENSE = dict(LAMP_SPACING_NA, residential=(46.0, False), unclassified=(50.0, False),
+# ... and their dense cores (a tile not `town`: building coverage POLES_COVERAGE or more) closer: Washington DC 60-150 ft
+# (DDOT), Columbus' post tops 150-170 ft, Chicago's davits opposite or staggered. The downtown grid's main streets too,
+# both sides (the tester, 2026-12-21: "Big cities don't feel like big cities"; three downtown Richmond tiles of primary,
+# secondary and tertiary streets had 18-31 lamps each at the suburban arterials' 70-76 m, 32-42 now)
+LAMP_SPACING_NA_DENSE = dict(LAMP_SPACING_NA, trunk=(46.0, True), primary=(46.0, True), secondary=(46.0, True),
+                             tertiary=(46.0, True), residential=(46.0, False), unclassified=(50.0, False),
                              living_street=(40.0, False))
 LAMP_REGIONS = {"US": "na", "CA": "na"}
 # US states' own practice (the state DOTs' lighting policies and their largest cities' design manuals, researched
