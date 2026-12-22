@@ -527,6 +527,12 @@ APPROACH_SKIP = ("motorway", "trunk")   # never raised (their links are: _never_
 # bridge's other end the ramps rise with the deck they join. BNE_PORTAL_END_HELD=off: as before.
 PORTAL_HELD_M = 12.0        # m: a portal this near the deck's end (Fort Pitt's lower one has 4.5 m of ground between them)
 PORTAL_END_HELD = os.environ.get("BNE_PORTAL_END_HELD", "on") != "off"
+# ... and the short ground left between the two (a "stub", PORTAL_HELD_M at most: a road meeting it there keeps it off the
+# deck, roads._portal_decks) lies level at the portal's height, not down the slope in front of the hill, and a lesser road
+# ending on it meets it as on any road instead of leading onto the bridge itself (Plan.abut: never snapped to a road):
+# the same service road stood 1.7 m over the stub, a step of 0.4-0.9 m across the lanes into the bore.
+# BNE_PORTAL_STUB=off: as before.
+PORTAL_STUB_ON = os.environ.get("BNE_PORTAL_STUB", "on") != "off"
 WATER_LIFT_ON = os.environ.get("BNE_WATER_FILL", "on") != "off"
 WATER_CURVE_M = 16.0        # m from an abutment a deck over water spends on its vertical curve before climbing ...
 WATER_MAX_LIFT = 2.0        # ... and its approach fill is raised at most this (any class: a motorway's too)
@@ -1858,6 +1864,37 @@ def bank(xy, spec, abut=(False, False), ext=(0, 0)):
     if fade[1]:
         b[-1] = 0.0
     return b if np.any(b != 0.0) else None
+
+
+def portal_stubs(parts, abut, portals):
+    """({part number: its end at the portal (0 first, 1 last)}, abut) of the parts [(lonlat, spec)] that are only the
+    short ground between a bridge's end and a tunnel's portal (PORTAL_HELD_M; abut, portals: per part (start, end)
+    flags); abut (a copy) without the lesser roads' ends on such a part. Pure."""
+    if abut is None or portals is None:
+        return {}, abut
+    k = 111320.0
+    out = {}
+    for i, (ll, _sp) in enumerate(parts):
+        a, t = [bool(v) for v in abut[i]], [bool(v) for v in portals[i]]
+        for e in (0, 1):
+            if t[e] and a[1 - e] and not t[1 - e] and len(ll) >= 2:
+                d = np.diff(np.asarray(ll, np.float64)[:, :2], axis=0) * (k * dmath.cos(math.radians(float(ll[0][1]))), k)
+                if float(dnp.hypot(d[:, 0], d[:, 1]).sum()) <= PORTAL_HELD_M:
+                    out[i] = e
+    if not out:
+        return {}, abut
+    abut = np.array(abut, bool)
+    for i in out:
+        line, spec = np.asarray(parts[i][0], np.float64)[:, :2], parts[i][1]
+        kx = k * dmath.cos(math.radians(float(line[0, 1])))
+        for j, (ll, sp) in enumerate(parts):
+            if j in out or not abut[j].any() or road_rank(sp) >= road_rank(spec):
+                continue
+            for e in (0, 1):
+                q = (np.asarray(ll[-1 if e else 0], np.float64)[:2] - line[0]) * (kx, k)
+                if abut[j][e] and _line_dist((line - line[0]) * (kx, k), q) <= JUNCTION_REACH_M:
+                    abut[j][e] = False
+    return out, abut
 
 
 def road_rank(spec):
@@ -3580,6 +3617,7 @@ class _Planner:
                 except Exception as e:      # the walls as the data has them rather than no grading
                     _caught(e)
                     log.debug("grading: tunnel portals of %s: %s: %s", key, type(e).__name__, e)
+            stubs, abut = portal_stubs(parts, abut, portals) if PORTAL_STUB_ON else ({}, abut)
             landings = None
             if FAST_GAP and parts:
                 try:
@@ -3591,14 +3629,14 @@ class _Planner:
             pparts = []                         # (fid, spec, lon/lat ring) of each plan (roadcorners.grade_rows)
             coarse = COARSE_EASE_ON and self._coarse(key)
             through = self._deck_end_simple if roadshape.DECKS else None
-            for fid, part, cl, p in zip(ids, parts, clipped, plan_roads(self.frame, parts, self.elev, abut, ext, pins,
-                                                                         coarse=coarse, obs=self._obs(key),
-                                                                         decks=self._decks_near(key), rings=rings,
-                                                                         landings=landings, part_ids=pids,
-                                                                         ext_ids=ext_ids, bank_through=through,
-                                                                         rough=rough, portals=portals)):
+            planned = plan_roads(self.frame, parts, self.elev, abut, ext, pins, coarse=coarse, obs=self._obs(key),
+                                 decks=self._decks_near(key), rings=rings, landings=landings, part_ids=pids,
+                                 ext_ids=ext_ids, bank_through=through, rough=rough, portals=portals)
+            for pn, (fid, part, cl, p) in enumerate(zip(ids, parts, clipped, planned)):
                 if p is not None:
                     p.rid = road_id(fid)
+                    if pn in stubs:         # (up to the portal's height, the hollow in front of the hill bridged)
+                        p.z = np.maximum(p.z, p.z[-1 if stubs[pn] else 0])
                     import lanesections
                     fi = feats.index(fid)
                     # (the graded core follows the tapers: a lane section's, and with the speed tapers every

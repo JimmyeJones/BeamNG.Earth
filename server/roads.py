@@ -5813,8 +5813,17 @@ TIE_OVERLAP_DZ_M = 1.0      # m: ... but where their slabs overlap in plan (edge
                             # was let go 0.5 m under the main deck 10 m before the joint, its slab overlapping it 1.5 m:
                             # the main deck's edge stood 0.1-0.5 m over the ramp's lane, swept diagonally across it,
                             # and an AI car took 1101 damage at 58 km/h (2026-12-20)
-
-
+# Each part is tied after the one it is held at. The Fort Pitt Bridge's upper deck forks north of the river: the ramp was
+# held at the road, the road then raised 0.3 m to the deck before it, and the lane at the seam fell 0.4 m, then 0.8 m
+# (40.43980, -80.00961, 2026-12-22). BNE_TIE_ORDER=off: in the map's order.
+TIE_ORDER_ON = os.environ.get("BNE_TIE_ORDER", "on") != "off"
+TIE_RAMP_DZ_M = 1.9         # m: TIE_OVERLAP_DZ_M of a ramp on its road (the West Seattle Bridge's cb40efe5, let go 1.1 m
+                            # under fa9b050b: a kerb along 100 m of both); 2 m is a level apart; not past the road's end, where only its end height is left
+TIE_JOINT_DZ_M = 0.05       # m: a joint a tie moves further than this takes the other parts on it along
+TIE_LEVEL_M = 2.0           # m: a part further over or under the ramp's end is no road it forks from
+#   Where that leaves only a road the part goes on from, end to end, it is held at none: held at that one's end height it
+#   ran level for 15 m, 0.6 m under the ramp beside it (Richmond's 0415dfe1). Not a rule for every such part: it opened
+#   joints and seams at Fort Pitt, Baltimore and West Seattle.
 
 
 def _tie_beside(lines, zs, specs, measured=None):
@@ -5836,7 +5845,20 @@ def _tie_beside(lines, zs, specs, measured=None):
         k = int(np.argmin(d))
         return float(d[k]), float(zs[j][k] + t[k] * (zs[j][k + 1] - zs[j][k]))
 
+    def past(j, q):
+        """Whether q lies past an end of part j's line, not beside it."""
+        P, ab = pts[j][:-1], np.diff(pts[j], axis=0)
+        L2 = np.maximum((ab * ab).sum(1), 1e-12)
+        raw = ((q - P) * ab).sum(1) / L2
+        k = int(np.argmin(dnp.hypot(*(q - P - np.clip(raw, 0.0, 1.0)[:, None] * ab).T)))
+        off = math.sqrt(float(L2[k]))
+        return bool((k == 0 and raw[k] * off < -0.5) or (k == len(P) - 1 and (raw[k] - 1.0) * off > 0.5))
+
     own = [z.copy() for z in zs]
+
+    def alike(i, j):
+        return abs(float(specs[i].width) - float(specs[j].width)) <= 0.5 and \
+            bool(getattr(specs[i], "link", False)) == bool(getattr(specs[j], "link", False))
 
     def fixed(i, e, j):
         """Whether end e of part i keeps its own height when i is held at part j's: an abutment (the road going on
@@ -5850,13 +5872,36 @@ def _tie_beside(lines, zs, specs, measured=None):
                 return True
         return project(j, p[None])[0] > float(specs[j].width) / 2 + 1.0
 
-    for i in range(n):
+    def follow(i, e, was):
+        """The other parts whose ends share the joint at end e of part i, at its height before the tie (was), moved with
+        it and eased back into their own profiles: held at a road beside the joint it had left them behind, a 0.6 m
+        step at the joint (40.44353, -80.00891, Pittsburgh)."""
+        dz = float(zs[i][e]) - was
+        # (in a chain the lidar measured none of, it bent a solved deck in Vienna, from 10 to 13 %)
+        if abs(dz) <= TIE_JOINT_DZ_M or measured is None or not any(measured):
+            return
+        for k in range(n):
+            if k == i or len(pts[k]) < 2:
+                continue
+            for f in (0, -1):
+                if dnp.hypot(*(pts[k][f] - pts[i][e])) <= 1.0 and abs(float(zs[k][f]) - was) <= TIE_JOINT_DZ_M:
+                    along = np.abs(arcs[k] - arcs[k][f])
+                    span = min(max(TIE_EASE_MIN_M, abs(dz) / TIE_EASE_GRADE), max(arcs[k][-1], 1e-3))
+                    zs[k] += dz * np.maximum(0.0, 1.0 - along / span)
+
+    # (a road before the ramps held at its height, a wider one before a narrower: in the map's order a ramp took its
+    # road's height and that road was then moved to its own road's: TIE_ORDER_ON)
+    order_ = sorted(range(n), key=lambda i: (bool(getattr(specs[i], "link", False)), -float(specs[i].width),
+                                             -float(arcs[i][-1]) if len(arcs[i]) else 0.0, i))
+    rank_ = {i: n_ for n_, i in enumerate(order_)}
+    for i in order_ if TIE_ORDER_ON else range(n):
         if len(pts[i]) < 2:
             continue
         wi = float(specs[i].width)
+        held = False                # (its first end held at a road)
         for e in (0, -1):
             p = pts[i][e]
-            best = None
+            best, other = None, False
             for j in range(n):
                 if j == i or len(pts[j]) < 2:
                     continue
@@ -5864,10 +5909,29 @@ def _tie_beside(lines, zs, specs, measured=None):
                 # (its end on the other's deck: at its end, or a few metres off it, where the map starts a ramp beside
                 # its road rather than on its joint: I-95 northbound by the Middle Branch, 2.2 m off, their slabs
                 # overlapping 0.2 m apart in height)
-                if project(j, p[None])[0] > wj / 2 + 1.0:
+                dj, zj = project(j, p[None])
+                if dj > wj / 2 + 1.0:
+                    continue
+                # (a deck over or under it at the fork is not its road, however near its line runs: the ramp under the
+                # Fort Pitt Bridge's upper deck took that one for its road and was held at none, 0.3-0.4 m under the
+                # carriageway it merges with: TIE_LEVEL_M)
+                if TIE_ORDER_ON and abs(zj - zs[i][e]) > TIE_LEVEL_M:
+                    other = True
                     continue
                 branch = (getattr(specs[i], "link", False) and not getattr(specs[j], "link", False)) or \
                     (getattr(specs[i], "link", False) == getattr(specs[j], "link", False) and wi < wj - 0.5)
+                # (two alike merging or parting at a joint of theirs: the later of order_ at the other's height, where the
+                # lidar measured either. Where it measured neither, the solve's own easy profiles stand: held together
+                # they got a 2 m step in Vienna, Suedtiroler Platz, and a harder crest on Boston's Bowker Overpass)
+                if not branch and TIE_ORDER_ON and rank_[j] < rank_[i] and alike(i, j) and \
+                        measured is not None and (measured[i] or measured[j]) and \
+                        min(dnp.hypot(*(pts[j][0] - p)), dnp.hypot(*(pts[j][-1] - p))) <= 1.0:
+                    a = min(15.0, arcs[i][-1])
+                    a = a if e == 0 else arcs[i][-1] - a
+                    q = np.array([dnp.interp(a, arcs[i], pts[i][:, 0]), dnp.interp(a, arcs[i], pts[i][:, 1])])[None]
+                    # (nor one held at a road from its other end: lifted off that road again, a ramp in Houston lay 0.3 m
+                    # over the road it merges with, 29.72716, -95.46422)
+                    branch = not held and not past(j, q)
                 if not branch:
                     continue
                 # the part it runs beside from the fork (of the parts at it: the nearest ~15 m along)
@@ -5875,10 +5939,11 @@ def _tie_beside(lines, zs, specs, measured=None):
                 q = np.array([dnp.interp(a, arcs[i], pts[i][:, 0]), dnp.interp(a, arcs[i], pts[i][:, 1])])
                 d, _ = project(j, q[None])
                 if best is None or d < best[0]:
-                    best = (d, j, wj)
-            if best is None:
+                    best = (d, j, wj, q[None])
+            if best is None or (other and past(best[1], best[3])):
                 continue
-            _, j, wj = best
+            _, j, wj, _q = best
+            z_end = float(zs[i][e])
             # (its other end an abutment or a joint: held no nearer it than its ease back to its own profile takes,
             # its own height there kept. A ramp beside its road the whole way from the fork to its abutment had been
             # held at the road's height to its very start, 4.9 m over the ground road going on from it (MLK
@@ -5896,7 +5961,11 @@ def _tie_beside(lines, zs, specs, measured=None):
                 lim = 2.0 + abs(arcs[i][k] - s0) * 0.1
                 if measured is not None and measured[i]:
                     # (overlapping slabs: one surface, measured or not, within TIE_OVERLAP_DZ_M)
-                    lim = min(lim, TIE_OVERLAP_DZ_M if d - (wi + wj) / 2 <= 0.0 else TIE_MEASURED_M)
+                    lap = TIE_RAMP_DZ_M if TIE_ORDER_ON and getattr(specs[i], "link", False) and \
+                        not getattr(specs[j], "link", False) and not past(j, pts[i][k][None]) else TIE_OVERLAP_DZ_M
+                    lim = min(lim, lap if d - (wi + wj) / 2 <= 0.0 else TIE_MEASURED_M)
+                if alike(i, j):
+                    lim = min(lim, TIE_OVERLAP_DZ_M)
                 if abs(zj - zs[i][k]) > lim:
                     sep = k                             # (another level: stacked, not side by side)
                     break
@@ -5905,6 +5974,9 @@ def _tie_beside(lines, zs, specs, measured=None):
                     break
                 delta = zj - zs[i][k]
                 zs[i][k] = zj
+            if TIE_ORDER_ON:
+                follow(i, e, z_end)
+                held = held or (e == 0 and bool(sep))
             if sep is None or abs(delta) < 1e-3:
                 continue
             ss = arcs[i][sep]
@@ -9440,6 +9512,7 @@ OBS_STALE_M = 3.5       # ... where the solve stands this much higher is a measu
 OBS_MAX_GRADE = 0.14    # a measured deck steeper than this after the easing (2 m steps) keeps the inference
 OBS_WATER_ON = os.environ.get("BNE_OBS_WATER", "on") != "off"     # (BridgeProfiles._off_water)
 OBS_WATER_DECK_M = 1.0  # m: a measured deck height over water at most this over the water's surface is the water itself
+OBS_WATER_SHORE_ON = os.environ.get("BNE_OBS_WATER_SHORE", "on") != "off"   # (... and the shore stations going on from it)
 OBS_WATER_DEPTH_M = 0.5     # m of water depth a station stands over to count as over water
 OBS_END_MAX_M = float(os.environ.get("BNE_OBS_END_MAX", "inf"))  # m a measured deck's end may lie off the graded road at
                         # its abutment, else the inference (inf: always eased onto it; 4 m made Springfield worse)
@@ -10770,6 +10843,15 @@ class BridgeProfiles:
         low = wet & (top < surf + OBS_WATER_DECK_M)
         if not low.any():
             return z
+        if OBS_WATER_SHORE_ON:
+            # (and the stations they run on into at the water's height, over its shallows and shore: a few of them were
+            # what was left of the Hampton Roads bridge-tunnel's new north trestle, flown before it was built, and held
+            # all its 294 m at the bay's level, a 2.6 m drop in 4 m across every lane at 37.0053, -76.3214)
+            idx = np.flatnonzero(ok)
+            near = top[idx] < dnp.interp(idx, np.flatnonzero(low), surf[low]) + OBS_WATER_DECK_M
+            run = np.cumsum(np.r_[True, near[1:] != near[:-1]])
+            low = low.copy()
+            low[idx[near & np.isin(run, run[low[idx]])]] = True
         if not (ok & ~low).any():
             return None
         return np.where(low, np.nan, z)

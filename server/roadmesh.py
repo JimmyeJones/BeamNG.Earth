@@ -1099,6 +1099,61 @@ def _gore_clamp(rb, chunks, ground=()):
     return out
 
 
+# A deck over another one is drawn shallower where its slab and girders leave less than SHALLOW_CLEAR_M over the lower
+# deck's road, down to SHALLOW_MIN_M: the Fort Pitt Bridge's lower deck had 2.7 m under the upper one's 2.2 m of structure
+# near 40.43978, -80.00974 (its real one has the trusses beside the road, not under it). Only its underside: every deck's
+# top, width and trim as before. BNE_SHALLOW_DECKS=off: the bridge's depth everywhere
+SHALLOW_ON = os.environ.get("BNE_SHALLOW_DECKS", "on") != "off"
+SHALLOW_CLEAR_M = 4.5
+SHALLOW_MIN_M = 1.0
+SHALLOW_FROM_M = 3.0        # m between the two roads: nearer they are a fork's, no passing under it
+
+
+def _shallow_over(rb, context=()):
+    """The deck ribbons rb ([(ribbon, chunk)]) with a chunk's "dd" (m of slab and girders) reduced where it stands over
+    another deck of rb or the context (SHALLOW_*). Pure."""
+    if not SHALLOW_ON or not rb:
+        return rb
+    decks = [(np.asarray(r[0], np.float64)[:, :2], np.asarray(r[1], np.float64)[:, :2],
+              np.asarray(r[5], np.float64).reshape(-1), c) for r, c in list(rb) + list(context)
+             if r[5] is not None and r[4] in (None, "base") and c.get("deck") and not c.get("tunnel") and len(r[0]) >= 2]
+    box = [(np.minimum(a.min(0), b.min(0)), np.maximum(a.max(0), b.max(0)), float(z.min())) for a, b, z, _c in decks]
+    out = []
+    for r, c in rb:
+        dd = float(c.get("dd") or (DECK_DEPTH + GIRDER_D))
+        if r[5] is None or r[4] not in (None, "base") or not c.get("deck") or c.get("tunnel") or len(r[0]) < 2:
+            out.append((r, c))
+            continue
+        a, b = np.asarray(r[0], np.float64)[:, :2], np.asarray(r[1], np.float64)[:, :2]
+        z = np.asarray(r[5], np.float64).reshape(-1)
+        lo, hi, top = np.minimum(a.min(0), b.min(0)), np.maximum(a.max(0), b.max(0)), float(z.max())
+        need = dd
+        q = qz = None
+        for (l2, r2, z2, c2), (lo2, hi2, z_lo) in zip(decks, box):
+            if c2 is c or (hi2 < lo).any() or (lo2 > hi).any() or top - z_lo < SHALLOW_FROM_M:
+                continue
+            if q is None:           # (five points across each row)
+                f = np.linspace(0.0, 1.0, 5)
+                q = (a[:, None] * (1.0 - f)[None, :, None] + b[:, None] * f[None, :, None]).reshape(-1, 2)
+                qz = np.repeat(z, 5)
+            m = (l2 + r2) / 2.0
+            d = np.diff(m, axis=0)
+            len2 = np.maximum((d * d).sum(1), 1e-12)
+            raw = ((q[:, None] - m[None, :-1]) * d[None]).sum(2) / len2
+            t = np.clip(raw, 0.0, 1.0)
+            off = dnp.hypot(*(q[:, None] - m[None, :-1] - t[..., None] * d[None]).transpose(2, 0, 1))
+            k = off.argmin(1)
+            i = np.arange(len(q))
+            hw = dnp.hypot(*(l2 - r2).T) / 2.0
+            past = np.abs(raw[i, k] - t[i, k]) * np.sqrt(len2[k]) > 0.5         # (beyond its end)
+            h = qz - (z2[k] + t[i, k] * (z2[k + 1] - z2[k]))
+            under = ~past & (off[i, k] < np.minimum(hw[k], hw[k + 1])) & (h >= SHALLOW_FROM_M)
+            if under.any():
+                need = min(need, float(h[under].min()) - SHALLOW_CLEAR_M)
+        out.append((r, dict(c, dd=round(max(need, SHALLOW_MIN_M), 3)) if need < dd and dd > SHALLOW_MIN_M else c))
+    return out
+
+
 def _slab_ribbons(chunks, ctx, junctions, ground=()):
     """Original and trimmed ribbons of the slabs drawn by deck(), with fixed ribbon pairs as context; the trimmed ones
     clamped off the ground carriageways beside them (_gore_clamp)."""
@@ -2410,6 +2465,7 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     junctions = _junction_surfaces(chunks, context)
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
     _, rb = _slab_ribbons(chunks, ctx, junctions, ground)
+    rb = _shallow_over(rb, ctx)
     faces = [c for c in chunks if "deck_z" in c and not c.get("rs_mark")]
     if not rb and not piers and not beams and not pads and not faces:
         return None
