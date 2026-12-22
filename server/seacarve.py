@@ -40,7 +40,7 @@ import staging
 
 log = logging.getLogger("earthd.seacarve")
 
-VERSION = 23                # (23: a raised lake's arms (the untagged lakes and the rivers joined to it in its drawdown) at its level, _arms; 20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
+VERSION = 24                # (24: a lake with no level of its own takes no arms; 23: a raised lake's arms (the untagged lakes and the rivers joined to it in its drawdown) at its level, _arms; 20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
                             # a v20 raster can hold a neighbour's failed water read as complete (its pool thread's
                             # fault was lost before _waters): every raster built again; 22: a lake at its mapped normal
                             # level, LAKE_ELE, and the water under its covered slips. Only the folder's name reads
