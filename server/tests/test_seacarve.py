@@ -953,3 +953,129 @@ class FarSeaTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+RES_LAT, RES_LON = 39.40, -76.62          # a reservoir 600 m square drawn down 1.2 m under its mapped level (ele)
+RD = 600 / 111320.0
+M_LAT = 1 / 111320.0
+M_LON = 1 / (111320.0 * math.cos(math.radians(RES_LAT)))
+
+
+class Feats:
+    """mapgeom.Features-like for the reservoir's layers: (kind, polygon or line points, attrs) rows."""
+
+    def __init__(self, rows, ids=None):
+        self.rows = rows
+        n = len(rows)
+        self.kind = np.array([k for k, _, _ in rows], np.uint8)
+        self.ids = np.array(ids if ids is not None else [f"f{i}" for i in range(n)])
+        keys = sorted({k for _, _, a in rows for k in a})
+        self.attrs = {k: np.array([a.get(k, "") for _, _, a in rows], object) for k in keys}
+        self.attrs.setdefault("class", np.array([""] * n, object))
+        self.attrs["is_intermittent"] = np.zeros(n, bool)
+
+    def __len__(self):
+        return len(self.rows)
+
+    def parts(self, i):
+        return [[np.asarray(self.rows[i][1], np.float64)]]
+
+
+def _rect(la, lo, h, w):
+    return [(lo, la), (lo + w, la), (lo + w, la + h), (lo, la + h), (lo, la)]
+
+
+class ReservoirMapData(FakeMapData):
+    """The reservoir (subtype reservoir, its ele tag), a road down to it through the drowned shore east of x = 400 m,
+    a house in that shore at x = 200 m, a covered slip (a roof over a pier) and a bare roof in it on the south."""
+
+    def __init__(self, ele='"ele":"101.2"', slips=True):
+        super().__init__()
+        self.ele, self.slips = ele, slips
+
+    def cell(self, key, layers=None, kind="demand"):
+        self.calls += 1
+        n = RES_LAT + RD
+        out = {}
+        tags = "{" + self.ele + ',"natural":"water"}' if self.ele else '{"natural":"water"}'
+        out["water"] = Feats([(3, _rect(RES_LAT, RES_LON, RD, 600 * M_LON), {"subtype": "reservoir", "tags": tags})], ["res"])
+        road_x = RES_LON + 400 * M_LON
+        out["roads"] = Feats([(2, [(road_x, n + 100 * M_LAT), (road_x, n - 5 * M_LAT)], {"class": "service"})])
+        out["buildings"] = Feats(
+            [(3, _rect(n + 8 * M_LAT, RES_LON + 200 * M_LON, 10 * M_LAT, 10 * M_LON), {"class": "house"})]
+            + ([(3, _rect(RES_LAT - 20 * M_LAT, RES_LON + 300 * M_LON, 24 * M_LAT, 12 * M_LON), {"class": "roof"}),
+                (3, _rect(RES_LAT - 20 * M_LAT, RES_LON + 100 * M_LON, 24 * M_LAT, 12 * M_LON), {"class": "roof"})]
+               if self.slips else []))
+        out["infrastructure"] = Feats(
+            [(2, [(RES_LON + 306 * M_LON, RES_LAT + 10 * M_LAT), (RES_LON + 306 * M_LON, RES_LAT - 15 * M_LAT)],
+              {"class": "pier"})] if self.slips else [])
+        return types.SimpleNamespace(layers={k: v for k, v in out.items() if layers is None or k in layers})
+
+
+class ReservoirDem:
+    """100 m over the reservoir (its water when the lidar flew); north of it a drowned shore at 100.8 m for 80 m, then
+    105 m; west of it, past a dam 100 m long, a valley at 98 m; south 102.5 m (a bank, the slips over it); east 104 m."""
+
+    def sample(self, lat, lon, zoom, progress=None):
+        lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+        y = (lat - RES_LAT) / M_LAT
+        x = (lon - RES_LON) / M_LON
+        e = np.full(lat.shape, 104.0)
+        e[y < 0] = 102.5
+        e[(y > 600) & (y <= 680) & (x > 0) & (x < 600)] = 100.8
+        e[(y > 680)] = 105.0
+        e[(x < 0) & (y > 250) & (y < 350)] = 98.0
+        e[(x > 0) & (x < 600) & (y > 0) & (y < 600)] = 100.0
+        return e
+
+
+@unittest.skipUnless(hasattr(seacarve, "LAKE_ELE_ON"), "LAKE_ELE")
+class ReservoirTest(unittest.TestCase):
+    """A reservoir drawn down when its lidar flew stands at its mapped normal level (its ele tag) where the DEM bears it
+    out, the shore that level drowns joined to it (never a road, a building, other water, down a dam's face or past
+    GROW_MAX_M); its covered slips over water; a tag the DEM does not bear out changes nothing."""
+
+    def carver(self, **kw):
+        with mock.patch("roads.tag_level_ranges", lambda f, i: []):
+            sc = seacarve.SeaCarver(ReservoirMapData(**kw), None, dem=ReservoirDem())
+            sc.water(*self.pt(300, 300))        # (built now, under the patch)
+        return sc
+
+    @staticmethod
+    def pt(x, y):
+        return np.array([RES_LAT + y * M_LAT]), np.array([RES_LON + x * M_LON])
+
+    def level(self, sc, x, y):
+        return float(sc.lake_at(*self.pt(x, y))[0])
+
+    def test_a_drawn_down_reservoir_stands_at_its_mapped_level(self):
+        sc = self.carver()
+        self.assertAlmostEqual(self.level(sc, 300, 300), 101.2, places=4)
+        self.assertAlmostEqual(self.level(sc, 300, 620), 101.2, places=4, msg="its drowned shore: water")
+        self.assertTrue(np.isnan(self.level(sc, 300, 660)), "no further than GROW_MAX_M")
+        self.assertTrue(np.isnan(self.level(sc, 400, 615)), "never over a road")
+        self.assertTrue(np.isnan(self.level(sc, 205, 613)), "never over a building")
+        self.assertTrue(np.isnan(self.level(sc, -15, 300)), "not down past a dam")
+        self.assertTrue(np.isnan(self.level(sc, -15, 200)), "nor over its crest")
+        z = sc.carve(*self.pt(300, 620), np.array([100.8]))
+        self.assertLess(float(z[0]), 101.2 - 0.3, "its floor under the water")
+
+    def test_its_covered_slips_stand_over_water(self):
+        sc = self.carver()
+        self.assertAlmostEqual(self.level(sc, 306, -10), 101.2, places=4, msg="the roof over a pier")
+        self.assertTrue(np.isnan(self.level(sc, 106, -10)), "a roof over no pier stays dry")
+
+    def test_a_tag_the_dem_does_not_bear_out_changes_nothing(self):
+        for ele, want in (('"ele":"332"', 100.0), ('"ele":"99"', 100.0), ('"ele":"105"', 100.0), (None, 100.0),
+                          ('"ele":"330 ft"', 100.6)):
+            with self.subTest(ele=ele):
+                sc = self.carver(ele=ele, slips=False)
+                self.assertAlmostEqual(self.level(sc, 300, 300), want, places=4)
+                if want == 100.0:
+                    self.assertTrue(np.isnan(self.level(sc, 300, 620)), "no drowned shore")
+
+    def test_off(self):
+        with mock.patch.object(seacarve, "LAKE_ELE_ON", False):
+            sc = self.carver()
+            self.assertAlmostEqual(self.level(sc, 300, 300), 100.0, places=4)
+            self.assertTrue(np.isnan(self.level(sc, 306, -10)))

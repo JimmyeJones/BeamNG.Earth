@@ -17,6 +17,7 @@ The mod draws the sea as WaterBlock tiles that follow the Earth's curve (seatile
 carved levels the far tiles' DEM sea (SEA_LO..SEA_HI) is sunk SINK_M so it never shows through them.
 """
 import io
+import json
 import logging
 import math
 import os
@@ -39,9 +40,10 @@ import staging
 
 log = logging.getLogger("earthd.seacarve")
 
-VERSION = 21                # (20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
+VERSION = 22                # (20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
                             # a v20 raster can hold a neighbour's failed water read as complete (its pool thread's
-                            # fault was lost before _waters): every raster built again. Only the folder's name reads
+                            # fault was lost before _waters): every raster built again; 22: a lake at its mapped normal
+                            # level, LAKE_ELE, and the water under its covered slips. Only the folder's name reads
                             # VERSION: no other key, digest or plan input changes)
 SEA_E = 0.0                 # m: the sea surface (the DEMs' heights are above mean sea level)
 DEPTH_SLOPE = 0.15          # floor depth per metre from the shoreline (1 : 6.7)
@@ -117,6 +119,30 @@ SHORE_RING_PX = (2, 6)      # ... at most the ground this far outside its shore 
 SHORE_PCT = 25              #     less SHORE_DROP_M: a DEM that does not see a canal (a town's, 10-20 m wide) puts its
 SHORE_DROP_M = 0.3          #     water at street level, and its tiles flooded the streets (Petten, Maarssen: GitHub
                             #     #8 / #53); a dam's low side is a small part of a reservoir's ring
+# A lake's normal level (LAKE_ELE; BNE_LAKE_ELE=off: the DEM's alone). A reservoir drawn down when its lidar was flown
+# has its DEM's water, and so its level here, below the shore the map draws: Smith Mountain Lake's DEM reads 240.8 m,
+# its OSM ele 242 (full pond 795 ft, 242.3 m); the drowned shore showed as a sandy bank 25-30 m wide, the marina's covered
+# slips on dry ground (the BeamMP test of 2026-12-21). The evidence: the lake's own ele tag (OSM, metres or with ft),
+# taken only from ELE_UP_MIN_M to ELE_UP_MAX_M over the DEM's median inside (a tag below the DEM, in feet, far over it,
+# or a deep drawdown: the DEM's level as before); never for a lake at the sea's level (lagoons, tidal ponds, polders'
+# lakes) nor one a river runs through (rivers, pools behind dams and locks keep their DEM levels). Every cell of a lake
+# takes the same tag over the same flattened DEM: one level. The water then reaches the shore that level drowns: the
+# ground joined to the lake (4-connected) no higher than the level and no lower than GROW_BELOW_M under its DEM level (not
+# down a dam's face or a spillway), within GROW_MAX_M of its DEM water, never other water, a road off a bridge (with
+# ROAD_KEEP_M either side) or a building's footprint.
+LAKE_ELE_ON = os.environ.get("BNE_LAKE_ELE", "on") != "off"
+ELE_UP_MIN_M = 0.5          # m: an ele this little over the DEM's level changes nothing (a natural lake's DEM is its
+                            # surface give or take that: Lake Constance's 394.7-395.1 m against its tag; raised 0.3 m,
+                            # Konstanz harbour's jetties, on the DEM's surface, stood under it; and cells either side of
+                            # a threshold this near the DEM's own spread would differ)
+ELE_UP_MAX_M = 3.0          # m: nor one more than this over it (bad tags, deep drawdowns: Lake Mead's ~40 m)
+GROW_MAX_M = 40.0           # m from the DEM's water the drowned shore reaches at most
+GROW_BELOW_M = 0.5          # m under the DEM's level the drowned shore reaches no lower
+ROAD_KEEP_M = 4.0           # m either side of a road's line (off its bridges and tunnels) the water never reaches
+# A covered slip (a roof, building=roof, over a mapped pier touching the lake): the water under it too, to ROOF_DEM_M over
+# the level (a lidar sees no ground under a roof: its DEM there spans the water to the bank behind, 240.8-243.8 m at
+# Bridgewater's slips).
+ROOF_DEM_M = 2.0
 LEVEL_Q = 0.1               # m: lake levels quantised (the same in every cell for a flattened lake)
 LEVEL_SAMPLES = 4000
 LEVEL_PAD_PX = 2            # the level raster spread this far onto the shore (lookups beside the water)
@@ -302,6 +328,31 @@ def _merc(lat, lon, z=PX_ZOOM):
 
 def _px_m(lat):
     return 2 * math.pi * 6378137.0 / (256 << PX_ZOOM) * dmath.cos(math.radians(lat))
+
+
+def _ele_of(tags):
+    """The ele (m) of a water area's OSM tags (a JSON object's text; "242", "242 m", "795 ft", the first of a list), or
+    None."""
+    if not tags:
+        return None
+    try:
+        t = json.loads(str(tags))
+    except ValueError:
+        return None
+    v = t.get("ele") if isinstance(t, dict) else None
+    if v is None:
+        return None
+    s = str(v).split(";")[0].strip().lower().replace(",", ".")
+    mul = 1.0
+    for suf, k in (("feet", 0.3048), ("ft", 0.3048), ("'", 0.3048), ("m", 1.0)):
+        if s.endswith(suf):
+            s, mul = s[:-len(suf)].strip(), k
+            break
+    try:
+        e = float(s) * mul
+    except ValueError:
+        return None
+    return e if math.isfinite(e) else None
 
 
 def shore_steps(water, kmax):
@@ -620,6 +671,8 @@ class SeaCarver:
         # session's per start, dem.provenance_id; the sea alone reads no heights. tq187 review #2: the endpoint's and
         # the pinned release's cells shared one folder)
         lakes = f"lakes-{dem_provenance()}" if self.dem is not None else "sea"
+        if self.dem is not None and not LAKE_ELE_ON:
+            lakes += "-noele"           # (BNE_LAKE_ELE=off: the DEM's levels alone, their own folder)
         lakes += natural.sea_key()      # (BNE_NATURAL_BATHY: the depth bands' cells their own folder)
         return os.path.join(self.dir, str(rel), lakes, str(x), f"{y}.npz") if self.dir else None
 
@@ -701,6 +754,7 @@ class SeaCarver:
         river = np.zeros((n, n), bool)
         lake = np.full((n, n), -1, np.int32)
         lake_ids = []
+        lake_tags = {}
         around = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
         got = dict(zip(around, self._waters([(mapcells.ZOOM, x + dx, y + dy) for dx, dy in around])))    # (side by side)
         got[(0, 0)] = own
@@ -725,6 +779,8 @@ class SeaCarver:
                         gid = str(f.ids[i])
                         if gid not in lake_ids:
                             lake_ids.append(gid)
+                            tg = f.attrs.get("tags")
+                            lake_tags[gid] = str(tg[i]) if tg is not None else ""
                         m = np.zeros((n, n), bool)
                         self._rasterise(f, i, m, ox, oy)
                         lake[m] = lake_ids.index(gid)
@@ -738,10 +794,20 @@ class SeaCarver:
         through = self._river_line_px(x, y, ox, oy, n) if (self.dem is not None and lake_ids) else None
         for k in range(len(lake_ids)):
             m = lake == k
+            info = {}
+            lv = up = None
             if through is not None and (m & through).any():
-                river |= m              # a river runs through it (a pool behind a dam, water=river): it
-                continue                # flows, as the river (River objects), not a still lake tile
-            lv = self._lake_level(m, ox, oy, px, wet=sea | river | (lake >= 0))
+                # a river runs through it (a pool behind a dam, water=river): it flows, as the river (River objects),
+                # not a still lake tile; but a flat one with its normal level mapped (LAKE_ELE: a reservoir, Smith
+                # Mountain Lake on the Roanoke) is still water at that level, in every cell alike
+                if LAKE_ELE_ON:
+                    lv = self._lake_level(m, ox, oy, px, wet=sea | river | (lake >= 0), info=info)
+                    up = self._ele_level(lake_tags.get(lake_ids[k]), info.get("p50")) if lv is not None else None
+                if up is None:
+                    river |= m
+                    continue
+            else:
+                lv = self._lake_level(m, ox, oy, px, wet=sea | river | (lake >= 0), info=info)
             if lv is None:
                 continue
             if SEA_LO <= lv <= SEA_HI and _touches(m, sea, JOIN_SEA_PX):
@@ -750,6 +816,17 @@ class SeaCarver:
             if abs(lv - SEA_E) < 0.01:  # a lake at sea level away from the sea (the Netherlands'): not the sea's
                 lv = SEA_E + LAKE_NOT_SEA_M     # tiles (sea_at), which flooded every town round it (GitHub #8)
             m &= ~self._lake_dry(m, lv, ox, oy)
+            other = sea | river | ((lake >= 0) & (lake != k))
+            if up is None and LAKE_ELE_ON:
+                up = self._ele_level(lake_tags.get(lake_ids[k]), info.get("p50"))
+            if up is not None and up > lv:
+                grown = self._raise_lake(m, up, info["p50"], ox, oy, px, other, x, y)
+                if grown is not None:       # (a map read short: its DEM level, the cell built short and not kept)
+                    m, lv = grown, up
+            if LAKE_ELE_ON and m.any():
+                slips = self._covered_slips(m, lv, ox, oy, other, x, y)
+                if slips is not None:
+                    m |= slips
             kmax = int(math.ceil(LAKE_DEPTH_CAP / DEPTH_SLOPE / px)) + 2
             st = shore_steps(m, kmax).astype(np.float32)
             depth[m] = np.minimum(LAKE_DEPTH_CAP, DEPTH_SLOPE * (st[m] - 0.5) * px)
@@ -1173,6 +1250,197 @@ class SeaCarver:
         return dry
 
     @staticmethod
+    def _ele_level(tags, p50):
+        """The lake's normal level from its ele tag (LAKE_ELE: from ELE_UP_MIN_M to ELE_UP_MAX_M over p50, its DEM's
+        median inside, quantised to LEVEL_Q), or None."""
+        e = _ele_of(tags)
+        if e is None or p50 is None or not math.isfinite(p50) or p50 <= SEA_HI + 1.0:
+            return None
+        if not ELE_UP_MIN_M <= e - p50 <= ELE_UP_MAX_M:
+            return None
+        return float(round(e / LEVEL_Q) * LEVEL_Q)
+
+    def _raise_lake(self, m, up, base, ox, oy, px, other, x, y):
+        """The lake's pixels m (its DEM water) with the shore its normal level up drowns (LAKE_ELE): the ground joined to
+        it no higher than up nor lower than base - GROW_BELOW_M (base: its DEM level), within GROW_MAX_M, not other water,
+        roads or buildings (_kept_dry). None when the map read short (the cell built short, not raised)."""
+        n = m.shape[0]
+        kmax = max(1, int(math.ceil(GROW_MAX_M / px)))
+        dist = shore_steps(~m, kmax + 1)
+        band = ~m & (dist <= kmax) & ~other
+        jj, ii = np.nonzero(band)
+        if len(jj) == 0:
+            return m
+        lat, lon = _lonlat(ox + ii + 0.5, oy + jj + 0.5)
+        try:
+            e = np.asarray(self.dem.sample(lat, lon, LAKE_DEM_ZOOM), np.float64)
+        except Exception as ex:
+            log.debug("lake shore heights: %s", ex)
+            return None
+        ok = np.isfinite(e) & (e <= up) & (e >= base - GROW_BELOW_M)
+        cand = np.zeros((n, n), bool)
+        cand[jj[ok], ii[ok]] = True
+        if not cand.any():
+            return m
+        kept = self._kept_dry(x, y, ox, oy, n, px, cand)
+        if kept is None:
+            return None
+        cand &= ~kept
+        out = m.copy()
+        front = m
+        for _ in range(4 * kmax):
+            q = np.pad(front, 1)
+            nb = (q[:-2, 1:-1] | q[2:, 1:-1] | q[1:-1, :-2] | q[1:-1, 2:]) & cand & ~out
+            if not nb.any():
+                break
+            out |= nb
+            front = nb
+        return out
+
+    def _cells_layer(self, x, y, layer):
+        """[features] of layer in the 3 x 3 cells round (x, y) (those that have it), or None when a read failed."""
+        out = []
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                k = (mapcells.ZOOM, x + dx, y + dy)
+                if not 0 <= k[2] < (1 << mapcells.ZOOM):
+                    continue
+                try:
+                    f = self.md.cell(k, layers=(layer,)).layers.get(layer)
+                except Exception as e:      # offline / refused: built short (rule K)
+                    log.warning("sea: no %s for %s (%s)", layer, k, e)
+                    revisit.fault(here=True)
+                    return None
+                if f is not None and len(f):
+                    out.append(f)
+        return out
+
+    def _kept_dry(self, x, y, ox, oy, n, px, near):
+        """The pixels a lake's drowned shore never takes (_raise_lake), within the box of near: the roads off their
+        bridges and tunnels (ROAD_KEEP_M either side) and the buildings' footprints (but covered slips: _covered_slips).
+        None when a map read failed."""
+        jn, in_ = np.nonzero(near)
+        box = (int(in_.min()) - 2, int(jn.min()) - 2, int(in_.max()) + 3, int(jn.max()) + 3)
+        out = np.zeros((n, n), bool)
+        roads = self._cells_layer(x, y, "roads")
+        builds = self._cells_layer(x, y, "buildings")
+        if roads is None or builds is None:
+            return None
+        import roads as roadsmod
+        line = np.zeros((n, n), bool)
+        for f in roads:
+            for i in np.flatnonzero(f.kind == 2):
+                pts = [r for part in f.parts(i) for r in part]
+                if not pts:
+                    continue
+                ring = pts[0]
+                mx, my = _merc(ring[:, 1], ring[:, 0])
+                q = np.stack([mx - ox, my - oy], -1)
+                if (q[:, 0].max() < box[0] - 8 or q[:, 0].min() > box[2] + 8 or q[:, 1].max() < box[1] - 8
+                        or q[:, 1].min() > box[3] + 8):
+                    continue
+                seg = dnp.hypot(*np.diff(q, axis=0).T)
+                t = np.r_[0.0, np.cumsum(seg)]
+                if t[-1] <= 0:
+                    continue
+                u = np.arange(0.0, t[-1] + 0.25, 0.5)
+                keep = np.ones(len(u), bool)
+                for a, b, kd in roadsmod.tag_level_ranges(f, i):
+                    if kd in ("bridge", "tunnel"):
+                        keep &= ~((u >= a * t[-1]) & (u <= b * t[-1]))
+                u = u[keep]
+                ii = np.floor(dnp.interp(u, t, q[:, 0])).astype(np.int64)
+                jj = np.floor(dnp.interp(u, t, q[:, 1])).astype(np.int64)
+                ok = (ii >= 0) & (ii < n) & (jj >= 0) & (jj < n)
+                line[jj[ok], ii[ok]] = True
+        if line.any():
+            r = int(math.ceil(ROAD_KEEP_M / px))
+            out |= shore_steps(~line, r + 1) <= r
+        roofs = self._slip_roofs(x, y, ox, oy, n)
+        if roofs is None:
+            return None
+        for f in builds:
+            for i in np.flatnonzero(f.kind == 3):
+                ring = f.parts(i)[0][0]
+                mx, my = _merc(ring[:, 1], ring[:, 0])
+                if (mx.max() - ox < box[0] or mx.min() - ox > box[2] or my.max() - oy < box[1]
+                        or my.min() - oy > box[3]):
+                    continue
+                self._rasterise(f, i, out, ox, oy)
+        return out & ~roofs
+
+    def _slip_roofs(self, x, y, ox, oy, n):
+        """The pixels of the covered slips round cell (x, y): roofs (building class roof) a mapped pier (infrastructure
+        class pier) runs under; None when a map read failed."""
+        out = np.zeros((n, n), bool)
+        infra = self._cells_layer(x, y, "infrastructure")
+        if infra is None:
+            return None
+        pier = []
+        for f in infra:
+            cls = f.attrs.get("class", np.full(len(f.kind), "", object))
+            for i in np.flatnonzero(np.asarray([str(c) == "pier" for c in cls], bool)):
+                for part in f.parts(i):
+                    for ring in part:
+                        mx, my = _merc(ring[:, 1], ring[:, 0])
+                        q = np.stack([mx - ox, my - oy], -1)
+                        if len(q) >= 2:
+                            seg = dnp.hypot(*np.diff(q, axis=0).T)
+                            t = np.r_[0.0, np.cumsum(seg)]
+                            u = np.arange(0.0, t[-1] + 0.25, 1.0)
+                            q = np.stack([dnp.interp(u, t, q[:, 0]), dnp.interp(u, t, q[:, 1])], -1)
+                        pier.append(q)
+        if not pier:
+            return out
+        pier = np.concatenate(pier)
+        pier = pier[(pier[:, 0] >= 0) & (pier[:, 0] < n) & (pier[:, 1] >= 0) & (pier[:, 1] < n)]
+        if not len(pier):
+            return out
+        builds = self._cells_layer(x, y, "buildings")
+        if builds is None:
+            return None
+        for f in builds:
+            cls = f.attrs.get("class", np.full(len(f.kind), "", object))
+            for i in np.flatnonzero((f.kind == 3) & np.asarray([str(c) == "roof" for c in cls], bool)):
+                rings = []
+                for ring in f.parts(i)[0]:
+                    mx, my = _merc(ring[:, 1], ring[:, 0])
+                    rings.append(np.stack([mx - ox, my - oy], -1))
+                r0 = rings[0]
+                near = ((pier[:, 0] >= r0[:, 0].min()) & (pier[:, 0] <= r0[:, 0].max())
+                        & (pier[:, 1] >= r0[:, 1].min()) & (pier[:, 1] <= r0[:, 1].max()))
+                if not near.any() or not Path(r0).contains_points(pier[near]).any():
+                    continue
+                self._rasterise(f, i, out, ox, oy)
+        return out
+
+    def _covered_slips(self, m, lv, ox, oy, other, x, y):
+        """The pixels of the covered slips touching the lake m that join it (ROOF_DEM_M), or None when a map read
+        failed."""
+        n = m.shape[0]
+        roofs = self._slip_roofs(x, y, ox, oy, n)
+        if roofs is None:
+            return None
+        roofs &= ~m & ~other
+        if not roofs.any():
+            return roofs
+        add = np.zeros((n, n), bool)
+        q = np.pad(m, 1)
+        wet_nb = q[:-2, 1:-1] | q[2:, 1:-1] | q[1:-1, :-2] | q[1:-1, 2:]
+        for jj, ii in _components(roofs):
+            if not wet_nb[jj, ii].any():
+                continue
+            lat, lon = _lonlat(ox + ii + 0.5, oy + jj + 0.5)
+            try:
+                e = np.asarray(self.dem.sample(lat, lon, LAKE_DEM_ZOOM), np.float64)
+            except Exception as ex:
+                log.debug("covered slips: %s", ex)
+                return None
+            ok = np.isfinite(e) & (e <= lv + ROOF_DEM_M)
+            add[jj[ok], ii[ok]] = True
+        return add
+
+    @staticmethod
     def _sea_rows(f):
         """The rows of the sea: ocean polygons and water areas tagged as tidal ones (SEA_WATER_TAGS)."""
         sub = f.attrs["subtype"]
@@ -1211,7 +1479,7 @@ class SeaCarver:
         ok = np.isin(sub, LAKE_SUBTYPES) & ~np.isin(cls, LAKE_SKIP_CLASSES) & (f.kind == 3) & ~fountain
         return np.flatnonzero(ok & ~np.asarray(inter, bool))
 
-    def _lake_level(self, m, ox, oy, px, wet=None):
+    def _lake_level(self, m, ox, oy, px, wet=None, info=None):
         """The water level of a lake (its pixels m): the median DEM height inside, away from the banks,
         quantised to LEVEL_Q, no higher than the ground round its shore
         (_shore_ground, away from the other water wet); None if it is too small or not flat (a river, bad data)."""
@@ -1232,6 +1500,8 @@ class SeaCarver:
         p10, p50, p90 = np.percentile(e, [10, 50, 90])
         if p90 - p10 > LAKE_FLAT_M:
             return None
+        if info is not None:
+            info["p50"] = float(p50)        # (LAKE_ELE's DEM level: the median, not held under the shore)
         lv = p50
         shore = self._shore_ground(m, ox, oy, wet)
         if shore is not None:
