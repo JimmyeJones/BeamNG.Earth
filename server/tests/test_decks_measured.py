@@ -115,9 +115,9 @@ class TieOrderTest(unittest.TestCase):
     """Fort Pitt's forks and merges: a ramp and the road beside it one surface where their slabs overlap."""
     X = np.arange(0.0, 201.0, 4.0)
 
-    def tie(self, lines, zs, specs, on=True):
+    def tie(self, lines, zs, specs, on=True, measured=None):
         with mock.patch.object(roads, "TIE_ORDER_ON", on):
-            return roads._tie_beside(lines, zs, specs)
+            return roads._tie_beside(lines, zs, specs, measured)
 
     def lip(self, on):
         """The worst step between the ramp and its road where they overlap; the ramp first in the map's order, the road
@@ -156,19 +156,19 @@ class TieOrderTest(unittest.TestCase):
         x = self.X
         lines = [np.c_[x, 3.0 + 0.08 * x, 0 * x], np.c_[x - 200.0, 3.0 + 0 * x, 0 * x], np.c_[2 * x - 200.0, 0 * x, 0 * x]]
         zs = self.tie(lines, [np.full(len(x), 9.4), np.full(len(x), 9.4), np.full(len(x), 10.0)],
-                      [spec(8.0, link=True), spec(14.0), spec(14.0)])
+                      [spec(8.0, link=True), spec(14.0), spec(14.0)], measured=[True] * 3)
         self.assertAlmostEqual(zs[0][0], 10.0)
         self.assertAlmostEqual(zs[1][-1], 10.0)
         self.assertAlmostEqual(zs[1][0], 9.4, msg="its other end as it was")
         self.assertLess(np.abs(np.diff(zs[1])).max(), 0.2, "eased")
 
-    def alike(self, on, measured=None):
+    def alike(self, on, measured=(True, True)):
         """Two alike carriageways merging at x = 200, one solved 0.5 m lower before it."""
         x = self.X
         a = np.c_[x, np.zeros(len(x)), 0 * x]
         b = np.c_[x[25:], -0.12 * (200.0 - x[25:]), 0 * x[25:]]
         za, zb = np.full(len(x), 10.0), 10.0 - np.minimum(0.5, 0.02 * (200.0 - x[25:]))
-        out = self.tie([b, a], [zb, za], [spec(14.0), spec(14.0)], on)
+        out = self.tie([b, a], [zb, za], [spec(14.0), spec(14.0)], on, measured)
         over = x[25:] > 124.0      # (its other end eased to its own height)
         return float(np.abs(out[0] - 10.0)[over].max()), out[1]
 
@@ -177,11 +177,12 @@ class TieOrderTest(unittest.TestCase):
         self.assertLess(lip, 0.02)
         np.testing.assert_allclose(main, 10.0, err_msg="the longer one as it was")
         self.assertGreater(self.alike(False)[0], 0.4, "the bug")
+        self.assertGreater(self.alike(True, (False, False))[0], 0.4, "neither measured: as solved")
 
     def test_alike_end_to_end_is_no_merge(self):
         x = self.X
         zs = self.tie([np.c_[x, 0 * x, 0 * x], np.c_[x + 200.0, 0 * x, 0 * x]], [np.full(len(x), 10.0), 10.0 - 0.04 * x],
-                      [spec(14.0), spec(14.0)])
+                      [spec(14.0), spec(14.0)], measured=[True, True])
         np.testing.assert_allclose(zs[1], 10.0 - 0.04 * x, err_msg="going on from the other: its own slope")
 
     def test_a_measured_ramp_further_off_its_road(self):

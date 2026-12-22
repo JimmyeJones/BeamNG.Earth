@@ -5856,6 +5856,10 @@ def _tie_beside(lines, zs, specs, measured=None):
 
     own = [z.copy() for z in zs]
 
+    def alike(i, j):
+        return abs(float(specs[i].width) - float(specs[j].width)) <= 0.5 and \
+            bool(getattr(specs[i], "link", False)) == bool(getattr(specs[j], "link", False))
+
     def fixed(i, e, j):
         """Whether end e of part i keeps its own height when i is held at part j's: an abutment (the road going on
         on the ground from it) or a joint with another part (that part goes on at i's height there); only an end on
@@ -5873,7 +5877,8 @@ def _tie_beside(lines, zs, specs, measured=None):
         it and eased back into their own profiles: held at a road beside the joint it had left them behind, a 0.6 m
         step at the joint (40.44353, -80.00891, Pittsburgh)."""
         dz = float(zs[i][e]) - was
-        if abs(dz) <= TIE_JOINT_DZ_M:
+        # (in a chain the lidar measured none of, it bent a solved deck in Vienna, from 10 to 13 %)
+        if abs(dz) <= TIE_JOINT_DZ_M or measured is None or not any(measured):
             return
         for k in range(n):
             if k == i or len(pts[k]) < 2:
@@ -5915,9 +5920,11 @@ def _tie_beside(lines, zs, specs, measured=None):
                     continue
                 branch = (getattr(specs[i], "link", False) and not getattr(specs[j], "link", False)) or \
                     (getattr(specs[i], "link", False) == getattr(specs[j], "link", False) and wi < wj - 0.5)
-                # (two alike merging or parting at a joint of theirs: the later of order_ at the other's height)
-                if not branch and TIE_ORDER_ON and rank_[j] < rank_[i] and abs(wi - wj) <= 0.5 and \
-                        bool(getattr(specs[i], "link", False)) == bool(getattr(specs[j], "link", False)) and \
+                # (two alike merging or parting at a joint of theirs: the later of order_ at the other's height, where the
+                # lidar measured either. Where it measured neither, the solve's own easy profiles stand: held together
+                # they got a 2 m step in Vienna, Suedtiroler Platz, and a harder crest on Boston's Bowker Overpass)
+                if not branch and TIE_ORDER_ON and rank_[j] < rank_[i] and alike(i, j) and \
+                        measured is not None and (measured[i] or measured[j]) and \
                         min(dnp.hypot(*(pts[j][0] - p)), dnp.hypot(*(pts[j][-1] - p))) <= 1.0:
                     a = min(15.0, arcs[i][-1])
                     a = a if e == 0 else arcs[i][-1] - a
@@ -5959,6 +5966,8 @@ def _tie_beside(lines, zs, specs, measured=None):
                     lap = TIE_RAMP_DZ_M if TIE_ORDER_ON and getattr(specs[i], "link", False) and \
                         not getattr(specs[j], "link", False) and not past(j, pts[i][k][None]) else TIE_OVERLAP_DZ_M
                     lim = min(lim, lap if d - (wi + wj) / 2 <= 0.0 else TIE_MEASURED_M)
+                if alike(i, j):
+                    lim = min(lim, TIE_OVERLAP_DZ_M)
                 if abs(zj - zs[i][k]) > lim:
                     sep = k                             # (another level: stacked, not side by side)
                     break
