@@ -399,6 +399,14 @@ fn widen_max(w: &Option<Vec<f64>>) -> Option<f64> {
     }
 }
 
+/// a plan's flags (grading.PLAN_MOUTH_A / PLAN_MOUTH_B): its first / last vertex a side road's mouth trimmed onto
+/// the painted edge of the higher road it joins, at that road's surface (trim_core; kept on the Plan, Plan.mouth, for
+/// the packs made of it later). pack_core marks its segments within MOUTH_MET_M of that end gradebins::MOUTH_MET.
+pub const PLAN_MOUTH_A: u8 = 8;
+pub const PLAN_MOUTH_B: u8 = 16;
+/// m from a trimmed mouth whose segments are marked (grading.TRIM_RAMP_M: the ramp from the edge to its own profile)
+pub const MOUTH_MET_M: f64 = 20.0;
+
 /// A plan's new line and heights and where it was cut (None: as it was).
 type Over = Vec<Option<(Vec<[f64; 2]>, Vec<f64>, TrimAt)>>;
 
@@ -1089,8 +1097,21 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
         let mut first = vec![false; ns];
         let mut lastv = vec![false; ns];
         for r in 0..n {
-            for _ in 0..nseg[r] {
-                st.push(steep[rows[r].k] & !SURFACE_WIDTH);
+            let f = steep[rows[r].k];
+            let fl = f & !(SURFACE_WIDTH | PLAN_MOUTH_A | PLAN_MOUTH_B);
+            if f & (PLAN_MOUTH_A | PLAN_MOUTH_B) != 0 && nseg[r] > 0 {
+                // (a trimmed mouth's segments: those starting within MOUTH_MET_M of it, gradebins::MOUTH_MET)
+                let s = arc(&rows[r].xy);
+                let last = s[s.len() - 1];
+                for k in 0..nseg[r] {
+                    let met = (f & PLAN_MOUTH_A != 0 && s[k] < MOUTH_MET_M)
+                        || (f & PLAN_MOUTH_B != 0 && last - s[k + 1] < MOUTH_MET_M);
+                    st.push(fl | if met { crate::gradebins::MOUTH_MET } else { 0 });
+                }
+            } else {
+                for _ in 0..nseg[r] {
+                    st.push(fl);
+                }
             }
             if nseg[r] > 0 {
                 first[s0[r]] = true;
@@ -1236,6 +1257,10 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
                     off2.push(xy2.len());
                 }
                 q = Some((Plans { xy: xy2, z: z2, off: off2 }, over));
+            }
+            // (a trimmed end meets the road it joins at its height: PLAN_MOUTH_A / B, kernel 715)
+            for (&i, &e) in oi.iter().zip(&oe) {
+                inp.steep[i] |= if e == 0 { PLAN_MOUTH_A } else { PLAN_MOUTH_B };
             }
             out_i = oi;
             out_e = oe;

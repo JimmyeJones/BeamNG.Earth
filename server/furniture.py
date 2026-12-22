@@ -526,7 +526,9 @@ def _off_carriageways(c, u, right, along, out, lines, group=G_SIGNAL, base_z=0.0
     clearance = clearance if clearance is not None else RoadClearance(lines)
     yaw = round(_yaw(right[0], right[1]), 1) if yaw is None else yaw
     height = COLLISION_BOXES[group][0] if group in COLLISION_BOXES else 3.0
-    for da in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0):
+    # (12-20 m on: past a rural junction's rounded corner, whose asphalt the tile's clearance holds since 2026-12-22,
+    # roadcorners.corner_spokes: a primary's 12 m radius left none of the first ones clear)
+    for da in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0):
         for do in (0.0, 1.0, 2.0, 3.0):
             q = np.round(c + u * (along + da) + right * (out + do), 2)
             z = float(ground(q[0], q[1])) if ground is not None else float(base_z)

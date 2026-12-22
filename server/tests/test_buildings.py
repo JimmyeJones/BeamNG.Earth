@@ -1825,6 +1825,33 @@ class DoorTest(unittest.TestCase):
         self.assertAlmostEqual(n[0, 1], 19.8, delta=0.3, msg="from the front wall")
         self.assertAlmostEqual(n[-1, 1], 10.1, delta=0.3, msg="to the road's edge")
 
+    def test_driveway_to_a_road_set_far_back(self):
+        """Smith Mountain Lake (37.1385,-79.7113, the playtest of 2026-12-21: "no driveway"): a house 50 m from its
+        road had no door and no driveway (DOOR_ROAD_M). It has both now, up to DRIVE_ROAD_M; not through another
+        building standing between it and the road, nor past DRIVE_ROAD_M."""
+        for k in range(40):
+            spec = bld.plan(rect(k * 40, 60, 12, 9), {"class": "house"}, 0, 39.2, -76.9)
+            if spec.wall:
+                break
+        self.assertIsNotNone(spec.wall)
+        road = [(np.array([(-50.0, 6.0), (2000.0, 6.0)]), 4.0, "residential", False)]
+        drives = []
+        bld.doors([(spec, 0.0, 0.0)], road, 0.0, 0.0, drives)
+        self.assertEqual(len(drives), 1)
+        n = np.array(drives[0]["n"])
+        self.assertAlmostEqual(n[0, 1], 59.8, delta=0.3, msg="from the front wall")
+        self.assertAlmostEqual(n[-1, 1], 10.1, delta=0.3, msg="to the road's edge")
+        x = float(n[0, 0])
+        shed = bld.plan(rect(x - 4.0, 30, 8, 6), {"class": "house"}, 0, 39.2, -76.9)
+        drives = []
+        bld.doors([(spec, 0.0, 0.0), (shed, 0.0, 0.0)], road, 0.0, 0.0, drives)
+        self.assertFalse([d for d in drives if np.array(d["n"])[0, 1] > 50.0], "not through the house in front")
+        far = [(np.array([(-50.0, 6.0 - bld.DRIVE_ROAD_M), (2000.0, 6.0 - bld.DRIVE_ROAD_M)]), 4.0, "residential",
+                False)]
+        drives = []
+        bld.doors([(spec, 0.0, 0.0)], far, 0.0, 0.0, drives)
+        self.assertEqual(drives, [])
+
     def test_porches_on_the_front_of_some_houses(self):
         with_porch = 0
         for k in range(40):

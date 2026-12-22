@@ -28,14 +28,23 @@ Spec = namedtuple("Spec", "width kind oneway dir lanes cls")
 
 
 class DefaultsTest(unittest.TestCase):
-    def test_every_switch_off_by_default(self):
+    def test_every_switch_off_by_default_but_the_road_ends(self):
         env = {k: v for k, v in os.environ.items() if k not in drivefeat.SWITCHES}
         with mock.patch.dict(os.environ, env, clear=True):
             import importlib
             m = importlib.reload(drivefeat)
             try:
-                self.assertFalse(any((m.CALMING, m.UNPAVED, m.BARRIERS, m.ENDS, m.MARKINGS, m.RAIL_PROPS,
-                                      m.LAMP_TAGS, m.SHARDS)))
+                self.assertFalse(any((m.CALMING, m.UNPAVED, m.BARRIERS, m.MARKINGS, m.RAIL_PROPS, m.LAMP_TAGS)))
+                # (the mapped turning circles' cul-de-sacs, the user 2026-12-22: on, so the drive shards are read)
+                self.assertTrue(m.ENDS and m.SHARDS and m.COUNTRY)
+            finally:
+                importlib.reload(drivefeat)
+        env["BNE_ROAD_ENDS"] = "off"
+        with mock.patch.dict(os.environ, env, clear=True):
+            import importlib
+            m = importlib.reload(drivefeat)
+            try:
+                self.assertFalse(m.ENDS or m.SHARDS)
                 self.assertIsNone(m.identity(object()))         # (no "drive" entry in MapData.versions())
             finally:
                 importlib.reload(drivefeat)

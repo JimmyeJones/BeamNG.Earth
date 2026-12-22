@@ -5704,7 +5704,16 @@ fn terrain_at(grid: &numpy::ndarray::ArrayView2<f64>, i0: i64, j0: i64, cell: f6
     let (fx, fy) = (gx - i as f64, gy - j as f64);
     let (li, lj) = (li as usize, lj as usize);
     let (a, b, c, d) = (grid[[lj, li]], grid[[lj, li + 1]], grid[[lj + 1, li]], grid[[lj + 1, li + 1]]);
-    if fy > fx { a + fy * (c - a) + fx * (d - c) } else { a + fx * (b - a) + fy * (d - b) }
+    // (a weight-0 node not read: a point on a tile's far edge or corner sits in the square past it, and one NaN node
+    // there made it NaN (0 x NaN), +inf after follow_tris' cap: the HRBT tile 1,-1,-1 lost every road, 2026-12-22)
+    let t = |f: f64, p: f64, q: f64| if f == 0.0 { 0.0 } else { f * (q - p) };
+    if fy > fx { a + t(fy, a, c) + t(fx, c, d) } else { a + t(fx, a, b) + t(fy, b, d) }
+}
+
+/// x.min(cap) keeping a NaN (f64::min returns the other operand: missing ground under an uncapped cell became +inf)
+#[inline]
+fn nan_min(x: f64, cap: f64) -> f64 {
+    if x.is_nan() { x } else { x.min(cap) }
 }
 
 /// roadmesh.build's road surface on the terrain block: triangles (t, 3) over points (n, 2), uvs (n, 2), each given
@@ -5871,7 +5880,7 @@ fn follow_tris<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, uv: PyRead
                 }
                 for (k, q) in tri.iter().enumerate() {
                     let cz = if clear.is_finite() { whole_cap } else { cap(q[0], q[1]) };
-                    p_out.push([q[0], q[1], z[k].min(cz)]);
+                    p_out.push([q[0], q[1], nan_min(z[k], cz)]);
                     uv_out.push([q[2], q[3]]);
                 }
                 t_out.push([base, base + 1, base + 2]);
@@ -5941,7 +5950,7 @@ fn follow_tris<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, uv: PyRead
                         if forced { tz = z[0] + s * (z[1] - z[0]) + t * (z[2] - z[0]); }
                         cut.push((p_out.len(), corners, [1.0 - s - t, s, t], tz, cz));
                     }
-                    p_out.push([q[0], q[1], tz.min(cz)]);
+                    p_out.push([q[0], q[1], nan_min(tz, cz)]);
                     uv_out.push([q[2], q[3]]);
                 }
                 for a in 1..(poly.len() as i64 - 1) {
@@ -5954,12 +5963,12 @@ fn follow_tris<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, uv: PyRead
         // corners' raises interpolated; the step cap wins)
         for (base, vi, zr, cp) in whole.iter() {
             for k in 0..3 {
-                p_out[base + k][2] = (zr[k] + raise[vi[k]]).min(cp[k]);
+                p_out[base + k][2] = nan_min(zr[k] + raise[vi[k]], cp[k]);
             }
         }
         for (i, vi, w, tz, cz) in cut.iter() {
             let r = (w[0] * raise[vi[0]] + w[1] * raise[vi[1]] + w[2] * raise[vi[2]]).max(0.0);
-            p_out[*i][2] = (tz + r).min(*cz);
+            p_out[*i][2] = nan_min(tz + r, *cz);
         }
         (p_out, uv_out, t_out, src)
     });
@@ -8092,6 +8101,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     jobtrace::register(m)?;   // (the opt-in job trace, tq384 stage 0; JOBTRACE_ABI 1 names its interface)
     demledger::register(m)?;  // (tq334's session answer ledger; DEM_LEDGER_ABI 1 names its interface)
     species::register(m)?;   // (vegetation's species rules, species.rs, PR #1545 (ambafatima); not called by the server yet)
-    m.add("VERSION", 810)?;  // (810: merged; 770: seaislands island_dist, a man-made island the DEM left at the sea's level (seaislands.py; fix-water3); 780: railmesh: the rails' physics boxes only with railways.RAIL_COLLIDE, and a tile's sleepers past TILE_VERTS_MAX thinned evenly over every track (railways.SLEEPER_THIN); specs dual: nameless one-way motorways kept from overlapping too (roads.dual_carriageways, I-581 in Roanoke); 720: junctionsnap hold_crossings: a street held level across a crossed road and at a T of its own rank (grading._hold_crossings, CROSS_HOLD_*); 709: deck_trim_overlaps params[6]: no cut from a point past the other deck's very end (the clamped distance's round cap), without the coplanar cut line; 708: grade_points: a street's lanes (living_street to unclassified) entering a higher road's side band, off its carriageway, start at their own plan at the band's edge and reach the blend at its core (gradebins Pt lrank / hedge, BAND_EDGE_*), no ledge where the band ends; 707: hold_junction_corridors radius per plan: a street held at a junction goes back to its profile on a vertical curve, JUNCTION_HOLD_R_M (the rail branch's 706, renumbered at the merge); 706: railmesh furniture out_of_lanes, a footway panel kept out of every ground road's lanes; 705: planset trim_core: a road's foot (ranked under another piece of its own road) trimmed onto a road meets it at that road's banked surface, not its centre height; 704: planset trim_core never trims a plan onto another piece of its own road (same rid): a ramp's foot split off below its body, grading.ramp_feet; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    m.add("VERSION", 820)?;  // (820: merged; 740 (the roads branch's): a slip road under trunk class takes its own lanes' width, not a freeway ramp's (specs RoadRules::link_rule); a two-way road is made a divided road's carriageway only beside another (dual: the overlap test); a road going straight on into the one other road that does at a junction tapers (tapers road_tapers); planset trim_core marks a trimmed side road's mouth (PLAN_MOUTH_A / B) and pack_core its segments within MOUTH_MET_M (gradebins MOUTH_MET): a built road there eases onto the higher road's ground past its painted edge only where it runs beside it (the driveways branch's 715); 770: seaislands island_dist, a man-made island the DEM left at the sea's level (seaislands.py; fix-water3); 780: railmesh: the rails' physics boxes only with railways.RAIL_COLLIDE, and a tile's sleepers past TILE_VERTS_MAX thinned evenly over every track (railways.SLEEPER_THIN); specs dual: nameless one-way motorways kept from overlapping too (roads.dual_carriageways, I-581 in Roanoke); 720: junctionsnap hold_crossings: a street held level across a crossed road and at a T of its own rank (grading._hold_crossings, CROSS_HOLD_*); 709: deck_trim_overlaps params[6]: no cut from a point past the other deck's very end (the clamped distance's round cap), without the coplanar cut line; 708: grade_points: a street's lanes (living_street to unclassified) entering a higher road's side band, off its carriageway, start at their own plan at the band's edge and reach the blend at its core (gradebins Pt lrank / hedge, BAND_EDGE_*), no ledge where the band ends; 707: hold_junction_corridors radius per plan: a street held at a junction goes back to its profile on a vertical curve, JUNCTION_HOLD_R_M (the rail branch's 706, renumbered at the merge); 706: railmesh furniture out_of_lanes, a footway panel kept out of every ground road's lanes; 705: planset trim_core: a road's foot (ranked under another piece of its own road) trimmed onto a road meets it at that road's banked surface, not its centre height; 704: planset trim_core never trims a plan onto another piece of its own road (same rid): a ramp's foot split off below its body, grading.ramp_feet; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

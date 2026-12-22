@@ -6511,6 +6511,10 @@ STOOP_TREAD = 0.3           # m deep each step
 STOOP_LANDING = 0.6         # m deep the landing at the door
 STOOP_W = 1.3               # m wide the steps
 DOOR_ROAD_M = 30.0          # a front door on the wall facing the nearest road within this
+# ... a detached house's (one that gets a driveway) within this: rural houses set back 30-90 m from their road had no
+# door and no driveway (Smith Mountain Lake, 37.1385,-79.7113, the playtest of 2026-12-21: "no driveway"). Past
+# DOOR_ROAD_M the driveway is drawn only where its straight line crosses no other building (_drive_clear).
+DRIVE_ROAD_M = float(os.environ.get("BNE_DRIVE_ROAD_M", "90"))
 DOOR_CLASSES_SKIP = SHED_CLASSES | INDUSTRIAL_CLASSES
 DOOR_HOUSE_ROAD_M = 70.0    # a house's front door on the wall facing its street within this (not a driveway or track)
 DOOR_HOUSE_MIN_COS = 0.35   # ... a wall facing it at least this squarely (the nearest wall by its middle was often a
@@ -6668,7 +6672,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             mid = MID[i]
             dk = DK[i]
             k = int(K[i])
-            if dk > DOOR_ROAD_M:
+            if dk > (DRIVE_ROAD_M if drives is not None and spec.wall and not storefront else DOOR_ROAD_M):
                 continue
             out = np.array([e[1], -e[0]]) / Le
             if float(dnp.dot(QK[i] - mid, out)) <= 0:
@@ -6716,8 +6720,9 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             q = A[kseg] + t * D[kseg]
             v = p0 - q
             dl = float(dnp.hypot(*v))
-            if SHALF[kseg] + 1.0 < dl < DOOR_ROAD_M:
-                p1 = q + v / dl * (SHALF[kseg] + 0.1)
+            p1 = q + v / max(dl, 1e-9) * (SHALF[kseg] + 0.1)
+            if SHALF[kseg] + 1.0 < dl < DOOR_ROAD_M or (
+                    DOOR_ROAD_M <= dl < DRIVE_ROAD_M and _drive_clear(p0, p1, spec, others)):
                 n = max(2, int(dl // 4.0) + 1)
                 pts = [p0 + (p1 - p0) * (j / (n - 1)) for j in range(n)]
                 drives.append({"m": DRIVEWAY["m"], "w": DRIVEWAY_W, "tl": DRIVEWAY["tl"], "p": DRIVEWAY["p"],
@@ -6745,6 +6750,25 @@ WALL_SIGNS = {"logistics": ("wallsign_logistics", 10.8, 5.8, True), "rentabox": 
               "lemon": ("wallsign_lemon", 11.5, 3.6, True), "burger": ("wallsign_turboburger", 5.8, 2.4, False)}
 WALL_SIGN_SHARE = 0.6
 RESTAURANT_CLASSES = {"restaurant", "fast_food", "cafe"}
+
+
+def _drive_clear(p0, p1, spec, others, step=2.0):
+    """Whether the straight driveway p0 -> p1 crosses none of the other buildings (others: [(spec, ring)], doors')."""
+    from polygon import Path
+    p0, p1 = np.asarray(p0, np.float64), np.asarray(p1, np.float64)
+    n = max(2, int(float(dnp.hypot(*(p1 - p0))) // step) + 2)
+    pts = p0 + (p1 - p0) * np.linspace(0.0, 1.0, n)[:, None]
+    lo, hi = pts.min(0) - DRIVEWAY_W, pts.max(0) + DRIVEWAY_W
+    for other, ring in others:
+        if other is spec:
+            continue
+        r = np.asarray(ring, np.float64)[:, :2]
+        if (r[:, 0].max() < lo[0] or r[:, 0].min() > hi[0] or r[:, 1].max() < lo[1] or r[:, 1].min() > hi[1]
+                or len(r) < 3):
+            continue
+        if Path(r).contains_points(pts).any():
+            return False
+    return True
 
 
 def _sign_in_open(rows, spec, d, out, others):
