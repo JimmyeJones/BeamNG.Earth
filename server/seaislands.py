@@ -38,6 +38,7 @@ round a seed's tile holds every island it can accept), so every process and cell
 import math
 import os
 import threading
+import time
 from collections import OrderedDict
 
 import numpy as np
@@ -55,6 +56,8 @@ EDGE_M = 10.0           # m in from the shore where it reaches ABOVE_M (smoothst
 PORTAL_M = 150.0        # m from a tunnel end on it where it reaches ABOVE_M (smoothstep: at most 1.5 * 5 / 150 = 5 %)
 DONE_KEPT = 4096        # cells whose seeds were looked at, kept
 WINDOWS_KEPT = 4        # seeds' windows kept (3 x TILE_NODES square, ~3 MB each)
+SHORT_RETRY_S = 20.0    # s a look that read something short is answered "short" before it is made again (_short_look)
+SHORT_KEPT = 4096       # such looks kept
 DEM_ZOOM = 16           # the DEM's zoom read for "measured or not"
 HIGH_MARGIN_M = 60.0    # m round a road its tunnel ends can lie (roads.PORTAL_EXTEND_MAX_M past a mapped end, a grid node,
                         # the datum shift): _high's tiles
@@ -90,6 +93,7 @@ class Islands:
         self._done = OrderedDict()      # (cell x, y) z14 -> True: its tunnel ends looked at
         self._tiles = set()             # (tile i, j, seed row, col) looked at
         self._wins = OrderedDict()      # (tile i, j) -> its window's (kind, DEM) (_window)
+        self._shorts = OrderedDict()    # a look that read something short -> when it ended (_short_look)
         self._lows = OrderedDict()      # (tile x, y) z16 -> its lowest height (_high)
         self.islands = {}               # (r0, c0) global node -> (r0, c0, lift (rows, cols) m over SEA_E, padded by 1,
                                         # the lift with its portals' ramps: _portal)
@@ -145,9 +149,15 @@ class Islands:
             if key in self._done:
                 self._done.move_to_end(key)
                 return
+        if self._short_look(("cell", key)):
+            return
+        import revisit
+        f0 = revisit.thread_faults()
         seeds = self._seeds(key)
-        if seeds is None:
-            return                          # (its roads not at hand: asked again next time)
+        if seeds is None:                   # (its roads not at hand: asked again next time)
+            if revisit.thread_faults() != f0:
+                self._was_short(("cell", key))
+            return
         ok = True
         for lat, lon in seeds:
             ok &= self._seed(lat, lon)
@@ -156,6 +166,8 @@ class Islands:
                 self._done[key] = True
                 while len(self._done) > DONE_KEPT:
                     self._done.popitem(last=False)
+        elif revisit.thread_faults() != f0:
+            self._was_short(("cell", key))
 
     def _seeds(self, key):
         """[(lat, lon)] of the ends of the tunnel parts in z14 cell key (x, y), or None when its roads failed."""
@@ -240,6 +252,37 @@ class Islands:
                 return False
         return bool(keys)
 
+    def _surface(self, la, lo):
+        """(wet, level) at the points, without the sea's bathymetry (SeaCarver.surface): asked with it, every read of
+        heights near a tunnel end by the sea was short until NOAA's server had answered for its cell, so nothing planned
+        there was kept, and all of it was made again and again (Norfolk, 2026-12-22)."""
+        f = getattr(self.carver, "surface", None)
+        if f is not None:
+            return f(la, lo)
+        d, lv = self.carver.water(la, lo)
+        return np.asarray(d) > 0, lv
+
+    def _short_look(self, key):
+        """Did look key (a cell's ends, a window) read something short less than SHORT_RETRY_S ago? Then its fault is
+        said again to this reader (whose build is short, as if it had looked itself) and nothing is made: every read of
+        heights near an end whose window was short made the whole window again, 385 times for 2 windows in one road
+        tile's build (Norfolk, 2026-12-22: 74 of its 143 CPU-s)."""
+        import revisit
+        with self._lock:
+            t = self._shorts.get(key)
+        if t is None or time.monotonic() - t >= SHORT_RETRY_S:
+            return False
+        revisit.fault(here=True)
+        return True
+
+    def _was_short(self, key):
+        """Look key read something short just now (_short_look)."""
+        with self._lock:
+            self._shorts[key] = time.monotonic()
+            self._shorts.move_to_end(key)
+            while len(self._shorts) > SHORT_KEPT:
+                self._shorts.popitem(last=False)
+
     def _seed(self, lat, lon):
         """Look for the island under one tunnel end; False when what it read was short (not kept)."""
         import seacarve
@@ -263,10 +306,10 @@ class Islands:
             return False
         if not (float(z1[0]) <= DEM_MAX_M):
             return True
-        d1, _lv1 = self.carver.water(la1, lo1)
+        wet1, _lv1 = self._surface(la1, lo1)
         if revisit.thread_faults() != f0:
             return False
-        if float(d1[0]) > 0:
+        if wet1[0]:
             return True
         ti, tj = ni // TILE_NODES, nj // TILE_NODES
         tk = (ti, tj, nj, ni)
@@ -310,18 +353,21 @@ class Islands:
             got = self._wins.get((ti, tj))
             if got is not None:
                 return got
+        if self._short_look(("window", ti, tj)):
+            return None
         f0 = revisit.thread_faults()
         cols = (c0 + np.arange(n, dtype=np.float64)) * NODE_PX
         rows = (r0 + np.arange(n, dtype=np.float64)) * NODE_PX
         MX, MY = np.meshgrid(cols, rows)
         la, lo = seacarve._lonlat(MX.reshape(-1), MY.reshape(-1))
-        d, lv = self.carver.water(la, lo)
+        wet, lv = self._surface(la, lo)
         dem = np.ascontiguousarray(np.asarray(self.carver.dem.sample(la, lo, DEM_ZOOM), np.float64).reshape(-1))
         if revisit.thread_faults() != f0:
+            self._was_short(("window", ti, tj))
             return None
-        d = np.asarray(d, np.float64).reshape(-1)
+        wet = np.asarray(wet, bool).reshape(-1)
         lv = np.asarray(lv, np.float64).reshape(-1)
-        kind = np.ascontiguousarray(np.where(d > 0, np.where(np.abs(lv - seacarve.SEA_E) < SEA_TOL_M, 0, 2), 1)
+        kind = np.ascontiguousarray(np.where(wet, np.where(np.abs(lv - seacarve.SEA_E) < SEA_TOL_M, 0, 2), 1)
                                     .astype(np.uint8))
         with self._lock:
             self._wins[(ti, tj)] = (kind, dem)

@@ -206,6 +206,37 @@ class IslandsTest(unittest.TestCase):
                 revisit.fault()             # (the build's own are its own as before)
                 self.assertEqual((b.n, revisit.thread_faults() - n), (1, 1))
 
+    def test_a_window_read_short_is_not_made_again_at_every_read(self):
+        import revisit
+        c = FakeCarver()
+        plain, asked, broken = c.water, [], [True]
+
+        def water(la, lo):
+            asked.append(len(np.atleast_1d(la)))
+            if broken[0] and asked[-1] > 1:         # (the window's, not the end's own point)
+                revisit.fault()
+            return plain(la, lo)
+        c.water = water
+        ends = [tuple(float(v) for v in _ll(0.0, y)) for y in (240.0, -240.0)]      # (two ends in one window)
+        i = self.isl(c, ends)
+        la, lo = _ll(np.array([0.0]), np.array([-100.0]))
+        with mock.patch.object(seaislands.time, "monotonic", lambda: now[0]):
+            now = [1000.0]
+            for k in range(5):
+                if k == 1:
+                    made = sum(n > 1 for n in asked)        # (one for each window the ends lie in)
+                with revisit.scope() as b:          # (each reader's build is short, the first and those told so)
+                    self.assertEqual(float(np.asarray(i.apply(la, lo, np.zeros(1)))[0]), 0.0)
+                self.assertFalse(b.complete)
+            self.assertEqual(sum(n > 1 for n in asked), made)
+            broken[0] = False
+            now[0] += seaislands.SHORT_RETRY_S      # (then looked at again, whole)
+            with revisit.scope() as b:
+                z = float(np.asarray(i.apply(la, lo, np.zeros(1)))[0])
+            self.assertAlmostEqual(z, seaislands.ABOVE_M, places=6)
+            self.assertTrue(b.complete)
+            self.assertGreater(sum(n > 1 for n in asked), made)
+
     def test_every_tile_an_end_can_read_is_looked_at(self):
         # (the least a bilinear read of any end within the margin's reach touches is a tile _high read)
         high = np.full((512, 512), 30.0, np.float32)

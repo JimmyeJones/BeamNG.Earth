@@ -300,6 +300,24 @@ class SeaCarveTest(unittest.TestCase):
         self.assertAlmostEqual(d[3], -FakeBathy.BATHY, places=1)
         self.assertTrue(0 < d[1] < d[2] < d[3])
 
+    def test_surface_is_waters_without_the_bathymetry(self):
+        """surface(): the same wet points and levels as water() with the sea's floor and without it, and never short
+        for want of it (every read of heights by the sea was, seaislands, 2026-12-22)."""
+        import revisit
+        m = np.r_[np.linspace(-30, 30, 241), np.linspace(-400, 400, 161)]
+        lat, lon = np.array([south(v) for v in m]), np.full(len(m), LON0)
+        d, lv = seacarve.SeaCarver(BathyMapData(), None).water(lat, lon)
+        self.assertTrue((d > 0).any() and not (d > 0).all())
+        for md in (BathyMapData(), FakeMapData()):          # (its bathymetry to be had, and not)
+            with revisit.scope() as b:
+                wet, level = seacarve.SeaCarver(md, None).surface(lat, lon)
+            np.testing.assert_array_equal(wet, d > 0)
+            np.testing.assert_array_equal(level, lv)
+            self.assertTrue(b.complete)
+        with revisit.scope() as b:
+            seacarve.SeaCarver(FakeMapData(), None).water(lat, lon)
+        self.assertFalse(b.complete)                        # (its floor asked for: short, as before)
+
     def test_no_sea_floor_in_the_mosaic_generic_floor(self):
         """The mosaic's land DEM over a harbour (no depths): the generic floor, not BATHY_MIN (Sydney Harbour)."""
         md = BathyMapData()
