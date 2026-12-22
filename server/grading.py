@@ -254,6 +254,8 @@ APPROACH_YIELD_DZ_M = WALL_CUT_M    # m off the approach's height where it meets
 APPROACH_YIELD_PAD_M = 0.5  # m past the carriageway (and the yielding plan's core round its cut end) it stops
 APPROACH_LOWERED_M = 0.5    # m an approach's vertex was lowered by (tunnel_approach_apply) to be part of the cut stretch
 APPROACH_YIELD_STEP_M = 2.0     # m between the cut stretch's points (its heights read there)
+APPROACH_YIELD_CROSS_RANK = 2      # road_rank (2 x JUNCTION_RANK["service"]) at most of a road crossing the carriageway that
+                            # gives way (service and below); any lower road ending in it does
 # An underwater network's covered section beside a tunnel's open section (side-by-side bores: one boxed in a dip, the
 # other in its trench out to a portal; staggered portals) keeps the ground over it only over its own lanes (its half
 # width), not TUNNEL_KEEP_M past it, where that open section's road lies within that reach: the kept
@@ -8262,6 +8264,15 @@ class _Planner:
                 continue
             level = np.asarray(fast._ef.near_crossers(xy, pz, pts, st, reach, float(APPROACH_YIELD_DZ_M)), bool)
             blk = inside & ~level
+            # (a run through the plan's middle crosses the carriageway: only a minor road gives way there, a street
+            # crossing out of grade is a bridge or a lid the map leaves out (Washington's I-395 trench: a primary cut
+            # out sagged 1.2 m deeper under its tube's top); a run at an end leading onto a bridge is its abutment)
+            minor = (rk % GRADE_RANK_BUILT) <= APPROACH_YIELD_CROSS_RANK
+            edges = np.flatnonzero(np.diff(np.concatenate([[0], blk.astype(np.int8), [0]])))
+            for a, b in zip(edges[::2], edges[1::2]):
+                at0, at1 = a == 0, b == len(blk)
+                if (at0 and p.abut[0]) or (at1 and p.abut[1]) or not (at0 or at1 or minor):
+                    blk[a:b] = False
             if not blk.any():
                 out.append((fid, p))
                 continue

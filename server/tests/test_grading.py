@@ -2087,6 +2087,17 @@ class ApproachPlansTest(unittest.TestCase):
             self.assertEqual(len(q.bank), len(q.xy))                         # (its per-vertex values cut with it)
         self.assertIs([q for f, q in out if f == "equal"][0], equal)
         self.assertIs([q for f, q in out if f == "level"][0], level)
+        # (a street crossing out of grade: a bridge or a lid the map leaves out, kept; Washington's I-395 trench)
+        street = crossing(-14.0, 2.0, 106, 5)
+        self.assertIs([q for f, q in grading._Planner._approach_plans([("road", road), ("street", street)],
+                                                                      [(axy, az, az - 2.0)]) if f == "street"][0],
+                      street)
+        # (a service road ending on a bridge in the carriageway: its abutment, kept)
+        abut = grading.Plan(np.c_[np.full(11, -14.0), np.arange(-40.0, 0.1, 4.0)], np.full(11, 2.0), 4.0,
+                            abut=(False, True), road_half=3.0)
+        abut.rank = 102
+        self.assertIs([q for f, q in grading._Planner._approach_plans([("road", road), ("abut", abut)],
+                                                                      [(axy, az, az - 2.0)]) if f == "abut"][0], abut)
         self.assertEqual(len(service.xy), len(ry))                           # (the stage's plan untouched)
 
     def test_a_road_ending_in_a_portal_trench_gives_way(self):
