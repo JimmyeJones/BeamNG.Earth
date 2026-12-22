@@ -4058,6 +4058,7 @@ class Server:
                                  DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
                                  clip=box, follow=True, q=self.anchor_q(anchor), drawn=drawn,
                                  context=() if roadsys.STRUCTURES else ctx)
+        mesh = blockworker._with_docks(mesh, anchor.frame, box, elev, (x0, y0, 0.0), self.mapdata)
         if self.near_visual != "detail":        # (detail mode: the drawn block paints the squares)
             mesh = blockworker._with_plazas(mesh, anchor.frame, roadsmod.tile_bbox(tx, ty), elev, (x0, y0, 0.0),
                                             self.surface)
@@ -4159,7 +4160,8 @@ class Server:
                 log.warning("lights and fans: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
             try:       # (solar farms, container terminals, marinas, trailer parks, construction sites)
                 props.extend(places.tile_rows(anchor.frame, box, self.mapdata, elev, near_roads, self.country(anchor),
-                                              clearance=clearance[0] if clearance else None))
+                                              clearance=clearance[0] if clearance else None,
+                                              water_at=self.sea.water if self.sea is not None else None))
             except fast.NativeMissing:
                 raise
             except Exception as ex:

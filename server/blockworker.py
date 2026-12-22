@@ -2564,7 +2564,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             log.warning("lights and fans: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         try:           # (solar farms, container terminals, marinas, trailer parks, construction sites)
             props.extend(places.tile_rows(frame, box, _s.md, elev, near_roads, country,
-                                          clearance=clearance[0] if clearance else None))
+                                          clearance=clearance[0] if clearance else None,
+                                          water_at=_s.sea.water if getattr(_s, "sea", None) is not None else None))
         except fast.NativeMissing:
             raise
         except Exception as ex:
@@ -2642,6 +2643,7 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
     mesh = roadmeshmod.build(frame, P.chunks, P.elev, P.origin, lift, clip=P.box, follow=True, q=q, drawn=P.drawn,
                              context=P.ctx, ground=getattr(P, "cover", ()))
     mark("mesh")
+    mesh = _with_docks(mesh, frame, P.box, P.elev, P.origin, getattr(_s, "md", None))
     if not lift:                    # (detail mode, the road lift over the drawn block: the block draws the squares)
         mesh = _with_plazas(mesh, frame, P.box, P.elev, P.origin, getattr(_s, "surface", None))
     mesh = _with_stations(mesh, frame, P.box, P.elev, P.origin, getattr(_s, "md", None),
@@ -3460,6 +3462,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
                              context=ctx, clip_poly=quad,
                              ground=_map_chunks(tile.frame, frame, inputs.get("cover") or []))
     mark("mesh")
+    mesh = _with_docks(mesh, frame, bbox, elev, origin, getattr(_s, "md", None), quad=quad)
     if not lift:                    # (detail mode, the road lift over the drawn block: the block draws the squares)
         mesh = _with_plazas(mesh, frame, bbox, elev, origin, getattr(_s, "surface", None), quad=quad)
     mesh = _with_rail_stations(mesh, frame, bbox, elev, origin, getattr(_s, "md", None), quad=quad,
@@ -4337,8 +4340,8 @@ def _bay_lines(frame, tx, ty, md):
 
 
 def _station_collision(frame, box, elev, md):
-    """(mesh, boxes) of the bus stations' and the railway stations' lean collision in the tile (busstationmesh.collision,
-    railstationmesh.collision), or None."""
+    """(mesh, boxes) of the bus stations', the railway stations' and the docks' lean collision in the tile
+    (busstationmesh.collision, railstationmesh.collision, docks.collision), or None."""
     if md is None:
         return None
     import busstations
@@ -4365,7 +4368,33 @@ def _station_collision(frame, box, elev, md):
                     got = rc if got is None else (plazas.merge(got[0], rc[0]), list(got[1]) + list(rc[1]))
         except Exception:
             log.exception("rail station collision of the tile at %s", tuple(round(float(v), 1) for v in box[:2]))
+    import docks
+    sea = getattr(_st(), "sea", None)
+    if docks.ON and sea is not None:
+        try:
+            dc = docks.collision(frame, md, sea.water, elev, tuple(box), (float(box[0]), float(box[1]), 0.0))
+            if dc[0] is not None:
+                import plazas
+                got = dc if got is None else (plazas.merge(got[0], dc[0]), list(got[1]) + list(dc[1]))
+        except Exception:
+            log.exception("dock collision of the tile at %s", tuple(round(float(v), 1) for v in box[:2]))
     return got
+
+
+def _with_docks(mesh, frame, box, elev, origin, md, quad=None):
+    """The road mesh with the piers over the water near the tile built into it (docks.py): the tile's own triangles only.
+    quad as _with_plazas'."""
+    import docks
+    sea = getattr(_st(), "sea", None)
+    if md is None or sea is None or not docks.ON:
+        return mesh
+    try:
+        import plazas
+        dm = docks.mesh(frame, md, sea.water, elev, tuple(box), origin, overlap=quad is not None)
+        return plazas.merge(mesh, _clip_mesh(dm, origin, quad) if quad is not None else dm)
+    except Exception:                   # no docks rather than no road tile
+        log.exception("docks of the tile at %s", tuple(round(float(v), 1) for v in box[:2]))
+        return mesh
 
 
 def _with_rail_stations(mesh, frame, box, elev, origin, md, quad=None, drawn_fn=None):
