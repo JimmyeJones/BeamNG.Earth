@@ -222,15 +222,16 @@ class Islands:
             with self._lock:
                 low = self._lows.get(k)
             if low is None:
-                f0 = revisit.thread_faults()
+                # (a tile the ends themselves may never read: one not to be had is no fault of the build round this)
                 try:
-                    low = float(np.min(np.asarray(tiles([(DEM_ZOOM, *k)])[(DEM_ZOOM, *k)], np.float32)))
+                    a, whole = revisit.unsaid(lambda k=k: tiles([(DEM_ZOOM, *k)])[(DEM_ZOOM, *k)])
                 except Exception as e:
                     if type(e).__name__ == "Abandoned":
                         raise
-                    return False            # (not to be had: end by end)
-                if revisit.thread_faults() != f0:
-                    return False            # (read short: end by end, which says so to its reader)
+                    return False            # (not to be had: end by end, which says what it misses itself)
+                if not whole:
+                    return False
+                low = float(np.min(np.asarray(a, np.float32)))
                 with self._lock:
                     self._lows[k] = low
                     while len(self._lows) > LOWS_KEPT:

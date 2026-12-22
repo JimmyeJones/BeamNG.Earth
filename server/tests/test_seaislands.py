@@ -188,6 +188,24 @@ class IslandsTest(unittest.TestCase):
             raise OSError("offline")
         self.assertFalse(self.high_of(gone)[0])
 
+    def test_a_tile_read_short_is_no_fault_of_the_build_round_it(self):
+        import revisit
+
+        def short(*_k):
+            revisit.fault()
+            return np.full((512, 512), 30.0, np.float32)
+
+        def gone(*_k):
+            revisit.fault()
+            raise OSError("offline")
+        for tile in (short, gone):
+            with revisit.scope() as b:
+                n = revisit.thread_faults()
+                self.assertFalse(self.high_of(tile)[0])
+                self.assertEqual((b.n, revisit.thread_faults() - n), (0, 0))
+                revisit.fault()             # (the build's own are its own as before)
+                self.assertEqual((b.n, revisit.thread_faults() - n), (1, 1))
+
     def test_every_tile_an_end_can_read_is_looked_at(self):
         # (the least a bilinear read of any end within the margin's reach touches is a tile _high read)
         high = np.full((512, 512), 30.0, np.float32)
