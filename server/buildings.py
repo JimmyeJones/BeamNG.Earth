@@ -808,6 +808,9 @@ MASONRY_WARM = (0.60, 0.30, 0.02)   # brightest channel at least, saturation at 
 MASONRY_PALE = (0.80, 0.08)         # brightest channel at least, saturation at most
 MASONRY_NOT = ("glass", "metal", "steel", "aluminium", "stainless_steel", "plastic")
 MAST_MAX_M2 = 100.0         # m2: a mast's footprint at most ...
+# ... or up to MAST_WIDE_M2 when mapped steel and slender both (LC-39B's three lightning towers, OSM 3D: 240 m2, 146 m
+# of white metal with pyramidal tops, were drawn as 146 m office slabs with windows; the BeamMP test 2026-12-21)
+MAST_WIDE_M2 = 400.0
 MAST_MIN_H = 20.0           # ... this tall ...
 MAST_MATERIALS = ("metal", "steel")     # ... of steel, or slender past MAST_SLENDER (height / sqrt(area))
 MAST_SLENDER = 8.0
@@ -1360,7 +1363,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # the ground to just over its roof is a chimney stack, a turret or a corner bay of the walls: The Plaza's eight
     # stacks and turrets, 86-93 m on 17-81 m² over its 85 m roof, were bare steel masts; streets.gl / Google Earth
     # comparison 2026-11-14)
-    if area <= MAST_MAX_M2 and h is not None and np.isfinite(h) and h >= MAST_MIN_H and not attrs.get("bridge_part") \
+    if h is not None and np.isfinite(h) and (area <= MAST_MAX_M2 or (
+            area <= MAST_WIDE_M2 and str(attrs.get("facade_material") or "").lower() in MAST_MATERIALS
+            and h / math.sqrt(max(area, 1.0)) >= MAST_SLENDER and not part)) \
+            and h >= MAST_MIN_H and not attrs.get("bridge_part") \
             and ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower()) \
             not in ("skillion", "gabled", "hipped", "half-hipped") \
             and (str(attrs.get("facade_material") or "").lower() in MAST_MATERIALS
@@ -3984,6 +3990,56 @@ def industrial_rings(frame, land_layers, x0, y0, margin=50.0, size=256.0):
     return out
 
 
+# An unclassed footprint on or beside an airfield's apron (aeroway=apron: Overture infrastructure class "apron") is a
+# hangar (the BeamMP test 2026-12-21: W91's T-hangars and sheds by its aprons, all Microsoft ML footprints, were drawn
+# as houses): within HANGAR_NEAR_M of the apron's outline, at least HANGAR_MIN_M2.
+APRON_CLASSES = {"apron"}
+HANGAR_NEAR_M = 8.0
+HANGAR_MIN_M2 = 60.0
+
+
+def apron_rings(frame, infra_layers, x0, y0, margin=50.0, size=256.0):
+    """[ring (k, 2) relative to (x0, y0)] of the airfields' aprons (APRON_CLASSES polygons) reaching the tile."""
+    out, seen = [], set()
+    for f in infra_layers:
+        if f is None or len(f.kind) == 0 or f.attrs.get("class") is None:
+            continue
+        cs = f.attrs["class"].astype(str)
+        for i in np.flatnonzero(np.isin(cs, list(APRON_CLASSES)) & (f.kind == 3)):
+            fid = f.ids[i]
+            if fid in seen:
+                continue
+            seen.add(fid)
+            for part in f.parts(i):
+                if not part or len(part[0]) < 3:
+                    continue
+                e, n = mapgeom.enu_xy(f, frame, part[0])
+                xy = np.stack([e - x0, n - y0], 1)
+                if xy[:, 0].max() < -margin or xy[:, 0].min() > size + margin or xy[:, 1].max() < -margin \
+                        or xy[:, 1].min() > size + margin:
+                    continue
+                out.append(xy)
+    return out
+
+
+def _ring_gap(a, b):
+    """The least distance (m) between rings a and b ((k, 2) each): 0 when one's vertex lies in the other."""
+    from polygon import Path
+    a = np.asarray(a, np.float64)[:, :2]
+    b = np.asarray(b, np.float64)[:, :2]
+    if Path(b).contains_points(a).any() or Path(a).contains_points(b).any():
+        return 0.0
+
+    def to_edges(p, r):
+        s0, s1 = r[:-1], r[1:]
+        d = s1 - s0
+        L2 = np.maximum((d * d).sum(1), 1e-12)
+        t = np.clip(((p[:, None, :] - s0[None]) * d[None]).sum(2) / L2[None], 0.0, 1.0)
+        q = s0[None] + t[:, :, None] * d[None]
+        return float(np.sqrt(dnp.sq(p[:, None, :] - q).sum(2)).min())
+    return min(to_edges(a, b), to_edges(b, a))
+
+
 def tank_rings(frame, infra_layers, x0, y0, margin=0.0, size=256.0):
     """[(ring (k, 2) relative to (x0, y0), attrs {class, height?})] of the mapped tanks and silos (TANK_INFRA) whose
     outline reaches the tile."""
@@ -5666,7 +5722,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    tunnels_xy=None, garages_xy=None, supports=None, bridges_xy=None, water_xy=None, decks=None,
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
-                   industrial=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
+                   industrial=None, aprons=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
                    colours=None, structures=None, lidar=None, pois=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
@@ -6163,6 +6219,15 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             cxy = np.asarray(ring, np.float64)[:, :2].mean(0)
             if any(lp.contains_points(cxy[None])[0] for lp in land_paths):
                 at = dict(at, _land="industrial")
+        if aprons and not str(at.get("class") or "").strip() and not str(at.get("name") or "").strip():
+            rxy = np.asarray(ring, np.float64)[:, :2]
+            lo_, hi_ = rxy.min(0) - HANGAR_NEAR_M, rxy.max(0) + HANGAR_NEAR_M
+            x_, y_ = rxy[:, 0], rxy[:, 1]
+            area_ = 0.5 * abs(float(dnp.dot(x_, np.roll(y_, -1)) - dnp.dot(np.roll(x_, -1), y_)))
+            if area_ >= HANGAR_MIN_M2 and any(
+                    (ap[:, 0].max() >= lo_[0]) and (ap[:, 0].min() <= hi_[0]) and (ap[:, 1].max() >= lo_[1])
+                    and (ap[:, 1].min() <= hi_[1]) and _ring_gap(rxy, ap) <= HANGAR_NEAR_M for ap in aprons):
+                at = dict(at, **{"class": "hangar"})
         if tank_paths is not None and look is None and str(at.get("class") or "") not in TANK_CLASSES:
             cxy = np.asarray(ring, np.float64)[:, :2].mean(0)
             for t_, tp in enumerate(tank_paths):
@@ -7285,6 +7350,7 @@ def road_tile_items(
         ),
         tanks=tank_rings(frame, [c.layers.get("infrastructure") for c in cds], x0, y0),
         industrial=industrial_rings(frame, [c.layers.get("land_use") for c in cds], x0, y0),
+        aprons=apron_rings(frame, [c.layers.get("infrastructure") for c in cds], x0, y0),
         bridges_xy=bridge_lines(frame, [c.layers.get("roads") for c in cds], x0, y0),
         water_xy=water_rings(frame, [c.layers.get("water") for c in cds], x0, y0),
         decks=[
@@ -7852,6 +7918,8 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                            west_town=district_town(frame, tile, ty, md),
                            garages_xy=garage_rings(frame, [c.layers.get("infrastructure") for c in cds], x0, y0),
                            supports=support_rings(frame, [c.layers.get("infrastructure") for c in cds], x0, y0),
+                           aprons=apron_rings(frame, [c.layers.get("infrastructure") for c in cds], x0, y0,
+                                              size=x1 - x0),
                            bridges_xy=bridge_lines(frame, [c.layers.get("roads") for c in cds], x0, y0),
                            water_xy=water_rings(frame, [c.layers.get("water") for c in cds], x0, y0),
                            ml_roads_xy=road_lines(frame, [c.layers.get("roads") for c in cds], x0, y0,

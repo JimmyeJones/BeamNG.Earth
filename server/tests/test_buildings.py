@@ -3057,6 +3057,19 @@ class SpireTest(unittest.TestCase):
         house = bld.mapped_pitch("gabled", 4.0, 30.0)
         self.assertEqual(house, bld.MAPPED_PITCH[1], "a 30 m gable on a house: still capped")
 
+    def test_wide_slender_steel_tower_is_a_mast(self):
+        # LC-39B's lightning towers (OSM 3D, 2026-12-21): 240 m2, 146.4 m of white metal, pyramidal: a mast, not a
+        # 146 m office slab; the same footprint in glass, or a stubby metal shed, stays a building
+        ring = np.array([[0, 0], [15.5, 0], [15.5, 15.5], [0, 15.5]], float)
+        tower = {"height": 146.4, "min_height": 1.0, "facade_material": "metal", "facade_color": "#FFFFFF",
+                 "roof_shape": "pyramidal", "roof_height": 145.4}
+        sp = bld.plan(ring, tower, 0, 28.627, -80.621)
+        self.assertEqual((sp.cls, sp.windows), ("mast", False))
+        glass = bld.plan(ring, dict(tower, facade_material="glass"), 0, 28.627, -80.621)
+        self.assertNotEqual(glass.cls, "mast")
+        shed = bld.plan(ring, dict(tower, height=60.0, roof_shape="flat", roof_height=None), 0, 28.627, -80.621)
+        self.assertNotEqual(shed.cls, "mast")
+
     def test_skyline_pyramid(self):
         ring = np.array([[0, 0], [5, 0], [5, 5], [0, 5]], float)
         sp = bld.plan(ring, {"class": "commercial", "height": 121.0, "facade_material": "metal",

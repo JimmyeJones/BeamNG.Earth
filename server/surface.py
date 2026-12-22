@@ -30,6 +30,7 @@ from runtimeprofiler import ThreadPoolExecutor
 import numpy as np
 from PIL import Image, ImageDraw
 
+import aprons
 import beaches
 import fast
 import dmath
@@ -1143,6 +1144,15 @@ PLAZA_CLASSES = {"pedestrian", "plaza"}
 # Substations' yards (Overture infrastructure class substation; powerlines.py fills them with switchgear): crushed
 # stone, as West Coast USA's yard (the gravel layer), 2026-10-26
 YARD_CLASSES = {"substation"}
+HELIPAD_CLASSES = {"helipad"}
+# An airfield's pavement (OSM aeroway=apron polygons, aeroway=taxiway and runway lines: Overture infrastructure classes
+# apron, taxiway, runway): asphalt like a lot (the BeamMP test 2026-12-21: W91's 21 taxiways and 5 aprons were drawn
+# as grass, only its OurAirports runway paved). An apron or a taxiway is paved unless its surface says otherwise (most
+# untagged ones are); a runway line only when its surface says paved (the paved runways are OurAirports' pads already,
+# airportgrade.runway_pads; a grass strip stays grass). A line is buffered to half its width= tag, else the default.
+AIRFIELD_AREA_CLASSES = {"apron"}
+AIRFIELD_LINE_WIDTH_M = {"taxiway": 7.5, "runway": 18.0}     # (FAA design group I: 25 ft taxiways, 60 ft runways)
+AIRFIELD_PAVED = {"paved", "asphalt", "concrete", "concrete:plates", "concrete:lanes", "chipseal", "bitumen", "tarmac"}
 # Crop rows (Overture land_use class farmland). The physics is one dirt polygon — a striped 2 m grid would rumble —
 # and the photo draws the furrows (photo_fields), under the lots and the carriageways.
 FARM_CLASSES = {"farmland"}
@@ -1185,6 +1195,8 @@ def paint_lots(idx, lat, lon, feats_list, us_looks=None):
     grass layer's ground cover grew on lots), the substations' yards as gravel. Pure given us_looks."""
     idx = paint_plazas(idx, lat, lon, feats_list, us_looks)
     idx = _paint(idx, lat, lon, feats_list, _yards, LOOSE)
+    idx = _paint(idx, lat, lon, feats_list, _helipads, ASPHALT)
+    idx = paint_pads(idx, lat, lon, airfield_pads(feats_list))
     return _paint(idx, lat, lon, feats_list, _parking, ASPHALT)
 
 
@@ -1387,9 +1399,102 @@ def pads_mask(frame, x0, y0, size, px, pads):
     return None if a is None else np.round(a * 255.0).astype(np.uint8)
 
 
-def lot_pads(feats_list):
-    """Parking-lot outer rings as (lat, lon) pads for the photo painters (class parking, not grass or gravel)."""
+def _feature_tags(feats, i):
+    import json
+    raw = feats.attrs.get("tags")
+    if raw is None:
+        return {}
+    try:
+        t = json.loads(str(raw[i]) or "{}")
+    except ValueError:
+        return {}
+    return t if isinstance(t, dict) else {}
+
+
+def _width_m(v, default):
+    try:
+        w = float(str(v).lower().replace("m", "").strip())
+    except ValueError:
+        return default
+    return w if 2.0 <= w <= 120.0 else default
+
+
+_AIRFIELD_MEMO = {}
+
+
+def airfield_pads(feats_list):
+    """[(lat (k,), lon (k,))] of the airfields' pavement in feats_list (AIRFIELD_*: the aprons' outer rings, the
+    taxiways and the paved runway lines buffered to their width). Memoized per Features (cells are immutable)."""
+    out = []
+    for feats in feats_list or ():
+        if feats is None or len(feats) == 0 or feats.attrs.get("class") is None:
+            continue
+        key = id(feats)
+        got = _AIRFIELD_MEMO.get(key)
+        if got is None or got[0] is not feats:
+            got = (feats, _airfield_pads_of(feats))
+            _AIRFIELD_MEMO[key] = got
+            while len(_AIRFIELD_MEMO) > 512:
+                _AIRFIELD_MEMO.pop(next(iter(_AIRFIELD_MEMO)))
+        out.extend(got[1])
+    return out
+
+
+def _airfield_pads_of(feats):
+    import parking
+    cls = feats.attrs["class"].astype(str)
+    want = np.flatnonzero(np.isin(cls, list(AIRFIELD_AREA_CLASSES | set(AIRFIELD_LINE_WIDTH_M))))
+    if not len(want):
+        return []
+    surf = feats.attrs.get("surface")
     pads = []
+    for i in want:
+        tags = _feature_tags(feats, i)
+        s_ = str((surf[i] if surf is not None else "") or tags.get("surface") or "").strip().lower()
+        if s_ in ("nan", "none"):
+            s_ = ""
+        c = cls[i]
+        if c == "runway" and s_ not in AIRFIELD_PAVED:
+            continue
+        if s_ in parking.LOT_UNPAVED or (s_ and s_ not in AIRFIELD_PAVED and c != "apron"):
+            continue
+        if c in AIRFIELD_AREA_CLASSES:
+            if int(feats.kind[i]) != mapgeom.POLYGON:
+                continue
+            for part in feats.parts(i):
+                if part and len(part[0]) >= 3:
+                    ring = np.asarray(part[0], np.float64)
+                    pads.append((ring[:, 1].copy(), ring[:, 0].copy()))
+            continue
+        if int(feats.kind[i]) != mapgeom.LINE:
+            continue
+        half = 0.5 * _width_m(tags.get("width"), AIRFIELD_LINE_WIDTH_M[c])
+        for part in feats.parts(i):
+            for ln in part:
+                ln = np.asarray(ln, np.float64)
+                if len(ln) < 2:
+                    continue
+                la0 = float(ln[:, 1].mean())
+                kx = 111320.0 * dmath.cos(math.radians(la0))
+                lo0 = float(ln[:, 0].mean())
+                xy = np.column_stack(((ln[:, 0] - lo0) * kx, (ln[:, 1] - la0) * 110574.0))
+                d = np.diff(xy, axis=0)
+                L = dnp.hypot(d[:, 0], d[:, 1])
+                for (a, b), l_ in zip(zip(xy[:-1], xy[1:]), L):
+                    if l_ < 0.05:
+                        continue
+                    u = (b - a) / l_
+                    n = np.array([-u[1], u[0]]) * half
+                    a2, b2 = a - u * half * 0.5, b + u * half * 0.5     # (a little past each node: joints closed)
+                    q = np.array([a2 + n, b2 + n, b2 - n, a2 - n])
+                    pads.append((la0 + q[:, 1] / 110574.0, lo0 + q[:, 0] / kx))
+    return pads
+
+
+def lot_pads(feats_list):
+    """Parking-lot outer rings as (lat, lon) pads for the photo painters (class parking, not grass or gravel), and the
+    airfields' pavement (airfield_pads)."""
+    pads = list(airfield_pads(feats_list))
     for feats in feats_list:
         if feats is None or len(feats) == 0:
             continue
@@ -1485,6 +1590,13 @@ def _parking(feats):
     return sel
 
 
+def _helipads(feats):
+    """Helipads (Overture infrastructure class helipad, aeroway=helipad: a hospital's pad, 2026-12-21): the asphalt layer,
+    no grass on the pad (its concrete is the generated ground's, genground.INFRA_KIND; its H parking.helipad_markings)."""
+    cls = feats.attrs.get("class")
+    return None if cls is None else np.isin(cls.astype(str), list(HELIPAD_CLASSES))
+
+
 def _yards(feats):
     cls = feats.attrs.get("class")
     return None if cls is None else np.isin(cls.astype(str), list(YARD_CLASSES))
@@ -1570,6 +1682,90 @@ def write_masks(idx, out_dir, stem, south_first=False):
 SNOW_BRIGHT = 165           # mean of r, g, b of the ground photo (0-255) from which a snow candidate stays snow, ...
 SNOW_GREY = 40              # ... with at most this spread between its channels (white, not pale scree)
 LAWN_GREEN = 10             # 2g - r - b of the ground photo above which a lawn candidate stays a lawn
+# Photographed paving (the BeamMP test 2026-12-21: "no parking lot", stall lines on bare dirt, Bojangles on sand, dirt
+# with a loose slab in front of shops; Rocky Mount, Westlake, Burnt Chimney Road). Most small-town lots, aprons and
+# drive-throughs are not mapped in OSM at all (the school at 37.0177,-79.8854 has only its parking_aisle ways, Bojangles
+# at 37.1273,-79.6983 is a lone fast_food node), so paint_lots has nothing to draw, and the land cover gives them
+# built-up (LAWN, then DIRT here: dirt grain), grassland (GRASS: its 3D grass tufts) or bare ground (LOOSE: gravel).
+# The photo shows them plainly: asphalt and concrete are grey with almost no chroma (Virginia's VGIN photos: lots
+# 138-162 grey, max - min channel 8-11, a faint green cast 2g - r - b 8-14), where dormant winter grass is tan
+# (chroma 28-39, r - b ~30) and summer grass green. A PAVE_FROM sample turns ASPHALT where the photo is such grey over
+# most of its footprint, inside a grey area at least PAVE_OPEN_M across (an opening of the mask after closing gaps of
+# PAVE_CLOSE_M: parked cars, stall lines): lots and aprons stay, grey roof edges, narrow paths and most leaf-off tree
+# rows go. Only when the block lists ASPHALT already (its roads: no new material, whose first draw costs ~20 ms).
+PAVE_FROM = (LAWN, DIRT, LOOSE, GRASS, DUSTY, DRYGRASS)
+# Bare ground and scrub (WorldCover 60 / 20: gravel and dusty layers) are paved only this near built-up land (LAWN or
+# DIRT samples): the Rocky Mount school's lot is "bare" in a town; a grey desert flat or badland is not a lot (Moab's
+# outskirts and Las Vegas' desert edge in the offline check, 2026-12-22, were 17-46 % grey without it)
+PAVE_TOWN_ONLY = (LOOSE, DUSTY)
+PAVE_TOWN_M = 30.0
+PAVE_CHROMA = 20            # max - min of r, g, b at most
+PAVE_V = (70, 225)          # mean of r, g, b within (not deep shadow, not a white roof's glare)
+PAVE_GREEN = 18             # 2g - r - b at most
+PAVE_WARM = 14              # |r - b| at most (tan grass and bare soil are warm)
+PAVE_CLOSE_M = 6.0
+PAVE_OPEN_M = 8.0
+
+
+def _photo_paving():
+    """The photo's paving test is for aerial photos: the generated ground (genground.ON, the default) finds the paving in
+    Sentinel-2 itself (genground.s2_paving) and draws it in the photo's own colour, which this test cannot tell from
+    the generator's grey road smear and forest edges (offline 2026-12-22: 2-6 % of a block, mostly roads and
+    wood edges, the Bojangles lot itself missed)."""
+    import genground
+    return not genground.ON
+
+
+def _box_count(mask, k):
+    """Per cell: how many cells of the k x k box around it (k odd, clipped at the edges) are set."""
+    r = k // 2
+    h, w = mask.shape
+    c = np.zeros((h + 2 * r + 1, w + 2 * r + 1), np.int32)
+    c[1:, 1:] = np.pad(mask.astype(np.int32), r).cumsum(0).cumsum(1)
+    return c[k:k + h, k:k + w] - c[:h, k:k + w] - c[k:k + h, :w] + c[:h, :w]
+
+
+def _odd(metres, square):
+    return max(1, int(round(metres / square)) | 1)
+
+
+PAVE_GRID_M = 2.0           # the paving is found on this grid (a 1 m block's samples take their 2 m cell's verdict)
+
+
+def _box_size(shape, k):
+    """_box_count of an all-set mask: the clipped boxes' sizes."""
+    r = k // 2
+
+    def span(n):
+        i = np.arange(n)
+        return np.minimum(i + r, n - 1) - np.maximum(i - r, 0) + 1
+
+    return np.outer(span(shape[0]), span(shape[1])).astype(np.int32)
+
+
+def paved_samples(rgb, n, square):
+    """bool (n, n), row 0 = north: the samples the photo (rgb (px, px, 3), row 0 = north) shows as paving (PAVE_*): its
+    colour averaged over each PAVE_GRID_M cell (a box resize: the 2048 px photo's own pixels cost 0.43 s a 1 m block,
+    this ~0.07 s)."""
+    f = max(1, int(round(PAVE_GRID_M / square)))
+    if n % f:
+        f = 1
+    g, cell = n // f, square * f
+    rgb = np.asarray(rgb, np.uint8)
+    if rgb.shape[:2] != (g, g):
+        rgb = np.asarray(Image.fromarray(rgb, "RGB").resize((g, g), Image.BOX))
+    c = rgb.astype(np.int16)
+    r, gr, b = c[..., 0], c[..., 1], c[..., 2]
+    mx, mn = np.maximum(np.maximum(r, gr), b), np.minimum(np.minimum(r, gr), b)
+    s = r + gr + b
+    m = ((mx - mn <= PAVE_CHROMA) & (s >= 3 * PAVE_V[0]) & (s <= 3 * PAVE_V[1]) & (2 * gr - r - b <= PAVE_GREEN)
+         & (np.abs(r - b) <= PAVE_WARM))
+    if m.any():
+        k = _odd(PAVE_CLOSE_M, cell)
+        m = _box_count(_box_count(m, k) > 0, k) == _box_size(m.shape, k)     # closing (boxes clipped at the edges)
+        k = _odd(PAVE_OPEN_M, cell)
+        m = _box_count(_box_count(m, k) == _box_size(m.shape, k), k) > 0    # erosion, dilation: the opening
+    return np.repeat(np.repeat(m, f, 0), f, 1) if f > 1 else m
 
 
 def photo_lawns(out_dir, ter_name, mask_names_, rgb):
@@ -1578,7 +1774,9 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     over a pale photo looked like snow, Lancaster 2026-10-14). Patches the .ter's layer map and the two
     masks in place, atomically. Returns the number of samples changed. Likewise SNOW (WorldCover "snow and ice")
     where the photo is not snow-white turns LOOSE scree (the Stelvio Pass's summit in late summer: the snow layer's
-    white blur where the orthophoto has grey-brown gravel, the user's reports #40 / #44, 2026-10-17)."""
+    white blur where the orthophoto has grey-brown gravel, the user's reports #40 / #44, 2026-10-17). Then the
+    PAVE_FROM samples the photo shows as paving (paved_samples: unmapped parking lots, aprons, drive-throughs) turn
+    ASPHALT when the block lists it: no grass tufts, dirt grain or gravel on a lot (2026-12-21)."""
     path = os.path.join(out_dir, ter_name)
     with open(path, "rb") as f:
         data = bytearray(f.read())
@@ -1601,8 +1799,18 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     lay = to_glob[lay]
     lawn = lay == LAWN
     snow = lay == SNOW
-    if not lawn.any() and not snow.any():
+    pave = np.isin(lay, PAVE_FROM) if to_local[ASPHALT] != heightmap.TER_HOLE and _photo_paving() \
+        else np.zeros_like(lawn)
+    if pave.any():
+        square = heightmap.SIZE * heightmap.SQUARE / n
+        pave &= paved_samples(rgb, n, square)[::-1]
+        bare = pave & np.isin(lay, PAVE_TOWN_ONLY)
+        if bare.any():          # (grey desert gravel and scrub far from a town keep their ground)
+            town = _box_count(np.isin(lay, (LAWN, DIRT)), _odd(2 * PAVE_TOWN_M, square)) > 0
+            pave &= ~bare | town
+    if not lawn.any() and not snow.any() and not pave.any():
         return 0
+    before = lay
     px = rgb.shape[0]
     rows = np.clip(((n - 1 - np.arange(n)) + 0.5) * px / n, 0, px - 1).astype(np.int64)
     cols = np.clip((np.arange(n) + 0.5) * px / n, 0, px - 1).astype(np.int64)
@@ -1616,19 +1824,21 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
         bare[:] = False
     if to_local[LOOSE] == heightmap.TER_HOLE:
         scree[:] = False
-    k = int(bare.sum() + scree.sum())
-    if not k:
-        return 0
     lay = lay.copy()
     lay[bare] = DIRT
     lay[scree] = LOOSE
+    lay[pave] = ASPHALT
+    changed = lay != before
+    k = int(changed.sum())
+    if not k:
+        return 0
     data[off:off + n * n] = to_local[lay].tobytes()
     tmp = staging.tmp_for(path)
     with open(tmp, "wb") as f:
         f.write(data)
     staging.replace(tmp, path)
     north = lay[::-1]
-    for i in (LAWN, DIRT, SNOW, LOOSE):
+    for i in sorted(set(np.unique(before[changed]).tolist()) | set(np.unique(lay[changed]).tolist())):
         p = os.path.join(out_dir, mask_names_[i])
         tmp = staging.tmp_for(p)
         Image.fromarray(np.where(north == i, 255, 0).astype(np.uint8), "L").save(tmp, format="PNG", compress_level=1)
@@ -2069,6 +2279,14 @@ class Surface:
                     out.append(self.md.cell(key, layers=(layer,), kind="background").layers.get(layer))
                 except Exception as e:      # an unreadable cache file: like a missing one
                     log.debug("surface: %s of %s: %s: %s", layer, key, type(e).__name__, e)
+            if aprons.ON:               # (the unmapped lots round businesses and along aisles, painted as mapped ones)
+                got = aprons.cell_features(self.md, key)
+                if got is None:
+                    for k2, layer in aprons.missing(self.md, key):
+                        self._queue(k2, (layer,))
+                    revisit.fault()     # (left out: nothing built now is kept)
+                elif len(got):
+                    out.append(got)
         return out
 
     def natural_land(self, lat, lon):

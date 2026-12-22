@@ -9,6 +9,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import billboardsource  # noqa: E402
+import towersource  # noqa: E402
 import geodesy  # noqa: E402
 import mapgeom as mg  # noqa: E402
 import worldprops as wp  # noqa: E402
@@ -325,6 +326,36 @@ class WorldPropsTest(unittest.TestCase):
         signs = self.by(rows, "billboard")
         self.assertEqual(len(signs), 2)
         self.assertTrue(any(abs(r[1] - 50.0) < 15.0 and abs(r[2] - 50.0) < 15.0 for r in signs))
+
+    def test_osm_towers_placed_at_their_height_once(self):
+        # the BeamMP test 2026-12-21: OSM's masts (towersource.py; Overture keeps none of them) drawn as the cell tower,
+        # a mapped height scaling it within CELL_SCALE, one within CELL_SAME_M of Overture's tower not drawn twice
+        md = self.md()
+        lat, lon, _ = FRAME.enu_to_geodetic(np.array([50.0, 200.0, 110.0]), np.array([50.0, 200.0, 125.0]), np.zeros(3))
+        got = towersource.features_of(np.array([7, -8, 9]), lat, lon, np.array([60.0, 0.0, 30.0]), np.array([0, 1, 0]))
+        md.tower_osm = type("S", (), {"cells": lambda self, keys: [got]})()
+        rows, _ = wp.tile_props(FRAME, 0, 0, md, elev)
+        cell = sorted(self.by(rows, "celltower"), key=lambda r: r[1])
+        self.assertEqual([round(r[1]) for r in cell], [50, 100, 200])          # (the one at 110,125 is Overture's)
+        self.assertAlmostEqual(cell[0][6], 60.0, places=1)
+        self.assertAlmostEqual(cell[1][6], wp.CELL_H, places=2)
+        self.assertAlmostEqual(cell[2][6], wp.CELL_H, places=2)
+
+    def test_tower_extract_round_trip(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "towers.npz")
+            np.savez_compressed(path, lat=np.array([404400000, 404410000], np.int32),
+                                lon=np.array([-800000000, -799990000], np.int32), id=np.array([5, -6], np.int64),
+                                height_dm=np.array([0, 455], np.uint16), kind=np.array([0, 2], np.uint8))
+            import mapcells
+            key = mapcells.cell_of(40.4405, -79.9995)
+            f = towersource.Source(path).cells([key])[0]
+            self.assertEqual(list(f.ids), ["osm-tower-n000000000005", "osm-tower-w000000000006"])
+            self.assertEqual(list(f.attrs["subtype"]), ["mast", "communications_tower"])
+            self.assertTrue(np.isnan(f.attrs["height"][0]))
+            self.assertAlmostEqual(float(f.attrs["height"][1]), 45.5)
+            self.assertEqual(towersource.Source(os.path.join(d, "none.npz")).cells([key]), [])
 
     def test_barn_replaces_a_fitting_footprint(self):
         rows, skip = self.rows()

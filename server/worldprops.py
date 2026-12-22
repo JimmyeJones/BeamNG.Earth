@@ -50,6 +50,10 @@ BARN_H, BARN_LEN, BARN_LIFT = 8.41, 10.36, 0.0
 BARN_SCALE = (0.7, 1.75)               # outside this the procedural barn fits better than a scaled mesh
 
 CELL_CLASSES = {"communication_tower", "mobile_phone_tower", "radar"}
+# A mapped mast's height draws the cell tower model at it within CELL_SCALE (whole: trees.lua's scale limits 0.3-2.5);
+# an OSM tower (towersource.py) within CELL_SAME_M of one already placed (Overture's) is that one.
+CELL_SCALE = (0.6, 2.5)
+CELL_SAME_M = 30.0
 WATER_CLASSES = {"water_tower"}
 YARD_CLASSES = {"industrial", "works"}
 FARMYARD_CLASS = "farmyard"
@@ -96,6 +100,14 @@ def tile_props(frame, tx, ty, md, elev, lamps=None):
     for feats, rows in land:
         _containers(frame, feats, rows, (x0, y0, x1, y1), bld_rings, roads_xy, boxes)
         _billboards(frame, feats, rows, (x0, y0, x1, y1), roads_xy, placed)
+    towers = getattr(md, "tower_osm", None)
+    if towers is not None:
+        try:
+            for feats in towers.cells(keys) or ():
+                if feats is not None and len(feats):
+                    _towers(frame, feats, None, (x0, y0, x1, y1), placed)
+        except Exception as ex:
+            log.warning("towers: %s: %s", type(ex).__name__, ex)
     osm = getattr(md, "billboard_osm", None)
     if osm is not None:
         try:
@@ -476,6 +488,19 @@ def _ll(frame, x, y):
     return float(la[0]), float(lo[0])
 
 
+def cell_scale(feats, i):
+    """The cell tower model's scale for feature i: its mapped height (the "height" attribute, metres: towersource's,
+    or Overture's) over CELL_H within CELL_SCALE, 1 without one."""
+    hs = feats.attrs.get("height")
+    try:
+        h = float(hs[i]) if hs is not None and i < len(hs) else float("nan")
+    except (TypeError, ValueError):
+        h = float("nan")
+    if not (h == h and h > 0):
+        return 1.0
+    return float(min(max(h / CELL_H, CELL_SCALE[0]), CELL_SCALE[1]))
+
+
 def water_scale(feats, i):
     """The water tower model's scale for feature i: its mapped height (Overture's height attribute, else the height=
     tag, metres) over WATER_H within WATER_SCALE, 1 without one."""
@@ -504,7 +529,8 @@ def _towers(frame, feats, rows, box, placed):
     for i in (range(len(feats.kind)) if rows is None else rows.tolist()):
         kind = str(cls[i])
         if kind in CELL_CLASSES:
-            group, h, lift = "celltower", CELL_H, CELL_LIFT
+            s = cell_scale(feats, i)
+            group, h, lift = "celltower", CELL_H * s, CELL_LIFT * s
         elif kind in WATER_CLASSES:
             s = water_scale(feats, i)
             group, h, lift = "watertower", WATER_H * s, WATER_LIFT * s
@@ -517,6 +543,9 @@ def _towers(frame, feats, rows, box, placed):
             continue
         x, y = _centre(xy)
         if not _inside(x, y, box):
+            continue
+        if group == "celltower" and any(p["group"] == "celltower" and dnp.sq(p["x"] - x) + dnp.sq(p["y"] - y)
+                                        < CELL_SAME_M * CELL_SAME_M for p in placed):
             continue
         fid = ids[i] if ids is not None else (round(x, 1), round(y, 1))
         la, lo = _ll(frame, x, y)

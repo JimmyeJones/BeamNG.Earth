@@ -150,6 +150,38 @@ class RegionsTest(unittest.TestCase):
                          "a pitch over the park (no canopy trees on it); commercial land's lawns paved; an orchard")
 
 
+class S2PavingTest(unittest.TestCase):
+    """Unmapped lots in the Sentinel-2 photo (genground.s2_paving; the BeamMP test 2026-12-21, Bojangles at Westlake)."""
+
+    def _square(self):
+        px, t = 256, 0.5                    # 128 m at 0.5 m texels
+        base = np.full((px, px), gg.LAWN, np.uint8)
+        base[:, 200:] = gg.GRASS            # (grassland is never paved: a dormant field's grey would be)
+        rgb = np.zeros((px, px, 3), np.uint8)
+        rgb[:] = (151, 140, 114)            # dormant lawn and grass: warm (chroma 37)
+        rgb[40:120, 40:140] = (180, 174, 167)       # a 40 x 50 m lot (chroma 13)
+        rgb[:, 200:] = (160, 156, 150)              # grey grassland
+        rgb[180:186, :190] = (150, 150, 146)        # a 3 m grey strip (a road's smear)
+        cover = np.zeros((px, px), np.uint8)
+        return base, rgb, cover, t
+
+    def test_lot_paved_lawn_and_strip_not(self):
+        base, rgb, cover, t = self._square()
+        out = gg.s2_paving(base, rgb, cover, t)
+        self.assertTrue((out[60:100, 60:120] == gg.PAVED).all(), "the lot's middle")
+        self.assertFalse((out[150:256, :200] == gg.PAVED).any(), "the lawn and the grey strip")
+        self.assertTrue((out[:, 200:] == gg.GRASS).all())
+        self.assertTrue((base == np.where(np.arange(256) >= 200, gg.GRASS, gg.LAWN)[None, :]).all(), "base untouched")
+
+    def test_clear_of_roads_and_buildings(self):
+        base, rgb, cover, t = self._square()
+        cover[40:120, 30:36] = 2            # a drawn road along the lot's west side
+        cover[40:60, 100:140] = 4           # a building in its north-east corner
+        out = gg.s2_paving(base, rgb, cover, t)
+        self.assertFalse((out[40:120, 30:46] == gg.PAVED).any(), "6 m off the road")
+        self.assertFalse((out[44:56, 100:140] == gg.PAVED).any(), "the building")
+        self.assertTrue((out[90:110, 60:120] == gg.PAVED).all())
+
 class GenGroundTest(unittest.TestCase):
     def test_border_takes_each_regions_own_colour(self):
         n, col = 96, 48
@@ -510,6 +542,47 @@ class WriteBaseTest(unittest.TestCase):
                 s.write_base(anchor, 0.0, 0.0, rev=2, quick=True)
         self.assertEqual(len(calls), 1 + (0 if s.mapdata is not None else 1),
                          "a quick stand-in without its map data on disk: no generator")
+
+
+class GreenGrassTest(unittest.TestCase):
+    """Grass and lawns in a humid climate read as grass (the BeamMP test 2026-12-21: Virginia "beach sand"); arid
+    places, bare ground and other kinds keep their colour."""
+
+    @staticmethod
+    def _run(lat, lon, kinds, colour=(157, 155, 139)):
+        import geodesy
+        n = 60
+        rgb = np.zeros((n, n, 3), np.uint8)
+        rgb[:] = colour
+        kind = np.full((n, n), gg.LAWN, np.uint8)
+        for k, (r0, r1) in kinds.items():
+            kind[r0:r1] = k
+        return rgb, gg.green_grass(rgb, kind, geodesy.EnuFrame(lat, lon), -30.0, -30.0, 60.0), kind
+
+    @staticmethod
+    def _exg(c):
+        c = np.asarray(c, np.int32)
+        return int(2 * c[..., 1].mean() - c[..., 0].mean() - c[..., 2].mean())
+
+    def test_virginia_lawn_greens_and_bare_keeps(self):
+        rgb, out, kind = self._run(37.1218, -79.7085, {gg.BARE: (0, 10), gg.GRASS: (10, 45)})
+        self.assertGreater(self._exg(out[50:]), 30)              # the lawn (Cfa): green
+        self.assertTrue((out[:10] == rgb[:10]).all())             # bare ground: its own colour
+        self.assertTrue((out[10:15] == rgb[10:15]).all())         # grass within GRASS_BARE_M of it (a berm): kept
+        self.assertGreater(self._exg(out[35:45]), 30)             # grass further off: green
+
+    def test_green_grass_is_kept(self):
+        rgb, out, _ = self._run(51.75, -1.25, {}, colour=(99, 120, 80))
+        self.assertTrue((out == rgb).all())
+
+    def test_arid_and_dry_summer_unchanged(self):
+        for lat, lon in ((38.573, -109.55), (36.24, -115.32), (37.40, -5.95)):     # Moab, Las Vegas, Seville
+            rgb, out, _ = self._run(lat, lon, {gg.GRASS: (0, 20)})
+            self.assertIs(out, rgb, (lat, lon))
+
+    def test_other_kinds_unchanged(self):
+        rgb, out, kind = self._run(37.1218, -79.7085, {gg.PAVED: (0, 30), gg.CROP: (30, 60)})
+        self.assertIs(out, rgb)
 
 
 if __name__ == "__main__":

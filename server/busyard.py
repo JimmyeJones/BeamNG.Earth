@@ -227,7 +227,9 @@ def _ring_dist(ring, pts):
 class YardPlan:
     """One station's level yard: its rings (local metres round lat0, lon0) and the plane z = z0 + gx x + gy y."""
 
-    def __init__(self, rings, dem_sample):
+    def __init__(self, rings, dem_sample, slope_max=FLAT_SLOPE_MAX, max_cut=None):
+        """slope_max: the plane's steepest fall; max_cut: no plane (None) when it would move the kept samples more than
+        this (m; a terraced lot, a lot on a hillside's shoulder: lotlevel.LotGrader)."""
         allla = np.concatenate([np.asarray(la, float) for la, _ in rings])
         alllo = np.concatenate([np.asarray(lo, float) for _, lo in rings])
         self.lat0, self.lon0 = float(allla.mean()), float(alllo.mean())
@@ -256,10 +258,14 @@ class YardPlan:
             coef, *_ = dnp.lstsq(A[keep], z[keep], rcond=None)
         gxy = np.array(coef[:2])
         g = float(dnp.hypot(*gxy))
-        if g > FLAT_SLOPE_MAX:
-            gxy *= FLAT_SLOPE_MAX / g
+        if g > slope_max:
+            gxy *= slope_max / g
         z0 = float(np.mean(z[keep] - (pts[keep, 0] - mx) * gxy[0] - (pts[keep, 1] - my) * gxy[1]))
         self.plane = (float(mx), float(my), z0, float(gxy[0]), float(gxy[1]))
+        if max_cut is not None:
+            moved = z[keep] - (z0 + (pts[keep, 0] - mx) * gxy[0] + (pts[keep, 1] - my) * gxy[1])
+            if float(np.abs(moved).max()) > max_cut:
+                self.plane = None
 
     def inside(self, pts):
         import polygon
@@ -295,6 +301,8 @@ class YardGrader:
     yard near the points levelled. pad_items(lat, lon) -> [(station id, rings)] (surface.Surface.bus_pad_items: the pads
     the road tiles keep, so no map data is read here); dem.sample(lat, lon, zoom) is the terrain."""
 
+    plan_kw = {}            # (YardPlan's slope_max / max_cut: lotlevel.LotGrader's own)
+
     def __init__(self, dem, pad_items):
         self.dem, self.pad_items = dem, pad_items
         self._plans = {}
@@ -310,7 +318,7 @@ class YardGrader:
         import dem as demmod
         lat0 = float(np.mean(np.asarray(rings[0][0], float)))
         zoom = demmod.zoom_for(lat0, FLAT_ZOOM_M)
-        p = YardPlan(rings, lambda la, lo: self.dem.sample(la, lo, zoom))
+        p = YardPlan(rings, lambda la, lo: self.dem.sample(la, lo, zoom), **self.plan_kw)
         with self._lock:
             self._plans[key] = p
             while len(self._plans) > 256:

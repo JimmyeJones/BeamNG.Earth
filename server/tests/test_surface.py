@@ -7,6 +7,7 @@ import sys
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -109,6 +110,7 @@ class ClassifyTest(unittest.TestCase):
         grass = np.full((2, 2), 30, np.uint8)
         self.assertTrue((sf.classify(grass, np.zeros((2, 2)), 2.0, np.full((2, 2), 39.3), np.full((2, 2), -76.6)) == sf.GRASS).all())
 
+    @mock.patch.object(sf, "_photo_paving", lambda: True)          # (the aerial-photo path: genground off)
     def test_photo_lawns_only_where_the_photo_is_green(self):
         import tempfile
         n = 16
@@ -124,13 +126,82 @@ class ClassifyTest(unittest.TestCase):
             with open(os.path.join(d, "b.ter"), "rb") as f:
                 lay = _glob(np.frombuffer(f.read()[5 + 2 * n * n:5 + 3 * n * n], np.uint8).reshape(n, n), used)
             inner = lay[1:-1, 4:-1]                 # (the edge ring is holes)
-            self.assertTrue((inner[: n // 2 - 1] == sf.DIRT).all(), "south half: paved")
+            # (grey paving: an unmapped lot, the asphalt layer the block lists for its roads: photo-paved samples)
+            self.assertTrue((inner[: n // 2 - 1] == sf.ASPHALT).all(), "south half: paved")
             self.assertTrue((inner[n // 2:] == sf.LAWN).all(), "north half: lawn")
             self.assertTrue((lay[1:-1, 1:4] == sf.ASPHALT).all())
             self.assertGreater(changed, 0)
             lawn_mask = np.array(Image.open(os.path.join(d, names[sf.LAWN])))
             self.assertEqual(lawn_mask[1, 8], 255)
             self.assertEqual(lawn_mask[-2, 8], 0)
+            asphalt_mask = np.array(Image.open(os.path.join(d, names[sf.ASPHALT])))
+            self.assertEqual(asphalt_mask[-2, 8], 255)
+
+    def _photo_lawns_layers(self, idx, rgb):
+        import tempfile
+        n = idx.shape[0]
+        with tempfile.TemporaryDirectory() as d:
+            _, used = sf.write_ter(d, "b.ter", np.zeros((n, n), np.uint16), idx)
+            names = sf.write_masks(idx[::-1], d, "b")
+            sf.photo_lawns(d, "b.ter", names, rgb)
+            with open(os.path.join(d, "b.ter"), "rb") as f:
+                return _glob(np.frombuffer(f.read()[5 + 2 * n * n:5 + 3 * n * n], np.uint8).reshape(n, n), used)
+
+    @mock.patch.object(sf, "_photo_paving", lambda: True)          # (the aerial-photo path: genground off)
+    def test_photo_lawns_tan_winter_grass_is_not_paving(self):
+        """Dormant grass (tan: Virginia's winter photos, chroma ~30, a little green) is not paving: lawn and grassland stay."""
+        n = 16
+        idx = np.full((n, n), sf.LAWN, np.uint8)
+        idx[:, :4] = sf.ASPHALT
+        idx[:, 8:] = sf.GRASS
+        rgb = np.zeros((64, 64, 3), np.uint8)
+        rgb[:] = (147, 137, 109)
+        lay = self._photo_lawns_layers(idx, rgb)
+        self.assertTrue((lay[1:-1, 4:8] == sf.LAWN).all())
+        self.assertTrue((lay[1:-1, 8:-1] == sf.GRASS).all())
+
+    @mock.patch.object(sf, "_photo_paving", lambda: True)          # (the aerial-photo path: genground off)
+    def test_photo_paving_needs_the_asphalt_layer(self):
+        """No asphalt listed (no road on the block): the paved photo leaves grassland as it is (no new material)."""
+        n = 16
+        idx = np.full((n, n), sf.GRASS, np.uint8)
+        rgb = np.full((64, 64, 3), (140, 141, 133), np.uint8)
+        lay = self._photo_lawns_layers(idx, rgb)
+        self.assertTrue((lay[1:-1, 1:-1] == sf.GRASS).all())
+
+    @mock.patch.object(sf, "_photo_paving", lambda: True)          # (the aerial-photo path: genground off)
+    def test_photo_paving_bare_ground_only_near_town(self):
+        """Grey bare ground (gravel layer) is paved beside built-up land (a town's unmapped lot), not out in a desert."""
+        n = 64          # (16 m samples: PAVE_TOWN_M reaches the next sample only)
+        idx = np.full((n, n), sf.LOOSE, np.uint8)
+        idx[:, :2] = sf.ASPHALT
+        idx[:, 30:32] = sf.LAWN
+        rgb = np.full((4 * n, 4 * n, 3), (140, 141, 133), np.uint8)
+        lay = self._photo_lawns_layers(idx, rgb)
+        self.assertTrue((lay[2:-2, 32] == sf.ASPHALT).all(), "next to the town")
+        self.assertTrue((lay[2:-2, 50] == sf.LOOSE).all(), "out in the desert")
+
+    def test_photo_paving_off_with_generated_ground(self):
+        """The generated ground finds its paving in Sentinel-2 (genground.s2_paving): no photo test over it."""
+        import genground
+        with mock.patch.object(genground, "ON", True):
+            self.assertFalse(sf._photo_paving())
+        with mock.patch.object(genground, "ON", False):
+            self.assertTrue(sf._photo_paving())
+
+    def test_paved_samples_keeps_areas_not_lines(self):
+        """A 40 m grey lot with parked cars stays; a 3 m grey path (or a leaf-off tree row) does not (2 m samples)."""
+        n = 64
+        sq = 2.0
+        px = 4 * n
+        rgb = np.full((px, px, 3), (150, 140, 105), np.uint8)        # tan grass
+        rgb[40:120, 40:120] = (140, 141, 133)                        # the lot (80 px = 20 samples = 40 m)
+        rgb[60:66, 60:68] = (30, 40, 120)                            # a parked car
+        rgb[180:186, :] = (140, 141, 133)                            # a path 1.5 samples wide
+        m = sf.paved_samples(rgb, n, sq)
+        self.assertTrue(m[12:28, 12:28].all())
+        self.assertFalse(m[44:47, :].any())
+        self.assertFalse(m[:8, :].any())
 
 
 def _glob(lay, used):

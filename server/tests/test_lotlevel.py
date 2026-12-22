@@ -1,0 +1,96 @@
+"""lotlevel.py: mapped parking lots on level ground (the BeamMP test 2026-12-21: the Bridgewater marina's lumpy lot)."""
+import math
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import busyard  # noqa: E402
+import lotlevel  # noqa: E402
+import mapgeom  # noqa: E402
+
+LAT0, LON0 = 37.1433, -79.6708
+KX = 111320.0 * math.cos(math.radians(LAT0))
+
+
+def ll(xy):
+    xy = np.asarray(xy, np.float64)
+    return np.column_stack((LON0 + xy[:, 0] / KX, LAT0 + xy[:, 1] / 110574.0))
+
+
+def box(x, y, w, h):
+    return [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
+
+
+class FakeSurface:
+    def __init__(self, rings, subtypes=None):
+        ids = [f"lot{i}" for i in range(len(rings))]
+        self.f = mapgeom.build("infrastructure", mapgeom.text_column(ids),
+                               [(mapgeom.POLYGON, [[ll(r)]]) for r in rings])
+        self.f.attrs = {"class": mapgeom.text_column(["parking"] * len(rings)),
+                        "subtype": mapgeom.text_column(subtypes or [""] * len(rings))}
+
+    def lots(self, lat, lon):
+        return [self.f]
+
+
+class FakeDem:
+    def __init__(self, fn):
+        self.fn = fn
+
+    def sample(self, la, lo, zoom):
+        x = (np.asarray(lo, np.float64) - LON0) * KX
+        y = (np.asarray(la, np.float64) - LAT0) * 110574.0
+        return self.fn(x, y)
+
+
+def bumpy(x, y):
+    return 100.0 + 0.03 * x + 0.4 * np.sin(x / 3.0) * np.cos(y / 4.0)
+
+
+def at(xy):
+    xy = np.asarray(xy, np.float64)
+    return LAT0 + xy[:, 1] / 110574.0, LON0 + xy[:, 0] / KX
+
+
+class LotLevelTest(unittest.TestCase):
+    def grade(self, rings, pts, fn=bumpy, subtypes=None):
+        g = lotlevel.LotGrader(FakeDem(fn), FakeSurface(rings, subtypes))
+        la, lo = at(pts)
+        z = fn(np.asarray(pts)[:, 0], np.asarray(pts)[:, 1])
+        return z, np.asarray(g.apply(la, lo, z))
+
+    def test_lot_is_its_plane_and_far_ground_kept(self):
+        xs = np.linspace(2, 38, 13)
+        inside = np.array([(x, y) for x in xs for y in np.linspace(2, 28, 9)])
+        z, out = self.grade([box(0, 0, 40, 30)], inside)
+        A = np.column_stack((inside - inside.mean(0), np.ones(len(inside))))
+        res = out - A @ np.linalg.lstsq(A, out, rcond=None)[0]
+        self.assertLess(np.abs(res).max(), 1e-6)                # flat: a plane
+        self.assertGreater(np.abs(z - A @ np.linalg.lstsq(A, z, rcond=None)[0]).max(), 0.2)    # it was lumpy
+        far = np.array([(60.0, 15.0), (-20.0, 10.0)])
+        zf, outf = self.grade([box(0, 0, 40, 30)], far)
+        self.assertTrue(np.allclose(zf, outf))
+
+    def test_two_lots_meet_without_a_step(self):
+        line = np.array([(x, 15.0) for x in np.arange(30.0, 50.0, 0.25)])
+        _, out = self.grade([box(0, 0, 40, 30), box(40, 0, 40, 30)], line,
+                            fn=lambda x, y: 100.0 + 0.0005 * x * x + 0.3 * np.sin(x / 2.0))
+        self.assertLess(np.abs(np.diff(out)).max(), 0.05)       # (0.25 m apart: no jump at x = 40)
+
+    def test_aprons_and_terraces_left_alone(self):
+        pts = np.array([(10.0, 10.0), (20.0, 15.0)])
+        z, out = self.grade([box(0, 0, 40, 30)], pts, subtypes=["apron"])
+        self.assertTrue(np.allclose(z, out))
+        terrace = lambda x, y: 100.0 + np.where(x > 20, 6.0, 0.0)       # a 6 m step: no plane within LOT_MAX_CUT_M
+        z, out = self.grade([box(0, 0, 40, 30)], pts, fn=terrace)
+        self.assertTrue(np.allclose(z, out))
+
+    def test_yard_plan_defaults_unchanged(self):
+        self.assertEqual(busyard.YardGrader.plan_kw, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

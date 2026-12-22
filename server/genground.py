@@ -139,7 +139,8 @@ RAIL_HALF_M = 1.8               # a track's ballast
 # waterway lines: half-width m (a mapped width wins)
 WATERWAY_HALF = {"stream": 1.5, "ditch": 0.8, "drain": 0.8, "canal": 3.0, "river": 4.0, "brook": 1.0}
 # Overture infrastructure class -> kind, drawn over the water (a pier's deck is not water)
-INFRA_KIND = {"pier": BUILT, "dock": BUILT, "breakwater": BARE, "groyne": BARE}
+INFRA_KIND = {"pier": BUILT, "dock": BUILT, "breakwater": BARE, "groyne": BARE,
+              "helipad": CONCRETE}         # (aeroway=helipad: its H, parking.helipad_markings)
 PIER_HALF_M = 1.5               # man_made=pier lines (floating piers, boardwalks over the water)
 HEDGE_HALF_M = 1.2              # barrier=hedge
 TREE_ROW_HALF_M = 3.0           # natural=tree_row
@@ -479,6 +480,147 @@ def base_kinds(classes, lat, lon):
         sub[surfacemod.lawns(lat[urban], lon[urban])] = LAWN
         base[urban] = sub
     return base
+
+
+# Unmapped paving (the BeamMP test 2026-12-21: "no parking lot", Bojangles "on sand", stall lines on dirt, dirt in front
+# of shops; Rocky Mount, Westlake). Most small-town lots and aprons are not in OSM (the Rocky Mount school's lot is only
+# its parking_aisle ways, Bojangles a lone fast_food node), so no polygon makes them paved: WorldCover calls them
+# built-up, and base_kinds a lawn (surface.lawns' patches) or built, drawn in the lot's own Sentinel-2 colour, a pale
+# beige at 10 m, with lawn grain: sand. Sentinel-2 shows them still: a lot is grey with little chroma (Bojangles':
+# max - min channel 12-18 over a 30 x 40 m lot) where dormant grass and lawns round it are warm (29-49). A built, lawn
+# or bare texel turns PAVED (the photo's own colour; the ground's asphalt layer follows from it, surface.photo_lawns)
+# where the 10 m colour is such grey over an area S2_PAVE_OPEN_M across, S2_PAVE_CLEAR_M clear of the drawn roads and
+# the buildings' footprints: their own grey smears ~10 m into a 10 m photo (verges, the halo round a house).
+S2_PAVE_FROM = (BUILT, LAWN, BARE)
+S2_PAVE_CHROMA = 20         # max - min of r, g, b at most
+S2_PAVE_WARM = 20           # |r - b| at most
+S2_PAVE_GREEN = 16          # 2g - r - b at most
+S2_PAVE_SUM = (3 * 70, 3 * 215)
+S2_PAVE_CELL_M = 2.0        # the test's grid (the photo averaged over it): Sentinel-2's pixels are 10 m
+S2_PAVE_CLEAR_M = 6.0
+S2_PAVE_OPEN_M = 14.0
+
+
+def s2_paving(base, s2, cover, t):
+    """base (px, px) with S2_PAVE_FROM texels PAVED where the Sentinel-2 photo s2 (px, px, 3) shows unmapped paving
+    (above); cover: inputs()'s (2: drawn roads, 4: building footprints); t: m a texel. A new array when changed."""
+    import surface as surfacemod
+    cand = np.isin(base, S2_PAVE_FROM)
+    if not cand.any():
+        return base
+    px = base.shape[0]
+    f = max(1, int(round(S2_PAVE_CELL_M / t)))
+    while f > 1 and px % f:
+        f -= 1
+    g, cell = px // f, t * f
+    rgb = np.asarray(s2, np.uint8)[:, :, :3]
+    if f > 1:
+        from PIL import Image
+        rgb = np.asarray(Image.fromarray(np.ascontiguousarray(rgb), "RGB").resize((g, g), Image.BOX))
+    c = rgb.astype(np.int16)
+    r, gr, b = c[..., 0], c[..., 1], c[..., 2]
+    s = r + gr + b
+    grey = ((np.maximum(np.maximum(r, gr), b) - np.minimum(np.minimum(r, gr), b) <= S2_PAVE_CHROMA)
+            & (np.abs(r - b) <= S2_PAVE_WARM) & (2 * gr - r - b <= S2_PAVE_GREEN)
+            & (s >= S2_PAVE_SUM[0]) & (s <= S2_PAVE_SUM[1]))
+    if not grey.any():
+        return base
+    blocked = np.asarray(cover) & 6
+    if f > 1:
+        blocked = blocked.reshape(g, f, g, f).max(axis=(1, 3))
+    k = surfacemod._odd(2 * S2_PAVE_CLEAR_M, cell)
+    grey &= surfacemod._box_count(blocked > 0, k) == 0
+    k = surfacemod._odd(S2_PAVE_OPEN_M, cell)
+    ones = surfacemod._box_size(grey.shape, k)
+    grey = surfacemod._box_count(surfacemod._box_count(grey, k) == ones, k) > 0      # the opening
+    if not grey.any():
+        return base
+    if f > 1:
+        grey = np.repeat(np.repeat(grey, f, 0), f, 1)
+    hit = cand & grey
+    if not hit.any():
+        return base
+    out = base.copy()
+    out[hit] = PAVED
+    return out
+
+
+# Grass in a humid climate reads as grass (the BeamMP test of 2026-12-21, both players all evening in Virginia: lawns,
+# pasture and the ground round shops "beach sand with grass clumps"). Sentinel-2's composite there is a pale khaki at
+# 10 m: Virginia's grass (122, 124, 100), its built-up land's lawns (157, 155, 139), 2g - r - b 26 and 14, against
+# Oxford's grass (99, 117, 89), 46. The generator kept that colour, and surface.photo_lawns, reading it, turned most
+# lawn samples (2g - r - b <= LAWN_GREEN) to the dirt layer: dusty ground under sparse tufts. In a humid Koppen climate
+# (GRASS_HUMID_KOPPEN: A, Cw, Cf, Dw, Df) the GRASS and LAWN texels move toward GRASS_CHROMA (Oxford's grass, per unit
+# of brightness), the more the less green they are (a green texel keeps its colour), and bright ones darken a little
+# toward GRASS_Y (a lawn's 10 m pixel holds its drive and roof too). The climate's weight is bilinear between the
+# Koppen map's 0.1 degree cells (no step at a block or a far square). Untouched: arid, dry-summer (Cs, Ds) and polar
+# climates, every other kind (bare fields, beaches, crops, dunes, desert), and grass within GRASS_BARE_M of bare
+# ground (a beach's berm, a dune's grass, a bare field's edge).
+GRASS_HUMID_KOPPEN = (1, 2, 3, 11, 12, 13, 14, 15, 16, 21, 22, 23, 24, 25, 26, 27, 28)
+GRASS_CHROMA = (-0.03, 0.15, -0.12)     # (r, g, b) - their mean, per unit of the mean
+GRASS_PULL = 0.9                        # share of the way to it a colourless texel goes
+GRASS_Y = 110.0                         # brighter grass darkens toward this ...
+GRASS_DARKEN = 0.6                      # ... this share of the way (at the full pull)
+GRASS_BARE_M = 20.0
+GRASS_GRID = 17                         # climate weights on this many points a side, bilinear between
+
+
+def _humid_weight(frame, x0, y0, size, px):
+    """0..1 per texel (px, px), row 0 = north: how humid the climate is (GRASS_HUMID_KOPPEN), bilinear between the
+    Koppen map's cell centres; a sea cell takes the land's class round it (climate.koppen_at)."""
+    import climate
+    g = GRASS_GRID
+    e = x0 + (np.arange(g) / (g - 1)) * size
+    n = y0 + size - (np.arange(g) / (g - 1)) * size
+    E, N = np.meshgrid(e, n)
+    lat, lon, _ = frame.enu_to_geodetic(E.ravel(), N.ravel(), np.zeros(E.size))
+    res = climate.RES
+    fy, fx = (90.0 - lat) / res - 0.5, (lon + 180.0) / res - 0.5
+    j0, i0 = np.floor(fy).astype(np.int64), np.floor(fx).astype(np.int64)
+    ty, tx = fy - j0, fx - i0
+    memo = {}
+
+    def humid(j, i):
+        k = (int(j), int(i))
+        if k not in memo:
+            memo[k] = 1.0 if climate.koppen_at(90.0 - (k[0] + 0.5) * res,
+                                               (k[1] + 0.5) * res - 180.0) in GRASS_HUMID_KOPPEN else 0.0
+        return memo[k]
+    w = np.array([(1 - b) * ((1 - a) * humid(j, i) + a * humid(j, i + 1)) + b * ((1 - a) * humid(j + 1, i)
+                  + a * humid(j + 1, i + 1)) for j, i, a, b in zip(j0, i0, tx, ty)], np.float32).reshape(g, g)
+    if w.min() == w.max():
+        return np.full((px, px), float(w[0, 0]), np.float32)
+    from PIL import Image
+    return np.asarray(Image.fromarray(w, "F").resize((px, px), Image.BILINEAR), np.float32)
+
+
+def green_grass(rgb, kind, frame, x0, y0, size):
+    """rgb (px, px, 3) uint8 with its GRASS and LAWN texels greened in a humid climate (the comment above). A copy;
+    rgb itself when nothing changes."""
+    grass = (kind == GRASS) | (kind == LAWN)
+    if not grass.any():
+        return rgb
+    px = rgb.shape[0]
+    hw = _humid_weight(frame, x0, y0, size, px)
+    if hw.max() <= 0.0:
+        return rgb
+    import surface as surfacemod
+    near_bare = surfacemod._box_count(kind == BARE, surfacemod._odd(2 * GRASS_BARE_M, size / px)) > 0
+    sel = grass & ~(near_bare & (kind == GRASS)) & (hw > 0)
+    if not sel.any():
+        return rgb
+    c = rgb[sel].astype(np.float32)
+    y = c.mean(1, keepdims=True)
+    chroma = c - y
+    target = y * np.array(GRASS_CHROMA, np.float32)
+    need = 3.0 * target[:, 1]                       # (2g - r - b of the target)
+    have = 3.0 * chroma[:, 1]
+    w = np.clip((need - have) / np.maximum(need, 1.0), 0.0, 1.0) * GRASS_PULL * hw[sel]
+    y2 = y[:, 0] - w * GRASS_DARKEN * np.maximum(y[:, 0] - GRASS_Y, 0.0)
+    out_c = y2[:, None] + (chroma + w[:, None] * (target - chroma)) * (y2 / np.maximum(y[:, 0], 1.0))[:, None]
+    out = rgb.copy()
+    out[sel] = np.clip(np.rint(out_c), 0, 255).astype(np.uint8)
+    return out
 
 
 def _tags(f, i):
@@ -1432,9 +1574,10 @@ def shade_ready(frame, x0, y0, size, keys, dem):
     return ready
 
 
-def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None):
+def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None, s2=None):
     """(kind, region, canopy, complete, poly, dirs, phases) of the square for gen_ground, from the cached map data
-    (never waits: what is missing is queued, a revisit fault, and complete is False)."""
+    (never waits: what is missing is queued, a revisit fault, and complete is False). s2: the square's Sentinel-2
+    photo (px, px, 3): unmapped paving found in it (s2_paving)."""
     import buildings as buildingsmod
     import surface as surfacemod
     fast.require(NEED, "generated ground")
@@ -1495,6 +1638,8 @@ def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None):
             mode = 2
     else:
         floor, mode = tree_floor(frame, x0, y0, size, px, veg, missing)
+    if s2 is not None:
+        base = s2_paving(base, s2, cover, size / px)
     kind, region = fast._ef.gg_regions(np.ascontiguousarray(base), poly, pkinds, line, lkinds, canopy, cover,
                                        float(size / px), floor, mode == 0)
     return kind, region, canopy, bool(complete) and not missing, poly, dirs, phases, floor, mode
@@ -1518,8 +1663,9 @@ def generate(rgb, frame, x0, y0, size, px, md, surface, widths=None, veg=None, d
         raise ValueError(f"generated ground: a {rgb.shape[:2]} photo for {px} px")
     t0 = time.perf_counter()
     kind, region, canopy, complete, poly, dirs, phases, floor, mode = inputs(frame, x0, y0, size, px, md, surface,
-                                                                             widths, veg)
+                                                                             widths, veg, s2=rgb)
     _timed("inputs", t0)
+    rgb = green_grass(rgb, kind, frame, x0, y0, size)
     t = size / px
     # (the global texel grid of the anchor frame: the blocks' texels lie on it, so their lattices agree)
     gc, gr = int(np.floor(x0 / t + 0.5)), int(np.floor(-(y0 + size) / t + 0.5))
