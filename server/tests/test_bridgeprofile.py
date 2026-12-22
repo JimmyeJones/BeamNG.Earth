@@ -338,5 +338,52 @@ class CausewayTest(unittest.TestCase):
         self.assertEqual(bp._water([short], measured=8.7), bp._water([short]), "not a causeway: as before")
 
 
+class OffWaterTest(unittest.TestCase):
+    """A measured deck over water at the water's surface is the water (BridgeProfiles._off_water): a lake bridge whose
+    lidar had no deck returns over most of its span, the lake's own taken for it (2026-12-22)."""
+
+    def setUp(self):
+        import geodesy
+        self.frame = geodesy.EnuFrame(37.14, -79.67)
+        self.bp = roads.BridgeProfiles(self.frame, lambda key: None, lambda la, lo: np.full(np.shape(la), 238.0))
+        self.xy = np.c_[np.linspace(0.0, 300.0, 76), np.zeros(76)]
+        self.s = self.xy[:, 0]
+        wet = (self.s > 20.0) & (self.s < 280.0)
+        self.bp.wet = lambda la, lo: np.where(wet, 3.0, 0.0)                  # 3 m of lake between the shores
+        self.surf = 241.0
+        self.bp._ground = lambda xy: np.where(wet, self.surf - 3.0, 249.0)   # the carved bed, the banks
+
+    def geo(self, z_up):
+        """Geodetic heights for heights up in the frame along the line."""
+        la, lo, _ = self.frame.enu_to_geodetic(self.xy[:, 0], self.xy[:, 1], 0.0)
+        return np.asarray(z_up, np.float64) - np.asarray(self.frame.geodetic_to_enu(la, lo, np.zeros(len(la)))[2])
+
+    def test_water_returns_dropped_deck_kept(self):
+        up = np.full(len(self.s), 249.0)
+        mid = (self.s > 60.0) & (self.s < 240.0)
+        up[mid] = self.surf + 0.4                       # the lake's returns in the middle
+        got = self.bp._off_water(self.xy, self.geo(up))
+        self.assertIsNotNone(got)
+        self.assertTrue(np.isnan(got[mid]).all(), "the water's returns are no deck")
+        self.assertTrue(np.isfinite(got[~mid]).all(), "the deck measured over the water and the banks stays")
+
+    def test_a_low_deck_over_the_water_stays(self):
+        up = np.full(len(self.s), self.surf + 1.6)      # a low trestle, 1.6 m over the water
+        got = self.bp._off_water(self.xy, self.geo(up))
+        self.assertTrue(np.isfinite(got).all())
+
+    def test_nothing_left_keeps_the_inference(self):
+        wet = np.ones(len(self.s), bool)
+        self.bp.wet = lambda la, lo: np.where(wet, 3.0, 0.0)
+        self.bp._ground = lambda xy: np.full(len(np.asarray(xy)), self.surf - 3.0)
+        self.assertIsNone(self.bp._off_water(self.xy, self.geo(np.full(len(self.s), self.surf + 0.2))))
+
+    def test_dry_land_untouched(self):
+        self.bp.wet = lambda la, lo: np.zeros(np.shape(la))
+        self.bp._ground = lambda xy: np.full(len(np.asarray(xy)), 249.0)
+        z = self.geo(np.full(len(self.s), 249.3))       # a deck on the ground (an approach): not this rule's
+        np.testing.assert_array_equal(self.bp._off_water(self.xy, z), z)
+
+
 if __name__ == "__main__":
     unittest.main()
