@@ -43,7 +43,10 @@ import argparse
 import json
 import logging
 import os
-import resource
+try:
+    import resource
+except ImportError:        # (Windows: no resource module; --timing only)
+    resource = None
 import sys
 import time
 
@@ -1654,7 +1657,7 @@ def main():
             json.dump(res, f, sort_keys=True, separators=(",", ":"), allow_nan=False)
             f.write("\n")
         os.replace(a.json + ".tmp", a.json)
-    if a.timing:
+    if a.timing and resource is not None:
         ru = resource.getrusage(resource.RUSAGE_SELF)
         with open(a.timing, "w") as f:
             json.dump({"wall_s": round(time.time() - t0, 1), "cpu_s": round(ru.ru_utime + ru.ru_stime, 1),

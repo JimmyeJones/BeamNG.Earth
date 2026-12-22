@@ -1384,6 +1384,12 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             nf = 2 + int(seed * 2)
         else:
             nf = 2 + int(seed * 3)
+        # a footprint among mapped neighbours (neighbour_tops): at least as tall as the lower of them (NB_*)
+        nb = attrs.get("_nb_top")
+        if nb is not None and not (shed or barn or garage or terminal or church or home or low or industrial
+                                   or west_town or part or cls in HOUSE_CLASSES):
+            nb = min(float(nb), NB_SLENDER * math.sqrt(area))     # (a small footprint among towers: no needle)
+            nf = max(nf, min(NB_MAX_FLOORS, int(round((nb - 0.6) / FLOOR_M))))
     # (Overture writes half_hipped: OSM's half-hipped never matched, its 133 k roofs came out predicted; its saltbox is
     # mostly OSM's double / quadruple saltbox, a gambrel's or a mansard's look: research 2026-11-10)
     roof_given = ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower())
@@ -2004,6 +2010,60 @@ def lidar_wants(at, area):
     cls = str(at.get("class") or "").lower()
     skip = HOUSE_CLASSES | SHED_CLASSES | CANOPY_CLASSES | BRIDGE_CLASSES | GREENHOUSE_CLASSES | set(POWER_CLASSES)
     return area >= bldlidar.MIN_M2 and cls not in skip and not (at.get("landmark") or at.get("ship"))
+
+
+# A footprint with neither height nor floors (and no lidar: bldlidar is the US only) was predicted at two to four storeys
+# whatever stood round it (tester, 2026-12-21: "big cities don't feel like big cities"; Shinjuku's 2,387 such footprints,
+# 42 % of the built area, all drawn 6-16 m among mapped buildings a median 28 m tall). Its mapped neighbours tell more:
+# against the 3DEP lidar over downtown Richmond's no-data footprints (237, 2026-12-21) the prediction read a median 0.78
+# of the lidar (within 25 %: 38 %, mean |log| 0.41); at least as tall as the lower quartile of the mapped tops within
+# NB_R_M, and no taller than NB_SLENDER, 0.97 (45 %, 0.35) (the median of them 1.15: the mapped ones are the taller; a
+# 219 m2 shop among Main Street's towers came out 59 m without the slenderness cap). Off: BNE_BLD_NEIGHBOURS=off.
+NB_ON = os.environ.get("BNE_BLD_NEIGHBOURS", "on") != "off"
+NB_R_M = 150.0          # m round its centre the mapped neighbours are read from
+NB_MIN = 5              # mapped neighbours at least
+NB_Q = 25.0             # the percentile of their tops it reaches at least
+NB_MAX_FLOORS = 40
+NB_SLENDER = 1.0        # its top at most this times the square root of its area (m: 400 m2, 20 m; 2,500 m2, 50 m)
+NB_MIN_M2 = 60.0        # a neighbour's footprint at least (a mapped kiosk says nothing of the block)
+
+
+def neighbour_tops(rings, attrs, mins):
+    """{index: top m} for the footprints of a tile (local rings, their attrs and min heights) that lidar_wants (no
+    height, no floors, not a house or a shed) with NB_MIN mapped neighbours within NB_R_M: the NB_Q percentile of those
+    neighbours' tops (a mapped height; else MAPPED_STOREY_M a mapped storey; else a machine-learned or lidar height read
+    as its mean, ML_MEAN_SHARE). Parts, raised footprints and landmarks are no neighbours."""
+    if not NB_ON or len(rings) < NB_MIN + 1:
+        return {}
+    kc, kh, want = [], [], []
+    for k, (r, at, mh) in enumerate(zip(rings, attrs, mins)):
+        if mh > 0.5 or at.get("building_height") is not None or at.get("landmark") or at.get("ship"):
+            continue
+        r = np.asarray(r, np.float64)[:, :2]
+        area = abs(_area2(r)) / 2
+        h, nf = at.get("height"), at.get("num_floors")
+        h = float(h) if h is not None and np.isfinite(h) and h > 0 else None
+        nf = float(nf) if nf is not None and np.isfinite(nf) and nf > 0 else None
+        src = str(at.get("height_src") or "")
+        # (a mapped height; else mapped storeys, over a machine-learned height too (plan's floors win where the two
+        # disagree); else a mean height (ML, lidar) as its source reads: ML_MEAN_SHARE)
+        top = h if h is not None and src not in MEAN_HEIGHT_SOURCES else \
+            nf * MAPPED_STOREY_M + 0.6 if nf is not None else \
+            h / ML_MEAN_SHARE.get(src, 1.0) if h is not None else None
+        if top is not None and area >= NB_MIN_M2:
+            kc.append(r.mean(0))
+            kh.append(top)
+        elif h is None and nf is None and lidar_wants(at, area):
+            want.append((k, r.mean(0)))
+    if len(kh) < NB_MIN or not want:
+        return {}
+    kc, kh = np.asarray(kc), np.asarray(kh)
+    out = {}
+    for k, c in want:
+        near = kh[np.hypot(kc[:, 0] - c[0], kc[:, 1] - c[1]) < NB_R_M]
+        if len(near) >= NB_MIN:
+            out[k] = float(np.percentile(near, NB_Q))
+    return out
 
 
 def _drop_twins(rings, attrs, looks, mins):
@@ -5870,6 +5930,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     shared = _shared_walls(rings)
     cover = sum(_area2(r) / 2 for r, mh in zip(rings, mins) if mh <= 0.5) / ((x1 - x0) * (y1 - y0))
     town, dense = cover < TOWN_COVERAGE, cover > BRICK_WALK_COVERAGE
+    nb_tops = neighbour_tops(rings, attrs, mins)
     clat, clon, _ = frame.enu_to_geodetic((x0 + x1) / 2, (y0 + y1) / 2, 0.0)
     clat, clon = float(clat), float(clon)
     alpine = False
@@ -5958,6 +6019,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             at = dict(at, _fr_location=(hlat, hlon), _fr_altitude=float(np.nanmean(g_all[i0:i1])),
                       _fr_part=look is not None or mh > .5, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
+        if k in nb_tops and look is None:
+            at = dict(at, _nb_top=nb_tops[k])
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine, cover)
         spec.min_h = mh
         # (a building drawn from its parts (the map's, New York's 3-D model's): its tank on its topmost part, the
@@ -7576,7 +7639,7 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                            lidar=bldlidar.Lazy(frame, x0, y0, x1, y1, ground))
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
-                      built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own)
+                      built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own, dense=dense_squares(items))
     return items, lamps, box
 
 
@@ -7627,19 +7690,39 @@ def built_squares(items, x0, y0, size, sq=256.0):
     return {k for k, v in n.items() if v >= FAR_LAMP_MIN_BLD}
 
 
-def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=256.0, own=None):
+def dense_squares(items, sq=256.0):
+    """The set of (i, j) 256 m squares of a tile (items' rings tile-relative) whose footprints cover POLES_COVERAGE of
+    them or more: a city's dense core, as a near road tile tells it (coverage, furniture.place's town)."""
+    import collections
+    a = collections.Counter()
+    for spec, _gmin, _gmax in items:
+        if (spec.min_h or 0) > 0.5:
+            continue
+        r = np.asarray(spec.ring, np.float64)[:, :2]
+        c = r.mean(0)
+        a[(int(c[0] // sq), int(c[1] // sq))] += abs(_area2(r)) / 2
+    return {k for k, v in a.items() if v >= POLES_COVERAGE * sq * sq}
+
+
+def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=256.0, own=None, dense=None):
     """The lamps of a far tile's streets: [x, y, z] in frame (rounded; z the frame's up at FAR_LAMP_Z over the ground),
     at most FAR_LAMP_MAX. built: the tile's built-up 256 m squares (built_squares); ground(lat, lon) the ground
     (arrays); region: furniture.lamp_region's (the spacing); own: a geotile's box (geotiles.OwnedBox): only its own
-    lamps (each in one tile)."""
+    lamps (each in one tile). dense: the built squares of a dense core (dense_squares): their streets at the dense
+    cores' spacing (furniture.lamp_spacing dense), as the near road tiles light them."""
     import furniture
     import roads as roadsmod
     import fast
     if not built:
         return []
-    table = furniture.lamp_spacing(region)
+    dense = set(dense or ()) & set(built)
+    tables = [(0, furniture.lamp_spacing(region))]
+    if dense:
+        dt = furniture.lamp_spacing(region, dense=True)
+        if dt != tables[0][1]:
+            tables.append((1, dt))
     hw = "na" if furniture._na(region) else None
-    pts, off, spacing, phase, side, lit_any = [], [0], [], [], [], []
+    pts, off, spacing, phase, side, lit_any, mode = [], [0], [], [], [], [], []
     for f in road_layers:
         if f is None or len(f.kind) == 0:
             continue
@@ -7657,13 +7740,16 @@ def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=2
             if highway:
                 every = (furniture.LINK_LAMP_SPACING if sp.link else furniture.HIGHWAY_LAMP_SPACING)[hw]
                 rules = [(every, -float(sp.dir) if sp.dir else (1.0 if furniture._h01(str(f.ids[i]), "pside") < 0.5
-                                                               else -1.0), 0.0)]
-            elif sp.cls in table:
-                every, both = table[sp.cls]
-                sd = 1.0 if furniture._h01(str(f.ids[i]), "side") < 0.5 else -1.0
-                rules = [(every, sd, 0.0)] + ([(every, -sd, every / 2)] if both else [])
+                                                               else -1.0), 0.0, -1)]
             else:
-                continue
+                rules = []
+                sd = 1.0 if furniture._h01(str(f.ids[i]), "side") < 0.5 else -1.0
+                for m_, table in tables:        # (each table's lamps kept in its own squares below)
+                    if sp.cls in table:
+                        every, both = table[sp.cls]
+                        rules += [(every, sd, 0.0, m_)] + ([(every, -sd, every / 2, m_)] if both else [])
+                if not rules:
+                    continue
             ph0 = furniture._h01(str(f.ids[i]), "pphase")
             reach = max(1.0, sp.width / 2 - 1.0)
             parts = roadsmod.ground_parts(f, i) if roadsmod.level_ranges(f, i) else [None]
@@ -7676,13 +7762,14 @@ def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=2
                     continue
                 e, n = mapgeom.enu_xy(f, frame, np.asarray(part, np.float64))
                 xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], 1)
-                for every, sd, shift in rules:
+                for every, sd, shift, m_ in rules:
                     pts.append(xy)
                     off.append(off[-1] + len(xy))
                     spacing.append(every)
                     phase.append(ph0 * every + shift)
                     side.append(sd * reach)
                     lit_any.append(bool(highway and sp.link))
+                    mode.append(m_)
     if not pts:
         return []
     fast.require(87, "lamp_stations")
@@ -7691,8 +7778,11 @@ def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=2
                                 np.asarray(side, np.float64), [x0, y0, x0 + size, y0 + size])
     if not len(st):
         return []
-    keep = [k for k in range(len(st)) if lit_any[int(st[k, 2])]
-            or (int((st[k, 0] - x0) // sq), int((st[k, 1] - y0) // sq)) in built]
+    def kept(k):
+        cell = (int((st[k, 0] - x0) // sq), int((st[k, 1] - y0) // sq))
+        m_ = mode[int(st[k, 2])]
+        return cell in built and (m_ < 0 or len(tables) == 1 or (m_ == 1) == (cell in dense))
+    keep = [k for k in range(len(st)) if lit_any[int(st[k, 2])] or kept(k)]
     st = st[keep]
     if own is not None and len(st):
         st = st[np.asarray(own.owns(st[:, 0], st[:, 1]), bool)]
@@ -7950,7 +8040,7 @@ def sky_items(frame, box, keys, md, ground, lamp_region=None, own=None):
                            parts_min_top=SKY_PARTS_MIN_M, years=years, colours=colours)
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
-                      built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own)
+                      built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own, dense=dense_squares(items))
     _sky_simplify(items)
     items.sort(key=lambda it: (-(float(it[0].height or 0.0) + float(it[0].min_h or 0.0)), str(it[0].seed)))
     picked, n = [], 0

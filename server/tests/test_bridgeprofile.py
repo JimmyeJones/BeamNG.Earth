@@ -291,5 +291,37 @@ class NavPlausible(unittest.TestCase):
         self.assertTrue(bridgetypes.nav_plausible(5.0, 20.0, 2))        # a short span: only 3-80 m
 
 
+class CausewayTest(unittest.TestCase):
+    """A long causeway over the sea (the Chesapeake Bay Bridge-Tunnel's trestles, 2026-12-21)."""
+
+    def test_no_chord_parabola_hump_over_a_long_causeway(self):
+        # one requirement by its high abutment: the single parabola over the 5.4 km chord rose 23.5 m to clear it
+        s = np.linspace(0.0, 5362.0, 5363)
+        g = np.full(len(s), -10.0)
+        req = np.full(len(s), -np.inf)
+        req[14] = 7.4
+        z = roads.curve_profile(s, g, req, 7.0, -1.4)
+        self.assertGreaterEqual(float(z[14]), 7.4 - roads.CHORD_TOL)
+        self.assertLess(float(np.max(z)), 9.0, "no hump over the whole causeway")
+        short = np.linspace(0.0, 80.0, 81)
+        req_s = np.full(len(short), -np.inf)
+        req_s[40] = 6.3
+        self.assertIsNotNone(roads._chord(short, np.zeros(len(short)), req_s, 6.0, 6.0, 0.0, 0.0, 0.06),
+                             "an overpass keeps its gentle parabola")
+
+    def test_a_deck_over_the_sea_stands_over_its_surface(self):
+        import geodesy
+        frame = geodesy.EnuFrame(36.95, -76.12)
+        bp = roads.BridgeProfiles(frame, lambda key: None, lambda la, lo: np.full(np.shape(la), -12.0))
+        bp.wet = lambda la, lo: np.full(np.shape(la), 12.0)         # 12 m of sea all along
+        bp._ground = lambda xy: np.full(len(np.asarray(xy)), -12.0)  # the seabed
+        line = np.c_[np.linspace(0.0, 2000.0, 101), np.zeros(101)]
+        got = bp._water([line])
+        self.assertTrue(got)
+        sea = float(frame.geodetic_to_enu(*frame.enu_to_geodetic(1000.0, 0.0, 0.0)[:2], 0.0)[2])
+        for _k, sc, floor, cc in got:
+            self.assertGreaterEqual(floor + cc, sea + roads.WATER_SEA_CLEAR_M - 0.5, sc)
+
+
 if __name__ == "__main__":
     unittest.main()

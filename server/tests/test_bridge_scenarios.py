@@ -568,6 +568,33 @@ class HiddenUnderCapTest(unittest.TestCase):
         out = roads._cap_hidden_under(lines, zs, comp, pool, 8.0)
         np.testing.assert_array_equal(out[0], zs[0])
 
+    def _held_end(self, on):
+        # a link 3 m under a flyover of a higher level for 150 m, its end held by its road 50 m past the flyover
+        # (the Galleria in Houston, I-610 / US 59: layer 2 under layer 4, both slabs trimmed away, 5-8 m drops)
+        x = np.linspace(0.0, 300.0, 76)
+        xu = np.linspace(100.0, 250.0, 38)
+        lines = [np.c_[x, np.zeros(76), np.zeros(76)], np.c_[xu, np.zeros(38), np.zeros(38)]]
+        spec = types.SimpleNamespace(width=13.0)
+        comp = [("link", 0), ("flyover", 0)]
+        pool = {comp[0]: (spec, lines[0], 0.0, 2.0), comp[1]: (spec, lines[1], 0.0, 4.0)}
+        old = roads.OBS_STACK_KEEP_END_ON
+        roads.OBS_STACK_KEEP_END_ON = on
+        try:
+            return x, roads._cap_hidden_under(lines, [np.full(76, 33.0), np.full(38, 36.0)], comp, pool, 6.0)
+        finally:
+            roads.OBS_STACK_KEEP_END_ON = old
+
+    def test_a_held_end_kept_and_the_deck_out_of_the_trim(self):
+        x, out = self._held_end(True)
+        self.assertEqual((float(out[0][0]), float(out[0][-1])), (33.0, 33.0))
+        under = (x >= 100.0) & (x <= 250.0)
+        self.assertLessEqual(float(out[0][under].max()), 36.0 - roads.OBS_STACK_GAP_M + 1e-6)
+        self.assertLessEqual(float(np.abs(np.diff(out[0]) / np.diff(x)).max()), roads.DECK_GRADE + 1e-6)
+
+    def test_a_held_end_skipped_the_bug(self):
+        x, out = self._held_end(False)
+        np.testing.assert_array_equal(out[0], np.full(76, 33.0))
+
 
 if __name__ == "__main__":
     unittest.main()

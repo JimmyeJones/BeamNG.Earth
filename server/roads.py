@@ -5446,6 +5446,36 @@ def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
     return out
 
 
+def _rejoin(lines, zs, ends, deg, tol=0.01):
+    """Heights zs of parts lines with the ends at each joint (a node of ends, (start node, end node) per part, met by
+    deg[node] > 1 part ends) brought to those ends' mean, each part eased to it from its own heights (deck_blend at
+    OBS_BLEND_DG, as _observed eases to its joints). Parts already meeting within tol m, free ends and parts at no
+    height stay as given. Pure."""
+    import fast
+    at = {}
+    for (a, b), z in zip(ends, zs):
+        z = np.asarray(z, np.float64)
+        if len(z) and np.isfinite(z).all():
+            at.setdefault(a, []).append(float(z[0]))
+            at.setdefault(b, []).append(float(z[-1]))
+    target = {nd: float(np.mean(v)) for nd, v in at.items() if deg.get(nd, 0) > 1 and len(v) > 1
+              and max(v) - min(v) > tol}
+    if not target:
+        return zs
+    out = []
+    for ln, z, (a, b) in zip(lines, zs, ends):
+        z = np.asarray(z, np.float64)
+        if not len(z) or not np.isfinite(z).all() or (a not in target and b not in target):
+            out.append(z)
+            continue
+        xy = np.asarray(ln, np.float64)[:, :2]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        out.append(np.asarray(fast._ef.deck_blend(s, np.ascontiguousarray(z), float(target.get(a, z[0])),
+                                                  float(target.get(b, z[-1])), OBS_BLEND_DG, OBS_BLEND_MIN_M, 0.5),
+                              np.float64))
+    return out
+
+
 DUAL_DECK_M = 30.0      # m: parts of one level parallel within this are one deck's carriageways (_merge_overlaps)
 # BNE_DECK_STRUCT=shadow (RS S2b): set in a thread solving a chain's profile WITHOUT the pairwise mechanisms
 # (_merge_overlaps here, _tie_beside after), the input of the joint height solve (BridgeProfiles._raw_solve). Never set
@@ -5671,6 +5701,7 @@ WATER_CLEAR_MAX = 40.0
 WATER_CAUSEWAY_M = 1500.0
 WATER_CAUSEWAY_CLEAR = 5.0
 WATER_STEP_M = 16.0         # m between a wet run's clearance points
+WATER_SEA_CLEAR_M = WATER_CLEAR_MIN     # m a deck over a wet run stands over the sea's surface at least (BridgeProfiles._water)
 NAV_RUN_M = 100.0           # a wet run this long takes the bridge's navigation clearance (NBI item 39)
 GAP_DIP_M = 2.0             # BridgeProfiles._gap: the chain's lowest ground this far under its highest end, ...
 GAP_LOW_M = 1.5             # ... the stretch within this of it is the water
@@ -5904,6 +5935,7 @@ def _simple_path(lines, graph=None):
 
 CHORD_KINK = 0.02       # curve_profile keeps the straight line between abutments meeting the approaches within this grade
 CHORD_SHELF_M = 1.0     # m
+CHORD_RISE_MAX_M = 2.0  # m the single parabola rises over the chord at most (_chord)
 CHORD_TOL = 0.35        # m a requirement may go short: 0.21 m of it margins, 6 m headroom to 5.86 m at worst
 
 
@@ -5932,6 +5964,11 @@ def _chord(s, g, need, z0, zL, g0, gL, max_grade, cap=None):
     if (short[inner] > 0).any():
         h = float(np.max(short[inner] / p[inner]))
     # its grade out of each abutment, against the approach's there
+    # (a parabola rising more than CHORD_RISE_MAX_M over the chord is not this rule's: on a 5.4 km causeway CHORD_KINK
+    # alone let one rise 27 m to clear a requirement by one abutment, the Chesapeake Bay Bridge-Tunnel's southbound
+    # trestle humped 24 m over the water, 2026-12-21; the curves lift it where it is needed)
+    if h > CHORD_RISE_MAX_M:
+        return None
     if abs(gl + 4.0 * h / L - g0) > CHORD_KINK or abs(gl - 4.0 * h / L - gL) > CHORD_KINK             or 4.0 * h / L > CHORD_KINK or abs(gl) + 4.0 * h / L > max_grade:
         return None
     z = line + h * p
@@ -8780,7 +8817,17 @@ OBS_HID_CARRY_ON = os.environ.get("BNE_OBS_HID_CARRY", "on") != "off"
 OBS_HID_SAME_M = 2.0
 OBS_STACK_CAP_ON = os.environ.get("BNE_OBS_STACK_CAP", "on") != "off"   # (_cap_hidden_under)
 OBS_STACK_FLOOR_ON = os.environ.get("BNE_OBS_STACK_FLOOR", "on") != "off"   # (_cap_hidden_under: not onto a deck under it)
+# (_cap_hidden_under: a cap that would move the hidden deck's end keeps that end, DECK_GRADE back up to it, when the
+# deck still leaves the trim band under the one over it everywhere it was capped. A layer-2 link under the Galleria's
+# layer-4 flyover in Houston (I-610 / US 59), its end held by its road beyond, stood 1.4-4.1 m under the flyover over
+# 50 m: both slabs were trimmed away and the flyover's lanes fell 5-8 m, 2026-12-21. BNE_OBS_STACK_KEEP_END=off: skipped)
+OBS_STACK_KEEP_END_ON = os.environ.get("BNE_OBS_STACK_KEEP_END", "on") != "off"
 OBS_REMERGE_ON = os.environ.get("BNE_OBS_REMERGE", "on") != "off"   # (_observed: _merge_overlaps again)
+# (_observed: the parts at a joint made to meet again after that merge (_rejoin). The merge averages each part with the
+# decks beside it on its own, so two parts of one ramp meeting end to end left it at two heights: I-95's northbound
+# link deck 1f347c8a in downtown Richmond stepped 1.45 m up (26.98 -> 28.43 m) and 0.31 m, 0415dfe1 0.84 m, a wall
+# across every lane, 2026-12-22)
+OBS_REJOIN_ON = os.environ.get("BNE_OBS_REJOIN", "on") != "off"
 OBS_STACK_GAP_M = 4.5   # m: a hidden deck nearer than this under the one over it (its slab trimmed: roadmesh.TRIM_DZ)
 OBS_HID_CARRY_M = 10.0      # m: ... and only from a sample this near the end (a longer carry stays no measurement)
 OBS_UNDER_SHARE = 0.7       # a sample this share of the two half widths from a higher deck's line is under it
@@ -8877,11 +8924,11 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0):
         under = float(dnp.interp(sl, arcs[lo], zs[lo]))
         floors.setdefault(hi, []).append((sh, under + clear))
         if under > top - OBS_STACK_GAP_M:
-            cons.setdefault(lo, []).append((sl, top - clear))
+            cons.setdefault(lo, []).append((sl, top - clear, top))
     out = list(zs)
     for lo, cs in cons.items():
         xy = pts[lo]
-        q = np.array([[dnp.interp(sl, arcs[lo], xy[:, 0]), dnp.interp(sl, arcs[lo], xy[:, 1])] for sl, _ in cs])
+        q = np.array([[dnp.interp(sl, arcs[lo], xy[:, 0]), dnp.interp(sl, arcs[lo], xy[:, 1])] for sl, _, _ in cs])
         cov = _covered_by_higher(q, widths[lo] / 2, levels[lo], comp[lo], pool)
         cs = [c for c, hid in zip(cs, cov) if hid]
         if not cs:
@@ -8898,10 +8945,23 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0):
         capf = np.full(len(s), np.inf)
         for run in runs:
             cf = np.full(len(s), np.inf)
-            for sl, cap in run:
+            for sl, cap, _ in run:
                 cf = np.minimum(cf, cap + DECK_GRADE * np.abs(s - sl))
             if cf[0] < z0[0] - 1e-6 or cf[-1] < z0[-1] - 1e-6:
-                continue    # (it would move an end: the decks meet there, or part there: a joint or an abutment holds it)
+                # (it would move an end: the decks meet there, or part there: a joint or an abutment holds it. The end
+                # kept, DECK_GRADE back up to it from the cap, when that still takes the deck out of the trim
+                # (OBS_STACK_GAP_M under the one over it) at every capped sample: OBS_STACK_KEEP_END)
+                if not OBS_STACK_KEEP_END_ON:
+                    continue
+                keep = np.full(len(s), -np.inf)
+                if cf[0] < z0[0] - 1e-6:
+                    keep = np.maximum(keep, z0[0] - DECK_GRADE * (s - s[0]))
+                if cf[-1] < z0[-1] - 1e-6:
+                    keep = np.maximum(keep, z0[-1] - DECK_GRADE * (s[-1] - s))
+                cf = np.maximum(cf, keep)
+                if any(min(float(dnp.interp(sl, s, z0)), float(dnp.interp(sl, s, cf))) > top - OBS_STACK_GAP_M + 1e-6
+                       for sl, _, top in run):
+                    continue
             capf = np.minimum(capf, cf)
         # nor down onto a deck under it in turn: held a clearance over that one, DECK_GRADE either way from it (I-93
         # by the Zakim Bridge: capped under the ramp over it, it came down to 1.9 m over the ramp crossing under it)
@@ -9016,7 +9076,11 @@ class BridgeProfiles:
                 for sc in np.arange(s[i], s[j] + 1e-6, WATER_STEP_M):
                     out_by = max(0.0, c0 - sc, sc - c1)
                     cc = max(c_low, c - DECK_DESIGN_GRADE * out_by) if nav > 0 else c
-                    out.append((k, float(sc), float(dnp.interp(sc, s, base)), cc))
+                    # (never under the sea's surface plus WATER_SEA_CLEAR_M: over a seabed the DEM has metres under
+                    # the sea a clearance over the ground let a causeway's deck run under the water, Chesapeake Bay
+                    # Bridge-Tunnel's trestle at -1.4 m by its portal island, 2026-12-21)
+                    fl = max(float(dnp.interp(sc, s, base)), float(dnp.interp(sc, s, sea)) + WATER_SEA_CLEAR_M - cc)
+                    out.append((k, float(sc), fl, cc))
                 i = j + 1
         return out
 
@@ -9765,6 +9829,8 @@ class BridgeProfiles:
             # solve, the other a height carried from past the deck, 2 m higher 25 m off their joint; the slabs, cut
             # to the line between them, left the lanes a 2 m wall and a hole, 2026-12-21)
             out = _merge_overlaps(lines, out, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], pins=pins)
+            if OBS_REJOIN_ON:
+                out = _rejoin(lines, out, ends, deg)
         if OBS_STACK_CAP_ON and len(lines) > 1:
             out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)))
         return out
