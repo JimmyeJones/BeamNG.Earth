@@ -50,8 +50,6 @@ local function list(t) return table.concat(t, ',') end
 settings.toggleMap()
 T.check(list(went) == '', 'map key too early: no "Route not found" (' .. list(went) .. ')')
 T.check(#toasts == 1 and toasts[1].msg:find('still loading', 1, true) ~= nil, 'map key too early: the player is told')
-settings.toggleMap()
-T.check(#toasts == 1, 'pressed again at once: one message')
 run(5)
 T.check(list(went) == '', 'still not registered: nothing')
 register('beamngEarthMap')
@@ -174,5 +172,115 @@ run(35)
 register('beamngEarthMap3d')
 run(1)
 T.check(entered == 1 and list(went) == 'beamngEarthMap3d', '3D map open: its screen back, however late (' .. list(went) .. ')')
+
+m3.isActive = function() return false end
+
+-- the player went on meanwhile: no screen over the road or over another screen, a message instead
+local speed = 0
+getPlayerVehicle = function() return { getVelocity = function() return { length = function() return speed end } end } end
+for _, case in ipairs({
+  { 'driving', function() speed = 25 end },
+  { 'in the pause menu', function() went[#went + 1] = 'menu.pause' end },
+}) do
+  reset()
+  went[1] = 'play'
+  settings.toggleMap()
+  run(3)
+  case[2]()
+  local n = #went
+  register('beamngEarthMap')
+  run(1)
+  T.check(#went == n and #toasts == 2 and toasts[2].msg:find('ready', 1, true) ~= nil,
+    case[1] .. ' when the map is ready: told, not opened (' .. list(went) .. ', ' .. #toasts .. ' messages)')
+  speed = 0
+  went[#went + 1] = 'play'
+  run(5)
+  T.check(went[#went] == 'play' and #toasts == 2, case[1] .. ': nor later')
+end
+
+-- the key again while it waits: not wanted any more; a third time: wanted again, and said again
+reset()
+settings.toggleMap()
+run(1)
+settings.toggleMap()
+T.check(not settings.pageWaiting('beamngEarthMap'), 'the key again: cancelled')
+settings.toggleMap()
+T.check(settings.pageWaiting('beamngEarthMap') and #toasts == 2, 'a third time: waits again, told again')
+settings.toggleMap()
+register('beamngEarthMap')
+run(1)
+T.check(list(went) == '' and #toasts == 2, 'cancelled: neither opened nor announced (' .. list(went) .. ')')
+settings.toggleMap()
+T.check(list(went) == 'beamngEarthMap', 'and the key opens it at once then')
+
+-- the same with the 3D map as the key's style
+reset()
+local realGet, realToggle = settings.get, m3.toggle
+settings.get = function(k) if k == 'mapStyle' then return '3d' end return realGet(k) end
+m3.toggle = realEnter
+settings.toggleMap()
+T.check(settings.pageWaiting('beamngEarthMap3d'), '3D style: waits')
+run(1)
+settings.toggleMap()
+register('beamngEarthMap3d')
+local before = entered
+run(1)
+T.check(entered == before and flights == 0, '3D style, the key again: cancelled')
+settings.get, m3.toggle = realGet, realToggle
+
+-- another page of ours asked for, or a screen of the game's: the first one is not wanted any more
+reset()
+settings.toggleMap()
+settings.openSettings()
+register('beamngEarthMap')
+run(1)
+T.check(list(went) == '', 'the settings asked for after the map: the map does not open')
+register('beamngEarthSettings')
+run(1)
+T.check(list(went) == 'beamngEarthSettings', 'the settings do')
+reset()
+settings.toggleMap()
+settings.navigate('play')
+register('beamngEarthMap')
+run(1)
+T.check(list(went) == 'play', 'back to driving: forgotten')
+
+-- the welcome page (the choices before playing) stays due, but not over the road or another screen
+reset()
+went[1] = 'play'
+settings.onClientPostStartMission()
+run(3)
+speed = 25
+register('beamngEarthWelcome')
+run(5)
+T.check(list(went) == 'play', 'welcome ready while driving: not over the road')
+speed = 0
+went[2] = 'menu.pause'
+run(5)
+T.check(list(went) == 'play,menu.pause', 'nor over the pause menu')
+went[3] = 'play'
+run(1)
+T.check(list(went) == 'play,menu.pause,play,beamngEarthWelcome', 'shown when the car stands (' .. list(went) .. ')')
+
+-- the open 3D map's screen: back once the pause menu over it is closed
+reset()
+went[1] = 'play'
+m3.isActive = function() return true end
+settings.navigate('beamngEarthMap3d')
+went[2] = 'menu.pause'
+register('beamngEarthMap3d')
+run(2)
+T.check(list(went) == 'play,menu.pause', '3D map open, pause menu over it: left alone')
+went[3] = 'play'
+run(1)
+T.check(went[#went] == 'beamngEarthMap3d', 'then its screen')
+-- closed while its screen was missing: not brought back
+reset()
+settings.navigate('beamngEarthMap3d')
+m3.isActive = function() return false end
+register('beamngEarthMap3d')
+before = entered
+run(1)
+T.check(list(went) == '' and entered == before, '3D map closed meanwhile: its screen stays away')
 
 T.done('test_pages_waiting')
