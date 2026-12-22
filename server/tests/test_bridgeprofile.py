@@ -322,6 +322,21 @@ class CausewayTest(unittest.TestCase):
         for _k, sc, floor, cc in got:
             self.assertGreaterEqual(floor + cc, sea + roads.WATER_SEA_CLEAR_M - 0.5, sc)
 
+    def test_a_measured_causeway_height_holds_along_its_run(self):
+        import geodesy
+        frame = geodesy.EnuFrame(36.95, -76.12)
+        bp = roads.BridgeProfiles(frame, lambda key: None, lambda la, lo: np.full(np.shape(la), -12.0))
+        bp.wet = lambda la, lo: np.full(np.shape(la), 12.0)
+        bp._ground = lambda xy: np.full(len(np.asarray(xy)), -12.0)
+        line = np.c_[np.linspace(0.0, 4000.0, 201), np.zeros(201)]
+        got = bp._water([line], measured=8.7)
+        self.assertTrue(got)
+        for _k, sc, floor, cc in got:
+            sea = float(frame.geodetic_to_enu(*frame.enu_to_geodetic(sc, 0.0, 0.0)[:2], 0.0)[2])
+            self.assertAlmostEqual(floor + cc, sea + 8.7, delta=0.05, msg=sc)
+        short = np.c_[np.linspace(0.0, 800.0, 41), np.zeros(41)]
+        self.assertEqual(bp._water([short], measured=8.7), bp._water([short]), "not a causeway: as before")
+
 
 if __name__ == "__main__":
     unittest.main()
