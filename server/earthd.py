@@ -1322,6 +1322,16 @@ ROUTE_AHEAD_S = 20.0        # s of driving along the route looked at, at most ..
 ROUTE_AHEAD_MAX_M = 3000.0  # ... and this far
 
 
+# Slower than FAST_BASE_V on the GPS route (the tester, 2026-12-21: "build the blocks along the route ahead, not a
+# straight line"): the next ROUTE_BUILD_N blocks along the route past the one the car will ask for next, looked for at
+# most ROUTE_BUILD_MAX_M along it, built on the prefetch lane only while the live world has nothing else in flight
+# (Server.live_busy: no block, road, far tile or far building job, every loading line full), one at a time (the gate
+# is shut while one builds). A first visit keeps every core it had (37.0125,-76.3235 hit max CPU, 2026-12-21).
+ROUTE_BUILD_N = 2
+ROUTE_BUILD_MIN_V = 4.0     # m/s: moving along it
+ROUTE_BUILD_MAX_M = 2500.0  # m along the route
+
+
 def predict_route_chain(xy, px, py, vx, vy, cx, cy, rule, n, at=None):
     """The next n centres the mod will ask for while the player at (px, py) moving (vx, vy) drives along the route
     polyline xy ((k, 2) in the anchor frame), or None when the player is not on it (ROUTE_NEAR_M, ROUTE_ALIGN). The
@@ -12743,6 +12753,7 @@ class Connection:
                                     (ROUTE_NEAR_M, ROUTE_ALIGN, ROUTE_STEP_M, ROUTE_AHEAD_S, ROUTE_AHEAD_MAX_M))
 
     def _pose_refresh(self, aid, tree):
+        self.route_build_ahead(aid)
         self.maybe_prefetch()
         self.send_ready_set()
         first = self.bridge_lane(aid, tree)
@@ -12824,6 +12835,45 @@ class Connection:
                 del self.nav_wait[k]
         done, wanted = self.roads.progress() if self.roads is not None else (0, 0)
         return (wanted > 0 and done * 2 >= wanted) or time.monotonic() - t0 >= NAV_WAIT_S
+
+    def route_build_ahead(self, aid):
+        """On the GPS route below the fast chain's speed, with the live world idle: the blocks along the route ahead
+        (ROUTE_BUILD_N past the next one) as the predicted chain, and the next block the route's own (a turn: the
+        straight prediction's block is not the one asked for). The blocks maybe_prefetch then builds. Whether it did."""
+        if not ROUTE_BUILD_N or aid != self.active or not self.following or getattr(self, "predicted_chain", None):
+            return False
+        vx, vy = self.vel
+        speed = math.hypot(vx, vy)
+        if not ROUTE_BUILD_MIN_V <= speed <= FAST_BASE_V:
+            return False
+        base = self.pending_block or self.block
+        if base is None:
+            return False
+        xy = self.route_xy(aid)
+        if xy is None:
+            return False
+        live_busy = getattr(self.s, "live_busy", None)
+        if live_busy is None or live_busy():
+            return False
+        fast.require(578, "terrain route prediction")
+        at = {}
+        px, py = self.focus
+        cs = fast._ef.follow_route(self.s.follow, np.asarray(xy, np.float64), (px, py), (vx, vy), (base.cx, base.cy),
+                                   ROUTE_BUILD_N + 1, FRAME_S, (ROUTE_NEAR_M, ROUTE_ALIGN, ROUTE_STEP_M,
+                                                                ROUTE_BUILD_MAX_M / speed, ROUTE_BUILD_MAX_M), at)
+        if not cs:
+            return False
+        layout = self.s.layout
+        blocks = [layout.block_at(*c) for c in cs]
+        if self.predicted_block is not None:
+            self.predicted_block, blocks = blocks[0], blocks[1:]
+        pat = getattr(self, "predicted_at", None)
+        if isinstance(pat, dict):
+            pat.update(at)
+        else:
+            self.predicted_at = at
+        self.predicted_chain = blocks
+        return True
 
     def route_xy(self, aid):
         """The last planned GPS route's line in anchor aid's frame ((k, 2), kept per route and anchor), or None."""

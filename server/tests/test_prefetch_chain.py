@@ -42,5 +42,49 @@ class PrefetchChainTest(unittest.TestCase):
         self.assertIsNone(earthd.predict_route_chain(None, 0.0, 0.0, v, 0.0, 0.0, 0.0, rule, 5), "no route")
 
 
+    def test_route_build_ahead(self):
+        """Below the fast chain's speed on the GPS route, with the live world idle: the blocks along the route ahead
+        (ROUTE_BUILD_N past the next) round a corner; none while anything is in flight, off the route, too slow or
+        fast (the kernel's fast chain then)."""
+        import types
+        import numpy as np
+        rule = earthd.FOLLOW_RULES[1024.0]
+        busy = [False]
+        layout = types.SimpleNamespace(block_at=lambda cx, cy: types.SimpleNamespace(cx=cx, cy=cy))
+        s = types.SimpleNamespace(follow=rule, layout=layout, live_busy=lambda: busy[0])
+        route = np.array([[-200.0, 0.0], [150.0, 0.0], [150.0, 4000.0]])    # 45 mph east, north at x = 150
+
+        def conn(v=20.0, at=(0.0, 0.0), predicted=None):
+            c = types.SimpleNamespace(s=s, active=1, following=True, vel=(v, 0.0), focus=at, predicted_chain=[],
+                                      predicted_block=predicted, predicted_at={}, pending_block=None,
+                                      block=types.SimpleNamespace(cx=0.0, cy=0.0))
+            c.route_xy = lambda aid: route
+            return c
+        c = conn()
+        self.assertTrue(earthd.Connection.route_build_ahead(c, 1))
+        got = [(b.cx, b.cy) for b in c.predicted_chain]
+        self.assertEqual(len(got), earthd.ROUTE_BUILD_N + 1, got)
+        self.assertEqual(len(set(got)), len(got), "no repeats")
+        self.assertGreater(max(y for _, y in got), 200.0, "round the corner, north")
+        self.assertEqual(set(c.predicted_at), set(got), "where each is asked (ready_will_do)")
+        c = conn(predicted=types.SimpleNamespace(cx=1024.0, cy=0.0))
+        self.assertTrue(earthd.Connection.route_build_ahead(c, 1))
+        self.assertEqual(len(c.predicted_chain), earthd.ROUTE_BUILD_N, "the next block the route's, then N more")
+        busy[0] = True
+        c = conn()
+        self.assertFalse(earthd.Connection.route_build_ahead(c, 1), "anything in flight: no route blocks")
+        self.assertEqual(c.predicted_chain, [])
+        busy[0] = False
+        self.assertFalse(earthd.Connection.route_build_ahead(conn(at=(0.0, 300.0)), 1), "off the route")
+        self.assertFalse(earthd.Connection.route_build_ahead(conn(v=1.0), 1), "standing")
+        self.assertFalse(earthd.Connection.route_build_ahead(conn(v=earthd.FAST_BASE_V + 1), 1), "fast: the kernel's chain")
+        c = conn()
+        c.route_xy = lambda aid: None
+        self.assertFalse(earthd.Connection.route_build_ahead(c, 1), "no route")
+        c = conn()
+        c.active = 2
+        self.assertFalse(earthd.Connection.route_build_ahead(c, 1), "another anchor's pose")
+
+
 if __name__ == "__main__":
     unittest.main()
