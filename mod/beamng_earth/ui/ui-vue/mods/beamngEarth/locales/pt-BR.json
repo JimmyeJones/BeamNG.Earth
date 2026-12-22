@@ -718,7 +718,7 @@
   "settings.item.cliffTextures.name": "Texturas rochosas",
   "settings.item.clouds.desc": "Uma camada de nuvens volumétricas que acompanha o terreno sob o carro.",
   "settings.item.clouds.name": "Nuvens",
-  "settings.item.connection.desc": "Conexão com o aplicativo BeamNG.Earth (127.0.0.1:47613), que gera o mundo, e ID da sessão atribuído ao jogo.",
+  "settings.item.connection.desc": "Conexão com o aplicativo BeamNG.Earth, que gera o mundo, e ID da sessão atribuído ao jogo.",
   "settings.item.connection.name": "Aplicativo auxiliar",
   "settings.item.contributors.desc": "Usuários do GitHub cujo código foi integrado a esta versão. Obrigado! Clique em um nome para abrir o perfil no GitHub.",
   "settings.item.contributors.name": "Colaboradores",

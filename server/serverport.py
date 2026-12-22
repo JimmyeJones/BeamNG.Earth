@@ -1,0 +1,221 @@
+"""The world server's port: the usual one when it can be had, any other free one when not, and how the game finds it.
+
+The usual port (47613) can be unavailable with no program on it: Windows lets drivers and WSL2 (networkingMode=mirrored:
+44620-48715 while it runs, 2026-12-22) reserve ranges, a bind there fails with 10048 or 10013 and no list names the
+range, so the only test is the bind itself. listen() then takes any free port. The game learns the port from a file in
+its own user folder (publish: <user folder>/temp/beamngEarth/server.json, beside srvrestart's restart.key), which every
+way of starting the game reads alike (Steam, BeamMP, the player by hand, before or after the app); a launch option
+reaches only the games we start.
+
+The file names the server too (id, random per run), because a port alone proves nothing: a file left by a killed server
+can name a port another program has now, and another game folder's server can hold the usual port. So whoever connects
+asks first ('server_who'; the mod: net.lua; Python: ask) and the server answers its id ('server_here'), before anything
+else is said: only the id in one's own folder's file is one's own server. Servers older than this answer no 'server_who'
+but any hello; their hello names their session, whose folder shows which game folder they serve.
+
+A port given by hand (--port N, N not the usual one) is used or refused, never replaced, and not published: the game is
+told with -bngeport N, so a test server beside the player's own on the same folder changes nothing for the player.
+
+No imports from the server: the launcher loads this file too."""
+import json
+import os
+import re
+import secrets
+import socket
+import struct
+import time
+
+USUAL = 47613               # (net.lua's USUAL_PORT; test_serverport compares them)
+HOST = "127.0.0.1"          # (this PC only, on any port)
+FILE = "server.json"        # in the game's temp/beamngEarth (net.lua's PORT_FILE)
+CONNECT_S = 0.3             # a listener's connection is accepted by the system at once; a refusal takes Windows 2 s
+HELLO_AFTER_S = 1.0         # no answer to 'server_who' this long: an older server? (a bare hello)
+ASK_S = 4.0
+MAX_ANSWER = 1 << 20        # a longer frame is no answer of ours (another program's bytes read as a length)
+_ID = re.compile(r"[0-9a-f]{32}")
+_SESSION = re.compile(r"[0-9A-Za-z-]{1,64}")
+
+
+class PortError(Exception):
+    """The server cannot listen: the text is for the player."""
+
+
+def folder(user_dir):
+    return os.path.join(user_dir, "temp", "beamngEarth")
+
+
+def read(root):
+    """(port, id) of the file in root (folder(user_dir)), or None."""
+    try:
+        with open(os.path.join(root, FILE), encoding="utf-8") as f:
+            d = json.loads(f.read(4096))
+        port, sid = d["port"], d["id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if type(port) is int and 0 < port < 65536 and isinstance(sid, str) and _ID.fullmatch(sid):
+        return port, sid
+    return None
+
+
+def publish(root, port, sid):
+    """The file written whole or not at all; False when it cannot be."""
+    path = os.path.join(root, FILE)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        os.makedirs(root, exist_ok=True)
+        with open(tmp, "w", encoding="ascii") as f:
+            json.dump({"port": port, "id": sid}, f)
+        for left in range(9, -1, -1):
+            try:
+                os.replace(tmp, path)
+                return True
+            except PermissionError:     # (Windows: the game reads the old one this moment)
+                if not left:
+                    raise
+                time.sleep(0.05)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return False
+
+
+async def keep(root, port, sid, every=5.0):
+    """While the server runs: its file written again when it is gone (the game's temp folder emptied by the player or
+    the game). One of a later server is left alone."""
+    import asyncio
+    while True:
+        await asyncio.sleep(every)
+        if not os.path.exists(os.path.join(root, FILE)):
+            await asyncio.to_thread(publish, root, port, sid)
+
+
+def withdraw(root, sid):
+    """The file removed at the server's end, unless a later server wrote its own."""
+    ad = read(root)
+    if ad is not None and ad[1] == sid:
+        try:
+            os.remove(os.path.join(root, FILE))
+        except OSError:
+            pass
+
+
+def _frame(msg):
+    data = json.dumps(msg, separators=(",", ":")).encode()
+    return struct.pack("<I", len(data)) + data
+
+
+def ask(port, timeout=ASK_S, hello_after=HELLO_AFTER_S):
+    """Who listens on 127.0.0.1:port: ("new", id or None), ("old", session id or None) for a server from before
+    'server_who', or None (nobody, or not a BeamNG.Earth server)."""
+    end = time.monotonic() + timeout
+    said_hello = False
+    buf = b""
+    try:
+        with socket.create_connection((HOST, port), timeout=CONNECT_S) as s:
+            s.sendall(_frame({"type": "server_who"}))
+            hello_at = time.monotonic() + hello_after
+            while True:
+                now = time.monotonic()
+                if now >= end:
+                    return None
+                if not said_hello and now >= hello_at:
+                    s.sendall(_frame({"type": "hello", "protocol": 4}))
+                    said_hello = True
+                s.settimeout(max(0.01, (end if said_hello else min(end, hello_at)) - now))
+                try:
+                    data = s.recv(65536)
+                except socket.timeout:
+                    continue
+                if not data:
+                    return None
+                buf += data
+                while len(buf) >= 4:
+                    n = struct.unpack_from("<I", buf)[0]
+                    if n > MAX_ANSWER:
+                        return None
+                    if len(buf) < 4 + n:
+                        break
+                    try:
+                        m = json.loads(buf[4:4 + n])
+                        kind = m["type"]
+                    except (ValueError, KeyError, TypeError):
+                        return None
+                    buf = buf[4 + n:]
+                    if kind == "server_here":
+                        return "new", m.get("id")
+                    if kind == "hello" and "protocol" in m:
+                        if m.get("serverId"):
+                            return "new", m["serverId"]
+                        return "old", m.get("sessionId")
+    except OSError:
+        return None
+
+
+def _serves(root, who, ad):
+    """who (ask's answer) is a server of this folder; ad: the folder's file."""
+    if who is None or not isinstance(who[1], str):
+        return False
+    if who[0] == "new":
+        return ad is not None and who[1] == ad[1]
+    return bool(_SESSION.fullmatch(who[1])) and os.path.isdir(os.path.join(root, who[1]))
+
+
+def running_here(root, asker=ask):
+    """The port of a running server of this game folder, or None. Another folder's server, or another program on the
+    usual port, is None: this folder's server starts beside it."""
+    ad = read(root)
+    if ad is not None and _serves(root, asker(ad[0]), ad):
+        return ad[0]
+    if ad is None or ad[0] != USUAL:
+        if _serves(root, asker(USUAL), read(root)):
+            return USUAL
+    return None
+
+
+def already_running(port):
+    return (f"another BeamNG.Earth world server is already running for this game folder (port {port}), maybe left over "
+            "from an earlier start. Close its window (or end 'BeamNG.Earth' in the task manager), then start again.")
+
+
+async def listen(start, port, root, port_of, log, asker=ask):
+    """(server, id): start(port) (a coroutine function: protocol.start_server on 127.0.0.1) on the port to use, and
+    published in root when it is the usual start. id None: the file could not be written (on the usual port the game
+    comes there anyway). PortError when the server cannot listen."""
+    import asyncio              # (here: the launcher needs none of it)
+    sid = secrets.token_hex(16)
+    if port != USUAL:
+        try:
+            return await start(port), sid
+        except OSError as e:
+            raise PortError(f"port {port}, set with --port, cannot be used on this PC: another program uses it, or "
+                            f"Windows has reserved it. Leave --port out and a free one is picked. ({e})") from e
+    here = await asyncio.to_thread(running_here, root, asker)
+    if here:
+        raise PortError(already_running(here))
+    try:
+        srv = await start(USUAL)
+    except OSError as e:
+        # (a server of this folder that began to listen since the look above: it answers once its file is written)
+        here = await asyncio.to_thread(running_here, root, asker)
+        if here:
+            raise PortError(already_running(here)) from e
+        try:
+            srv = await start(0)
+        except OSError as e2:
+            raise PortError(f"no local connection could be opened on this PC: not on the usual port {USUAL}, and not "
+                            "on any other. A security program or a network driver may be blocking it: restart the PC, "
+                            f"then check its firewall or antivirus. ({e2})") from e2
+        log.warning("the usual port %d cannot be used on this PC (another program has it, or Windows reserved it: %s); "
+                    "using port %d, which the game is told", USUAL, e, port_of(srv))
+        if not publish(root, port_of(srv), sid):
+            srv.close()
+            raise PortError(f"the usual port {USUAL} cannot be used on this PC, and the file that tells the game the "
+                            f"other port cannot be written: {os.path.join(root, FILE)}. Check that this folder is not "
+                            "read-only and that the drive is not full.") from e
+        return srv, sid
+    if not publish(root, USUAL, sid):
+        log.warning("the port's file could not be written: %s", os.path.join(root, FILE))
+        return srv, None
+    return srv, sid

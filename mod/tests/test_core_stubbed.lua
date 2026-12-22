@@ -155,6 +155,8 @@ end
 ------------------------------------------------------------------------------------------
 -- the session
 
+-- (its socket stands for a server already known as ours: test_net_server.lua tests how it is known)
+require('beamngEarth/net').CHECK = false
 local core = require('beamngEarth/core')
 
 do

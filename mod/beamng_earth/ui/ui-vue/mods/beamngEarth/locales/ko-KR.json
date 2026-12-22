@@ -712,7 +712,7 @@
   "settings.item.cliffTextures.name": "암벽 텍스처",
   "settings.item.clouds.desc": "차량 아래 지형을 따라가는 볼류메트릭 구름층입니다.",
   "settings.item.clouds.name": "구름",
-  "settings.item.connection.desc": "월드를 생성하는 BeamNG.Earth 앱(127.0.0.1:47613)의 연결 상태와 게임에 부여한 세션 ID입니다.",
+  "settings.item.connection.desc": "월드를 생성하는 BeamNG.Earth 앱의 연결 상태와 게임에 부여한 세션 ID입니다.",
   "settings.item.connection.name": "연동 앱",
   "settings.item.contributors.desc": "이번 버전에 코드가 병합된 GitHub 사용자입니다. 감사합니다! 이름을 클릭하면 GitHub 프로필을 엽니다.",
   "settings.item.contributors.name": "기여자",

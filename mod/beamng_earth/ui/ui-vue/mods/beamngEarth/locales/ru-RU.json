@@ -721,7 +721,7 @@
   "settings.item.cliffTextures.name": "Текстуры скал",
   "settings.item.clouds.desc": "Слой объёмных облаков, повторяющий рельеф под машиной.",
   "settings.item.clouds.name": "Облака",
-  "settings.item.connection.desc": "Соединение с приложением BeamNG.Earth (127.0.0.1:47613), которое строит мир, и присвоенный игре идентификатор сеанса.",
+  "settings.item.connection.desc": "Соединение с приложением BeamNG.Earth, которое строит мир, и присвоенный игре идентификатор сеанса.",
   "settings.item.connection.name": "Вспомогательное приложение",
   "settings.item.contributors.desc": "Пользователи GitHub, чей код включён в эту версию. Спасибо! Нажмите на имя, чтобы открыть профиль GitHub.",
   "settings.item.contributors.name": "Участники проекта",

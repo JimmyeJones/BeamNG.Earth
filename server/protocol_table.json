@@ -311,6 +311,10 @@
     "keys": {"type": ["list", "dict"]}
    }
   },
+  "server_who": {
+   "doc": "net.lua, before the hello (and serverport.ask): which server is this? Answered 'server_here'; not a game's connection yet. An older server answers nothing",
+   "fields": {}
+  },
   "world_reset": {
    "doc": "the mod's level started again after another level in the same game: forget what was sent",
    "fields": {}
@@ -998,8 +1002,15 @@
     "profile": {"type": "dict"}
    }
   },
+  "server_here": {
+   "doc": "the answer to 'server_who' (serverport.py): id is the one in this server's <user folder>/temp/beamngEarth/server.json, by which a game knows its own folder's server",
+   "fields": {
+    "id": {"type": "str", "optional": true, "doc": "absent: the file could not be written"}
+   }
+  },
   "hello": {
    "fields": {
+    "serverId": {"type": "str", "optional": true, "doc": "server_here's id"},
     "airTrafficTest": {"type": "bool", "optional": true},
     "apiCaps": {"type": "list", "optional": true, "doc": "the modding API calls this server answers (earthd API_CAPS, from 1.14: placeDetails); api.has() is false for them without it. Optional: protocol stays 4"},
     "radioTest": {"type": "str", "optional": true, "doc": "BNE_RADIO_TEST on or fixture for this session"},

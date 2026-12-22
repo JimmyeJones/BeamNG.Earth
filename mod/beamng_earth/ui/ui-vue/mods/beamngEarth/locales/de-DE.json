@@ -715,7 +715,7 @@
   "settings.item.cliffTextures.name": "Felstexturen",
   "settings.item.clouds.desc": "Eine volumetrische Wolkenschicht, die dem Gelände unter dir folgt.",
   "settings.item.clouds.name": "Wolken",
-  "settings.item.connection.desc": "Verbindung zur BeamNG.Earth-App (127.0.0.1:47613), die die Welt baut, und Sitzungs-ID dieses Spiels.",
+  "settings.item.connection.desc": "Verbindung zur BeamNG.Earth-App, die die Welt baut, und Sitzungs-ID dieses Spiels.",
   "settings.item.connection.name": "Begleitanwendung",
   "settings.item.contributors.desc": "GitHub-Mitwirkende, deren Code in dieser Version enthalten ist. Danke! Klicke auf einen Namen, um die GitHub-Seite zu öffnen.",
   "settings.item.contributors.name": "Mitwirkende",

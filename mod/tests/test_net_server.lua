@@ -1,0 +1,155 @@
+-- luajit mod/tests/test_net_server.lua  (net.lua: which port and whose server, server/serverport.py. The file in our user
+-- folder, a stale one, another game folder's server, another program, an older app, -bngeport, the menu's question)
+local T = dofile((arg[0]:match('^(.*)[/\\]') or '.') .. '/testlib.lua')
+local framing = require('beamngEarth/framing')
+local MINE, OTHER = string.rep('a1', 16), string.rep('b2', 16)
+
+jsonEncode = function(m) return '{"type":"' .. m.type .. '"}' end
+jsonDecode = function(s)
+  local ty = s:match('"type":"([%w_]+)"')
+  if not ty then return nil end
+  return { type = ty, id = s:match('"id":"(%x+)"'), serverId = s:match('"serverId":"(%x+)"'),
+    protocol = tonumber(s:match('"protocol":(%d+)') or nil) }
+end
+
+-- listeners[port] = function(type, conn) -> bytes to answer or nil; log: every message sent, by port
+local listeners, log, file, conns
+package.loaded.socket = { tcp = function()
+  local c = { inbox = '', said = {} }
+  conns[#conns + 1] = c
+  function c:settimeout() end
+  function c:setoption() end
+  function c:close() self.closed = true end
+  function c:connect(_, port)
+    self.port = port
+    if listeners[port] then return 1 end
+    return nil, 'connection refused'
+  end
+  function c:getpeername() return '127.0.0.1', self.port end
+  function c:send(d)
+    local ty = d:sub(5):match('"type":"([%w_]+)"')
+    self.said[#self.said + 1] = ty
+    log[#log + 1] = self.port .. ' ' .. ty
+    self.inbox = self.inbox .. (listeners[self.port](ty, self) or '')
+    return #d
+  end
+  function c:receive()
+    local d = self.inbox
+    self.inbox = ''
+    if self.gone then return nil, 'closed', d end
+    return nil, 'timeout', d
+  end
+  return c
+end }
+readFile = function(p) return p == '/temp/beamngEarth/server.json' and file or nil end
+
+local function F(s) return framing.encode(s) end
+local function new(id)
+  return function(ty)
+    if ty == 'server_who' then return F('{"type":"server_here"' .. (id and ',"id":"' .. id .. '"' or '') .. '}') end
+    if ty == 'hello' then return F('{"type":"hello","protocol":4' .. (id and ',"serverId":"' .. id .. '"' or '') .. '}') end
+  end
+end
+local function old(ty) if ty == 'hello' then return F('{"type":"hello","protocol":4}') end end
+local function ad(port, id) return '{"port": ' .. port .. ', "id": "' .. id .. '"}' end
+
+local net
+local function fresh(args)
+  listeners, log, conns, file = {}, {}, {}, nil
+  Engine = { getStartingArgs = function() return args or {} end }
+  package.loaded['beamngEarth/net'] = nil
+  net = require('beamngEarth/net')
+end
+local function run(s)
+  local ev = {}
+  for _ = 1, math.floor(s / 0.1 + 0.5) do
+    for _, m in ipairs(net.update(0.1)) do ev[#ev + 1] = m.type end
+  end
+  return table.concat(ev, ' ')
+end
+local function said(what) for _, l in ipairs(log) do if l == what then return true end end return false end
+
+fresh(); file = ad(47613, MINE); listeners[47613] = new(MINE)
+T.check(run(1) == '_connected' and net.isConnected() and net.PORT == 47613, 'our server on the usual port')
+T.check(not said('47613 hello'), '... asked first, the real hello is core.lua\'s')
+
+fresh(); file = ad(50123, MINE); listeners[50123], listeners[47613] = new(MINE), new(OTHER)
+T.check(run(1) == '_connected' and net.PORT == 50123, 'the port our file names, another folder\'s server on the usual one')
+T.check(not said('47613 server_who'), '... which is not even asked')
+
+fresh(); listeners[47613] = new(OTHER)
+T.check(run(20) == '' and net.state() ~= 'connected' and not net.everConnected(), 'no file: another folder\'s server is not ours')
+T.check(not said('47613 hello') and tostring(net.lastError):find('another game folder', 1, true), '... no hello, and said why')
+file = ad(50123, MINE); listeners[50123] = new(MINE)
+T.check(run(3) == '_connected' and net.PORT == 50123, 'the app started after the game: found at the next attempt')
+conns[#conns].gone = true; listeners[50123] = nil; run(0.2)
+file = ad(47613, MINE:reverse()); listeners[47613] = new(MINE:reverse())
+T.check(run(3) == '_connected' and net.PORT == 47613, 'the app restarted on another port: followed')
+
+fresh(); file = ad(50123, MINE); listeners[50123] = function() return 'HTTP/1.1 400 Bad Request\r\n\r\n' end
+T.check(run(20) == '' and not said('50123 hello') and not net.everConnected(), 'a stale file, another program on its port: left alone')
+listeners[47613] = old
+T.check(run(8):find('_connected', 1, true) and net.PORT == 47613, '... and an older app on the usual port is still found')
+
+fresh(); file = ad(50123, MINE); listeners[50123] = old
+T.check(run(20) == '' and not net.everConnected(), 'an older server is only ever ours on the usual port')
+
+fresh(); listeners[47613] = old
+T.check(run(2.5) == '_connected' and net.isConnected(), 'an older app on the usual port')
+T.check(#conns == 2 and conns[1].closed and #conns[2].said == 0, '... on a fresh connection, its first hello core.lua\'s')
+
+fresh(); listeners[47613] = function() return nil end
+T.check(run(20) == '' and net.state() ~= 'connected', 'a silent program on the usual port is never "connected"')
+
+fresh(); listeners[47613] = new(nil)
+T.check(run(1) == '_connected', 'our server that could not write its file: the usual port still works')
+
+fresh(); file = ad(50123, MINE); listeners[50123] = new(nil)
+T.check(run(20) == '', '... but only there: no id on another port is not ours')
+
+-- a server too busy to answer in time: its late answers, then a clean connection
+fresh(); file = ad(47613, MINE)
+local late = {}
+listeners[47613] = function(ty, c)
+  if late then late[#late + 1] = ty; c.waiting = true; return nil end
+  return new(MINE)(ty)
+end
+run(1.5)
+T.check(#late == 2, 'busy: asked, then the bare hello')
+late = nil
+conns[1].inbox = new(MINE)('server_who') .. new(MINE)('hello')
+T.check(run(1) == '_connected' and #conns == 2 and conns[1].closed, '... the late answer leads to a fresh connection')
+
+-- Windows: getpeername answers before the connection is up, the first sends fail
+fresh(); file = ad(47613, MINE); listeners[47613] = new(MINE)
+do
+  local tcp = package.loaded.socket.tcp
+  local fails = 3
+  package.loaded.socket.tcp = function()
+    local c = tcp()
+    local send = c.send
+    function c:send(d) if fails > 0 then fails = fails - 1; return nil, 'Socket is not connected' end; return send(self, d) end
+    return c
+  end
+  T.check(run(1) == '_connected' and #conns == 1, 'a connection not up yet: waited for, not given up')
+  package.loaded.socket.tcp = tcp
+end
+
+fresh({ '-bngeport', '47614' }); file = ad(50123, MINE); listeners[47614], listeners[50123] = new(OTHER), new(MINE)
+T.check(run(1) == '_connected' and net.PORT == 47614, '-bngeport: that port, whatever the file says')
+fresh({ '-bngeport', '47614' }); listeners[47614] = old
+T.check(run(2.5) == '_connected', '... an older server there too')
+
+for _, bad in ipairs({ '', 'x', '{"port": 0, "id": "' .. MINE .. '"}', '{"port": 70000, "id": "' .. MINE .. '"}', '{"port": 50123}' }) do
+  fresh(); file = bad; run(0.2)
+  T.check(net.PORT == 47613, 'a file that says nothing: the usual port: ' .. bad)
+end
+
+fresh(); net.setIdle(true); run(100)
+T.check(net.menuStatus() == 'checking' and net.menuStatus() == 'checking', 'the menu asks: an attempt now')
+run(0.1)
+T.check(net.menuStatus() == 'down', '... nobody there')
+file = ad(50123, MINE); listeners[50123] = new(MINE)
+net.menuStatus(); run(0.3)
+T.check(net.menuStatus() == 'up', '... the app started since')
+T.done('net_server')

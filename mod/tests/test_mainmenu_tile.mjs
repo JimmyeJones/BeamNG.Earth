@@ -61,9 +61,9 @@ test("menu routes only", () => {
   assert.ok(T.isMenuRoute({ name: "menu" }))
   assert.ok(!T.isMenuRoute({ name: "play" }))
   assert.ok(!T.isMenuRoute(null))
-  assert.match(T.SERVER_LUA, /n\.PORT/)         // (net.lua's port, -bngeport included)
+  assert.match(T.SERVER_LUA, /beamngEarth\/net'\)\.menuStatus\(\)/)   // (net.lua's own port and check, no wait)
+  assert.doesNotMatch(T.SERVER_LUA, /socket|47613/)
   assert.match(T.SETTING_LUA, /mainMenuTile/)    // (the Interface setting; on unless it is off)
-  assert.match(T.SERVER_LUA, /'up' or 'down'/)
 })
 
 test("a setting reply after stopTile installs nothing (Codex review: lifecycle generation)", async () => {
@@ -90,6 +90,42 @@ test("a setting reply after stopTile installs nothing (Codex review: lifecycle g
     T.stopTile()
   } finally {
     globalThis.MutationObserver = saved.mo; globalThis.setInterval = saved.si; globalThis.document.querySelector = saved.qs
+    delete window.vueRouter; delete window.Vue; delete window.bngApi
+  }
+})
+
+test("the server's note: asked again shortly while net.lua checks, once the menu is left no more", async () => {
+  const asked = [], timers = new Map()
+  let id = 0
+  const saved = { mo: globalThis.MutationObserver, si: globalThis.setInterval, ci: globalThis.clearInterval,
+    st: globalThis.setTimeout, ct: globalThis.clearTimeout, qs: globalThis.document.querySelector }
+  globalThis.MutationObserver = class { observe() {} disconnect() {} }
+  globalThis.setInterval = () => 1
+  globalThis.clearInterval = () => {}
+  globalThis.setTimeout = f => { timers.set(++id, f); return id }
+  globalThis.clearTimeout = i => { timers.delete(i) }
+  globalThis.document.querySelector = () => null
+  globalThis.document.querySelectorAll = () => []
+  window.vueRouter = { currentRoute: { value: { name: "menu" } } }
+  window.Vue = { watch: (src, cb) => { cb(src.value); return () => {} } }
+  window.bngApi = { engineLua: (code, cb) => { if (code === T.SERVER_LUA) asked.push(cb); else if (cb) cb("on") } }
+  try {
+    await T.startTile()
+    assert.equal(asked.length, 1)
+    asked[0]("checking")
+    assert.equal(timers.size, 1, "asked again in a moment")
+    const again = [...timers.values()][0]
+    timers.clear()
+    again()
+    assert.equal(asked.length, 2)
+    asked[1]("up")
+    assert.equal(timers.size, 0, "known: the usual interval")
+    T.stopTile()
+    asked[1]("checking")
+    assert.equal(timers.size, 0, "a late answer after the menu asks nothing")
+  } finally {
+    globalThis.MutationObserver = saved.mo; globalThis.setInterval = saved.si; globalThis.clearInterval = saved.ci
+    globalThis.setTimeout = saved.st; globalThis.clearTimeout = saved.ct; globalThis.document.querySelector = saved.qs
     delete window.vueRouter; delete window.Vue; delete window.bngApi
   }
 })

@@ -50,6 +50,13 @@ Close the previous Earth window first. The companion normally listens on loopbac
 port 47613. A port conflict alone does not prove its owner is safe to kill: the
 launcher does not terminate arbitrary processes or take over a live companion.
 
+When another program has port 47613, or Windows has reserved it (WSL2 with
+`networkingMode=mirrored` reserves 44620-48715 while it runs, and no list shows it),
+the server takes any free port and the game finds it by itself: the port and the
+server's id are in `temp/beamngEarth/server.json` in the game's user folder
+(`server/serverport.py`). Only a server of the same user folder stops a new start.
+A mod from before this (a BeamMP server's older copy) only knows port 47613.
+
 Windows uses a short game-exit grace period; Linux retains its longer grace period
 for Steam/container process handoffs. Windows CEF helpers with explicit `--type=`
 arguments do not count as the main game. If command-line inspection is unavailable,

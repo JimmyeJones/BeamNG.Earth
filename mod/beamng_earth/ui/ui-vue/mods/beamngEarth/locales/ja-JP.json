@@ -712,7 +712,7 @@
   "settings.item.cliffTextures.name": "岩壁テクスチャ",
   "settings.item.clouds.desc": "足元の地形に沿うボリューム雲の層です。",
   "settings.item.clouds.name": "雲",
-  "settings.item.connection.desc": "ワールドを生成する BeamNG.Earth アプリ（127.0.0.1:47613）への接続と、このゲームに割り当てられたセッションIDです。",
+  "settings.item.connection.desc": "ワールドを生成する BeamNG.Earth アプリへの接続と、このゲームに割り当てられたセッションIDです。",
   "settings.item.connection.name": "連携アプリ",
   "settings.item.contributors.desc": "このバージョンにコードが取り込まれた GitHub ユーザーです。ありがとうございます！名前をクリックすると GitHub のプロフィールを開きます。",
   "settings.item.contributors.name": "貢献者",

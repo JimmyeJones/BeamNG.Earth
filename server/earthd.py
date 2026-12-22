@@ -62,6 +62,7 @@ import npyguard  # noqa: E402,F401  (first: numpy's AVX-512 kernels held back be
 
 import argparse  # noqa: E402
 import earthargs  # noqa: E402
+import serverport  # noqa: E402
 import asyncio  # noqa: E402
 import contextlib  # noqa: E402
 import errno  # noqa: E402
@@ -1914,6 +1915,7 @@ class Server:
         self.start_settings = None
         self.start_fixed = []           # (ids set by hand: the page cannot change them, hello.startFixed)
         self.restartable = False
+        self.server_id = None           # (serverport.listen: this run's id, in the file the game finds the port by)
         self.restart_key = None         # (the capability in the game's folder: srvrestart.write_key)
         self.stop_future = None
         self.restart_wanted = False
@@ -10985,13 +10987,40 @@ class Connection:
         if self.backlog() != self.status_sent[1]:
             self.status(self.last_status)
 
+    async def first_message(self):
+        """The client's first message after its 'server_who' questions, answered here (serverport.py: which server is
+        this?), or None: it asked only, or left. Asking makes no game connection: no log lines, no world state."""
+        while True:
+            msg = await protocol.read_message(self.reader)
+            if msg is None or msg.get("type") != "server_who":
+                return msg
+            here = {"type": "server_here"}
+            sid = getattr(self.s, "server_id", None)
+            if sid:
+                here["id"] = sid
+            self.writer.write(protocol.encode(here))
+            await self.writer.drain()
+
     async def run(self):
+        asking = self.s.__dict__.setdefault("asking", set())    # (not in connections yet: serve's stop closes them too)
+        asking.add(self.writer)
+        try:
+            first = await self.first_message()
+        except (protocol.ProtocolError, ConnectionError) as e:
+            log.warning("client %s: %s", self.peer, e)
+            first = None
+        finally:
+            asking.discard(self.writer)
+        if first is None:
+            self.writer.close()
+            return
         log.info("client connected %s", self.peer)
         self.s.connections.add(self)
         self.streamer = asyncio.create_task(self.stream())
         try:
             while True:
-                msg = await protocol.read_message(self.reader)
+                msg = first if first is not None else await protocol.read_message(self.reader)
+                first = None
                 if msg is None:
                     break
                 try:
@@ -11280,6 +11309,8 @@ class Connection:
                  "farFormat": self.s.far_format, "material": farfield.MATERIAL,
                  "nearVisual": self.s.near_visual, "attribution": self.s.attribution(),
                  "apiCaps": list(API_CAPS)}
+            if getattr(self.s, "server_id", None):      # (which server this is, for a game whose 'server_who' was answered late)
+                m["serverId"] = self.s.server_id
             self.cloudctl = msg.get("cloudCtl") == 1
             if self.cloudctl:
                 m["clouds"] = self.clouds_flag()
@@ -14260,6 +14291,8 @@ async def serve(srv, server, restart=None):
             srv.close()
             for c in list(server.connections):
                 c.abort_stream("the world server restarts")
+            for w in list(server.__dict__.get("asking", ())):
+                w.close()
             await asyncio.sleep(0.2)
 
 
@@ -14741,7 +14774,8 @@ async def main_async(args, restart=None):
             # (its port taken: another BeamNG.Earth server runs, a test's beside the player's own, or a second app; the
             # feed is optional, the first one keeps it)
             if getattr(e, "errno", None) in (errno.EADDRINUSE, 10048):
-                log.info("companion feed off: port %s is taken (another BeamNG.Earth server has it)", args.companion_port)
+                log.info("companion feed off: port %s cannot be used (another BeamNG.Earth server or program has "
+                         "it, or Windows reserved it)", args.companion_port)
             else:
                 log.warning("companion feed off: %s", e)
     # the programs beside the game set to start with BeamNG.Earth (addons.py, addonrun.py); ended with the server
@@ -14757,7 +14791,14 @@ async def main_async(args, restart=None):
     log.info("startup: opening the local connection%s", " (in Rust: BNGE_HOST=on)" if protocol.HOST else "")
     # (asyncio's server, or with BNGE_HOST=on earthfast's host: the socket, the framing and the writes in Rust, the
     # handlers on this loop as before; the Rust port's phase 1)
-    srv = await protocol.start_server(lambda r, w: Connection(server, r, w).run(), "127.0.0.1", args.port)
+    # (the usual port, or another one the game is told when that cannot be had: serverport.py)
+    try:
+        srv, server.server_id = await serverport.listen(
+            lambda p: protocol.start_server(lambda r, w: Connection(server, r, w).run(), serverport.HOST, p),
+            args.port, server.root, protocol.listen_port, log)
+    except serverport.PortError as e:
+        log.error("%s", e)              # (the launcher's "Last error": server_start_diagnostic)
+        raise SystemExit(1) from None
     server.host = srv if isinstance(srv, protocol.HostServer) else None
     port = protocol.listen_port(srv)
     await asyncio.to_thread(
@@ -14776,9 +14817,15 @@ async def main_async(args, restart=None):
         # (the place the game's level start teleports to, loaded while the game loads: preload.Preloader.start_place,
         # its files read on the preloader's thread once the server listens)
         asyncio.get_running_loop().create_task(server.preloader().start_place(args.user_dir))
+    published = server.server_id and args.port == serverport.USUAL
+    port_file = asyncio.create_task(serverport.keep(server.root, port, server.server_id)) if published else None
     try:
         await serve(srv, server, restart)
     finally:
+        if port_file is not None:
+            port_file.cancel()
+            await asyncio.gather(port_file, return_exceptions=True)     # (not written again after this)
+            serverport.withdraw(server.root, server.server_id)
         if server.host is not None:     # (the host's threads ended before anything they could reach closes)
             server.host.shutdown()
         try:        # (the mirror's pruner told to stop; its join off the loop: up to 2 s)

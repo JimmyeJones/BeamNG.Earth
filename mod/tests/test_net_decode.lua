@@ -38,6 +38,7 @@ local function fresh()
   mode, peers = {}, {}
   package.loaded['beamngEarth/net'] = nil
   local net = require('beamngEarth/net')
+  net.CHECK = false      -- (test_net_server.lua: the question before the hello)
   net.update(0)
   net.serverHello(nil, nil)
   return net

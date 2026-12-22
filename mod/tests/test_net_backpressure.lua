@@ -37,6 +37,7 @@ local function fresh(allow, beforeHello)
   mode, peers = { allow = allow }, {}
   package.loaded['beamngEarth/net'] = nil
   local net = require('beamngEarth/net')
+  net.CHECK = false      -- (test_net_server.lua: the question before the hello)
   local events = net.update(0)
   T.check(net.isConnected(), 'fixture connects')
   if not beforeHello then net.serverHello(nil, nil) end
