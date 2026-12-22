@@ -1570,6 +1570,77 @@ def write_masks(idx, out_dir, stem, south_first=False):
 SNOW_BRIGHT = 165           # mean of r, g, b of the ground photo (0-255) from which a snow candidate stays snow, ...
 SNOW_GREY = 40              # ... with at most this spread between its channels (white, not pale scree)
 LAWN_GREEN = 10             # 2g - r - b of the ground photo above which a lawn candidate stays a lawn
+# Photographed paving (the BeamMP test 2026-12-21: "no parking lot", stall lines on bare dirt, Bojangles on sand, dirt
+# with a loose slab in front of shops; Rocky Mount, Westlake, Burnt Chimney Road). Most small-town lots, aprons and
+# drive-throughs are not mapped in OSM at all (the school at 37.0177,-79.8854 has only its parking_aisle ways, Bojangles
+# at 37.1273,-79.6983 is a lone fast_food node), so paint_lots has nothing to draw, and the land cover gives them
+# built-up (LAWN, then DIRT here: dirt grain), grassland (GRASS: its 3D grass tufts) or bare ground (LOOSE: gravel).
+# The photo shows them plainly: asphalt and concrete are grey with almost no chroma (Virginia's VGIN photos: lots
+# 138-162 grey, max - min channel 8-11, a faint green cast 2g - r - b 8-14), where dormant winter grass is tan
+# (chroma 28-39, r - b ~30) and summer grass green. A PAVE_FROM sample turns ASPHALT where the photo is such grey over
+# most of its footprint, inside a grey area at least PAVE_OPEN_M across (an opening of the mask after closing gaps of
+# PAVE_CLOSE_M: parked cars, stall lines): lots and aprons stay, grey roof edges, narrow paths and most leaf-off tree
+# rows go. Only when the block lists ASPHALT already (its roads: no new material, whose first draw costs ~20 ms).
+PAVE_FROM = (LAWN, DIRT, LOOSE, GRASS, DUSTY, DRYGRASS)
+# Bare ground and scrub (WorldCover 60 / 20: gravel and dusty layers) are paved only this near built-up land (LAWN or
+# DIRT samples): the Rocky Mount school's lot is "bare" in a town; a grey desert flat or badland is not a lot (Moab's
+# outskirts and Las Vegas' desert edge in the offline check, 2026-12-22, were 17-46 % grey without it)
+PAVE_TOWN_ONLY = (LOOSE, DUSTY)
+PAVE_TOWN_M = 30.0
+PAVE_CHROMA = 20            # max - min of r, g, b at most
+PAVE_V = (70, 225)          # mean of r, g, b within (not deep shadow, not a white roof's glare)
+PAVE_GREEN = 18             # 2g - r - b at most
+PAVE_WARM = 14              # |r - b| at most (tan grass and bare soil are warm)
+PAVE_CLOSE_M = 6.0
+PAVE_OPEN_M = 8.0
+
+
+def _box_count(mask, k):
+    """Per cell: how many cells of the k x k box around it (k odd, clipped at the edges) are set."""
+    r = k // 2
+    h, w = mask.shape
+    c = np.zeros((h + 2 * r + 1, w + 2 * r + 1), np.int32)
+    c[1:, 1:] = np.pad(mask.astype(np.int32), r).cumsum(0).cumsum(1)
+    return c[k:k + h, k:k + w] - c[:h, k:k + w] - c[k:k + h, :w] + c[:h, :w]
+
+
+def _odd(metres, square):
+    return max(1, int(round(metres / square)) | 1)
+
+
+PAVE_GRID_M = 2.0           # the paving is found on this grid (a 1 m block's samples take their 2 m cell's verdict)
+
+
+def _box_size(shape, k):
+    """_box_count of an all-set mask: the clipped boxes' sizes."""
+    rows = np.convolve(np.ones(shape[0]), np.ones(k), "same")
+    cols = np.convolve(np.ones(shape[1]), np.ones(k), "same")
+    return np.rint(np.outer(rows, cols)).astype(np.int32)
+
+
+def paved_samples(rgb, n, square):
+    """bool (n, n), row 0 = north: the samples the photo (rgb (px, px, 3), row 0 = north) shows as paving (PAVE_*): its
+    colour averaged over each PAVE_GRID_M cell (a box resize: the 2048 px photo's own pixels cost 0.43 s a 1 m block,
+    this ~0.07 s)."""
+    f = max(1, int(round(PAVE_GRID_M / square)))
+    if n % f:
+        f = 1
+    g, cell = n // f, square * f
+    rgb = np.asarray(rgb, np.uint8)
+    if rgb.shape[:2] != (g, g):
+        rgb = np.asarray(Image.fromarray(rgb, "RGB").resize((g, g), Image.BOX))
+    c = rgb.astype(np.int16)
+    r, gr, b = c[..., 0], c[..., 1], c[..., 2]
+    mx, mn = np.maximum(np.maximum(r, gr), b), np.minimum(np.minimum(r, gr), b)
+    s = r + gr + b
+    m = ((mx - mn <= PAVE_CHROMA) & (s >= 3 * PAVE_V[0]) & (s <= 3 * PAVE_V[1]) & (2 * gr - r - b <= PAVE_GREEN)
+         & (np.abs(r - b) <= PAVE_WARM))
+    if m.any():
+        k = _odd(PAVE_CLOSE_M, cell)
+        m = _box_count(_box_count(m, k) > 0, k) == _box_size(m.shape, k)     # closing (boxes clipped at the edges)
+        k = _odd(PAVE_OPEN_M, cell)
+        m = _box_count(_box_count(m, k) == _box_size(m.shape, k), k) > 0    # erosion, dilation: the opening
+    return np.repeat(np.repeat(m, f, 0), f, 1) if f > 1 else m
 
 
 def photo_lawns(out_dir, ter_name, mask_names_, rgb):
@@ -1578,7 +1649,9 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     over a pale photo looked like snow, Lancaster 2026-10-14). Patches the .ter's layer map and the two
     masks in place, atomically. Returns the number of samples changed. Likewise SNOW (WorldCover "snow and ice")
     where the photo is not snow-white turns LOOSE scree (the Stelvio Pass's summit in late summer: the snow layer's
-    white blur where the orthophoto has grey-brown gravel, the user's reports #40 / #44, 2026-10-17)."""
+    white blur where the orthophoto has grey-brown gravel, the user's reports #40 / #44, 2026-10-17). Then the
+    PAVE_FROM samples the photo shows as paving (paved_samples: unmapped parking lots, aprons, drive-throughs) turn
+    ASPHALT when the block lists it: no grass tufts, dirt grain or gravel on a lot (2026-12-21)."""
     path = os.path.join(out_dir, ter_name)
     with open(path, "rb") as f:
         data = bytearray(f.read())
@@ -1601,8 +1674,17 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     lay = to_glob[lay]
     lawn = lay == LAWN
     snow = lay == SNOW
-    if not lawn.any() and not snow.any():
+    pave = np.isin(lay, PAVE_FROM) if to_local[ASPHALT] != heightmap.TER_HOLE else np.zeros_like(lawn)
+    if pave.any():
+        square = heightmap.SIZE * heightmap.SQUARE / n
+        pave &= paved_samples(rgb, n, square)[::-1]
+        bare = pave & np.isin(lay, PAVE_TOWN_ONLY)
+        if bare.any():          # (grey desert gravel and scrub far from a town keep their ground)
+            town = _box_count(np.isin(lay, (LAWN, DIRT)), _odd(2 * PAVE_TOWN_M, square)) > 0
+            pave &= ~bare | town
+    if not lawn.any() and not snow.any() and not pave.any():
         return 0
+    before = lay
     px = rgb.shape[0]
     rows = np.clip(((n - 1 - np.arange(n)) + 0.5) * px / n, 0, px - 1).astype(np.int64)
     cols = np.clip((np.arange(n) + 0.5) * px / n, 0, px - 1).astype(np.int64)
@@ -1616,19 +1698,21 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
         bare[:] = False
     if to_local[LOOSE] == heightmap.TER_HOLE:
         scree[:] = False
-    k = int(bare.sum() + scree.sum())
-    if not k:
-        return 0
     lay = lay.copy()
     lay[bare] = DIRT
     lay[scree] = LOOSE
+    lay[pave] = ASPHALT
+    changed = lay != before
+    k = int(changed.sum())
+    if not k:
+        return 0
     data[off:off + n * n] = to_local[lay].tobytes()
     tmp = staging.tmp_for(path)
     with open(tmp, "wb") as f:
         f.write(data)
     staging.replace(tmp, path)
     north = lay[::-1]
-    for i in (LAWN, DIRT, SNOW, LOOSE):
+    for i in sorted(set(np.unique(before[changed]).tolist()) | set(np.unique(lay[changed]).tolist())):
         p = os.path.join(out_dir, mask_names_[i])
         tmp = staging.tmp_for(p)
         Image.fromarray(np.where(north == i, 255, 0).astype(np.uint8), "L").save(tmp, format="PNG", compress_level=1)
