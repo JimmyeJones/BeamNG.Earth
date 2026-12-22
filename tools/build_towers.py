@@ -23,12 +23,16 @@ import time
 import urllib.parse
 import urllib.request
 
+try:        # (first: numpy's AVX-512 kernels held back before anything imports numpy, tools/npyfirst.py)
+    import npyfirst  # noqa: E402,F401
+except ImportError:
+    pass
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "server", "data", "towers.npz")
-MIRRORS = ("https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter",
-           "https://maps.mail.ru/osm/tools/overpass/api/interpreter")
+MIRRORS = ("https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+           "https://overpass-api.de/api/interpreter")
 SEL = ('["man_made"~"^(mast|communications_tower)$"]',
        '["man_made"="tower"]["tower:type"~"^(communication|radio|television|broadcast|telecommunication)"]')
 TYPES = re.compile(r"^(communication|radio|television|broadcast|telecommunication)")
@@ -42,9 +46,21 @@ def query(s, w, n, e):
             f'[timeout:300];({parts});out center;')
 
 
+def covered(osm, s, w, n, e):
+    """A box already fetched holds this one (a rerun with another --step)."""
+    for path in glob.glob(os.path.join(osm, "box_*.csv")):
+        try:
+            bs, bw, bn, be = (int(v) for v in os.path.basename(path)[4:-4].split("_"))
+        except ValueError:
+            continue
+        if bs <= s and bw <= w and bn >= n and be >= e:
+            return True
+    return False
+
+
 def fetch(osm, s, w, n, e, depth=0):
     path = os.path.join(osm, f"box_{s}_{w}_{n}_{e}.csv")
-    if os.path.exists(path):
+    if os.path.exists(path) or covered(osm, s, w, n, e):
         return
     data = urllib.parse.urlencode({"data": query(s, w, n, e)}).encode()
     for attempt in range(6):
@@ -62,7 +78,7 @@ def fetch(osm, s, w, n, e, depth=0):
         except Exception as ex:
             print(f"box {s},{w},{n},{e} try {attempt}: {str(ex)[:120]}", flush=True)
             time.sleep(20 + 20 * attempt)
-    if depth < 3 and n - s > 2:
+    if depth < 3 and n - s >= 2:
         ms, mw = (s + n) // 2, (w + e) // 2
         for a, b, c, d in ((s, w, ms, mw), (s, mw, ms, e), (ms, w, n, mw), (ms, mw, n, e)):
             fetch(osm, a, b, c, d, depth + 1)
@@ -108,12 +124,13 @@ def main():
     ap.add_argument("--osm", required=True, help="folder of the fetched boxes")
     ap.add_argument("--fetch", action="store_true", help="fetch the boxes missing from --osm first")
     ap.add_argument("--out", default=OUT)
+    ap.add_argument("--step", type=int, default=STEP, help="box size in degrees")
     args = ap.parse_args()
     os.makedirs(args.osm, exist_ok=True)
     if args.fetch:
-        for s in range(-60, 90, STEP):
-            for w in range(-180, 180, STEP):
-                fetch(args.osm, s, w, min(s + STEP, 90), w + STEP)
+        for s in range(-60, 90, args.step):
+            for w in range(-180, 180, args.step):
+                fetch(args.osm, s, w, min(s + args.step, 90), w + args.step)
     build(args.osm, args.out)
 
 
