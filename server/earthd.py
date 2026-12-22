@@ -4573,7 +4573,7 @@ class Server:
         if getattr(self, "lids", None) is not None:
             z = self.lids.apply(la, lo, z)
         if yards:
-            z = blockworker._level_yards_of(self, z, la, lo)
+            z = blockworker._level_lots_of(self, blockworker._level_yards_of(self, z, la, lo), la, lo)
         if self.sea is not None:
             z = self.sea.carve(la, lo, z)
         return z

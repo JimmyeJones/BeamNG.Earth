@@ -101,6 +101,8 @@ class _MainState:
     # is Server.ground's own, racing as there: two equal graders, the last kept)
     bus_grader = property(lambda self: getattr(self._server(), "bus_grader", None),
                           lambda self, v: self._server() is not None and setattr(self._server(), "bus_grader", v))
+    lot_grader = property(lambda self: getattr(self._server(), "lot_grader", None),     # (lotlevel's, likewise)
+                          lambda self, v: self._server() is not None and setattr(self._server(), "lot_grader", v))
 
 
 def attach_main(server):
@@ -824,6 +826,19 @@ def _level_yards_of(holder, z, la, lo):
     return grader.apply(la, lo, z)
 
 
+def _level_lots_of(holder, z, la, lo):
+    """z with the mapped parking lots levelled (lotlevel.LotGrader: Surface.lots' cached cells); holder: the worker's
+    state or earthd.Server (its surface and DEM)."""
+    import lotlevel
+    surf = getattr(holder, "surface", None)
+    if not lotlevel.ON or surf is None or not hasattr(surf, "lots") or getattr(holder, "dem", None) is None:
+        return z
+    grader = getattr(holder, "lot_grader", None)
+    if grader is None:
+        grader = holder.lot_grader = lotlevel.LotGrader(holder.dem, surf)
+    return grader.apply(la, lo, z)
+
+
 def sea_ahead(frame, cx, cy, half):
     """The sea floors of the block's cells built in the background (seacarve.SeaCarver.prefetch_points) beside its road
     plans (plan_ahead), so its heights wait for the slower of the two, not the sum."""
@@ -899,7 +914,7 @@ def ground(frame, la, lo, z, grader=None, yards=True, airports=True):
     if getattr(st, "lids", None) is not None:
         z = st.lids.apply(la, lo, z)
     if yards:
-        z = _level_yards_of(st, z, la, lo)
+        z = _level_lots_of(st, _level_yards_of(st, z, la, lo), la, lo)
     if st.sea is not None:
         z = st.sea.carve(la, lo, z)
     return z
@@ -1097,7 +1112,7 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         if provisional:
             part_s["dem"] += t2 - t1
             air = airports_of(_s)
-            return _level_yards_of(_s, air.apply(la, lo, z) if air is not None else z, la, lo)
+            return _level_lots_of(_s, _level_yards_of(_s, air.apply(la, lo, z) if air is not None else z, la, lo), la, lo)
         z = ground(frame, la, lo, z, g)
         part_s["dem"] += t2 - t1
         part_s["sea"] += time.perf_counter() - t2
