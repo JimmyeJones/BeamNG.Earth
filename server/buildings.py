@@ -2100,7 +2100,7 @@ def neighbour_tops(rings, attrs, mins, pool=None):
         return {}
     out = {}
     for k, c in want:
-        near = kh[np.hypot(kc[:, 0] - c[0], kc[:, 1] - c[1]) < NB_R_M]
+        near = kh[dnp.hypot(kc[:, 0] - c[0], kc[:, 1] - c[1]) < NB_R_M]
         if len(near) >= NB_MIN:
             out[k] = float(np.percentile(near, NB_Q))
     return out
