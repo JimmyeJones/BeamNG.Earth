@@ -11003,14 +11003,14 @@ class Connection:
 
     async def run(self):
         asking = self.s.__dict__.setdefault("asking", set())    # (not in connections yet: serve's stop closes them too)
-        asking.add(self.writer)
+        asking.add(self)
         try:
             first = await self.first_message()
         except (protocol.ProtocolError, ConnectionError) as e:
             log.warning("client %s: %s", self.peer, e)
             first = None
         finally:
-            asking.discard(self.writer)
+            asking.discard(self)
         if first is None:
             self.writer.close()
             return
@@ -14291,8 +14291,8 @@ async def serve(srv, server, restart=None):
             srv.close()
             for c in list(server.connections):
                 c.abort_stream("the world server restarts")
-            for w in list(server.__dict__.get("asking", ())):
-                w.close()
+            for c in list(server.__dict__.get("asking", ())):
+                c.writer.close()
             await asyncio.sleep(0.2)
 
 

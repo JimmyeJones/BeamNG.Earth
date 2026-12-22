@@ -48,6 +48,10 @@ class ConnectionCleanupTest(unittest.IsolatedAsyncioTestCase):
         c.tasks = set()
         c.closing = False
 
+    def speak(self):
+        """The client's first message: only then is it a connection (serverport.py's question comes before)."""
+        self.connection.reader.feed_data(earthd.protocol.encode({"type": "nothing_known"}))
+
     def pending(self):
         return [task for task in asyncio.all_tasks() - self.baseline
                 if task is not asyncio.current_task() and not task.done()]
@@ -67,8 +71,20 @@ class ConnectionCleanupTest(unittest.IsolatedAsyncioTestCase):
             await stream
         self.assertEqual(self.pending(), [], "stream cancellation leaked an Event.wait task")
 
+    async def test_silent_probe_leaves_nothing(self):
+        c = self.connection
+        run = asyncio.create_task(c.run())
+        await asyncio.sleep(0)
+        self.assertEqual((c.s.connections, c.s.asking), (set(), {c}))
+        c.reader.feed_eof()
+        await asyncio.wait_for(run, 2)
+        self.assertEqual((c.s.connections, c.s.asking), (set(), set()))
+        c.writer.close.assert_called_once_with()
+        self.assertEqual(self.pending(), [])
+
     async def test_bare_probe_eof_completes_stream_cleanup(self):
         c = self.connection
+        self.speak()
         run = asyncio.create_task(c.run())
         await asyncio.wait_for(c.wake.wait_started.wait(), 2)
         c.reader.feed_eof()  # connection closes before sending a protocol hello
@@ -91,6 +107,7 @@ class ConnectionCleanupTest(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
 
         task = c.spawn(owned())
+        self.speak()
         run = asyncio.create_task(c.run())
         try:
             await asyncio.wait_for(started.wait(), 2)

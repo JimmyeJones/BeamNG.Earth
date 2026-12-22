@@ -286,7 +286,11 @@ def lua_function(text, name):
 class AgreementTableTest(unittest.TestCase):
     def test_mod_sends_match_table(self):
         sends = mod_sends()
-        expected = set(MOD_TO_SERVER)
+        # (net.lua's own question before the hello, written as text: test_serverport runs it)
+        net = (Path(__file__).resolve().parents[2] / "mod/beamng_earth/lua/ge/extensions/beamngEarth/net.lua")
+        self.assertIn("""'{"type":"server_who"}'""", net.read_text(encoding="utf-8"))
+        self.assertEqual(MOD_TO_SERVER["server_who"], {})
+        expected = set(MOD_TO_SERVER) - {"server_who"}
         if not RADIO_LUA:
             server = Path(earthd.__file__).read_text(encoding="utf-8")
             self.assertTrue(all(f'kind == "{k}"' in server for k in RADIO_REQUESTS))
@@ -865,6 +869,8 @@ class ServerMessagesTest(test_server.ServerHarness):
             seen.extend(before + [m])
             return m
 
+        c.send({"type": "server_who"})                  # which server is this (serverport.py), before the hello
+        self.assertEqual(until(lambda m: m["type"] == "server_here")["type"], "server_here")
         c.send({"type": "hello", "protocol": modsim.CORE["PROTOCOL"], "format": modsim.CORE["FORMAT"],
                 "modVersion": "0.4.0"})
         until(lambda m: m["type"] == "hello")
