@@ -4497,7 +4497,7 @@ def _feat_span(feats, i):
     return int(feats.coord_off[ro[po[i]]]), int(feats.coord_off[ro[po[i + 1]]])
 
 
-def _context_layers(feats, i, r_m):
+def _context_layers(feats, i, r_m, partial=False):
     """[feats, the roads layers of the other cells within r_m of feature i's line], the same roads whichever cell's
     copy asks; [feats] without mapdata's neighbours (a test's layer); None where the cells span more than
     CTX_MAX_CELLS or a neighbour could not be read (revisit.fault)."""
@@ -4521,14 +4521,16 @@ def _context_layers(feats, i, r_m):
         return None
     xs = [k.x for k in keys]
     ys = [k.y for k in keys]
-    if max(xs) - min(xs) >= CTX_MAX_CELLS or max(ys) - min(ys) >= CTX_MAX_CELLS:
+    if (max(xs) - min(xs) >= CTX_MAX_CELLS or max(ys) - min(ys) >= CTX_MAX_CELLS) and not partial:
         return None
     want = {str(k) for k in keys} - {me[0]}
     if not want:
         return [feats]
     names = getattr(hook, "names", None)
     if names is not None and not want <= set(names):
-        return None
+        if not partial:
+            return None
+        want &= set(names)              # (partial: the cells of it round this one)
     try:
         near = [f for f in _near_layers(hook, want)
                 if f is not None and f.__dict__.get("_bnge_cell") and f.__dict__["_bnge_cell"][0] in want]
@@ -4917,7 +4919,9 @@ def _motorway_rooms(feats, out):
     got = None
     for i in cand:
         sp = out[i]
-        ctx = _context_layers(feats, i, MW_ROOM_M)
+        # (a nameless one: the cells of it round this one where it spans more, as the kernel's cap it replaced read
+        # its own cell's: the A61's sides at a61_928 span three cells)
+        ctx = _context_layers(feats, i, MW_ROOM_M, partial=not named(names[i]))
         if ctx is None:
             continue
         a = ll[slice(*_feat_span(feats, i))]
