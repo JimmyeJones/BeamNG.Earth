@@ -1693,6 +1693,68 @@ class BuildingPlacesTest(unittest.TestCase):
         strip = bldpois.classes([rect(0, 0, 60, 20)], [(5, 5, "church"), (20, 5, "retail"), (40, 5, "restaurant")])
         self.assertEqual(strip[0][0], "retail")         # (a storefront church in a strip)
 
+    def test_a_place_inside_a_building_is_its_alone(self):
+        # (review 2026-12-22: the house 4 m from a church took the church's place when the church was classed)
+        import bldpois
+        house, church = rect(0, 0, 15, 12), rect(19, 0, 20, 30)
+        pt = [(21.0, 6.0, "church")]
+        self.assertEqual(bldpois.classes([house, church], pt), {1: ("church", 1)})
+        self.assertEqual(bldpois.classes([house, church], pt, classed=[False, True]), {})
+
+    def test_shared_walls_tie_says_nothing(self):
+        import bldpois
+        a, b = rect(0, 0, 8, 15), rect(8.2, 0, 8, 15)          # a terrace, the place on the pavement at the party wall
+        self.assertEqual(bldpois.classes([a, b], [(8.1, -3.0, "restaurant")]), {})
+        self.assertEqual(bldpois.classes([a, b], [(4.0, -3.0, "restaurant")]), {0: ("restaurant", 1)})
+
+
+class BuildingPlacesTileTest(unittest.TestCase):
+    """A building's class from its places is the same whichever tile, near or far, draws it (review 2026-12-22)."""
+
+    def setUp(self):
+        import geodesy
+        import mapgeom
+        self.fr = fr = geodesy.EnuFrame(37.1, -79.7)
+
+        def ll(xy):
+            xy = np.asarray(xy, float)
+            la, lo, _ = fr.enu_to_geodetic(xy[:, 0], xy[:, 1], np.zeros(len(xy)))
+            return np.c_[lo, la]
+        self.ll = ll
+
+        def box(x, y, w, h):
+            return [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
+        # the tile edge at x=256: the house in tile 0, the church's centre in tile 1, 2 m apart
+        rings = {"a_house": box(238, 100, 15, 12), "b_church": box(255, 96, 24, 32)}
+        f = mapgeom.build("buildings", mapgeom.text_column(list(rings)),
+                          [(mapgeom.POLYGON, [[ll(r)]]) for r in rings.values()])
+        f.attrs = {"class": mapgeom.text_column(["", ""]), "subtype": mapgeom.text_column(["", ""]),
+                   "height": np.array([5.0, 6.0]), "num_floors": np.full(2, np.nan)}
+        self.f = f
+        pl = mapgeom.build("places", mapgeom.text_column(["p1"]), [(mapgeom.POINT, [[ll([(257.0, 110.0)])]])])
+        pl.attrs = {"basic_category": mapgeom.text_column(["christian_place_of_worship"]),
+                    "taxonomy": mapgeom.text_column(["christian_place_of_worship"]),
+                    "confidence": np.array([0.95]), "operating_status": mapgeom.text_column(["open"])}
+        self.pl = pl
+
+    def classes(self, x0, x1):
+        import bldpois
+        pois = bldpois.tile_classes([(self.pl, self.f)])
+        out = bld.tile_buildings(self.fr, x0, 0, x1, 256, [self.f], lambda la, lo: np.zeros(np.shape(la)), pois=pois)
+        return {int((float(sp.ring[:, 0].mean()) + x0) // 10): sp.cls for sp, _g0, _g1 in out}
+
+    def test_near_and_far_tiles_agree(self):
+        near0, near1, far = self.classes(0, 256), self.classes(256, 512), self.classes(0, 512)
+        self.assertEqual(near0, {24: ""})                   # (the house: not the church's place)
+        self.assertEqual(near1, {26: "church"})
+        self.assertEqual(far, {**near0, **near1})
+
+    def test_a_classed_church_keeps_its_place(self):
+        import mapgeom
+        self.f.attrs["class"] = mapgeom.text_column(["", "church"])
+        self.f.__dict__.pop("_bld_poi_owners", None)
+        self.assertEqual(self.classes(0, 512), {24: "", 26: "church"})
+
 
 class DoorTest(unittest.TestCase):
     def test_door_faces_the_road(self):

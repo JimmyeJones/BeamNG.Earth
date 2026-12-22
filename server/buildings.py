@@ -5743,7 +5743,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     years by way (a building's _year, its parts' too: era, tower_era). colours: osmcolours.Fetch, OSM's colours by way
     or relation, a building's or a part's facade_color / roof_color where Overture's is empty. lidar: bldlidar.Lazy,
     the height of a footprint the map gives neither height nor floors (lidar_wants), from the US lidar where it has one.
-    pois: bldpois.points' [(x, y, kind)] relative to (x0, y0): an unclassed footprint takes its places' class."""
+    pois: bldpois.tile_classes' {building id: (class, places)}: an unclassed footprint takes its places' class."""
     year_idx = years.years() if years is not None else None
     col_idx = osmcolours.Index(colours.colours()) if colours is not None else None
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
@@ -6200,15 +6200,16 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     if industrial:
         from polygon import Path
         land_paths = [Path(np.asarray(r, np.float64)) for r in industrial]
-    # (the places inside an unclassed footprint on the ground: its class, bldpois)
+    # (the places' class of an unclassed footprint on the ground, by its id: bldpois.tile_classes; its parts on the
+    # ground too, the near tile's drawing of what a far tile draws whole: a Norfolk mall's two parts stayed unclassed)
     poi_cls = {}
     if pois:
-        import bldpois
-        elig = [k_ for k_, (at, look, mh) in enumerate(zip(attrs, looks, mins))
-                if look is None and mh <= 0.5 and str(at.get("class") or "").lower() in ("", "yes")
-                and not (at.get("ship") or at.get("pier") or at.get("landmark"))]
-        got = bldpois.classes([np.asarray(rings[k_], np.float64)[:, :2] for k_ in elig], pois)
-        poi_cls = {elig[j]: v for j, v in got.items()}
+        for k_, (at, mh) in enumerate(zip(attrs, mins)):
+            got = pois.get(str(at.get("seed_id"))) if at.get("seed_id") is not None else None
+            if got is not None and mh <= 0.5 \
+                    and str(at.get("class") or "").lower() in ("", "yes") \
+                    and not (at.get("ship") or at.get("pier") or at.get("landmark")):
+                poi_cls[k_] = got
     for k, (ring, at, sh, look, mh) in enumerate(zip(rings, attrs, shared, looks, mins)):
         if k in poi_cls:
             at = dict(at, **{"class": poi_cls[k][0]}, _pois=poi_cls[k][1])
@@ -7262,17 +7263,23 @@ def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items
 
 
 def tile_pois(frame, md, keys, x0, y0, x1, y1):
-    """bldpois.points of the tile's map cells (keys): the places that say an unclassed building's class; [] where the
-    places cannot be had (an optional layer: the buildings are drawn without them, as before)."""
+    """bldpois.tile_classes of the map cells round the tile (its box POI_CELL_PAD_M wider: a building it owns can
+    reach into a cell it does not read otherwise; keys: unused, kept for the callers): {building id: (class,
+    places)}, each cell's places given to its buildings once, whichever tile asks. A cell whose places or buildings
+    cannot be had is left out (an optional layer: drawn without them, as before)."""
     import bldpois
+    import mapcells
     import mapdata
-    layers = []
-    for k in keys:
+    cells = []
+    for k in mapcells.cells_for_frame_box(frame, (x0, y0, x1, y1), pad=bldpois.POI_CELL_PAD_M):
         try:
-            layers.append(mapdata.places_of(md, k))
+            pl = mapdata.places_of(md, k)
+            if pl is None or not len(pl) or not bldpois.rows(pl):
+                continue
+            cells.append((pl, md.cell(k, layers=("buildings",), kind="demand").layers.get("buildings")))
         except Exception:
             continue
-    return bldpois.points(frame, layers, x0, y0, x1, y1)
+    return bldpois.tile_classes(cells)
 
 
 def road_tile_items(
