@@ -156,6 +156,7 @@ def measure(name, threads=1, approach=None):
         tunnels = roads.TunnelProfiles(site.frame, lambda k: site.cells.get(str(k)), elev)
         tunnels.raw = site.sample
         tunnels.ends = lambda la, lo: grader.apply(la, lo, site.sample(la, lo), grading.ROAD_LIFT, roads_only=True)
+        tunnels.stage = lambda la, lo: grading.roads_ground_points(grader, la, lo, site.sample(la, lo))
         report = Report()
         _measure_ground(report, cells, site.frame, ground, roads)
         structures = [s for surface, profiles in
