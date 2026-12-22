@@ -4,15 +4,19 @@
 
 Supported: UTM zones 8-11 on NAD83(CSRS) / NAD83 (EPSG 3155-3158, 26908-26911; with CGVD2013 heights: 6651-6654)
 and WGS84 (32608-32611),
-BC Albers (3005, 3153), Canada Atlas Lambert (3979). All on GRS80. The NAD83 datums are taken as WGS84 (they differ
-by ~1-2 m on the BC coast). UTM: Krueger's series to n^6 (Karney 2011; sub-millimetre in the zone); Albers and the
+BC Albers (3005, 3153), Canada Atlas Lambert (3979). All on GRS80. The NAD83 CRSs are given a WGS84 point's NAD83
+coordinates (geodesy.nad83_delta, NAD83_MOVE: ~1.3 m on the BC coast; taken as WGS84 until 2026-12-22, as hrdem.py's
+NRCan mosaic was, 1.18 m off Mapterhorn at North Vancouver). UTM: Krueger's series to n^6 (Karney 2011; sub-millimetre in the zone); Albers and the
 Lambert conic: Snyder's ellipsoidal formulas. Checked against PROJ in tests/test_bcproj.py.
 """
 import math
 
+import os
+
 import numpy as np
 import fast
 import dnp
+import geodesy
 
 A = 6378137.0
 F = 1 / 298.257222101
@@ -66,8 +70,18 @@ def supported(epsg):
     return epsg in UTM_ZONE or epsg in ALBERS or epsg in LAMBERT
 
 
+# the NAD83 CRSs above (forward reads them at a point's NAD83 coordinates); BNE_BC_NAD83=0: taken as WGS84, as before
+NAD83_CODES = frozenset((3155, 3156, 3157, 3158, 26908, 26909, 26910, 26911, 6651, 6652, 6653, 6654, 3005, 3153, 3979))
+NAD83_MOVE = os.environ.get("BNE_BC_NAD83", "1") != "0"
+
+
 def forward(epsg, lat, lon):
     """(x, y) in EPSG:epsg of WGS84 lat / lon (degrees)."""
+    if NAD83_MOVE and epsg in NAD83_CODES:
+        lat = np.asarray(lat, np.float64)
+        lon = np.asarray(lon, np.float64)
+        dlat, dlon = geodesy.nad83_delta(lat, lon)
+        lat, lon = lat + dlat, lon + dlon
     if epsg in UTM_ZONE:
         return utm(lat, lon, UTM_ZONE[epsg])
     if epsg in ALBERS:

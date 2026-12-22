@@ -56,6 +56,7 @@ import demledger
 import dsmground
 import fast
 import dmath
+import bcproj
 import geodesy
 import dnp
 import hkdtm as hkdtmmod
@@ -1804,7 +1805,7 @@ class Dem:
         hk = "h" if self.hkdtm is not None and hkdtmmod.covers(z, x, y) else ""     # (made with Hong Kong's DTM)
         # (made with the opt-in Canadian lidar, the settings page's Experimental switch: BNE_LIDARBC's own files and
         # its bias, BNE_HRDEM_NEAR's whole HRDEM. Their tiles apart: off, the mirror's tiles as before)
-        hk += ("b" if getattr(self, "lidarbc", None) is not None else "") + \
+        hk += (("b2" if bcproj.NAD83_MOVE else "b") if getattr(self, "lidarbc", None) is not None else "") + \
             ("n" if getattr(self, "hrdem_near", HRDEM_NEAR) else "")
         # (HRDEM read at its NAD83 coordinates, hrdem.NAD83_MOVE, 2026-12-21: the tiles its bias or near heights went
         # into apart from those made before, which read it ~1.3 m off; nowhere else is the mirror made again)

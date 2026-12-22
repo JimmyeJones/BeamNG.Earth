@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -47,10 +48,21 @@ class ProjTest(unittest.TestCase):
         lat = np.array([p[0] for p in PTS])
         lon = np.array([p[1] for p in PTS])
         for epsg, want in PROJ.items():
-            x, y = bcproj.forward(epsg, lat, lon)
+            with mock.patch.object(bcproj, "NAD83_MOVE", False):       # (the projections alone: PROJ's, on NAD83 lat / lon)
+                x, y = bcproj.forward(epsg, lat, lon)
             for (wx, wy), gx, gy in zip(want, x, y):
                 self.assertAlmostEqual(gx, wx, places=3, msg=epsg)
                 self.assertAlmostEqual(gy, wy, places=3, msg=epsg)
+
+    def test_nad83_crs_read_at_nad83_coordinates(self):
+        lat, lon = np.array([49.36]), np.array([-123.08])
+        with mock.patch.object(bcproj, "NAD83_MOVE", False):
+            x0, y0 = bcproj.forward(3157, lat, lon)
+            w0 = bcproj.forward(32610, lat, lon)
+        x1, y1 = bcproj.forward(3157, lat, lon)
+        self.assertAlmostEqual(float(x1[0] - x0[0]), 1.18, delta=0.15)     # (NAD83 east of WGS84 here, geodesy.nad83_delta)
+        self.assertAlmostEqual(float(y1[0] - y0[0]), -0.67, delta=0.15)
+        np.testing.assert_array_equal(bcproj.forward(32610, lat, lon)[0], w0[0])   # WGS84 UTM as before
 
     def test_hrdem_item_grid(self):
         self.assertEqual(hrdem.item_of(*hrdem.lcc(48.43, -123.37)), "1_3")      # Victoria
