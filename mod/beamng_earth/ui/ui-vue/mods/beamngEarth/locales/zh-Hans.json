@@ -714,7 +714,7 @@
   "settings.item.cliffTextures.name": "岩壁纹理",
   "settings.item.clouds.desc": "随下方地形变化的体积云层。",
   "settings.item.clouds.name": "云",
-  "settings.item.connection.desc": "与生成世界的 BeamNG.Earth 应用（127.0.0.1:47613）的连接和分配给游戏的会话 ID。",
+  "settings.item.connection.desc": "与生成世界的 BeamNG.Earth 应用的连接和分配给游戏的会话 ID。",
   "settings.item.connection.name": "配套应用",
   "settings.item.contributors.desc": "代码已合并到此版本的 GitHub 用户。感谢贡献！点击姓名可打开其 GitHub 主页。",
   "settings.item.contributors.name": "贡献者",

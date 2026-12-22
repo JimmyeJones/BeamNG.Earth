@@ -11,6 +11,7 @@ package.loaded.socket={tcp=function() return fake end}
 jsonEncode=function() return '{}' end
 jsonDecode=function() return {type='notice'} end
 local N=require('beamngEarth/net')
+N.CHECK = false      -- (test_net_server.lua: the question before the hello)
 N.setProfiling(true);N.update(0)
 N.serverHello(nil,nil) -- the fixture's handshake completes before application sends
 N.send({type='test'})

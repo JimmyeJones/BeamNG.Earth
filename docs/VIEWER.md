@@ -198,7 +198,8 @@ the language from the country under the camera).
    ```
 
    `--user-dir` defaults to `start.py`'s `.beamng_earth.json`. `--cache-dir` defaults to the
-   launcher's choice, else `~/.cache/beamng-earth`.
+   launcher's choice, else `~/.cache/beamng-earth`. When the server could not have port 47613, its window
+   says which port it took (also in `temp/beamngEarth/server.json`): give that with `--earthd`.
 3. Open http://127.0.0.1:47700/ and click the minimap, or type `lat, lon`. `#lat,lon` in the URL
    teleports on load, and the last place is remembered. Press `/` to search.
 

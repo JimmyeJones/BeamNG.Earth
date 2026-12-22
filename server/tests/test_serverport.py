@@ -1,0 +1,472 @@
+"""serverport.py: the server's port when the usual one cannot be had, the file the game finds it by, and who is asked
+before anyone is trusted; net.lua itself (lupa) over real sockets against it."""
+import asyncio
+import inspect
+import json
+import logging
+import os
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "server"))
+sys.path.insert(0, str(ROOT))
+import earthargs  # noqa: E402
+import earthd  # noqa: E402
+import launcher  # noqa: E402
+import protocol  # noqa: E402
+import serverport  # noqa: E402
+
+NET = ROOT / "mod/beamng_earth/lua/ge/extensions/beamngEarth/net.lua"
+LOG = logging.getLogger("test.serverport")
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Loop:
+    """An event loop on a thread of its own."""
+
+    def __enter__(self):
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def run(self, coro):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(30)
+
+    def __exit__(self, *_):
+        async def end():
+            tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.run(end())
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(5)
+        self.loop.close()
+
+
+class Fake:
+    """A server of one game folder: serverport.listen and earthd's own first_message, then the hellos noted.
+    old: a server from before 'server_who'."""
+
+    def __init__(self, lp, user_dir, old=False):
+        self.lp, self.root, self.old = lp, serverport.folder(user_dir), old
+        self.server_id, self.games, self.srv = None, [], None
+        self.sid = "20261222-120000-" + os.urandom(2).hex()
+        os.makedirs(os.path.join(self.root, self.sid), exist_ok=True)
+
+    async def handle(self, reader, writer):
+        conn = types.SimpleNamespace(s=self, reader=reader, writer=writer)
+        try:
+            while True:
+                msg = await (protocol.read_message(reader) if self.old else earthd.Connection.first_message(conn))
+                if msg is None:
+                    return
+                if msg["type"] == "hello":
+                    self.games.append(msg)
+                    m = {"type": "hello", "protocol": 4, "sessionId": self.sid}
+                    if self.server_id:
+                        m["serverId"] = self.server_id
+                    writer.write(protocol.encode(m))
+        except (ConnectionError, protocol.ProtocolError):
+            pass
+        finally:
+            writer.close()
+
+    def start(self, port=None):
+        def begin(p):
+            return protocol.start_server(self.handle, "127.0.0.1", p, rust=False)
+        port = serverport.USUAL if port is None else port
+        if self.old:
+            self.srv = self.lp.run(begin(port))
+        else:
+            self.srv, self.server_id = self.lp.run(serverport.listen(begin, port, self.root, protocol.listen_port, LOG))
+        self.port = protocol.listen_port(self.srv)
+        return self
+
+    def stop(self):
+        async def end():
+            self.srv.close()
+        self.lp.run(end())
+        if self.server_id:
+            serverport.withdraw(self.root, self.server_id)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.a, self.b = os.path.join(tmp.name, "a"), os.path.join(tmp.name, "b")
+        self.usual = free_port()        # (never the real one: a player's server may run on this PC)
+        p = mock.patch.object(serverport, "USUAL", self.usual)
+        p.start()
+        self.addCleanup(p.stop)
+        self.lp = Loop().__enter__()
+        self.addCleanup(self.lp.__exit__)
+
+    def hold(self, answer=None):
+        """Another program on the usual port: silent, or answering everything with these bytes."""
+        s = socket.create_server(("127.0.0.1", self.usual))
+        self.addCleanup(s.close)
+
+        def serve():
+            keep = []
+            while True:
+                try:
+                    c, _ = s.accept()
+                except OSError:
+                    for c in keep:
+                        c.close()
+                    return
+                keep.append(c)
+                if answer:
+                    c.sendall(answer)
+        threading.Thread(target=serve, daemon=True).start()
+
+
+class ListenTest(Base):
+    def test_the_usual_port_when_free(self):
+        f = Fake(self.lp, self.a).start()
+        self.assertEqual(f.port, self.usual)
+        self.assertEqual(serverport.read(f.root), (self.usual, f.server_id))
+        self.assertEqual(serverport.ask(f.port), ("new", f.server_id))
+        self.assertEqual(f.games, [], "asked, no game connection made")
+        self.assertEqual(f.srv.sockets[0].getsockname()[0], "127.0.0.1")
+        f.stop()
+        self.assertIsNone(serverport.read(f.root), "the file goes with the server")
+
+    def test_another_port_when_not(self):
+        self.hold(b"SSH-2.0-other\r\n")
+        f = Fake(self.lp, self.a).start()
+        self.assertNotEqual(f.port, self.usual)
+        self.assertEqual(serverport.read(f.root), (f.port, f.server_id))
+        self.assertEqual([s.getsockname()[0] for s in f.srv.sockets], ["127.0.0.1"], "this PC only")
+
+    def test_reserved_range_errors(self):
+        # (a bind refused with nothing listening: 10048 WSL2's mirrored range, 10013 an excluded range)
+        for code in (10048, 10013):
+            tried = []
+
+            async def start(p):
+                tried.append(p)
+                if p:
+                    raise OSError(code, "refused")
+                return types.SimpleNamespace(port=50001, close=lambda: None)
+            _srv, sid = self.lp.run(serverport.listen(start, self.usual, serverport.folder(self.a), lambda s: s.port, LOG))
+            self.assertEqual((tried, serverport.read(serverport.folder(self.a))), ([self.usual, 0], (50001, sid)))
+
+    def test_two_folders_two_servers(self):
+        fa, fb = Fake(self.lp, self.a).start(), Fake(self.lp, self.b).start()
+        self.assertEqual(fa.port, self.usual)
+        self.assertNotEqual(fb.port, self.usual)
+        self.assertEqual(serverport.running_here(fa.root), fa.port)
+        self.assertEqual(serverport.running_here(fb.root), fb.port)
+
+    def test_one_server_a_folder(self):
+        first = Fake(self.lp, self.a).start()
+        with self.assertRaisesRegex(serverport.PortError, "already running for this game folder"):
+            Fake(self.lp, self.a).start()
+        self.assertEqual(serverport.read(first.root)[1], first.server_id, "the first one's file stays")
+
+    def test_one_server_a_folder_on_another_port(self):
+        self.hold(b"\0\0\0\0")
+        Fake(self.lp, self.a).start()
+        with self.assertRaisesRegex(serverport.PortError, "already running for this game folder"):
+            Fake(self.lp, self.a).start()
+
+    def test_an_older_server(self):
+        old = Fake(self.lp, self.a, old=True).start()
+        self.assertEqual(serverport.ask(old.port, hello_after=0.2), ("old", old.sid))
+        self.assertEqual(serverport.running_here(serverport.folder(self.a)), self.usual, "this folder's: its session is here")
+        self.assertIsNone(serverport.running_here(serverport.folder(self.b)), "not that folder's")
+
+    def test_a_port_by_hand_is_that_port_and_unpublished(self):
+        mine = Fake(self.lp, self.a).start()
+        port = free_port()
+        f = Fake(self.lp, self.a).start(port)       # (a test server beside the player's own, on the same folder)
+        self.assertEqual(f.port, port)
+        self.assertEqual(serverport.read(f.root), (mine.port, mine.server_id), "the player's file untouched")
+        f.stop()
+        self.assertEqual(serverport.read(f.root), (mine.port, mine.server_id))
+        with self.assertRaisesRegex(serverport.PortError, f"port {port}, set with --port"):
+            with socket.create_server(("127.0.0.1", port)):
+                Fake(self.lp, self.b).start(port)
+
+    def test_plain_words_when_nothing_works(self):
+        async def start(p):
+            raise OSError(10013, "refused")
+        with self.assertRaisesRegex(serverport.PortError, "no local connection could be opened on this PC"):
+            self.lp.run(serverport.listen(start, self.usual, serverport.folder(self.a), None, LOG))
+        self.hold()
+        os.makedirs(self.b)
+        Path(self.b, "temp").write_text("a file where the folder goes")
+        with self.assertRaisesRegex(serverport.PortError, "cannot be written"):
+            f = Fake.__new__(Fake)
+            f.lp, f.root, f.old = self.lp, serverport.folder(self.b), False
+            f.start()
+
+    def test_files_that_say_nothing(self):
+        root = serverport.folder(self.a)
+        os.makedirs(root)
+        for text in ("", "x", "[]", '{"port": 1}', json.dumps({"port": 0, "id": "a" * 32}),
+                     json.dumps({"port": 50001, "id": "../x"}), json.dumps({"port": "1", "id": "a" * 32})):
+            Path(root, serverport.FILE).write_text(text)
+            self.assertIsNone(serverport.read(root), text)
+
+    def test_ask_other_programs(self):
+        self.assertIsNone(serverport.ask(self.usual), "nobody")
+        self.hold(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+        self.assertIsNone(serverport.ask(self.usual))
+
+    def test_the_file_comes_back(self):
+        f = Fake(self.lp, self.a).start()
+        path = os.path.join(f.root, serverport.FILE)
+        fut = asyncio.run_coroutine_threadsafe(serverport.keep(f.root, f.port, f.server_id, 0.05), self.lp.loop)
+        os.remove(path)                 # (the game's temp folder emptied)
+        end = time.monotonic() + 5
+        while serverport.read(f.root) is None and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(serverport.read(f.root), (f.port, f.server_id))
+        serverport.publish(f.root, 50001, "c" * 32)
+        time.sleep(0.3)
+        self.assertEqual(serverport.read(f.root), (50001, "c" * 32), "a later server's is left alone")
+        fut.cancel()
+
+    def test_the_same_constants(self):
+        lua = NET.read_text(encoding="utf-8")
+        with mock.patch.object(serverport, "USUAL", launcher.SERVER_PORT):
+            self.assertIn(f"USUAL_PORT = {serverport.USUAL}\n", lua)
+            self.assertEqual(earthargs.build_parser(earthargs.LIGHT).parse_args([]).port, launcher.SERVER_PORT)
+        self.assertIn(f"'/temp/beamngEarth/{serverport.FILE}'", lua)
+        self.assertIn("serverport.listen(", inspect.getsource(earthd.main_async))
+
+
+class LauncherTest(Base):
+    def setUp(self):
+        super().setUp()
+        for obj, name, v in ((launcher, "SERVER_PORT", self.usual), (launcher, "LISTENING", {"port": self.usual})):
+            p = mock.patch.object(obj, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_only_this_folders_server_stops_a_start(self):
+        f = Fake(self.lp, self.a).start()
+        self.assertEqual(launcher.server_running_here(self.a, self.usual), self.usual)
+        self.assertIsNone(launcher.server_running_here(self.b, self.usual), "another folder's server")
+        self.assertEqual(f.port, self.usual)
+        port = free_port()
+        with socket.create_server(("127.0.0.1", port)):
+            self.assertEqual(launcher.server_running_here(self.b, port), port, "a port by hand: anything on it")
+
+    def test_ready_on_whichever_port_it_took(self):
+        proc = types.SimpleNamespace(poll=lambda: None)
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "server.log")
+            Path(log).write_text("earthd listening on 127.0.0.1:50321 session x\n")
+            said = []
+            with mock.patch.object(launcher, "say", said.append), mock.patch.object(launcher, "row"):
+                launcher.server_up(proc, log, self.usual, False)
+            self.assertEqual(launcher.LISTENING["port"], 50321)
+            self.assertIn("50321", said[0])
+            self.assertFalse(launcher.wait_server_ready(proc, log, 50322, timeout=0.4), "a port by hand: that one")
+
+    def test_the_reason_reaches_the_player(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "server.log")
+            Path(log).write_text("2026-12-22 10:00:00,000 ERROR earthd: " + serverport.already_running(50321) + "\n")
+            text = launcher.server_start_diagnostic(types.SimpleNamespace(poll=lambda: 1), log)
+        self.assertIn("already running for this game folder (port 50321)", text)
+
+
+class Game:
+    """net.lua in lupa over real non-blocking sockets, reading its own user folder."""
+
+    def __init__(self, user_dir, usual, args=()):
+        import lupa.luajit21 as lupa
+        self.lua = lua = lupa.LuaRuntime(unpack_returned_tuples=True, encoding="latin-1")
+        lua.execute(f"package.path = [[{(NET.parents[1]).as_posix()}/?.lua;]] .. package.path")
+        g = lua.globals()
+
+        def read_file(p):
+            try:
+                return Path(user_dir, p.lstrip("/")).read_text()
+            except OSError:
+                return None
+
+        def table(v):
+            return lua.table_from({k: table(x) for k, x in v.items()}) if isinstance(v, dict) else v
+        g.readFile = read_file
+        g.jsonDecode = lambda s, *_: table(json.loads(s))
+        g.py_encode = lambda t: json.dumps(dict(t))
+        g.py_tcp, g.py_args = Sock, lua.table_from(list(args))
+        lua.execute("""
+          jsonEncode = function(t) return py_encode(t) end
+          Engine = { getStartingArgs = function() return py_args end }
+          package.loaded.socket = { tcp = function()
+            local s, c = py_tcp(), {}
+            function c:settimeout() end
+            function c:setoption() end
+            function c:connect(h, p) return s.connect(h, p) end
+            function c:getpeername() return s.peer() end
+            function c:send(d, i, j) return s.send(d:sub(i or 1, j or #d), i or 1) end
+            function c:receive() return s.receive() end
+            function c:close() s.close() end
+            return c
+          end }""")
+        src = NET.read_text(encoding="utf-8").replace("USUAL_PORT = 47613", f"USUAL_PORT = {usual}")
+        self.net = lua.execute(src)
+        self.events = []
+
+    def until(self, seconds, stop=lambda g: g.net.isConnected()):
+        end, last = time.monotonic() + seconds, time.monotonic()
+        while time.monotonic() < end:
+            now = time.monotonic()
+            for m in self.net.update(now - last).values():
+                self.events.append(m["type"])
+                if m["type"] == "_connected":
+                    self.net.send(self.lua.table_from({"type": "hello", "protocol": 4, "game": "real"}))
+            last = now
+            if stop(self):
+                return True
+            time.sleep(0.01)
+        return False
+
+
+class Sock:
+    def __init__(self):
+        self.s = socket.socket()
+        self.s.setblocking(False)
+
+    def connect(self, host, port):
+        try:
+            self.s.connect((host, int(port)))
+        except BlockingIOError:
+            return None, "timeout"
+        except OSError as e:
+            return None, str(e)
+        return 1, None
+
+    def peer(self):
+        try:
+            return self.s.getpeername()[0]
+        except OSError:
+            return None
+
+    def send(self, d, first):
+        try:
+            return int(first) - 1 + self.s.send(d.encode("latin-1")), None, None
+        except BlockingIOError:
+            return None, "timeout", int(first) - 1
+        except OSError as e:
+            return None, str(e), int(first) - 1
+
+    def receive(self):
+        try:
+            d = self.s.recv(65536)
+        except BlockingIOError:
+            return None, "timeout", ""
+        except OSError as e:
+            return None, str(e), ""
+        return (None, "timeout", d.decode("latin-1")) if d else (None, "closed", "")
+
+    def close(self):
+        self.s.close()
+
+
+class GameTest(Base):
+    def game(self, user_dir, *args):
+        g = Game(user_dir, self.usual, args)
+        self.addCleanup(g.net.close)
+        return g
+
+    def real(self, f):
+        """The games that said the mod's own hello (not the question's bare one)."""
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not any(m.get("game") for m in f.games):
+            time.sleep(0.02)
+        return sum(1 for m in f.games if m.get("game"))
+
+    def test_the_port_taken_by_another_program(self):
+        self.hold(b"SSH-2.0-other\r\n")
+        f = Fake(self.lp, self.a).start()
+        g = self.game(self.a)
+        self.assertTrue(g.until(5))
+        self.assertEqual((int(g.net.PORT), self.real(f)), (f.port, 1))
+
+    def test_the_game_started_first(self):
+        self.hold()
+        g = self.game(self.a)
+        self.assertFalse(g.until(1.5))
+        f = Fake(self.lp, self.a).start()
+        self.assertTrue(g.until(12))
+        self.assertEqual(int(g.net.PORT), f.port)
+
+    def test_two_games_two_servers(self):
+        fa, fb = Fake(self.lp, self.a).start(), Fake(self.lp, self.b).start()
+        ga, gb = self.game(self.a), self.game(self.b)
+        self.assertTrue(ga.until(5) and gb.until(5))
+        self.assertEqual((int(ga.net.PORT), int(gb.net.PORT)), (fa.port, fb.port))
+        self.assertEqual((self.real(fa), self.real(fb)), (1, 1))
+
+    def test_the_other_folders_server_is_not_taken(self):
+        fa = Fake(self.lp, self.a).start()
+        g = self.game(self.b)
+        self.assertFalse(g.until(5))
+        self.assertEqual((fa.games, g.events), ([], []))
+
+    def test_a_restart_on_another_port(self):
+        f = Fake(self.lp, self.a).start()
+        g = self.game(self.a)
+        self.assertTrue(g.until(5))
+        f.stop()
+        self.lp.run(asyncio.sleep(0))
+        g.net.close()               # (asyncio's close leaves the connection open; a server's end does not)
+        self.hold()
+        f2 = Fake(self.lp, self.a).start()
+        self.assertTrue(g.until(8))
+        self.assertEqual(int(g.net.PORT), f2.port)
+
+    def test_an_older_app(self):
+        f = Fake(self.lp, self.a, old=True).start()
+        g = self.game(self.a)
+        self.assertTrue(g.until(6))
+        self.assertEqual(self.real(f), 1)
+
+    def test_an_older_mod(self):
+        # (says hello at once, on the usual port)
+        f = Fake(self.lp, self.a).start()
+        with socket.create_connection(("127.0.0.1", self.usual), timeout=5) as s:
+            d = b'{"type":"hello","protocol":4}'
+            s.sendall(struct.pack("<I", len(d)) + d)
+            with s.makefile("rb") as r:
+                n = struct.unpack("<I", r.read(4))[0]
+                self.assertEqual(json.loads(r.read(n))["type"], "hello")
+        self.assertEqual(len(f.games), 1)
+
+    def test_bngeport(self):
+        port = free_port()
+        Fake(self.lp, self.a).start()
+        f = Fake(self.lp, self.a).start(port)
+        g = self.game(self.a, "-bngeport", str(port))
+        self.assertTrue(g.until(5))
+        self.assertEqual((int(g.net.PORT), self.real(f)), (port, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

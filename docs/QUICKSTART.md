@@ -106,7 +106,7 @@ graphics settings (`game: machine:` lines) and the game's own performance lines:
   running. Start `run_server.bat` / `./run_server.sh` and wait a few seconds; the game reconnects
   by itself. If the server window shows an error, run the installer again.
 - **Windows Firewall asks about Python**: the server only talks to the game on your own computer
-  (local port 47613). You can allow it for private networks only, or cancel; the game still connects.
+  (local port 47613, or another free one when that is taken). You can allow it for private networks only, or cancel; the game still connects.
 - **The first load is slow, or the ground looks blurry at first**: it is downloading. This gets
   faster as the cache fills up.
 - **The level is not in the list**: the mod is not in the folder the game uses. Run the installer

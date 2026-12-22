@@ -114,6 +114,8 @@ package.preload['socket'] = function()
   end }
 end
 
+-- (its socket stands for a server already known as ours: test_net_server.lua tests how it is known)
+require('beamngEarth/net').CHECK = false
 local core = require('beamngEarth/core')
 require('beamngEarth/statusbar').enabled = false   -- its own test: test_statusbar.lua (these count text draws)
 local wallNow = 0

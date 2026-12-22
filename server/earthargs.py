@@ -11,6 +11,8 @@ import os
 import sys
 from types import SimpleNamespace
 
+import serverport
+
 
 def parse_tex_px(text):
     """--tex-near / --tex-far: a power of two from 16 to 2048 (render() maps the texture in
@@ -112,7 +114,10 @@ def build_parser(spec, home=None, parser_class=argparse.ArgumentParser):
     """earthd's ArgumentParser over spec (earthd.parser_spec() or LIGHT)."""
     home = os.path.expanduser("~") if home is None else home
     ap = parser_class(description="BeamNG.Earth companion server")
-    ap.add_argument("--port", type=int, default=47613, help="TCP port on 127.0.0.1 (0 = any free port)")
+    ap.add_argument("--port", type=int, default=serverport.USUAL,
+                    help="TCP port on 127.0.0.1 (default %(default)s, or a free one the game is told when that cannot be "
+                         "used: serverport.py; another number: that port only, and the game needs -bngeport N; 0 = any "
+                         "free port)")
     ap.add_argument("--user-dir", default=(os.path.join(os.environ.get("LOCALAPPDATA", home), "BeamNG", "BeamNG.drive",
                                                      "current") if sys.platform == "win32"
                                         else os.path.join(home, ".local/share/BeamNG/BeamNG.drive/current")),

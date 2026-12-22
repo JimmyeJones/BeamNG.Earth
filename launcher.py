@@ -54,7 +54,8 @@ GCPATCH_NAME = "libbngearth_gcpatch.so"
 # to start.py only, and the app's server never allowed them)
 RECOMMENDED = ["--deshadow", "full", "--near-visual", "detail", "--airports", "on", "--sea", "on", "--trees", "on",
                "--buildings", "on", "--gas-stations", "on"]
-SERVER_PORT = 47613         # earthd's default
+SERVER_PORT = 47613         # earthd's default (serverport.USUAL): the usual port; it takes another when it cannot have it
+LISTENING = {"port": SERVER_PORT}   # where this launcher's server listens (wait_server_ready reads it from its log)
 GAME_GONE_S = 30            # no game process this long: the game closed (wait_for_game) ...
 GAME_RESTART_WINDOW_S = 120  # ... while it starts (Steam's container restarts it then); after that GAME_CLOSED_S:
 GAME_CLOSED_S = 5           # the launcher sat 30 s after the player closed the game (the user, 2026-11-04)
@@ -948,7 +949,9 @@ class RestartingServer:
         row(t("launcher.label.worldServer"), "restarting (asked from the game's settings page): the settings are read again")
         self._clear_leftovers()
         deadline = time.monotonic() + PORT_FREE_S
-        while server_port_busy(self.port) and time.monotonic() < deadline:
+        # (the port it had: with the usual one not to be had, the new server may take any other)
+        had = LISTENING["port"] if self.port == SERVER_PORT else self.port
+        while server_port_busy(had) and time.monotonic() < deadline:
             time.sleep(0.25)
         self.proc = self.start()
         if self.stopping:           # (stop_server ran during the start, on the old proc: this one is stopped too,
@@ -1214,6 +1217,16 @@ def server_port_busy(port=SERVER_PORT):
         return False
 
 
+def server_running_here(served, port):
+    """The port of a world server that already runs for the folder served (left over from an earlier start, or another
+    window's), or None. Another game folder's server, or another program on the usual port, is no reason not to start:
+    the server takes a free port then and tells the game (serverport.py). A port given with --port: anything on it."""
+    if port != SERVER_PORT:
+        return port if server_port_busy(port) else None
+    import serverport       # (server/ is on the path: server_profile)
+    return serverport.running_here(serverport.folder(served))
+
+
 def _startup_tail(log_path):
     """A bounded, complete-line tail: startup failures can produce very large tracebacks/logs."""
     try:
@@ -1278,7 +1291,8 @@ def wait_server_ready(proc, log_path, port=SERVER_PORT, timeout=SERVER_START_S):
                     continue
                 number, separator, _ = line[len(marker):].partition(b" ")
                 if separator and number.isdigit() and 0 < int(number) < 65536:
-                    if port == 0 or int(number) == port:
+                    if port in (0, SERVER_PORT) or int(number) == port:     # (the usual one, or what it took instead)
+                        LISTENING["port"] = int(number)
                         return proc.poll() is None
         except OSError:
             pass
@@ -1296,6 +1310,9 @@ def server_up(server, log_path, port, game_started):
     what went wrong (SystemExit)."""
     if wait_server_ready(server, log_path, port):
         row(t("launcher.label.worldServer"), t("launcher.server.running"))
+        if port == SERVER_PORT != LISTENING["port"]:
+            say(f"  (on port {LISTENING['port']}: the usual one, {SERVER_PORT}, cannot be used on this PC now; the game "
+                "finds it by itself)")
         return
     problem("the world server did not start listening; " + (
         "close the game, then start BeamNG.Earth again." if game_started else "the game was not started."),
@@ -1560,7 +1577,7 @@ def windowless_game(pids_fn=None, window_fn=None, wait_s=STUCK_GAME_S, sleep=tim
 
 
 def game_connected():
-    """The game's mod is connected to the world server (Linux: an established TCP connection to SERVER_PORT in
+    """The game's mod is connected to the world server (Linux: an established TCP connection to its port in
     /proc/net/tcp). The game is running however its process looks inside a sandbox."""
     if IS_WIN:
         return False
@@ -1572,7 +1589,7 @@ def game_connected():
             continue
         for row in rows:
             cols = row.split()
-            if len(cols) > 3 and cols[3] == "01" and int(cols[1].rsplit(":", 1)[1], 16) == SERVER_PORT:
+            if len(cols) > 3 and cols[3] == "01" and int(cols[1].rsplit(":", 1)[1], 16) == LISTENING["port"]:
                 return True
     return False
 
@@ -3776,8 +3793,9 @@ def run(args):
             extra = ["--cache-dir", cache] + extra
             cache_given = cache
             row(t("launcher.label.downloadCache"), cache)
-    if server_port_busy(port):
-        problem(f"another BeamNG.Earth world server is already running (port {port} is in use), maybe "
+    busy = server_running_here(served.profile, port)
+    if busy:
+        problem(f"another BeamNG.Earth world server is already running (port {busy} is in use), maybe "
                 "left over from an earlier start.",
                 "Close its window (or end 'BeamNG.Earth' in the task manager), then start again.")
         sys.exit(1)

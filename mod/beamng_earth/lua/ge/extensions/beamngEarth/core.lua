@@ -2796,7 +2796,7 @@ end
 
 local function updateBanner(dt)
   local i = bannerInfo
-  i.net, i.session = net.state(), st.sessionId ~= nil
+  i.net, i.session, i.port = net.state(), st.sessionId ~= nil, net.PORT
   i.everConnected, i.attempts = net.everConnected(), net.attempts()
   i.note, i.noteDetail = st.serverNote, st.serverNoteDetail
   -- (a world server restart under way: its line in place of the lost connection's, srvrestart.lua)

@@ -723,7 +723,7 @@
   "settings.item.cliffTextures.name": "Tekstury skał",
   "settings.item.clouds.desc": "Przestrzenna warstwa chmur dopasowana do ukształtowania terenu.",
   "settings.item.clouds.name": "Chmury",
-  "settings.item.connection.desc": "Połączenie z aplikacją BeamNG.Earth, która generuje świat (127.0.0.1:47613), oraz identyfikator sesji przydzielony grze.",
+  "settings.item.connection.desc": "Połączenie z aplikacją BeamNG.Earth, która generuje świat, oraz identyfikator sesji przydzielony grze.",
   "settings.item.connection.name": "Aplikacja towarzysząca",
   "settings.item.contributors.desc": "Użytkownicy GitHuba, których kod znalazł się w tej wersji. Dziękujemy! Kliknięcie nazwy otwiera profil na GitHubie.",
   "settings.item.contributors.name": "Współtwórcy",

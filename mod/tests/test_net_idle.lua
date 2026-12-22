@@ -8,6 +8,7 @@ package.loaded.socket = { tcp = function() return fake end }
 jsonEncode = function() return '{}' end
 jsonDecode = function() return {} end
 local N = require('beamngEarth/net')
+N.CHECK = false      -- (test_net_server.lua: the question before the hello)
 
 local function run(seconds, step)
   for _ = 1, math.floor(seconds / step) do N.update(step) end
@@ -83,6 +84,7 @@ do
   package.loaded.socket = { tcp = function() return fake2 end }
   jsonDecode = function() return { type = 'notice' } end
   local N2 = require('beamngEarth/net')
+  N2.CHECK = false      -- (test_net_server.lua: the question before the hello)
   local seen, got = {}, 0
   local function upd(label)
     local r = N2.update(0.01)

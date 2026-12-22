@@ -714,7 +714,7 @@
   "settings.item.cliffTextures.name": "岩壁紋理",
   "settings.item.clouds.desc": "隨下方地形變化的體積雲層。",
   "settings.item.clouds.name": "雲",
-  "settings.item.connection.desc": "與產生世界的 BeamNG.Earth 應用程式（127.0.0.1:47613）的連線，以及指派給遊戲的工作階段 ID。",
+  "settings.item.connection.desc": "與產生世界的 BeamNG.Earth 應用程式的連線，以及指派給遊戲的工作階段 ID。",
   "settings.item.connection.name": "輔助應用程式",
   "settings.item.contributors.desc": "程式碼已合併到此版本的 GitHub 使用者。感謝貢獻！點選名稱可開啟其 GitHub 個人頁面。",
   "settings.item.contributors.name": "貢獻者",

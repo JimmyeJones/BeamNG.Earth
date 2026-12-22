@@ -720,7 +720,7 @@
   "settings.item.cliffTextures.name": "Textures de roche",
   "settings.item.clouds.desc": "Une couche de nuages volumétriques qui suit le relief sous le véhicule.",
   "settings.item.clouds.name": "Nuages",
-  "settings.item.connection.desc": "Connexion à l’application BeamNG.Earth (127.0.0.1:47613) qui génère le monde, et identifiant de session attribué au jeu.",
+  "settings.item.connection.desc": "Connexion à l’application BeamNG.Earth qui génère le monde, et identifiant de session attribué au jeu.",
   "settings.item.connection.name": "Application compagnon",
   "settings.item.contributors.desc": "Utilisateurs de GitHub dont le code est intégré dans cette version. Merci ! Cliquez sur un nom pour ouvrir le profil GitHub.",
   "settings.item.contributors.name": "Contributeurs",

@@ -11,13 +11,24 @@ local framing = require('beamngEarth/framing')
 
 local M = {}
 
-M.HOST, M.PORT = '127.0.0.1', 47613
+-- Which port: the usual one, or the one the app's server names in our own user folder (M.PORT_FILE: it takes another
+-- when the usual one cannot be had, server/serverport.py). Read again at every attempt: the app may start before or
+-- after the game, and restart on another port. M.PORT is the one in use or tried now.
+-- Whatever answers there is asked who it is before anything else is said (checkServer): only the server whose id is in
+-- our file is ours, so another game folder's server on the usual port, or a program that got a dead server's port, is
+-- left alone. (One that says no id could not write its file: taken on the usual port only.)
+-- A server older than that question is known by its answer to a bare hello, on the usual port only.
+local USUAL_PORT = 47613
+M.HOST, M.PORT = '127.0.0.1', USUAL_PORT
+M.PORT_FILE = '/temp/beamngEarth/server.json'
+M.CHECK = true               -- (false: no question, the first program that accepts is the server, as before 2026-12-22)
+local pinned = false         -- -bngeport: that port only, any BeamNG.Earth server on it, no file read
 -- A second game on one PC (tests: two BeamMP players) talks to its own server: BeamNG.drive.exe -bngeport 47614
 do
   local ok, args = pcall(function() return Engine.getStartingArgs() end)
   if ok and type(args) == 'table' then
     for i, a in ipairs(args) do
-      if a == '-bngeport' and tonumber(args[i + 1]) then M.PORT = tonumber(args[i + 1]) end
+      if a == '-bngeport' and tonumber(args[i + 1]) then M.PORT, pinned = tonumber(args[i + 1]), true end
     end
   end
 end
@@ -29,6 +40,9 @@ M.IDLE_MAX_S = 30.0
 local idle = false
 local wait = RECONNECT_S
 local CONNECT_TIMEOUT_S = 2.0
+-- no answer to 'server_who' this long: a bare hello (an older server?); no answer to that either: not ours
+local HELLO_AFTER_S, CHECK_S = 1.0, 4.0
+local CHECK_DT_MAX = 0.25    -- (a long frame, a level loading, is not a silent server)
 local RECV_CHUNK = 65536
 local MAX_RECV_PER_FRAME = 64 -- chunks; 4 MiB per frame is plenty for JSON control traffic
 -- JSON decoded a frame (bytes of payload), at least one message and 1/DECODE_DIV of those waiting (a lasting backlog
@@ -42,7 +56,12 @@ M.SEND_BYTES_PER_FRAME, M.SEND_CALLS_PER_FRAME = 256 * 1024, 32
 
 local socket = nil
 local sock = nil
-local state = 'disconnected' -- 'disconnected' | 'connecting' | 'connected'
+local state = 'disconnected' -- 'disconnected' | 'connecting' | 'checking' | 'connected'
+local tryUsual = false       -- the file's port did not answer as ours: the usual one next, in turn (an older app there)
+local fileId = nil           -- the id in the file at the last attempt
+local known = false          -- the server on M.PORT just answered a bare hello: connect again, without asking
+local saidHello = false      -- (this check's bare hello went out)
+local poked = nil            -- (menuStatus: attempts when it asked for one)
 local timer = RECONNECT_S    -- first attempt happens on the first update
 local rx = framing.newReassembler()
 local outQueue = {}          -- encoded frames waiting to be sent
@@ -123,6 +142,34 @@ local function closeSocket(err)
   end
 end
 
+-- The port and id our app's server wrote in our user folder, or nil.
+local function portFile()
+  local text
+  local read = rawget(_G, 'readFile')
+  if read then
+    local ok, t = pcall(read, M.PORT_FILE)
+    if ok and type(t) == 'string' then text = t end
+  end
+  if not text or text == '' then return nil end
+  local port, id = tonumber(text:match('"port"%s*:%s*(%d+)')), text:match('"id"%s*:%s*"(%x+)"')
+  if not (port and id and port > 0 and port < 65536 and #id == 32) then return nil end
+  return port, id
+end
+
+local function choosePort()
+  if pinned then return end
+  local port, id = portFile()
+  if id ~= fileId then fileId, tryUsual = id, false end
+  M.PORT = (port and not tryUsual) and port or USUAL_PORT
+end
+
+-- An attempt that did not end at our server.
+local function missed(err)
+  known = false
+  tryUsual = not tryUsual
+  closeSocket(err)
+end
+
 local function connectedEvent()
   generation, ready = generation + 1, false
   local event = { type = '_connected' }
@@ -130,9 +177,73 @@ local function connectedEvent()
   events[#events + 1] = event
 end
 
+local function connected()
+  state = 'connected'
+  M.lastError = nil
+  attempts, everConnected, wait = 0, true, RECONNECT_S
+  tryUsual, known = false, false
+  connectedEvent()
+end
+
+-- The transport is up: ours at once (known, or no check), else asked who it is.
+local function opened()
+  pcall(sock.setoption, sock, 'tcp-nodelay', true)
+  if known or not M.CHECK then connected(); return end
+  -- (Windows: getpeername can succeed before the connection is up, the send then fails: still connecting)
+  if not sock:send(framing.encode('{"type":"server_who"}')) then return end
+  state, timer, saidHello = 'checking', 0, false
+end
+
+-- One answer while checking: true ours, false not ours, 'again' ours, on a new connection (its bare hello already
+-- made this one a game's), nil no answer to the question (an older server's broadcasts).
+local function judge(msg)
+  local id
+  if msg.type == 'server_here' then id = msg.id
+  elseif msg.type == 'hello' and type(msg.protocol) == 'number' then id = msg.serverId
+  else return nil end
+  if not pinned then
+    if type(id) == 'string' then
+      local _, mine = portFile()
+      if id ~= mine then return false end
+    elseif M.PORT ~= USUAL_PORT then return false end
+  end
+  return saidHello and 'again' or true
+end
+
+local function checkServer(dt)
+  local data, err, partial = sock:receive(RECV_CHUNK)
+  rx:feed(data or partial)
+  while true do
+    local payload = rx:pop()
+    if not payload then break end
+    local okD, msg = pcall(jsonDecode, payload, 'beamngEarth/net')
+    if not okD or type(msg) ~= 'table' then missed('not a BeamNG.Earth server on port ' .. tostring(M.PORT)); return end
+    local v = judge(msg)
+    if v == true then connected(); return end    -- (what came behind it stays in rx for receive)
+    if v == 'again' then
+      closeSocket(nil)
+      known, timer = true, math.huge
+      return
+    end
+    if v == false then missed("another game folder's BeamNG.Earth server on port " .. tostring(M.PORT)); return end
+  end
+  if rx.err or (err and err ~= 'timeout') then
+    missed('not a BeamNG.Earth server on port ' .. tostring(M.PORT) .. ' (' .. tostring(rx.err or err) .. ')')
+    return
+  end
+  timer = timer + math.min(dt, CHECK_DT_MAX)
+  if timer >= CHECK_S then missed('no BeamNG.Earth server answers on port ' .. tostring(M.PORT))
+  elseif timer >= HELLO_AFTER_S and not saidHello then
+    saidHello = true
+    local ok, e = sock:send(framing.encode('{"type":"hello","protocol":4}'))
+    if not ok then missed('send: ' .. tostring(e)) end
+  end
+end
+
 local function startConnect()
   if profiling then profile.connectionAttempts = profile.connectionAttempts + 1 end
   attempts = attempts + 1
+  if not known then choosePort() end
   socket = socket or require('socket')
   sock = socket.tcp()
   sock:settimeout(0)
@@ -141,32 +252,22 @@ local function startConnect()
   -- completion is detected with getpeername() in pollConnect().
   local ok, err = sock:connect(M.HOST, M.PORT)
   if ok then
-    state = 'connected'
+    state, timer = 'connecting', 0
+    opened()
   elseif err == 'timeout' or err == 'Operation already in progress' then
     state, timer = 'connecting', 0
   else
-    closeSocket(err)
-    return
-  end
-  if state == 'connected' then
-    M.lastError = nil
-    attempts, everConnected, wait = 0, true, RECONNECT_S
-    pcall(sock.setoption, sock, 'tcp-nodelay', true)
-    connectedEvent()
+    missed(err)
   end
 end
 
 local function pollConnect(dt)
   if sock:getpeername() then
-    state = 'connected'
-    M.lastError = nil
-    attempts, everConnected, wait = 0, true, RECONNECT_S
-    pcall(sock.setoption, sock, 'tcp-nodelay', true)
-    connectedEvent()
-    return
+    opened()
+    if state ~= 'connecting' then return end
   end
   timer = timer + dt
-  if timer >= CONNECT_TIMEOUT_S then closeSocket('connect timeout / refused') end
+  if timer >= CONNECT_TIMEOUT_S then missed('connect timeout / refused') end
 end
 
 local function flush()
@@ -257,6 +358,8 @@ function M.update(dt, unlimited)
     end
   elseif state == 'connecting' then
     pollConnect(dt)
+  elseif state == 'checking' then
+    checkServer(dt)
   end
   -- connect/disconnect events come before this frame's messages, a disconnect raised
   -- while receiving comes after them
@@ -329,7 +432,16 @@ function M.profileState()
   return out
 end
 
-function M.state() return state end
+function M.state() return state == 'checking' and 'connecting' or state end
+-- The main menu's tile: 'up', 'down' or 'checking' (an attempt under way: ask again in a moment). A server not
+-- connected is tried at once, not at the backed-off time; never a wait here.
+function M.menuStatus()
+  if state == 'connected' then poked = nil; return 'up' end
+  if state ~= 'disconnected' or known then return 'checking' end
+  if poked and attempts > poked then poked = nil; return 'down' end
+  if not poked then poked, timer = attempts, math.huge end
+  return 'checking'
+end
 function M.isConnected() return state == 'connected' end
 function M.attempts() return attempts end
 function M.everConnected() return everConnected end
@@ -338,6 +450,7 @@ function M.close()
   closeSocket('closed')
   events = {}
   timer = RECONNECT_S
+  tryUsual, known = false, false
 end
 
 return M

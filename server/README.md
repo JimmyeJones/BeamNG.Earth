@@ -62,7 +62,7 @@ python3 server/earthd.py --port 47613 --user-dir ~/.local/share/BeamNG/BeamNG.dr
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--port` | `47613` | TCP port on 127.0.0.1 (`0` picks a free port and prints it) |
+| `--port` | `47613` | TCP port on 127.0.0.1. When the usual one cannot be had, any free port, written with the server's id to `<user-dir>/temp/beamngEarth/server.json`, where the mod looks (`serverport.py`). Another number: that port only, not published, and the game needs `-bngeport N`; `0` picks a free port and prints it |
 | `--user-dir` | `~/.local/share/BeamNG/BeamNG.drive/current` | BeamNG user folder. Output goes to `<user-dir>/temp/beamngEarth/<sessionId>/`, which the game sees as `/temp/beamngEarth/<sessionId>/` |
 | `--cache-dir` | `~/.cache/beamng-earth` | Download cache root. DEM tiles: `<cache-dir>/dem/<source>/<z>/<x>/<y>.<ext>`; per-host request counters of each UTC day: `<cache-dir>/netstats/<YYYY-MM-DD>.json`; the layout version `VERSION` and the last-use index `index.tsv` (see "Download cache") |
 | `--cache-cap` | the last cap set on the mod's page, else `20` | Size cap of the download cache in GB (`cache.py`; 0 = unlimited). Over it, a background thread removes the least recently used files down to 90 % (at most every 3 min); never what this session used within the hour, the gravity model or `netstats/`. The mod's settings page can change it (`cache` messages); the server keeps that cap in its index for the next start, and this flag overrides it |

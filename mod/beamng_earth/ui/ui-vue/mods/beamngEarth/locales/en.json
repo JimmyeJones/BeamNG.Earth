@@ -717,7 +717,7 @@
   "settings.item.cliffTextures.name": "Cliff textures",
   "settings.item.clouds.desc": "A volumetric cloud layer that follows the ground under you.",
   "settings.item.clouds.name": "Clouds",
-  "settings.item.connection.desc": "The connection to the BeamNG.Earth app (127.0.0.1:47613) that builds the world, and the session id it gave this game.",
+  "settings.item.connection.desc": "The connection to the BeamNG.Earth app that builds the world, and the session id it gave this game.",
   "settings.item.connection.name": "Companion app",
   "settings.item.contributors.desc": "The GitHub users whose code is merged into this version. Thank you! Click a name to open their GitHub page.",
   "settings.item.contributors.name": "Contributors",
