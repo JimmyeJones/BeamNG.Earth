@@ -2909,7 +2909,7 @@ def fit_cores(plans):
         full = np.full(len(xy), float(fit[0]))
         if fit[2] is not None:      # (the drawn tapers: at the nearest of the road's points they were read at)
             t = np.asarray(fit[2], np.float64)
-            full += t[np.argmin(((xy[:, None] - t[None, :, :2]) ** 2).sum(2), axis=1), 2]
+            full += t[np.argmin(dnp.sq(xy[:, None] - t[None, :, :2]).sum(2), axis=1), 2]
         old = float(p.half) + (0. if p.widen is None else np.asarray(p.widen, np.float64))
         if float(np.max(np.abs(full - old))) > FIT_MIN_M:
             todo.append((i, xy, full, old + np.zeros(len(xy))))
@@ -2947,7 +2947,7 @@ def fit_cores(plans):
     at = np.searchsorted(of[order], [(i, i + 1) for i in halves])
     for (h0, r0, h1, r1), (a, b) in zip(halves.values(), at):
         k = order[a:b]
-        t = np.clip((h[k] - h1) / (h0 - h1), 0., 1.) if abs(h0 - h1) > 1e-6 else np.zeros(len(k))
+        t = np.clip((h[k] - h1) / (h0 - h1), 0., 1.) if abs(h0 - h1) > 1e-6 else np.ones(len(k))
         rh[k] = np.minimum(r1 + (r0 - r1) * t + np.maximum(h[k] - max(h0, h1), 0.), h[k])
     pack.rh = rh
     return pack
@@ -3004,8 +3004,8 @@ def _fit_beside(plans, todo):
         cnt = i1 - i0
         v = np.repeat(np.arange(len(vxy)), cnt)
         q = order[np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt) + np.repeat(i0, cnt)]
-        d2 = ((pts[q] - vxy[v]) ** 2).sum(1)
-        ok = (d2 < (vh[v] + hs[q] + FIT_GAP_M) ** 2) & (rs[q] != vr[v])
+        d2 = dnp.sq(pts[q] - vxy[v]).sum(1)
+        ok = (d2 < dnp.sq(vh[v] + hs[q] + FIT_GAP_M)) & (rs[q] != vr[v])
         vi.append(v[ok])
         pi.append(q[ok])
         di.append(np.sqrt(d2[ok]))
@@ -3707,7 +3707,8 @@ class _Planner:
         return None if revisit.thread_faults() != f0 else out
 
     def _cores(self, feats, specs):
-        """Per feature of a cell's roads: ((half of the flat ground, half of the carriageway) m, [(width, tapers)]) of the
+        """Per feature of a cell's roads: ((half of the flat ground, half of the carriageway, half
+        the ground it needs at least) m, [(width, tapers)]) of the
         road as the road tiles draw it, None for none. The widest of its copies in every cell it spans: the town test
         pools a way's pieces by cell, so two cells can draw one road 7.2 and 9.5 m wide, and the ground must be the same
         whichever cell plans it. Where the town test cannot be asked: the wider of its two answers."""
@@ -3739,7 +3740,8 @@ class _Planner:
                 rows = [(specs[i], town[2][i])] + ([(town[0][i], town[1][i])] if town[0][i] is not None else [])
             # (the carriageway that holds its ground against another road's is the driving width: a town street's parking
             # lanes give way to the road beside them)
-            out[i] = ((max(flat_half(sp) for sp, _t in rows), min(specs[i].width, max(sp.width for sp, _t in rows)) / 2),
+            out[i] = ((max(flat_half(sp) for sp, _t in rows), min(specs[i].width, max(sp.width for sp, _t in rows)) / 2,
+                       max(sp.width for sp, _t in rows) / 2 + SHOULDER_M),
                       [(sp.width, t) for sp, t in rows if t and not sp.mountain])     # (a pass road's: hairpin_cores)
         return out
 
@@ -3753,7 +3755,9 @@ class _Planner:
             i = feats.index(fid)
             if i < 0 or cores[i] is None or p.steep or p.surface_width:
                 continue
-            (half, road_half), tapers = cores[i]
+            (half, road_half, least), tapers = cores[i]
+            if half > p.half:       # (wider than planned only as far as the drawn carriageway needs it)
+                half = max(float(p.half), min(half, least))
             pts = None
             if tapers:
                 la, lo, _ = self.frame.enu_to_geodetic(p.xy[:, 0], p.xy[:, 1], 0.)

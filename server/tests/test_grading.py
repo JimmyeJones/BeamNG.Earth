@@ -192,7 +192,7 @@ class DrawnCoreTest(unittest.TestCase):
             self.assertTrue(sp.link)
             self.assertAlmostEqual(sp.width, roads.LINK_M[int(lanes)])
             for urban in (None, lambda la, lo: np.ones(np.shape(la), bool)):
-                (half, road_half), _t = self.cores(f, urban)[0]
+                (half, road_half, _least), _t = self.cores(f, urban)[0]
                 self.assertAlmostEqual(road_half, sp.width / 2)
                 self.assertAlmostEqual(half, sp.width / 2 + grading.SHOULDER_M)
 
