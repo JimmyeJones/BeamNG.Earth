@@ -5671,6 +5671,7 @@ WATER_CLEAR_MAX = 40.0
 WATER_CAUSEWAY_M = 1500.0
 WATER_CAUSEWAY_CLEAR = 5.0
 WATER_STEP_M = 16.0         # m between a wet run's clearance points
+WATER_SEA_CLEAR_M = WATER_CLEAR_MIN     # m a deck over a wet run stands over the sea's surface at least (BridgeProfiles._water)
 NAV_RUN_M = 100.0           # a wet run this long takes the bridge's navigation clearance (NBI item 39)
 GAP_DIP_M = 2.0             # BridgeProfiles._gap: the chain's lowest ground this far under its highest end, ...
 GAP_LOW_M = 1.5             # ... the stretch within this of it is the water
@@ -5904,6 +5905,7 @@ def _simple_path(lines, graph=None):
 
 CHORD_KINK = 0.02       # curve_profile keeps the straight line between abutments meeting the approaches within this grade
 CHORD_SHELF_M = 1.0     # m
+CHORD_RISE_MAX_M = 2.0  # m the single parabola rises over the chord at most (_chord)
 CHORD_TOL = 0.35        # m a requirement may go short: 0.21 m of it margins, 6 m headroom to 5.86 m at worst
 
 
@@ -5932,6 +5934,11 @@ def _chord(s, g, need, z0, zL, g0, gL, max_grade, cap=None):
     if (short[inner] > 0).any():
         h = float(np.max(short[inner] / p[inner]))
     # its grade out of each abutment, against the approach's there
+    # (a parabola rising more than CHORD_RISE_MAX_M over the chord is not this rule's: on a 5.4 km causeway CHORD_KINK
+    # alone let one rise 27 m to clear a requirement by one abutment, the Chesapeake Bay Bridge-Tunnel's southbound
+    # trestle humped 24 m over the water, 2026-12-21; the curves lift it where it is needed)
+    if h > CHORD_RISE_MAX_M:
+        return None
     if abs(gl + 4.0 * h / L - g0) > CHORD_KINK or abs(gl - 4.0 * h / L - gL) > CHORD_KINK             or 4.0 * h / L > CHORD_KINK or abs(gl) + 4.0 * h / L > max_grade:
         return None
     z = line + h * p
@@ -8995,7 +9002,11 @@ class BridgeProfiles:
                 for sc in np.arange(s[i], s[j] + 1e-6, WATER_STEP_M):
                     out_by = max(0.0, c0 - sc, sc - c1)
                     cc = max(c_low, c - DECK_DESIGN_GRADE * out_by) if nav > 0 else c
-                    out.append((k, float(sc), float(dnp.interp(sc, s, base)), cc))
+                    # (never under the sea's surface plus WATER_SEA_CLEAR_M: over a seabed the DEM has metres under
+                    # the sea a clearance over the ground let a causeway's deck run under the water, Chesapeake Bay
+                    # Bridge-Tunnel's trestle at -1.4 m by its portal island, 2026-12-21)
+                    fl = max(float(dnp.interp(sc, s, base)), float(dnp.interp(sc, s, sea)) + WATER_SEA_CLEAR_M - cc)
+                    out.append((k, float(sc), fl, cc))
                 i = j + 1
         return out
 
