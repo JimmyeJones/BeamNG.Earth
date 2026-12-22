@@ -1048,6 +1048,76 @@ class DipForCrossingsTest(unittest.TestCase):
                                 "lowered by the whole lack (5.0 m), not the room clamped at 0 (4.5 m)")
 
 
+class RoadLidTest(unittest.TestCase):
+    """(ROAD_LID) A mapped tunnel the bare ground shows open is covered where a ground road passes over it, its floor
+    down for that road where it is short of room (TunnelProfiles._road_lids): Paris's Tunnel Grand-Maillot under Voie
+    AR/16, 2026-12-22."""
+
+    CLS = "service"
+    NEED = roads.TUNNEL_LOW_H + roads.BORE_FIT_M
+
+    def lids(self, crossings, cls=None, n=61, kinds=None):
+        """_road_lids of a level 240 m tunnel along +x with crossings [(x, half width, height, fid)] over it."""
+        s = np.arange(n) * 4.0
+        xy = np.c_[s, np.zeros(n)]
+        tp = object.__new__(roads.TunnelProfiles)
+        ground = {(f, "g"): [np.array([[x, -30.0], [x, 30.0]])] for x, _h, _z, f in crossings}
+        tp._hw = {(f, "g"): h for _x, h, _z, f in crossings}
+        tp._stage_ground = lambda pts: np.array(
+            [min(crossings, key=lambda c: abs(c[0] - p[0]))[2] for p in np.asarray(pts)], np.float64)
+        spec = types.SimpleNamespace(cls=cls or self.CLS, width=6.0)
+        kinds = np.zeros(n, np.int64) if kinds is None else kinds
+        return s, tp._road_lids(("t.1", 0), xy, s, np.zeros(n), kinds, np.full(n, 3.0), spec, ground)
+
+    def test_a_road_with_room_roofs_the_tunnel_under_it_and_its_approaches_stay_open(self):
+        s, (floor, kinds, lid, arcs) = self.lids([(120.0, 4.0, 7.0, "r")])
+        np.testing.assert_array_equal(floor, 0.0)
+        under = np.abs(s - 120.0) <= 7.0                        # (both half widths)
+        self.assertTrue((kinds[under] == 1).all(), "a tube under the road")
+        self.assertTrue((kinds[np.abs(s - 120.0) > 7.0 + roads.ROAD_LID_CLEAR_M + 4.0] == 0).all(), "open on both sides")
+        np.testing.assert_allclose(lid[under], 7.0)
+        self.assertGreaterEqual(float(arcs.min()), 113.0 - 1e-6)
+        self.assertLessEqual(float(arcs.max()), 127.0 + 1e-6)
+
+    def test_a_road_at_the_tunnel_s_level_keeps_it_open(self):
+        _s, (floor, kinds, lid, _a) = self.lids([(120.0, 4.0, 0.3, "r")])
+        self.assertTrue((kinds == 0).all())
+        self.assertIsNone(lid)
+        np.testing.assert_array_equal(floor, 0.0)
+
+    def test_the_tunnel_s_own_road_is_no_road_over_it(self):
+        _s, (_f, kinds, lid, _a) = self.lids([(120.0, 4.0, 7.0, "t.1")])
+        self.assertTrue((kinds == 0).all())
+        self.assertIsNone(lid)
+
+    def test_the_floor_goes_down_for_a_road_short_of_room(self):
+        s, (floor, kinds, _lid, _a) = self.lids([(120.0, 4.0, 3.0, "r")])
+        under = np.abs(s - 120.0) <= 7.0
+        self.assertLessEqual(float(floor[under].max()), 3.0 - self.NEED + 2 * roads.ROAD_LID_TOL_M)
+        self.assertTrue((kinds[under] == 1).all())
+        self.assertEqual((float(floor[0]), float(floor[-1])), (0.0, 0.0), "the portals keep their heights")
+        grade, _c = roads.lid_dip_limits(types.SimpleNamespace(cls=self.CLS))
+        self.assertLessEqual(float(np.abs(np.diff(floor)).max() / 4.0), grade + 1e-6)
+
+    def test_no_dip_without_the_length_for_it(self):
+        # (a motorway's grade and curve: 2.7 m down needs more than the 60 m there are)
+        _s, (floor, kinds, lid, _a) = self.lids([(60.0, 4.0, 3.0, "r")], cls="motorway", n=31)
+        np.testing.assert_array_equal(floor, 0.0)
+        self.assertTrue((kinds == 0).all(), "as before")
+        self.assertIsNone(lid)
+
+    def test_no_deeper_cut_through_a_road_it_cannot_clear(self):
+        # (a street at the tunnel's level 24 m on: the floor there never goes down for the road over it)
+        s, (floor, _k, _l, _a) = self.lids([(120.0, 4.0, 3.0, "r"), (150.0, 4.0, 0.2, "low")])
+        self.assertGreaterEqual(float(floor[np.abs(s - 150.0) <= 3.0].min()), -1e-9)
+
+    def test_covered_sections_stay_as_they_are(self):
+        kinds = np.full(61, 2, np.int64)
+        _s, (_f, got, lid, _a) = self.lids([(120.0, 4.0, 7.0, "r")], kinds=kinds)
+        np.testing.assert_array_equal(got, kinds)
+        self.assertIsNone(lid)
+
+
 class BoxCoverTest(unittest.TestCase):
     """(t1k) An underwater box's cover top lies COVER_OVER_BOX over its flat roof (portals.cover over=): 0.3 m stood
     over the ground beside Holland's mouths, where the ground lay 0.13 m over the roof."""
