@@ -642,6 +642,14 @@ UNDER_CLIMB = os.environ.get("BNE_UNDER_CLIMB", "on") != "off"  # the deck as th
 # 2026-12-21). BNE_UNDER_MEASURED_HEADROOM=4.5: as before.
 UNDER_MEASURED_HEADROOM_M = float(os.environ.get("BNE_UNDER_MEASURED_HEADROOM", "4.2"))
 UNDER_MEASURED_TOL_M = 0.5
+# A measured deck's height over the road under it is its lowest over that road's carriageway (UNDER_FOOT_MARGIN_M past
+# its edges, across the deck at their angle), not over DECK_CLEAR_REACH_M either side of the crossing: an overpass
+# climbs to its middle, and its lowest within 20 m of the crossing was its height near an abutment, ~0.3-1 m under it
+# over the road (the tester's "highways dip under overpasses", Richmond's I-95 / I-64 and Roanoke's I-581,
+# 2026-12-21). BNE_UNDER_FOOTPRINT=off: over the whole reach, as before.
+UNDER_FOOTPRINT = os.environ.get("BNE_UNDER_FOOTPRINT", "on") != "off"
+UNDER_FOOT_MARGIN_M = 2.0       # m past the carriageway's edges (shoulders, the deck's overhang)
+UNDER_FOOT_MIN_SIN = 0.25       # (a very skew crossing: at most 4 x its width along the deck)
 UNDER_LIDAR_DECK_M = roadsmod.AT_GRADE_M
 # A road's ground where a deck crosses over it is read from beside the deck (deck_capped): the elevation under a deck is
 # the deck, not the road. Lidar keeps some short decks as ground (Tartu mnt's two 18-21 m decks over Järve tee at Assaku,
@@ -4784,12 +4792,12 @@ class _Planner:
             rail_parts += c.get("rail_bridges", ())     # (as mapped, each part alone: railways.under_deck_at)
             gl, gi = c["ground"], c["ground_ids"]
             for n_ in np.flatnonzero(_boxes_meet(c["ground_box"], lo, hi)).tolist():
-                (line, _h, cls), (fid, j, sg, med) = gl[n_], gi[n_]
+                (line, h_, cls), (fid, j, sg, med) = gl[n_], gi[n_]
                 if cls in UNGRADED or len(line) < 2:
                     continue
                 got = ground.get((fid, j))      # (the longest copy of a part, as each cell has it)
                 if got is None or len(line) > len(got[0]):
-                    ground[(fid, j)] = (line, sg, med, cls)
+                    ground[(fid, j)] = (line, sg, med, cls, float(h_))
         if not bridges or not ground:
             return
         # (single spans: neither end continues into another bridge part; deduplicated across cells, a piece lying
@@ -4902,7 +4910,8 @@ class _Planner:
                         # (a measured deck stands where it was measured: an arched overpass's middle over its ends'
                         # straight line, which dug I-75 1.5 m down under the 108 m deck at Findlay, Ohio, flat in the
                         # photos; stale lidar of the ground under a removed deck reads lower and changes nothing)
-                        mz = self._measured_corridor(b, corridor)
+                        mz = self._measured_corridor(b, self._under_footprint(b, arc_b, corridor, xy, pt,
+                                                                              ground[gids[i]][4]))
                         if mz is not None:
                             measured = mz >= deck - UNDER_MEASURED_TOL_M
                             deck = max(deck, mz)
@@ -5081,6 +5090,20 @@ class _Planner:
             np_.steep = getattr(p, "steep", False)
             set_widen(np_, getattr(p, "widen", None))
             plans[n] = (fid, np_)
+
+    @staticmethod
+    def _under_footprint(b, arc_b, corridor, road, pt, half):
+        """(lo, hi) arc m along deck b (k, 2) over the road (k, 2) of half width half crossing under it at pt, arc_b
+        along the deck (UNDER_FOOTPRINT: its carriageway and UNDER_FOOT_MARGIN_M each side, across the deck at their
+        angle), within corridor; corridor itself without UNDER_FOOTPRINT. Pure."""
+        if not UNDER_FOOTPRINT:
+            return corridor
+        b = np.asarray(b, np.float64)[:, :2]
+        road = np.asarray(road, np.float64)[:, :2]
+        u, v = _xs.dir_at(b, pt), _xs.dir_at(road, pt)
+        sin = abs(float(u[0] * v[1] - u[1] * v[0]))
+        reach = (float(half) + UNDER_FOOT_MARGIN_M) / max(sin, UNDER_FOOT_MIN_SIN)
+        return (max(float(corridor[0]), arc_b - reach), min(float(corridor[1]), arc_b + reach))
 
     def _under_ground(self, lines, smooth, cands, decks=None):
         """The heights of ground roads where they cross under a bridge, cands [(line, arc m, _)]: their ground along
