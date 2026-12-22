@@ -165,6 +165,10 @@ pub struct Pt {
     // not hold its carriageway whole over it (finish)
     arank: i64,
     az: f64,
+    // of such plans (within ARANK_NEAR_M of their abutment, carriageway over the point) the highest-ranked, of those the
+    // one the point is deepest in: its rank, depth (d - its carriageway half), height and direction; and the depth in
+    // the held road's carriageway (hrank's): whose lane the point is where the two overlap a level apart (finish)
+    wrank: i64, wdeep: f64, wz: f64, wdx: f64, wdy: f64, hcdeep: f64,
     // (rank) the highest-ranked built road whose own carriageway holds the point (equal ranks: the deeper; lrank2 the
     // second, as hrank2), and its surface height there: inside a higher road's side band, not on that road's
     // carriageway, its lanes are held whole as they are past the band (finish)
@@ -179,6 +183,7 @@ impl Pt {
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
             hyield: 0.0, hedge: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, arank: i64::MIN, az: f64::NAN,
+            wrank: i64::MIN, wdeep: f64::INFINITY, wz: f64::NAN, wdx: 0.0, wdy: 0.0, hcdeep: f64::INFINITY,
             ldeep: f64::INFINITY, lrank: i64::MIN, lrank2: i64::MIN, lid: -1, lz: f64::NAN, ldx: 0.0, ldy: 0.0,
         }
     }
@@ -201,7 +206,13 @@ impl Pt {
         // the gyratory's pieces count as one road (GitHub #1374))
         let cut_off = self.arank >= self.hrank && (self.hid & LEG_ROAD_MASK) >= PIECES_RID
             && self.az - self.hz > ARANK_DZ_M && self.az - self.hz < ARANK_LEVEL_M;
-        if self.hcar && self.hrank > self.hrank2 && !cut_off && self.hrank <= RANK_HOLD_MAX {
+        // (nor over the lanes of an approach a level up that runs along it, their carriageways overlapping: the ground is
+        // the approach's where the point lies deeper in its carriageway. The street beside the ramp up to the Military
+        // Highway bridge in Norfolk held its own 11 m half width whole: a 3.7 to 7 m wall across the ramp's outer lane at
+        // the bridge's end, 36.85656,-76.21011. One crossing it, a deck over a trench, does not run along it)
+        let lane_up = self.wrank >= self.hrank && self.wz - self.hz >= ARANK_LEVEL_M && self.wdeep < self.hcdeep
+            && (self.wdx * self.hdx + self.wdy * self.hdy).abs() > ARANK_ALONG;
+        if self.hcar && self.hrank > self.hrank2 && !cut_off && !lane_up && self.hrank <= RANK_HOLD_MAX {
             return self.hz + lift;
         }
         let blend = if self.den > 0.0 {
@@ -251,6 +262,8 @@ const ARANK_DZ_M: f64 = 0.3;
 /// ... and less than this: an approach this much over the road is another level, a deck over it (a lid's deck over
 /// Vienna's Suedtiroler Platz trench, 4.3 m over the street in it), not a deck end the road's junction cuts off
 const ARANK_LEVEL_M: f64 = 2.5;
+/// (cosine) an approach within 30 degrees of a road runs along it
+const ARANK_ALONG: f64 = 0.866;
 /// a road planned in pieces that PlanPack counts as one (planset.rs: 2^41 + the root piece): the hard hold an
 /// approach turns off is only such a road's, which had no hold where its pieces met before they were one road (PR #1107)
 const PIECES_RID: i64 = 1i64 << 41;
@@ -421,7 +434,8 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     // (and none past its abutment end, over the deck, from yield_ramp on: the round end of an approach's carriageway
     // reached over the railway under a short bridge, and the track's bed gave way to it there; GitHub #909)
     let car = past <= p.yield_ramp.max(1e-6);
-    if g.abut && g.rk >= 0 && car && d <= cr && g.rk > st.arank && g.l2 > 1e-12 {
+    if g.abut && g.rk >= 0 && car && d <= cr && g.l2 > 1e-12
+        && (g.rk > st.arank || g.rk > st.wrank || (g.rk == st.wrank && d - cr < st.wdeep)) {
         // (how far along the approach the point lies from its abutment end: only there, at the deck's end)
         let along = (qx * g.abx + qy * g.aby) / g.len;
         let mut to_abut = f64::INFINITY;
@@ -432,8 +446,17 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
             to_abut = to_abut.min((g.len - along + g.db).max(0.0));
         }
         if to_abut <= ARANK_NEAR_M {
-            st.arank = g.rk;
-            st.az = target;
+            if g.rk > st.arank {
+                st.arank = g.rk;
+                st.az = target;
+            }
+            if g.rk > st.wrank || (g.rk == st.wrank && d - cr < st.wdeep) {
+                st.wrank = g.rk;
+                st.wdeep = d - cr;
+                st.wz = target;
+                st.wdx = g.abx / g.len.max(1e-9);
+                st.wdy = g.aby / g.len.max(1e-9);
+            }
         }
     }
     if car && (d - cr < st.cdeep || (d <= cr && st.carz.is_nan())) {
@@ -474,6 +497,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.hyield = 1.0 - smooth(((d - q.rh) / reach).clamp(0.0, 1.0));
         st.hedge = p.rank_fade - (d - hs0);   // (m inside the band's outer edge: the lane hold below)
         st.hcar = d <= q.rh;
+        st.hcdeep = d - q.rh;
         st.hopen = g.open;
         st.hdx = g.abx / g.len.max(1e-9);       // (its direction there: the side ease below)
         st.hdy = g.aby / g.len.max(1e-9);

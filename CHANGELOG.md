@@ -13,6 +13,11 @@ What changed in each release of BeamNG.Earth, newest first.
 - Driving fast, ground the game asked for and then gave up on (the car had already passed it) is no longer built: the next piece of ground no longer waits behind it. After a slow download this skipped up to 13 pieces in a row that would each have taken about 10 s. Not yet tested in the game.
 
 ### Fixed
+- Ramps and carriageways that merge or part on a bridge (Fort Pitt Bridge, Tobin Bridge, West Seattle Bridge, I-95 in Baltimore) now share one height for as long as their decks overlap. Before, one could stand 0.3-1.5 m over the other along their seam, because a ramp was matched to its road before that road's own height was final, or was matched to a different deck above or below.
+- Hampton Roads Bridge-Tunnel, north end: the newly built trestles no longer dip to the water with a 2.6 m drop across every lane. The height survey was flown before they were built and read the bay there; those readings, on the shore too, are now left out.
+- Norfolk, US 13 (Military Highway) and places like it: a street beside a ramp up to a bridge no longer cuts 3-7 m deep into the ramp's outer lane at the bridge's end.
+- Fort Pitt Tunnel, outbound: a service road ending between the bridge and the tunnel no longer raises a 0.4-0.9 m step across the lanes at the tunnel's entrance.
+- Under a bridge deck that carries another deck close above it (the lower level of the Fort Pitt Bridge), there is more room for tall vehicles: the upper deck is drawn thinner there.
 - Wide bridges whose two directions are drawn overlapping (the West Seattle Bridge) no longer lay one side's road over the other's lanes: where they overlap by more than 2.5 m at nearly one height, each side now ends at the line between them. Before, a step of up to 0.3 m ran along the inner lanes.
 - Fort Pitt Bridge, Pittsburgh: the holes in the lower deck, where lanes fell up to 28 m, are closed. Decks that meet under a higher deck now go down with it together at their joint, instead of the joint staying up inside the higher deck.
 - Flyovers built after the height survey was flown (a ramp at I-610 in Houston) no longer drop to the height of the road they cross: where the survey reads a flyover level with the deck under it, the computed height is kept.

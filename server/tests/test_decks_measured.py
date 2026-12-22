@@ -1,8 +1,10 @@
 """Bridge decks after the lidar: ramps measured before they were built (Houston's I-610 / I-69), joints of hidden decks
 (the Fort Pitt Bridge), the two directions of one bridge and the ramp joining them (the West Seattle Bridge).
 Each fix has its switch: off, the bug is back."""
+import json
 import os
 import sys
+import threading
 import types
 import unittest
 from unittest import mock
@@ -11,6 +13,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import roads  # noqa: E402
+import roadz  # noqa: E402
 
 
 def flat(p, q, step=4.0):
@@ -106,6 +109,145 @@ class OwnUnderTest(unittest.TestCase):
         np.testing.assert_allclose(got, 238. + self.xy[:, 0] / 10)
         zs["c"] = None
         self.assertTrue(np.isnan(roads._tops_over(self.xy, 4., 1.0, "a", pool, zs.get)).all())
+
+
+class TieOrderTest(unittest.TestCase):
+    """Fort Pitt's forks and merges: a ramp and the road beside it one surface where their slabs overlap."""
+    X = np.arange(0.0, 201.0, 4.0)
+
+    def tie(self, lines, zs, specs, on=True):
+        with mock.patch.object(roads, "TIE_ORDER_ON", on):
+            return roads._tie_beside(lines, zs, specs)
+
+    def lip(self, on):
+        """The worst step between the ramp and its road where they overlap; the ramp first in the map's order, the road
+        itself held at a wider one's height."""
+        x, over = self.X, 0.08 * self.X < 11.0
+        lines = [np.c_[x, -0.08 * x, 0 * x], np.c_[x, 0 * x, 0 * x], np.c_[x - 200.0, 0 * x, 0 * x]]
+        zs = self.tie(lines, [10.0 - 0.05 * x, 10.0 - 0.05 * x, np.full(len(x), 10.0)],
+                      [spec(8.0, link=True), spec(14.0), spec(18.0)], on)
+        return float(np.abs(zs[0] - zs[1])[over].max())
+
+    def test_the_road_first_then_its_ramp(self):
+        self.assertLess(self.lip(True), 0.02)
+        self.assertGreater(self.lip(False), 0.3, "the bug")
+
+    def under(self, on, road_from=0.0):
+        """A ramp merging with its road under another deck whose line runs nearer the ramp's."""
+        x = self.X
+        ramp, road, upper = np.c_[x, -0.08 * x, 0 * x], np.c_[x + road_from, 0 * x, 0 * x], np.c_[x, -0.06 * x, 0 * x]
+        own = 10.0 - 0.03 * x
+        zs = self.tie([ramp, road, upper], [own, np.full(len(x), 10.0), np.full(len(x), 17.0)],
+                      [spec(8.0, link=True), spec(14.0), spec(14.0)], on)
+        return zs[0], own
+
+    def test_a_deck_over_the_fork_is_not_its_road(self):
+        over = self.X < 85.0      # (then eased to its own end)
+        np.testing.assert_allclose(self.under(True)[0][over], 10.0, atol=1e-6)
+        z, own = self.under(False)
+        np.testing.assert_allclose(z, own, err_msg="the bug: held at none")
+
+    def test_nor_is_the_road_it_goes_on_from(self):
+        z, own = self.under(True, road_from=-200.0)
+        np.testing.assert_allclose(z, own)
+
+    def test_a_joint_moves_as_one(self):
+        """A ramp held at the road beside its joint takes the part it goes on from along (Fort Pitt's 34c20325, 0.6 m)."""
+        x = self.X
+        lines = [np.c_[x, 3.0 + 0.08 * x, 0 * x], np.c_[x - 200.0, 3.0 + 0 * x, 0 * x], np.c_[2 * x - 200.0, 0 * x, 0 * x]]
+        zs = self.tie(lines, [np.full(len(x), 9.4), np.full(len(x), 9.4), np.full(len(x), 10.0)],
+                      [spec(8.0, link=True), spec(14.0), spec(14.0)])
+        self.assertAlmostEqual(zs[0][0], 10.0)
+        self.assertAlmostEqual(zs[1][-1], 10.0)
+        self.assertAlmostEqual(zs[1][0], 9.4, msg="its other end as it was")
+        self.assertLess(np.abs(np.diff(zs[1])).max(), 0.2, "eased")
+
+    def alike(self, on, measured=None):
+        """Two alike carriageways merging at x = 200, one solved 0.5 m lower before it."""
+        x = self.X
+        a = np.c_[x, np.zeros(len(x)), 0 * x]
+        b = np.c_[x[25:], -0.12 * (200.0 - x[25:]), 0 * x[25:]]
+        za, zb = np.full(len(x), 10.0), 10.0 - np.minimum(0.5, 0.02 * (200.0 - x[25:]))
+        out = self.tie([b, a], [zb, za], [spec(14.0), spec(14.0)], on)
+        over = x[25:] > 124.0      # (its other end eased to its own height)
+        return float(np.abs(out[0] - 10.0)[over].max()), out[1]
+
+    def test_two_alike_merging_are_one_surface(self):
+        lip, main = self.alike(True)
+        self.assertLess(lip, 0.02)
+        np.testing.assert_allclose(main, 10.0, err_msg="the longer one as it was")
+        self.assertGreater(self.alike(False)[0], 0.4, "the bug")
+
+    def test_alike_end_to_end_is_no_merge(self):
+        x = self.X
+        zs = self.tie([np.c_[x, 0 * x, 0 * x], np.c_[x + 200.0, 0 * x, 0 * x]], [np.full(len(x), 10.0), 10.0 - 0.04 * x],
+                      [spec(14.0), spec(14.0)])
+        np.testing.assert_allclose(zs[1], 10.0 - 0.04 * x, err_msg="going on from the other: its own slope")
+
+    def test_a_measured_ramp_further_off_its_road(self):
+        x = self.X
+        lines = [np.c_[x, -0.05 * x, 0 * x], np.c_[x, 0 * x, 0 * x]]
+        own = np.where(x < 4.0, 10.0, 8.6)
+        got = roads._tie_beside(lines, [own, np.full(len(x), 10.0)], [spec(8.0, link=True), spec(14.0)], [True, True])[0]
+        np.testing.assert_allclose(got[x < 120.0], 10.0, err_msg="one surface where the slabs overlap")
+
+
+class ZakimTest(unittest.TestCase):
+    """I-93's connector by the Zakim Bridge, a recorded chain with its lidar (fixtures/zakim_deck_chain.md): a ramp that
+    runs down past the end of a deck of a lower layer took that deck's joint down with it, and every lane fell 3-20 m."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "zakim_deck_chain.json"),
+                  encoding="utf-8") as f:
+            cls.parts = json.load(f)["parts"]
+        arr = lambda v: np.array([np.nan if q is None else q for q in v], float)
+        cls.lines = [np.c_[p["x"], p["y"], np.zeros(len(p["x"]))] for p in cls.parts]
+        cls.solved = [arr(p["z"]) for p in cls.parts]
+        cls.ground = [arr(p["ground"]) for p in cls.parts]
+        cls.raw = [None if p["raw"] is None else arr(p["raw"]) for p in cls.parts]
+
+    def heights(self):
+        comp = [(p["id"], p["piece"]) for p in self.parts]
+        pool = {k: (roads.Spec(width=p["width"], kind="paved", urban=False, cls=p["cls"], oneway=True, link=p["link"]),
+                    ln, 0.0, p["level"]) for k, p, ln in zip(comp, self.parts, self.lines)}
+        key = lambda xy: np.asarray(xy, float)[:, :2].tobytes()
+        raw = {key(ln): r for ln, r in zip(self.lines, self.raw)}
+        ground = {key(ln): g for ln, g in zip(self.lines, self.ground)}
+        bp = roads.BridgeProfiles.__new__(roads.BridgeProfiles)
+        # (the recording is in one flat frame already)
+        bp.frame = types.SimpleNamespace(enu_to_geodetic=lambda x, y, z: (y, x, z), geodetic_to_enu=lambda a, o, h: (o, a, h))
+        bp.depth = {k: p["depth"] for k, p in zip(comp, self.parts) if p["depth"] is not None}
+        bp._obs_tl = threading.local()
+        bp._obs_tl.measured = set()
+        bp._ground = lambda xy: ground[key(xy)]
+        prov = types.SimpleNamespace(enabled=True, observed=lambda fr, xy, half, level=1, name="":
+                                     None if raw[key(xy)] is None else raw[key(xy)].copy())
+        with mock.patch.object(roadz, "PROVIDER", prov):
+            zs = bp._observed(comp, pool, self.lines, [z.copy() for z in self.solved], pins=[])
+        return roads._tie_beside(self.lines, zs, [pool[k][0] for k in comp], [k in bp._obs_tl.measured for k in comp])
+
+    def test_the_connectors_lanes(self):
+        zs = self.heights()
+        tops = {}
+        for p, ln, z, r in zip(self.parts, self.lines, zs, self.raw):
+            if p["id"] not in ("35030946", "4814251e", "7e8abe22", "f7308b54", "1ff96c2e"):
+                continue
+            self.assertTrue(np.isfinite(z).all())
+            near = np.hypot(ln[:, 0], ln[:, 1]) < 150.0
+            s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(ln[:, :2], axis=0).T))]
+            at = np.arange(0.0, s[-1], 4.0)
+            if len(at) > 1:
+                self.assertLess(float(np.abs(np.diff(np.interp(at, s, z))).max() / 4.0), 0.16, "%s: a drop" % p["id"])
+            if near.any():
+                tops[p["id"]] = float(z[near].min())
+            for e in (0, -1):           # (one height at each joint: no step between two parts)
+                for q, lq, zq in zip(self.parts, self.lines, zs):
+                    for f in (0, -1):
+                        if q is not p and np.hypot(*(lq[f, :2] - ln[e, :2])) < 0.3:
+                            self.assertLess(abs(float(zq[f] - z[e])), 0.2, (p["id"], q["id"]))
+        self.assertGreater(tops["35030946"], 15.0, "the deck stays up at the joint: %s" % tops)
+        self.assertGreater(tops["4814251e"], 11.0, tops)
 
 
 class HiddenJointTest(unittest.TestCase):

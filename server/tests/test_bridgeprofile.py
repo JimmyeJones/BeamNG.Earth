@@ -3,6 +3,7 @@ clearance held, grade capped, never under the ground, split chains solved as one
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -393,6 +394,20 @@ class OffWaterTest(unittest.TestCase):
         self.bp.wet = lambda la, lo: np.where(wet, 3.0, 0.0)
         self.bp._ground = lambda xy: np.full(len(np.asarray(xy)), self.surf - 3.0)
         self.assertIsNone(self.bp._off_water(self.xy, self.geo(np.full(len(self.s), self.surf + 0.2))))
+
+    def test_the_shore_going_on_from_it_at_its_height(self):
+        """The Hampton Roads bridge-tunnel's new trestle, flown before it was built: the bay's returns over its shallows and
+        beach were all that was left, and held the whole deck at the water."""
+        up = np.full(len(self.s), self.surf + 0.3)
+        self.assertIsNone(self.bp._off_water(self.xy, self.geo(up)))
+        with mock.patch.object(roads, "OBS_WATER_SHORE_ON", False):
+            self.assertTrue(np.isfinite(self.bp._off_water(self.xy, self.geo(up))).any(), "the bug")
+
+    def test_a_deck_read_at_the_shore_stays(self):
+        up = np.where(self.s < 280.0, self.surf + 0.3, 249.0)
+        got = self.bp._off_water(self.xy, self.geo(up))
+        self.assertTrue(np.isfinite(got[self.s >= 280.0]).all())
+        self.assertTrue(np.isnan(got[self.s < 280.0]).all())
 
     def test_dry_land_untouched(self):
         self.bp.wet = lambda la, lo: np.zeros(np.shape(la))
