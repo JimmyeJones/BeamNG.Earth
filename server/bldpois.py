@@ -3,6 +3,8 @@ Lake): Microsoft's ML outlines carry a height and nothing else, so a Bojangles' 
 Methodist church a flat brick office and a shopping centre a windowless metal warehouse, while the places layer had
 each of them ("restaurant", "christian_place_of_worship", the stores) inside the outline. A footprint with no class
 of its own takes the class of the places inside it (or within POI_EDGE_M of its walls, the nearest footprint only).
+Each map cell gives its places to its buildings once, among all of them, classed or not (cell_owners): a place
+inside a building is that building's alone, and a building's class is the same whichever tile, near or far, asks.
 
 Only the kinds a footprint's look depends on, and that a home business does not register at a house: places of
 Christian worship (a church: its nave, gable and steeple), restaurants (one storey with its sign), hotels and motels,
@@ -12,6 +14,8 @@ import numpy as np
 
 MIN_CONF = 0.6              # a place's confidence at least
 POI_EDGE_M = 6.0            # m: a place this near a footprint's walls is its (Meta's points sit at a door or the kerb)
+POI_TIE_M = 1.0             # m: ... unless a second footprint is within this as near (shared walls: neither)
+POI_CELL_PAD_M = 120.0      # m: a tile reads the places of the cells this far round it (its buildings' other cells)
 STRIP_SHOPS = 2             # a footprint holding this many stores and restaurants is a strip of them (a church among
                             # them is a storefront congregation's unit, not the building's look)
 CLOSED = ("permanently_closed",)
@@ -72,83 +76,174 @@ def rows(feats):
     return out
 
 
-def points(frame, layers, x0, y0, x1, y1, margin=60.0):
-    """[(x, y, kind)] relative to (x0, y0) of the building places (rows) of the places layers within margin of the
-    tile box [x0, x1) x [y0, y1) (anchor frame), each place once (by id)."""
-    out, seen = [], set()
-    for f in layers:
-        if f is None or not len(f):
-            continue
-        rs = rows(f)
-        if not rs:
-            continue
-        idx = np.asarray([r for r, _k in rs], np.int64)
-        p0 = np.asarray(f.coord_off, np.int64)[np.asarray(f.ring_off, np.int64)[np.asarray(f.part_off, np.int64)[idx]]]
-        ll = np.asarray(f.lonlat, np.float64)[p0]
-        e, n_, _u = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
-        e, n_ = np.atleast_1d(np.asarray(e, np.float64)), np.atleast_1d(np.asarray(n_, np.float64))
-        for j, (r, k) in enumerate(rs):
-            x, y = float(e[j]), float(n_[j])
-            if not (x0 - margin <= x < x1 + margin and y0 - margin <= y < y1 + margin):
-                continue
-            fid = str(f.ids[r])
-            if fid in seen:
-                continue
-            seen.add(fid)
-            out.append((x - x0, y - y0, k))
-    return out
+def _decide(ks):
+    """(class, places) of a footprint holding the places of kinds ks: their highest-ranked kind (KIND_RANK: a church's
+    cafe stays a church), "retail" where it holds restaurants and stores both (a strip of them); with STRIP_SHOPS of
+    them, a church or a hotel among them does not decide it."""
+    shops = sum(k in ("restaurant", "retail") for k in ks)
+    if shops >= STRIP_SHOPS:
+        ks = [k for k in ks if k in ("restaurant", "retail")]     # (a storefront church in a strip: the strip)
+    top = max(ks, key=lambda k: KIND_RANK[k])
+    if len(set(ks)) >= 2 and top in ("restaurant", "retail"):     # (one place listed twice: still itself)
+        top = "retail"
+    return top, len(ks)
 
 
-def _edge_dist(p, ring):
-    """Distance (m) from point p to the closed ring's walls."""
-    a = ring
-    b = np.roll(ring, -1, axis=0)
-    d = b - a
-    t = np.clip(((p - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
-    q = a + d * t[:, None]
-    return float(np.sqrt(((q - p) * (q - p)).sum(1)).min())
+def _unclassed(v):
+    return str(v if v is not None else "").lower() in ("", "yes", "none", "nan")
 
 
-def _inside(p, ring):
-    x, y = p
-    xs, ys = ring[:, 0], ring[:, 1]
-    xj, yj = np.roll(xs, 1), np.roll(ys, 1)
-    c = ((ys > y) != (yj > y)) & (x < (xj - xs) * (y - ys) / np.where(yj - ys == 0, 1e-12, yj - ys) + xs)
-    return bool(np.count_nonzero(c) % 2)
-
-
-def classes(rings, pts):
-    """{ring index: (class, places)} of the footprints (rings: (k, 2) arrays, the points' frame) the building places pts
-    ([(x, y, kind)]) say: each place to the footprint containing it, else to the nearest within POI_EDGE_M of its walls;
-    a footprint's class its places' highest-ranked kind (KIND_RANK: a church's cafe stays a church), "retail" where it
-    holds restaurants and stores both (a strip of them); with STRIP_SHOPS of them, a church or a hotel among them does
-    not decide it."""
-    if not pts or not rings:
-        return {}
-    boxes = np.asarray([(r[:, 0].min(), r[:, 1].min(), r[:, 0].max(), r[:, 1].max()) for r in rings], np.float64)
-    got = {}
-    for x, y, k in pts:
-        p = np.array([x, y], np.float64)
-        near = np.nonzero((boxes[:, 0] - POI_EDGE_M <= x) & (x <= boxes[:, 2] + POI_EDGE_M)
-                          & (boxes[:, 1] - POI_EDGE_M <= y) & (y <= boxes[:, 3] + POI_EDGE_M))[0]
-        best = None
-        for i in near:
-            r = rings[i]
-            if _inside(p, r):
-                best = (0.0, int(i))
-                break
-            d = _edge_dist(p, r)
-            if d <= POI_EDGE_M and (best is None or d < best[0]):
-                best = (d, int(i))
-        if best is not None:
-            got.setdefault(best[1], []).append(k)
+def assign(rings, classed, pts):
+    """{footprint index: [kinds]} of the building places pts ([(x, y, kind)], metres) among ALL the footprints round
+    them (rings: one (k, 2) array or a list of part rings each; classed[i]: the map gives it a class of its own).
+    A place inside a footprint is that footprint's alone (a classed one keeps its own class: the place is used up);
+    outside every footprint it is the nearest one's within POI_EDGE_M of its walls, unless a second one is within
+    POI_TIE_M as near (a place on a street of shared walls says nothing of which), likewise used up by a classed one.
+    Only unclassed footprints are in the result. (2026-12-22 review: given only one tile's unclassed footprints, the
+    house beside a church took the church's place when the church was classed or in the next tile.)"""
     out = {}
-    for i, ks in got.items():
-        shops = sum(k in ("restaurant", "retail") for k in ks)
-        if shops >= STRIP_SHOPS:
-            ks = [k for k in ks if k in ("restaurant", "retail")]     # (a storefront church in a strip: the strip)
-        top = max(ks, key=lambda k: KIND_RANK[k])
-        if len(set(ks)) >= 2 and top in ("restaurant", "retail"):     # (one place listed twice: still itself)
-            top = "retail"
-        out[i] = (top, len(ks))
+    if not pts or not rings:
+        return out
+    parts, owner = [], []
+    for i, r in enumerate(rings):
+        for q in ([r] if isinstance(r, np.ndarray) and r.ndim == 2 else r):
+            q = np.asarray(q, np.float64)[:, :2]
+            if len(q) >= 3:
+                parts.append(q)
+                owner.append(i)
+    if not parts:
+        return out
+    owner = np.asarray(owner, np.int64)
+    a = np.concatenate(parts)
+    b = np.concatenate([np.concatenate((q[1:], q[:1])) for q in parts])
+    d = b - a
+    dd = np.maximum((d * d).sum(1), 1e-12)
+    n_e = np.asarray([len(q) for q in parts], np.int64)
+    e0 = np.r_[0, np.cumsum(n_e)[:-1]]
+    pbox = np.asarray([(q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()) for q in parts], np.float64)
+    area = np.zeros(len(rings))
+    for q, i in zip(parts, owner):
+        area[i] += abs(float((q[:, 0] * np.r_[q[1:, 1], q[:1, 1]] - np.r_[q[1:, 0], q[:1, 0]] * q[:, 1]).sum())) / 2
+    e = POI_EDGE_M
+    for x, y, k in pts:
+        cand = np.nonzero((pbox[:, 0] - e <= x) & (x <= pbox[:, 2] + e) & (pbox[:, 1] - e <= y) & (y <= pbox[:, 3] + e))[0]
+        if not len(cand):
+            continue
+        idx = np.concatenate([np.arange(e0[c], e0[c] + n_e[c]) for c in cand])
+        starts = np.r_[0, np.cumsum(n_e[cand])[:-1]]
+        pa, pd_ = a[idx], d[idx]
+        t = np.clip(((x - pa[:, 0]) * pd_[:, 0] + (y - pa[:, 1]) * pd_[:, 1]) / dd[idx], 0.0, 1.0)
+        qx, qy = pa[:, 0] + pd_[:, 0] * t - x, pa[:, 1] + pd_[:, 1] * t - y
+        dist = np.minimum.reduceat(np.sqrt(qx * qx + qy * qy), starts)
+        ys, yj = pa[:, 1], pa[:, 1] + pd_[:, 1]
+        dy = np.where(yj - ys == 0, 1e-12, yj - ys)
+        cross = ((ys > y) != (yj > y)) & (x < pd_[:, 0] * (y - ys) / dy + pa[:, 0])
+        ins = (np.add.reduceat(cross.astype(np.int64), starts) % 2).astype(bool)
+        # (per footprint: inside any of its parts; its nearest part's walls)
+        fown = owner[cand]
+        inside = sorted(set(int(f) for f in fown[ins]))
+        if inside:
+            if any(classed[f] for f in inside):
+                continue                    # (a classed building's place: its own class)
+            i = min(inside, key=lambda f: (area[f], f))     # (an outline inside another's)
+        else:
+            best = {}
+            for f, dv in zip(fown.tolist(), dist.tolist()):
+                if dv <= e and dv < best.get(f, np.inf):
+                    best[f] = dv
+            if not best:
+                continue
+            ds = sorted((dv, f) for f, dv in best.items())
+            if len(ds) > 1 and ds[1][0] - ds[0][0] < POI_TIE_M:
+                continue
+            i = ds[0][1]
+            if classed[i]:
+                continue
+        out.setdefault(i, []).append(k)
     return out
+
+
+def classes(rings, pts, classed=None):
+    """{ring index: (class, places)} (_decide) of the unclassed footprints among rings the places pts say (assign;
+    classed: per ring, None: none classed)."""
+    got = assign(rings, classed if classed is not None else [False] * len(rings), pts)
+    return {i: _decide(ks) for i, ks in got.items()}
+
+
+def cell_owners(places, buildings):
+    """{building id: [kinds]} of one map cell: its building places (rows) given to its buildings (assign, every
+    footprint of the cell, classed or not), in a local frame of the cell's own (the same answer for whichever tile, near
+    or far, asks). Memoized on the buildings layer (for that places layer)."""
+    if places is None or buildings is None or not len(places) or not len(buildings):
+        return {}
+    memo = buildings.__dict__.get("_bld_poi_owners")
+    if memo is not None and memo[0] is places:
+        return memo[1]
+    rs = rows(places)
+    out = {}
+    if rs:
+        import dmath
+        ll = np.asarray(buildings.lonlat, np.float64)
+        lon0, lat0 = float(ll[0, 0]), float(ll[0, 1])
+        kx = 111320.0 * dmath.cos(lat0 * 0.017453292519943295)
+        part_off = np.asarray(buildings.part_off, np.int64)
+        ring_off = np.asarray(buildings.ring_off, np.int64)
+        coord_off = np.asarray(buildings.coord_off, np.int64)
+        idx = np.asarray([r for r, _k in rs], np.int64)
+        pp = np.asarray(places.lonlat, np.float64)[np.asarray(places.coord_off, np.int64)[
+            np.asarray(places.ring_off, np.int64)[np.asarray(places.part_off, np.int64)[idx]]]]
+        px, py = (pp[:, 0] - lon0) * kx, (pp[:, 1] - lat0) * 111320.0
+        # (only the buildings whose box comes within POI_EDGE_M of a place: a city cell's tens of thousands are not
+        # turned into rings)
+        po = np.arange(len(part_off) - 1)
+        c0, c1 = coord_off[ring_off[po]], coord_off[ring_off[po] + 1]
+        ok = c1 > c0
+        po, c0, c1 = po[ok], c0[ok], c1[ok]
+        feat = np.searchsorted(part_off, po, side="right") - 1
+        xs, ys = (ll[:, 0] - lon0) * kx, (ll[:, 1] - lat0) * 111320.0
+        bx0, bx1 = np.minimum.reduceat(xs, c0), np.maximum.reduceat(xs, c0)
+        by0, by1 = np.minimum.reduceat(ys, c0), np.maximum.reduceat(ys, c0)
+        # (reduceat runs to the next start: each outer ring's own range taken where the next start is not its end)
+        bad = np.nonzero(np.r_[c0[1:], len(xs)] != c1)[0]
+        for j in bad:
+            bx0[j], bx1[j] = xs[c0[j]:c1[j]].min(), xs[c0[j]:c1[j]].max()
+            by0[j], by1[j] = ys[c0[j]:c1[j]].min(), ys[c0[j]:c1[j]].max()
+        e = POI_EDGE_M
+        order = np.argsort(px, kind="stable")
+        sx, sy = px[order], py[order]
+        lo_ = np.searchsorted(sx, bx0 - e)
+        hi_ = np.searchsorted(sx, bx1 + e, side="right")
+        cnt = np.maximum(hi_ - lo_, 0)
+        want = np.zeros(len(po), bool)
+        if cnt.sum():
+            own = np.repeat(np.arange(len(po)), cnt)
+            j_ = np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt) + np.repeat(lo_, cnt)
+            yy = sy[j_]
+            hit = (yy >= by0[own] - e) & (yy <= by1[own] + e)
+            want[np.unique(own[hit])] = True
+        feats = sorted(set(int(f) for f in feat[want]))
+        if feats:
+            fpos = {f: n for n, f in enumerate(feats)}
+            rings = [[] for _ in feats]
+            for j in np.nonzero(want)[0]:
+                rings[fpos[int(feat[j])]].append(np.c_[xs[c0[j]:c1[j]], ys[c0[j]:c1[j]]])
+            cls = buildings.attrs.get("class")
+            und = buildings.attrs.get("is_underground")
+            classed = [cls is not None and not _unclassed(cls[f]) for f in feats]
+            # (an underground one: not where a place at the street is)
+            keep = [n for n, f in enumerate(feats) if und is None or not bool(und[f])]
+            pts = [(float(px[j]), float(py[j]), k) for j, (_r, k) in enumerate(rs)]
+            got = assign([rings[n] for n in keep], [classed[n] for n in keep], pts)
+            out = {str(buildings.ids[feats[keep[n]]]): ks for n, ks in got.items()}
+    buildings.__dict__["_bld_poi_owners"] = (places, out)
+    return out
+
+
+def tile_classes(cells):
+    """{building id: (class, places)} (_decide) over cells [(places layer, buildings layer)]: each cell's cell_owners,
+    a building in several cells with the places of each."""
+    got = {}
+    for places, buildings in cells:
+        for bid, ks in cell_owners(places, buildings).items():
+            got.setdefault(bid, []).extend(ks)
+    return {bid: _decide(ks) for bid, ks in got.items()}
