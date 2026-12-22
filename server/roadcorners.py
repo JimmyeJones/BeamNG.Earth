@@ -155,11 +155,12 @@ def polygons(c, grow=0.0):
 
 
 # A corner's fill is asphalt (painted into the ground or a mesh) though no centreline runs over it: the furniture's road
-# clearance (furniture.RoadClearance) takes it as a fan of SPOKE_HALF_M wide lines from its square corner to each arc
-# point (arc steps <= ~1 m: every point of the fill within ~0.5 m of a spoke). Without it the traffic signals' booms,
+# clearance (furniture.RoadClearance) takes it as a fan of lines (SPOKE_HALF_M: no width of their own) from its square
+# corner to each arc point (arc steps <= ~1 m: every point of the fill within ~0.5 m of a spoke, inside the colliders'
+# own margins; 0.5 m pushed the German signs stood at a curb return's kerb 2 m off their arm, test_designs). Without it the traffic signals' booms,
 # guessed utility poles and street lamps stood on the corner asphalt of rural junctions (the playtest of 2026-12-21:
 # 37.0125,-79.8689, 37.1653,-79.6366 and the bare pole at 37.1483,-79.5924).
-SPOKE_HALF_M = 0.5
+SPOKE_HALF_M = 0.0
 
 
 def corner_spokes(fills):

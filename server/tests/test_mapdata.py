@@ -899,10 +899,13 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
             self.assertEqual(md.warm([(mf.CELL, "roads"), (mf.CELL, "water"), (mf.CELL, "roads")]), 2)
         md._warm_ex.shutdown(wait=True)
         self.assertTrue(md.has(mf.CELL, "roads") and md.has(mf.CELL, "water"))
-        n = t.count() - t.count("layercake")
+        # (the drive shards' manifest left out: read once a process by versions() with BNE_ROAD_ENDS on, by default
+        # since 2026-12-22, not a cell's layer)
+        n = t.count() - t.count("layercake") - t.count("drive/manifest")
         cd = md.cell(mf.CELL, ("roads", "water"))
         self.assertTrue(all(s["hit"] for s in cd.stats.values()))
-        self.assertEqual(t.count() - t.count("layercake"), n)   # (the OSM road tags: read at the decode, roads 10)
+        self.assertEqual(t.count() - t.count("layercake") - t.count("drive/manifest"), n)   # (the OSM road tags: read at the decode, roads 10)
+        self.assertLessEqual(t.count("drive/manifest"), 1)
         with mock.patch.object(mapdata, "WARM_THREADS", 2):
             self.assertEqual(md.warm([(mf.CELL, "roads")]), 0)
         self.assertEqual(md._warming, set())
