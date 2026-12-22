@@ -2862,6 +2862,13 @@ def edge_margin(spec, side=None):
     return EDGE_STRIP_CLASS_M.get(spec.cls, EDGE_STRIP_M)
 
 
+def shoulder_tag(spec):
+    """A ground carriageway chunk's "sh": [m of shoulder left, right of its line's way], {} without any (a deck beside it
+    is kept off its traffic lanes: roadmesh._gore_clamp)."""
+    sh = [round(float(edge_margin(spec, 1)), 2), round(float(edge_margin(spec, -1)), 2)] if highway_shoulders(spec) else None
+    return {"sh": sh} if sh and max(sh) > 0.0 else {}
+
+
 def driving_offset(spec):
     """Signed offset of the travel lanes from the pavement's geometric centre."""
     return (edge_margin(spec, -1) - edge_margin(spec, 1)) / 2
@@ -16810,7 +16817,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                        y1 + COVER_MARGIN_M):
                 for c in split(densify(simplify(piece))):
                     if len(c) >= 2:
-                        cover_out.append(_chunk(look_of(spec), spec.width, c))
+                        cover_out.append({**_chunk(look_of(spec), spec.width, c), **shoulder_tag(spec)})
     # no smooth ribbon over rough ground — but only where the ground layer will paint it (--surface on); with the
     # surface pass off there is no ROCK/GRASS mask, and the road would otherwise vanish entirely
     rough = (lambda sp: terrain_paint and terrain_surface(sp) is not None)     # noqa: E731

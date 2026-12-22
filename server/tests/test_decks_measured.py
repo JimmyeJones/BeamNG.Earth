@@ -158,5 +158,36 @@ class OppositeTrimTest(unittest.TestCase):
         np.testing.assert_allclose(el[:, 1], 7.7, atol=1e-6)
 
 
+class GoreShoulderTest(unittest.TestCase):
+    """Houston's 1992fa60 comes down beside I-610, its 13.1 m deck over the mainline's shoulder: its own lanes were cut away."""
+
+    def edges(self, sh, flip=False, y=-11.6, z=17.4):
+        import roadmesh
+        d = {"m": "x", "w": 13.1, "tl": 10.0, "p": 20, "deck": True, "fixed": True, "fid": "a", "dd": 1.45,
+             "n": [[0.0, 0.0, 20.0], [50.0, 0.0, 20.0]]}
+        n = [[-10.0, y, z], [60.0, y, z]]
+        g = {"m": "x", "w": 17.9, "tl": 11.0, "p": 10, "n": n[::-1] if flip else n, **({"sh": sh} if sh else {})}
+        r = roadmesh._gore_clamp([(roadmesh.ribbons([d])[0], d)], [], [g])[0][0]
+        k = len(r[0]) // 2
+        return round(float(max(r[0][k, 1], r[1][k, 1])), 2), round(float(min(r[0][k, 1], r[1][k, 1])), 2)
+
+    def test_kept_off_the_lanes_not_the_shoulder(self):
+        self.assertEqual(self.edges(None), (6.55, -2.15))           # (the whole carriageway, as before)
+        self.assertEqual(self.edges([4.0, 1.0]), (6.55, -6.15))     # (the deck on its left, the 4 m shoulder's side)
+        self.assertEqual(self.edges([1.0, 4.0]), (6.55, -3.15))
+        self.assertEqual(self.edges([1.0, 4.0], flip=True), (6.55, -6.15))
+
+    def test_whole_where_a_car_fits_under_it(self):
+        self.assertEqual(self.edges(None, z=16.9), (6.55, -6.55))
+        self.assertEqual(self.edges(None, z=17.0), (6.55, -2.15))
+        self.assertEqual(self.edges(None, z=22.6), (6.55, -2.15))       # (a road over the deck: as before)
+
+    def test_the_tag(self):
+        s = spec(17.9, lanes=3)
+        l, r = roads.shoulder_tag(s)["sh"]
+        self.assertGreater(r, l)
+        self.assertEqual(roads.shoulder_tag(s._replace(cls="residential")), {})
+
+
 if __name__ == "__main__":
     unittest.main()

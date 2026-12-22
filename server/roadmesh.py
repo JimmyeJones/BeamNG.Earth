@@ -998,6 +998,13 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
 # pulled in nearer its centre line than GORE_MIN_HW_M. BNE_GORE_TRIM=off: as before.
 GORE_TRIM_ON = os.environ.get("BNE_GORE_TRIM", "on") != "off"
 GORE_MIN_HW_M = 1.5
+# (the road's lanes: its carriageway less the shoulder on the deck's side, its chunk's "sh" (roads.shoulder_tag). Kept off
+# the whole pavement, a 13.1 m ramp in Houston lost 4.9 m of its own lanes to the 4 m shoulder of the mainline it comes
+# down beside, 1992fa60 at I-610, 2026-12-22.) BNE_GORE_LANES=off: the whole carriageway
+GORE_LANES_ON = os.environ.get("BNE_GORE_LANES", "on") != "off"
+# (and only where a car does not fit under the deck: its depth ("dd") and this over the road. The same ramp's slab was cut
+# to 1.7 m from its centre line where it still passes over the mainline.) BNE_GORE_CLEAR=off: up to TRIM_DZ[1]
+GORE_CLEAR_M = 1.6 if os.environ.get("BNE_GORE_CLEAR", "on") != "off" else None
 
 
 def _gore_clamp(rb, chunks, ground=()):
@@ -1008,8 +1015,8 @@ def _gore_clamp(rb, chunks, ground=()):
     gr = _ground_carriageways(list(chunks) + list(ground))
     if not gr:
         return rb
-    A, B, HW, ZA, ZB = [], [], [], [], []
-    for (gl, grr, _v, _m, _layer, gz), _c in gr:
+    A, B, HW, ZA, ZB, SH = [], [], [], [], [], []
+    for (gl, grr, _v, _m, _layer, gz), gc_ in gr:
         gc = (np.asarray(gl, np.float64)[:, :2] + np.asarray(grr, np.float64)[:, :2]) * 0.5
         lat = np.asarray(gl, np.float64)[:, :2] - np.asarray(grr, np.float64)[:, :2]
         hw = dnp.hypot(lat[:, 0], lat[:, 1]) * 0.5
@@ -1017,13 +1024,14 @@ def _gore_clamp(rb, chunks, ground=()):
         if len(gc) < 2:
             continue
         A.append(gc[:-1]); B.append(gc[1:]); HW.append(np.maximum(hw[:-1], hw[1:])); ZA.append(gz[:-1]); ZB.append(gz[1:])
+        SH.append(np.tile(np.asarray((gc_.get("sh") if GORE_LANES_ON else None) or (0.0, 0.0), np.float64), (len(gc) - 1, 1)))
     if not A:
         return rb
-    A, B, HW, ZA, ZB = (np.concatenate(x) for x in (A, B, HW, ZA, ZB))
+    A, B, HW, ZA, ZB, SH = (np.concatenate(x) for x in (A, B, HW, ZA, ZB, SH))
     AB = B - A
     L = dnp.hypot(AB[:, 0], AB[:, 1])
     ok = L > 1e-6
-    A, AB, HW, ZA, ZB, L = A[ok], AB[ok], HW[ok], ZA[ok], ZB[ok], L[ok]
+    A, AB, HW, ZA, ZB, L, SH = A[ok], AB[ok], HW[ok], ZA[ok], ZB[ok], L[ok], SH[ok]
     T = AB / L[:, None]
     out = []
     for (left, right, v, m, layer, z), c in rb:
@@ -1044,7 +1052,7 @@ def _gore_clamp(rb, chunks, ground=()):
         if not len(sel):
             out.append(((left, right, v, m, layer, z), c))
             continue
-        a, ab, t_, hw_g, za, zb, Lg = A[sel], AB[sel], T[sel], HW[sel], ZA[sel], ZB[sel], L[sel]
+        a, ab, t_, hw_g, za, zb, Lg, sh = A[sel], AB[sel], T[sel], HW[sel], ZA[sel], ZB[sel], L[sel], SH[sel]
         zd = np.asarray(z, np.float64).reshape(-1)
         allow_l, allow_r = hwd.copy(), hwd.copy()
         # every deck row against every near ground segment: the row's line across the deck meets the segment's line
@@ -1059,9 +1067,14 @@ def _gore_clamp(rb, chunks, ground=()):
         zg = za[None] + np.clip(f, 0.0, 1.0) * (zb - za)[None]
         dz = np.abs(zd[:, None] - zg)
         # the ground road's lanes along the cross line: |w| - hw_g / |cu| (its half width measured across the deck)
-        near_edge = np.abs(w) - hw_g[None] / np.maximum(np.abs(cu), 1e-9)
+        # (less its shoulder on the deck's side: the deck's line left of the road's way or right of it)
+        side = t_[None, :, 0] * rel[..., 1] - t_[None, :, 1] * rel[..., 0]
+        lane_g = np.maximum(hw_g[None] - np.where(side > 0.0, sh[None, :, 0], sh[None, :, 1]), 0.0)
+        near_edge = np.abs(w) - lane_g / np.maximum(np.abs(cu), 1e-9)
         keep_out = near_edge - PARAPET_W - TRIM_GAP_M
-        use = (along >= TRIM_ALONG_COS) & (f >= 0.0) & (f <= 1.0) & (dz >= TRIM_DZ[0]) & (dz <= TRIM_DZ[1]) \
+        over = zd[:, None] - zg
+        fits = over >= float(c.get("dd") or 0.0) + GORE_CLEAR_M if GORE_CLEAR_M is not None and c.get("dd") else over > np.inf
+        use = (along >= TRIM_ALONG_COS) & (f >= 0.0) & (f <= 1.0) & (dz >= TRIM_DZ[0]) & (dz <= TRIM_DZ[1]) & ~fits \
             & np.isfinite(w) & (keep_out >= GORE_MIN_HW_M)
         for sgn, allow in ((1.0, allow_l), (-1.0, allow_r)):
             cand = np.where(use & (np.sign(w) == sgn), keep_out, np.inf).min(1)
