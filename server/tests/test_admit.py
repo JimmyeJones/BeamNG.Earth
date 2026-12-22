@@ -51,7 +51,7 @@ GOLDEN_STANDIN = "9ecc3310c85609b4ee666ff2b33e30d3496ad566943d0c0222c44b93eab733
 # The cellfacts key of CID (switches pinned to "s"): the code_key move does not reach it. tq557 iso-F's isolation salt
 # (revisit.ISO_TAG in format_marker) moved it from dev's 85905a4e8275de15507278fb127b108542c9736d (e65e78b81, the tree
 # before the salt, computes that; this tree with format_marker's ":iso1" left out computes it too) to:
-GOLDEN_FACTS_KEY = "23d26dee91bf0232bc6e8c38c48ab8da2c770b48"
+GOLDEN_FACTS_KEY = "2ae28c1f27e009408bab4bfd66bff91166388f3e"
 
 
 def own_layer():
