@@ -150,6 +150,21 @@ class RoadMeshTest(unittest.TestCase):
                 np.testing.assert_array_equal(a, b)
             self.assertGreater(np.ptp(actual[5][:, 1]), 0.)
 
+    def test_non_finite_vertex_drops_its_triangles_not_the_tile(self):
+        """2026-12-22, HRBT: one edge-dirt vertex at z = inf failed the whole tile's write (OverflowError in cdae)."""
+        chunks = [chunk("road_asphalt_2lane", 6.0, [(0, 0, 0), (30, 0, 0)])]
+        mesh = list(roadmesh.build(FRAME, chunks, lambda la, lo: np.zeros(np.shape(la)), (0.0, 0.0, 0.0)))
+        P = np.array(mesh[0], np.float64)
+        n_tris = len(mesh[1])
+        P[0, 2] = np.inf
+        mesh[0] = P
+        with tempfile.TemporaryDirectory() as d:
+            roadmesh.write(os.path.join(d, "r.cdae"), tuple(mesh))
+            shape = cdae.read(os.path.join(d, "r.cdae"))
+        self.assertTrue(shape["materials"])
+        dropped = int((np.asarray(mesh[1]) == 0).any(axis=1).sum())
+        self.assertGreater(n_tris - dropped, 0)
+
     def test_writes_one_primitive_per_material(self):
         chunks = [chunk("road_asphalt_2lane", 6.0, [(0, 0, 0), (30, 0, 0)]),
                   chunk("gutter1", 0.5, [(0, 3, 0), (30, 3, 0)]),
