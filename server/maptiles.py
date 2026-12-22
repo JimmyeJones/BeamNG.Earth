@@ -360,13 +360,14 @@ def _marker_format(marker):
 
 
 def _write_marker(marker, text):
-    """FORMAT_FILE replaced by text at once (a temporary file, then os.replace); False when it could not be."""
+    """FORMAT_FILE replaced by text at once (a temporary file, then a rename); False when it could not be."""
     try:
         tmp = f"{marker}.{threading.get_ident()}.tmp"
         with open(tmp, "w") as f:
             f.write(text)
-        os.replace(tmp, marker)
-        return True
+        # (Windows refuses the rename while a virus scanner or indexer holds the old marker: tried again for up to a
+        # second; False when the old one stayed)
+        return staging.replace_cached(tmp, marker)
     except OSError as e:
         log.debug("map tiles format file: %s", e)
         return False
