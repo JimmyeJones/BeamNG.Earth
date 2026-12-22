@@ -410,6 +410,18 @@ COARSE_EASE_ON = os.environ.get("BNE_COARSE_EASE", "0") == "1"
 # Paris' Porte Maillot, Kingsport's US 11W and Lynn Garden Drive in tests/drivability.py). BNE_CROSS_SNAP=0: off.
 CROSS_SNAP_ON = os.environ.get("BNE_CROSS_SNAP", "1") == "1"
 CROSS_SNAP_MAX_M = float(os.environ.get("BNE_CROSS_SNAP_MAX", "0.5"))
+# ... and held level at that road's height across its carriageway and JUNCTION_HOLD_PAD_M (the vertices there), eased
+# back to its own profile past it (cosine, CROSS_HOLD_EASE_GRADE added grade, CROSS_HOLD_EASE_M to JUNCTION_TAPER_M,
+# never past its plan's end): the crossing pass meets the road's centre line only, and the street's own grade across a
+# level carriageway left a ledge at each edge (grade x half width: 3-5 cm at 0.8 % over 11.5 m, Richmond's Fan). Not a
+# street running along the road (CROSS_HOLD_MAX_COS), nor its ends' JUNCTION_END_M (the end hold's). BNE_CROSS_HOLD=0: off.
+# In Rust (earthfast 720 hold_crossings: 17-32 CPU-s per downtown Richmond plan set in numpy).
+CROSS_HOLD_ON = os.environ.get("BNE_CROSS_HOLD", "1") == "1"
+CROSS_HOLD_EASE_GRADE = 0.02
+CROSS_HOLD_EASE_M = 15.0
+CROSS_HOLD_MAX_COS = 0.85
+# ... and a street's end on a street of its own rank held the same way (BNE_CROSS_HOLD_EQUAL=0: off)
+CROSS_HOLD_EQUAL_ON = os.environ.get("BNE_CROSS_HOLD_EQUAL", "1") == "1"
 CROSS_SNAP_CLASSES = frozenset({"living_street", "residential", "unclassified", "service"})   # the streets eased
 COARSE_REACH_M = 20.0
 COARSE_MAX_STEP_M = 6.0
@@ -2255,6 +2267,8 @@ def snap_junctions(plans, specs):
             for j in np.flatnonzero(moved & ~street):       # (only the streets move: the others as they were)
                 js.z[js.off[j]:js.off[j + 1]] = z0[js.off[j]:js.off[j + 1]]
             changed |= moved & street
+            if CROSS_HOLD_ON:
+                changed |= _hold_crossings(js, rank, street)
     # (a road joining one that the hold changed meets it at its new height: snapped again)
     if _hold_junction_corridors(js, rank, changed):
         _hold_junction_corridors(js, rank, js.snap(rank))
@@ -2295,6 +2309,24 @@ class _Junctions:
         off = self.off
         for j in np.flatnonzero(self.touched):
             self.plans[j].z = self.z[off[j]:off[j + 1]].copy()
+
+
+def _hold_crossings(js, rank, street):
+    """A street (street: per plan) crossing a higher-ranked road away from its own ends, within CROSS_SNAP_MAX_M of its
+    height there (after the crossing pass), holds that road's height at its vertices across the road's carriageway
+    + JUNCTION_HOLD_PAD_M, eased back to its own profile either side (CROSS_HOLD_*); with CROSS_HOLD_EQUAL_ON a street's
+    end on a street of its own rank too. js: _Junctions (heights changed in place); the plans changed (bool array).
+    In Rust (earthfast.hold_crossings)."""
+    import fast
+    fast.require(720, "hold_crossings")
+    js.z, out = fast._ef.hold_crossings(js.xy, js.z, js.off, rank, js.half, js.abut, js.boxes,
+                                        np.ascontiguousarray(street, np.uint8), JUNCTION_END_M, JUNCTION_REACH_M,
+                                        JUNCTION_HOLD_PAD_M, CROSS_SNAP_MAX_M, CROSS_HOLD_EASE_GRADE,
+                                        CROSS_HOLD_EASE_M, JUNCTION_TAPER_M, CROSS_HOLD_MAX_COS,
+                                        bool(CROSS_HOLD_EQUAL_ON), PAD_MIN_DELTA_M)
+    out = np.asarray(out, bool)
+    js.touched |= out
+    return out
 
 
 def _hold_junction_corridors(js, rank, changed):
