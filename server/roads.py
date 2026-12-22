@@ -5227,6 +5227,13 @@ TIE_OVERLAP_DZ_M = 1.0      # m: ... but where their slabs overlap in plan (edge
                             # and an AI car took 1101 damage at 58 km/h (2026-12-20)
 
 
+# (_tie_beside: a point past the other part's end is not beside it. A deck going on end to end from a wider one was held at
+# that one's end height for its last 20 m: level, then a 13 % step down to its own slope, 1 m off the ramp beside it (the
+# West Seattle Bridge's fa9b050b at its 4-lane part, 2026-12-22). BNE_TIE_PAST_END=off: the nearest end's height, as before)
+TIE_PAST_END_ON = os.environ.get("BNE_TIE_PAST_END", "on") != "off"
+TIE_JOINT_DZ_M = 0.05   # m: ... and a part going on from one is not pulled off their joint to a third beside it
+
+
 def _tie_beside(lines, zs, specs, measured=None):
     """zs with each branch (a ramp, else the narrower part) that leaves or joins another part (its end on that part's
     deck) held at
@@ -5245,6 +5252,17 @@ def _tie_beside(lines, zs, specs, measured=None):
         d = dnp.hypot(*(q - near).T)
         k = int(np.argmin(d))
         return float(d[k]), float(zs[j][k] + t[k] * (zs[j][k + 1] - zs[j][k]))
+
+    def past(j, q):
+        """Whether q lies past an end of part j's line (its square end), not beside it."""
+        if not TIE_PAST_END_ON:
+            return False
+        P, ab = pts[j][:-1], np.diff(pts[j], axis=0)
+        L2 = np.maximum((ab * ab).sum(1), 1e-12)
+        raw = ((q - P) * ab).sum(1) / L2
+        k = int(np.argmin(dnp.hypot(*(q - P - np.clip(raw, 0.0, 1.0)[:, None] * ab).T)))
+        off = math.sqrt(float(L2[k]))
+        return bool((k == 0 and raw[k] * off < -0.5) or (k == len(P) - 1 and (raw[k] - 1.0) * off > 0.5))
 
     own = [z.copy() for z in zs]
 
@@ -5266,7 +5284,7 @@ def _tie_beside(lines, zs, specs, measured=None):
         wi = float(specs[i].width)
         for e in (0, -1):
             p = pts[i][e]
-            best = None
+            best, on_from = None, False
             for j in range(n):
                 if j == i or len(pts[j]) < 2:
                     continue
@@ -5284,11 +5302,16 @@ def _tie_beside(lines, zs, specs, measured=None):
                 a = 15.0 if e == 0 else arcs[i][-1] - 15.0
                 q = np.array([dnp.interp(a, arcs[i], pts[i][:, 0]), dnp.interp(a, arcs[i], pts[i][:, 1])])
                 d, _ = project(j, q[None])
+                if past(j, q[None]):
+                    on_from = True          # (it goes on from the other's end: nothing beside it)
+                    continue
                 if best is None or d < best[0]:
                     best = (d, j, wj)
             if best is None:
                 continue
             _, j, wj = best
+            if on_from and abs(project(j, p[None])[1] - zs[i][e]) > TIE_JOINT_DZ_M:
+                continue                    # (beside a third part at another height: its joint's height stays)
             # (its other end an abutment or a joint: held no nearer it than its ease back to its own profile takes,
             # its own height there kept. A ramp beside its road the whole way from the fork to its abutment had been
             # held at the road's height to its very start, 4.9 m over the ground road going on from it (MLK
@@ -5356,7 +5379,7 @@ def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
     """Heights of decks lying over each other (a ramp leaving the mainline, parallel carriageways of
     one level) pulled to their mean where their surfaces overlap, so a split is one surface until the
     decks part (2026-10-11 the user: exits and splits not clean). Parts are related when they share an
-    end node or a level and run within ~30 degrees of each other. Abutment ends stay (pins: deck_profile's). Pure."""
+    end node or a level and run within ~30 degrees of each other. Abutment ends stay (pins: deck_profile's)."""
     nodes, edges, adj = _chain_graph(lines)
     deg = np.zeros(len(nodes), int)
     for a, b, _ in edges:
@@ -8829,6 +8852,11 @@ OBS_STACK_FLOOR_ON = os.environ.get("BNE_OBS_STACK_FLOOR", "on") != "off"   # (_
 # layer-4 flyover in Houston (I-610 / US 59), its end held by its road beyond, stood 1.4-4.1 m under the flyover over
 # 50 m: both slabs were trimmed away and the flyover's lanes fell 5-8 m, 2026-12-21. BNE_OBS_STACK_KEEP_END=off: skipped)
 OBS_STACK_KEEP_END_ON = os.environ.get("BNE_OBS_STACK_KEEP_END", "on") != "off"
+# (_cap_hidden_under: a joint of decks all hidden under a higher one goes down with them, _cap_joints. The Fort Pitt
+# Bridge's upper deck, solved 9.9 m over the lower one at its south fork, was measured 6.2 m lower; the three lower decks
+# meeting there under it stayed, their caps moving their joint: 3 m apart, both slabs were trimmed away and cars on either
+# deck fell 27 m into the river, 2026-12-22. BNE_OBS_STACK_JOINTS=off: such a stretch is left as it is)
+OBS_STACK_JOINTS_ON = os.environ.get("BNE_OBS_STACK_JOINTS", "on") != "off"
 OBS_REMERGE_ON = os.environ.get("BNE_OBS_REMERGE", "on") != "off"   # (_observed: _merge_overlaps again)
 # (_observed: the parts at a joint made to meet again after that merge (_rejoin). The merge averages each part with the
 # decks beside it on its own, so two parts of one ramp meeting end to end left it at two heights: I-95's northbound
@@ -8907,12 +8935,135 @@ def _cover_edges(z, cov, near=None):
     return cov
 
 
-def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0):
+# (_observed: a deck measured level with a deck of a lower level it crosses was not there yet: the lidar saw the lower one.
+# Houston's rebuilt I-610 / I-69 interchange: the ramps 1992fa60 and 8a7f1709 read within 0.03 m of the four decks they
+# cross, on their tops, and the slabs cut each other away: 5-8 m drops in every lane, 2026-12-22. Over nine interchanges
+# the lidar's gaps at such crossings are under 0.3 m or over 4.5 m. BNE_OBS_CROSS=off: taken as measured)
+OBS_CROSS_ON = os.environ.get("BNE_OBS_CROSS", "on") != "off"
+OBS_CROSS_SAME_M = 1.5      # m: two crossing decks measured nearer than this are one surface seen twice ...
+OBS_CROSS_SIN = 0.25        # ... where their lines cross at this sine at least (a fork's are no crossing) ...
+OBS_CROSS_SKEW = 0.05       # ... (the solve is kept only where it clears every crossing from this sine up) ...
+OBS_CROSS_END_M = 20.0      # ... this far from either one's ends
+OBS_CROSS_NEAR_M = 60.0     # m: the lower one's own height is read from its open samples this near on both sides
+
+
+def _crossed_level(lines, raws, zs, levels, covered):
+    """The parts (their numbers, sorted) measured level with a deck of a lower level they cross: measured before they were
+    built (one such crossing is enough: clear of others, it may be another high deck's top beside it that was read). lines [(k, 2+)]; raws: per part its measured heights (NaN where none) or
+    None; zs: the solved ones, which must be out of the trim (OBS_STACK_GAP_M) over every lower deck the part crosses:
+    kept 3 m over a slip road by its abutment, 8a7f1709 lost the lanes its measurement had whole; covered(i): the samples of part i
+    under a deck of a higher level (where the lidar saw that one's top: the lower's height comes from its samples either
+    side). Pure."""
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    arc = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))] for p in pts]
+    box = [(p.min(0), p.max(0)) for p in pts]
+    open_ = {}
+    stale = []
+    for i, (p, r) in enumerate(zip(pts, raws)):
+        if r is None or len(p) < 2 or not np.isfinite(zs[i]).all():
+            continue
+        same, blocked = False, False
+        for j, (q, rj) in enumerate(zip(pts, raws)):
+            if rj is None or not levels[j] < levels[i] or len(q) < 2 or not np.isfinite(zs[j]).all() \
+                    or (box[i][0] > box[j][1]).any() or (box[j][0] > box[i][1]).any():
+                continue
+            a, u = p[:-1, None], np.diff(p, axis=0)[:, None]
+            b, v = q[None, :-1], np.diff(q, axis=0)[None]
+            den = u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+            n2 = np.maximum(dnp.hypot(u[..., 0], u[..., 1]) * dnp.hypot(v[..., 0], v[..., 1]), 1e-12)
+            d = b - a
+            ok = np.abs(den) >= OBS_CROSS_SKEW * n2
+            safe = np.where(ok, den, 1.0)
+            t = (d[..., 0] * v[..., 1] - d[..., 1] * v[..., 0]) / safe
+            w = (d[..., 0] * u[..., 1] - d[..., 1] * u[..., 0]) / safe
+            for m, n in np.argwhere(ok & (t >= 0) & (t < 1) & (w >= 0) & (w < 1)):
+                si = float(arc[i][m] + t[m, n] * (arc[i][m + 1] - arc[i][m]))
+                sj = float(arc[j][n] + w[m, n] * (arc[j][n + 1] - arc[j][n]))
+                if min(si, arc[i][-1] - si, sj, arc[j][-1] - sj) < OBS_CROSS_END_M:
+                    continue
+                if float(dnp.interp(si, arc[i], zs[i]) - dnp.interp(sj, arc[j], zs[j])) < OBS_STACK_GAP_M:
+                    blocked = True
+                    continue
+                if abs(den[m, n]) < OBS_CROSS_SIN * n2[m, n]:
+                    continue
+                if j not in open_:
+                    open_[j] = np.isfinite(rj) & ~np.asarray(covered(j), bool)
+                near = open_[j] & (np.abs(arc[j] - sj) <= OBS_CROSS_NEAR_M)
+                if not (near & (arc[j] <= sj)).any() or not (near & (arc[j] >= sj)).any() \
+                        or not (np.isfinite(r[m]) and np.isfinite(r[m + 1])):
+                    continue
+                zi = float(dnp.interp(si, arc[i], r))
+                same |= abs(zi - float(dnp.interp(sj, arc[j][near], rj[near]))) < OBS_CROSS_SAME_M
+        if same and not blocked:
+            stale.append(i)
+    return stale
+
+
+def _cap_joints(arcs, zs, cons, floors, ends, deg, free):
+    """{node: height} of the joints that go down with the hidden decks meeting there: free (the nodes every part end of
+    which is hidden under a higher deck). arcs, zs: each part's; cons {part: [(arc, cap, top)]}: its samples too near
+    under a higher deck; floors {part: [(arc, floor)]}: a clearance over the decks under it; ends: each part's (start
+    node, end node); deg {node: part ends there}. A cap reaches a joint DECK_GRADE up along the parts, through other
+    free joints too, and no joint goes lower than DECK_GRADE down from the ends that stay, nor onto a deck under it.
+    Joints whose parts stay in the trim (OBS_STACK_GAP_M) all the same are left out. Pure."""
+    free = {nd for nd in free if deg.get(nd, 0) > 1}
+    while free:
+        z_at, up, low = {}, {}, {}
+        for i, (a, b) in enumerate(ends):
+            for nd, at in ((a, 0), (b, -1)):
+                z_at[nd] = min(z_at.get(nd, np.inf), float(zs[i][at]))
+        for i, (a, b) in enumerate(ends):
+            s = arcs[i]
+            for nd, at in ((a, s[0]), (b, s[-1])):
+                if nd in free:
+                    up[nd] = min([up.get(nd, np.inf)] + [c + DECK_GRADE * abs(sl - at) for sl, c, _ in cons.get(i, ())])
+                    low[nd] = max([low.get(nd, -np.inf)] + [f - DECK_GRADE * abs(sh - at) for sh, f in floors.get(i, ())])
+        for _ in range(len(free) + 1):
+            for i, (a, b) in enumerate(ends):
+                L = DECK_GRADE * float(arcs[i][-1] - arcs[i][0])
+                for p, q in ((a, b), (b, a)):
+                    if q not in free:
+                        continue
+                    if p in free:
+                        up[q] = min(up[q], up[p] + L)
+                        low[q] = max(low[q], low[p] - L)
+                    else:
+                        low[q] = max(low[q], z_at[p] - L)
+        got = {nd: min(z_at[nd], max(up[nd], low[nd])) for nd in free}
+        got = {nd: z for nd, z in got.items() if z < z_at[nd] - 1e-6}
+        bad = set()
+        for i, (a, b) in enumerate(ends):
+            if i in cons and (a in got or b in got):
+                z = _cap_to_joints(arcs[i], zs[i], cons[i], got.get(a), got.get(b))
+                if any(float(dnp.interp(sl, arcs[i], z)) > top - OBS_STACK_GAP_M + 1e-6 for sl, _, top in cons[i]):
+                    bad |= {nd for nd in (a, b) if nd in got}
+        if not bad:
+            return got
+        free -= bad
+    return {}
+
+
+def _cap_to_joints(s, z0, cs, za, zb):
+    """Part heights z0 (at arcs s) under its caps cs, DECK_GRADE either way from each, and down to its joints' new
+    heights za / zb (None: that end stays), never lower than DECK_GRADE down from either end. Pure."""
+    cf = np.full(len(s), np.inf)
+    for sl, cap, _ in cs:
+        cf = np.minimum(cf, cap + DECK_GRADE * np.abs(s - sl))
+    for z, d in ((za, s - s[0]), (zb, s[-1] - s)):
+        if z is not None:
+            cf = np.minimum(cf, z + DECK_GRADE * d)
+    keep = np.maximum((z0[0] if za is None else za) - DECK_GRADE * (s - s[0]),
+                      (z0[-1] if zb is None else zb) - DECK_GRADE * (s[-1] - s))
+    return np.minimum(z0, np.maximum(cf, keep))
+
+
+def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
     """zs with each deck hidden under a deck of a higher level (no lidar of its own there: its height the solve's, or
     carried from past the cover) held `clear` under that deck's height as it stands after the lidar wherever it came
     within OBS_STACK_GAP_M of it (its slab trimmed away under it): capped there and DECK_GRADE either way from it. A
     stretch whose caps reach one of the part's ends (where the decks meet or part, a joint, an abutment) is left as
-    it is. The solve stacks the decks by clearance, but the lidar then moves the upper one alone: the Tobin Bridge's
+    it is, unless the end is a joint of decks all hidden there (_cap_joints; pins: joints a ground road goes on from, kept).
+    The solve stacks the decks by clearance, but the lidar then moves the upper one alone: the Tobin Bridge's
     upper deck, solved 11.9 m over the lower one, was measured 8 m lower and stood 3.9 m over it at Charlestown, the
     lower slab half trimmed away (I-93's Leverett Connector by the Zakim Bridge: 2.8 m). Pure."""
     n = len(lines)
@@ -8933,13 +9084,38 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0):
         if under > top - OBS_STACK_GAP_M:
             cons.setdefault(lo, []).append((sl, top - clear, top))
     out = list(zs)
-    for lo, cs in cons.items():
-        xy = pts[lo]
+    for lo in list(cons):
+        cs, xy = cons[lo], pts[lo]
         q = np.array([[dnp.interp(sl, arcs[lo], xy[:, 0]), dnp.interp(sl, arcs[lo], xy[:, 1])] for sl, _, _ in cs])
         cov = _covered_by_higher(q, widths[lo] / 2, levels[lo], comp[lo], pool)
-        cs = [c for c, hid in zip(cs, cov) if hid]
-        if not cs:
-            continue
+        cons[lo] = [c for c, hid in zip(cs, cov) if hid]
+        if not cons[lo]:
+            del cons[lo]
+    joints, ends = {}, []
+    if OBS_STACK_JOINTS_ON and cons and all(len(p) >= 2 for p in pts) and all(np.isfinite(z).all() for z in zs):
+        nk = _EndJoin()
+        ends = [(nk(np.asarray(ln)[0]), nk(np.asarray(ln)[-1])) for ln in lines]
+        deg, stay = {}, set()
+        P = np.asarray([] if pins is None else [p[:2] for p in pins], np.float64).reshape(-1, 2)
+        near = {nd for i in cons for nd in ends[i]}
+        for i, e in enumerate(ends):
+            for nd, at in zip(e, (0, -1)):
+                deg[nd] = deg.get(nd, 0) + 1
+                q = pts[i][at]
+                if nd in near and nd not in stay and (
+                        (len(P) and (dnp.hypot(P[:, 0] - q[0], P[:, 1] - q[1]) < PIN_M).any())
+                        or not _covered_by_higher(q[None], widths[i] / 2, levels[i], comp[i], pool)[0]):
+                    stay.add(nd)
+        joints = _cap_joints(arcs, zs, cons, floors if OBS_STACK_FLOOR_ON else {}, ends, deg, near - stay)
+    if joints:
+        for i, (a, b) in enumerate(ends):
+            if a in joints or b in joints:
+                out[i] = _cap_to_joints(arcs[i], zs[i], cons.pop(i, ()), joints.get(a), joints.get(b))
+                fl = np.full(len(arcs[i]), -np.inf)
+                for sh, f in floors.get(i, ()) if OBS_STACK_FLOOR_ON else ():
+                    fl = np.maximum(fl, f - DECK_GRADE * np.abs(arcs[i] - sh))
+                out[i] = np.maximum(out[i], np.minimum(zs[i], fl))
+    for lo, cs in cons.items():
         s = arcs[lo]
         z0 = out[lo]
         cs.sort()
@@ -9752,15 +9928,18 @@ class BridgeProfiles:
         if prov is None or not prov.enabled or not lines:
             return zs
         obs = []
+        raws = []           # (each part's heights as measured, covered or not: _crossed_level)
         hid = []            # (each part's ends under a deck of a higher level: (start, end) bool)
         for k, ln in zip(comp, lines):
             xy = np.asarray(ln, np.float64)[:, :2]
             got = None
             hid.append((False, False))
+            raws.append(None)
             try:
                 spec = pool[k][0]
                 nm = pool[k][5] if len(pool[k]) > 5 else ""
                 z = prov.observed(self.frame, xy, spec.width / 2, level, "" if nm in ("None", "nan") else nm)
+                raws[-1] = None if z is None else np.asarray(z, np.float64)
                 if z is not None and OBS_UNDER_ON:
                     # (not under a deck of a higher level: the lidar saw that one's top. The Bay Bridge's lower deck took
                     # its upper deck's measured height and lay inside it, 61.9 m both, solved 52.3 / 60.7, Discord
@@ -9787,6 +9966,14 @@ class BridgeProfiles:
             except Exception as ex:             # the inference rather than no bridge
                 log.debug("observed deck %s: %s: %s", k, type(ex).__name__, ex)
             obs.append(got)
+        if OBS_CROSS_ON and level > 0 and len(lines) > 1:
+            for i in _crossed_level(lines, raws, zs, [pool[k][3] if len(pool[k]) > 3 else 1.0 for k in comp],
+                                    lambda j: _covered_by_higher(np.asarray(lines[j], np.float64)[:, :2],
+                                                                 pool[comp[j]][0].width / 2, pool[comp[j]][3], comp[j],
+                                                                 pool, share=1.0)):
+                log.debug("observed deck %s: level with the decks it crosses: from before it was built, the solve kept",
+                          comp[i])
+                obs[i] = None
         if all(o is None for o in obs):
             return zs
         nk = _EndJoin()
@@ -9895,7 +10082,7 @@ class BridgeProfiles:
             if OBS_REJOIN_ON:
                 out = _rejoin(lines, out, ends, deg)
         if OBS_STACK_CAP_ON and len(lines) > 1:
-            out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)))
+            out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)), pins=pins)
         return out
 
     def _depth_of_chain(self, comp):
