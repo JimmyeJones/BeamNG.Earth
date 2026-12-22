@@ -1047,7 +1047,7 @@ class Plan:
     """One road's grading: vertices (n, 2) in the frame's ENU metres, their target heights, core half width; abut: does
     it lead onto a bridge at its (first, last) vertex (grade_points)."""
     __slots__ = ("xy", "z", "half", "bbox", "abut", "cut", "road_half", "rid", "rank", "max_wall", "bank", "steep",
-                 "widen", "open_tunnel", "surface_width")
+                 "widen", "open_tunnel", "surface_width", "mouth")
 
     def __init__(self, xy, z, half, abut=(False, False), cut=None, road_half=None):
         self.xy, self.z, self.half, self.abut = xy, z, float(half), (bool(abut[0]), bool(abut[1]))
@@ -1062,6 +1062,9 @@ class Plan:
         self.steep = False              # a mountain pass road's: steep sides (STEEP_RUN, roads._mountain_roads)
         self.open_tunnel = False        # a tunnel part's open section: a lower road crossing it eases onto it (_plan_flags)
         self.surface_width = False       # width sampled on a welded pavement outline
+        # (first, last): that end a side road's mouth trimmed onto the higher road it joins at that road's height
+        # (merge_plan_set: planset trim_core; _plan_flags' PLAN_MOUTH_A / B, gradebins MOUTH_MET)
+        self.mouth = (False, False)
         self.widen = None               # (n,) m its core and carriageway are wider each side there (hairpin_cores) or None
         pad = half + T_MAX
         self.bbox = (xy[:, 0].min() - pad, xy[:, 1].min() - pad, xy[:, 0].max() + pad, xy[:, 1].max() + pad)
@@ -1907,6 +1910,7 @@ def _replan(p, xy, z, abut=None, cut=False):
     q.steep = bool(getattr(p, "steep", False))
     q.open_tunnel = bool(getattr(p, "open_tunnel", False))
     q.surface_width = getattr(p, "surface_width", False)
+    q.mouth = getattr(p, "mouth", (False, False))
     set_widen(q, getattr(p, "widen", None))
     return q
 
@@ -2115,6 +2119,8 @@ def _split_plan(p, s_cut):
         q.steep = getattr(p, "steep", False)
         q.open_tunnel = getattr(p, "open_tunnel", False)
         q.surface_width = getattr(p, "surface_width", False)
+        m = getattr(p, "mouth", (False, False))
+        q.mouth = (m[0], False) if first else (False, m[1])
         set_widen(q, vals[3])
         out.append(q)
     return out[0], out[1]
@@ -8989,6 +8995,7 @@ def mapped_plan(p, fn):
     q.steep = getattr(p, "steep", False)
     q.open_tunnel = getattr(p, "open_tunnel", False)
     q.surface_width = getattr(p, "surface_width", False)
+    q.mouth = getattr(p, "mouth", (False, False))
     set_widen(q, getattr(p, "widen", None))
     return q
 
@@ -9356,6 +9363,8 @@ def trim_plan(p, box):
             q.steep = getattr(p, "steep", False)
             q.open_tunnel = getattr(p, "open_tunnel", False)
             q.surface_width = getattr(p, "surface_width", False)
+            m = getattr(p, "mouth", (False, False))
+            q.mouth = (m[0] and i == 0 and t0 == 0.0, m[1] and j == n - 1 and t1 == 1.0)
             set_widen(q, pw)
             out.append(q)
         i = j + 1
@@ -9497,9 +9506,10 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(705, "plan_merge")     # (217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags;
+    fast.require(715, "plan_merge")     # (217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags;
                                         # 704: no road's piece trimmed onto another of its own, ramp_feet_rank;
-                                        # 705: a foot's cut end on the banked surface of the road it meets)
+                                        # 705: a foot's cut end on the banked surface of the road it meets;
+                                        # 715: a trimmed end packed as a met mouth, PLAN_MOUTH_A / B)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]
@@ -9528,6 +9538,9 @@ def merge_plan_set(plans):
         abut[e] = False
         q = _replan(p, txy[toff[r]:toff[r + 1]].copy(), tz[toff[r]:toff[r + 1]].copy(), abut=tuple(abut))
         q.bank = got["tbank"][r]            # (its bank and widen cut with its line: planset::trim_vals)
+        m = list(getattr(p, "mouth", (False, False)))
+        m[e] = True                         # (its end meets that road at its height: PLAN_MOUTH_A / B)
+        q.mouth = tuple(m)
         set_widen(q, got["twiden"][r])
         plans[i] = q
     pack = PlanPack.__new__(PlanPack)
@@ -9536,13 +9549,21 @@ def merge_plan_set(plans):
 
 
 PLAN_STEEP, PLAN_OPEN_TUNNEL, PLAN_SURFACE_WIDTH = 1, 2, 4     # (earthfast gradebins STEEP / OPEN_TUNNEL)
+# (earthfast planset PLAN_MOUTH_A / B: a plan's first / last end a side road's mouth trimmed onto the painted edge of the
+# higher road it joins at that road's height (Plan.mouth); its segments within planset MOUTH_MET_M (TRIM_RAMP_M) of it
+# are packed gradebins MOUTH_MET: past the painted edge a built road there eases onto the higher road's ground only
+# where it runs beside it, as a dirt road. Eased onto it where it leaves, a paved driveway's mouth sat flat for the
+# ease's RANK_SIDE_FADE_M, then climbed at up to twice its grade to its plan: a bump at every driveway (kernel 715))
+PLAN_MOUTH_A, PLAN_MOUTH_B = 8, 16
 
 
 def _plan_flags(plans):
     """(plans,) uint8: each plan's flags as grade_points reads them (PlanPack's st): PLAN_STEEP a pass road's
     (Plan.steep), PLAN_OPEN_TUNNEL a tunnel's open section (Plan.open_tunnel: a lower-ranked road crossing it takes the
-    side ease onto it, whatever the class gap)."""
+    side ease onto it, whatever the class gap), PLAN_MOUTH_A / B a trimmed mouth at either end (Plan.mouth)."""
     return np.array([(PLAN_STEEP if getattr(p, "steep", False) else 0)
+                     | (PLAN_MOUTH_A if getattr(p, "mouth", (False, False))[0] else 0)
+                     | (PLAN_MOUTH_B if getattr(p, "mouth", (False, False))[1] else 0)
                      | (PLAN_OPEN_TUNNEL if getattr(p, "open_tunnel", False) else 0)
                      | (PLAN_SURFACE_WIDTH if getattr(p, "surface_width", False) else 0) for p in plans], np.uint8)
 

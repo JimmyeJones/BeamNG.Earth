@@ -366,7 +366,9 @@ class BuildTileTest(unittest.TestCase):
         s = roads.road_specs(f)
         self.assertEqual(s[0].width, roads.LINK_M[1], "a one-way motorway ramp")
         self.assertGreater(s[1].width, 10.0, "the motorway itself")
-        self.assertEqual(s[2].width, roads.LINK_M[2], "a two-way slip road")
+        # (a slip road under trunk class: its own lanes, not a freeway ramp's 13.1 m; kernel 740, the playtest of
+        # 2026-12-21: a one-lane urban primary_link in Rocky Mount VA drawn 8.3 m)
+        self.assertEqual(s[2].width, 2 * 4.0 + 2 * 0.5, "a two-way slip road")
         self.assertEqual(roads.bridge_specs(features([[(0, 0), (100, 0)]], ["motorway"])), [None])
 
     def test_motorway_lanes_default_two_in_town_and_country(self):
@@ -2612,6 +2614,20 @@ class MergedSurfaceTest(unittest.TestCase):
         self.assertEqual(str(f.attrs["osm_surface"][0]), "grass", "the layer's own column unchanged")
 
 
+
+class JunctionTaperTest(unittest.TestCase):
+    def test_a_road_going_straight_on_through_a_side_streets_junction_tapers(self):
+        """Tanyard Road in Rocky Mount VA (the playtest of 2026-12-21, "bad road transition"): a 7 m road went
+        straight on into its 13 m continuation at a T with a side street; a joint where more than two ends met got no
+        taper, and the edge lines jumped. Kernel 740: it tapers when it is the one road going straight on; a split
+        into two roads going on (a fork) still does not."""
+        tee = features([[(-100.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (100.0, 0.0)], [(0.0, 0.0), (0.0, 80.0)]],
+                       ["secondary", "secondary", "residential"], widths=[(0, 7.0), (1, 13.0)])
+        t = roads.road_tapers(tee)
+        self.assertTrue(t[0] and t[1], "both sides of the joint ease to the middle width")
+        fork = features([[(-100.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (100.0, 3.0)], [(0.0, 0.0), (100.0, -3.0)]],
+                        ["secondary", "secondary", "secondary"], widths=[(0, 7.0), (1, 13.0), (2, 13.0)])
+        self.assertFalse(roads.road_tapers(fork)[0], "two roads going on: a split, no taper")
 
 class NamedServiceStreetTest(unittest.TestCase):
     def test_a_named_service_way_is_a_street(self):

@@ -2094,3 +2094,63 @@ class SideBandCarriagewayTest(unittest.TestCase):
         y = np.arange(10.0, 16.0, 0.5)
         got = grading.grade_points(0 * y, y, np.full(len(y), 3.0), ps) - np.interp(y, s, z)
         self.assertLess(float(got.min()), -0.02, "eased toward the secondary's ground near it")
+
+
+class MetMouthTest(unittest.TestCase):
+    """A paved side road whose end trim_side_mouths landed on a street's painted edge at the street's height (a
+    driveway) keeps its own plan past that edge (Plan.mouth, PLAN_MOUTH_A / B, kernel 715): the side ease pulled its
+    mouth down onto the street's ground over RANK_SIDE_FADE_M, then it climbed at up to twice its grade to its plan, a
+    bump at every driveway (the tester: small roads joining highways cause bumps). One running beside the street, and
+    one whose end does not meet the street's height, ease onto it as before."""
+
+    def plans(self, dz=0.0):
+        x = np.arange(-60.0, 61.0, 4.0)
+        street = grading.Plan(np.stack([x, 0 * x], 1), 5.0 + 0 * x, 6.0, road_half=4.0)
+        street.rank = grading.grade_rank(roads.Spec(8.0, "paved", False, "residential"))
+        street.rid = 1
+        y = np.arange(0.0, 40.1, 2.0)
+        drive = grading.Plan(np.stack([0 * y, y], 1), 5.0 + dz + 0.12 * np.maximum(y - 4.0, 0.0), 3.0, road_half=1.5)
+        drive.rank = grading.grade_rank(roads.Spec(3.0, "paved", False, "service"))
+        drive.rid = 2
+        plans = [street, drive]
+        pack = grading.merge_plan_set(plans)
+        return plans, pack
+
+    def test_a_met_mouth_keeps_its_own_plan(self):
+        plans, pack = self.plans()
+        self.assertEqual(tuple(plans[1].mouth), (True, False))
+        self.assertTrue(bool((pack.st & 8).any()))
+        y = np.arange(5.0, 30.0, 0.5)
+        mine = grading.grade_points(0 * y, y, np.full(len(y), 0.0), pack)
+        # (the same plans without the mark: the side ease as before)
+        plans[1].mouth = (False, False)
+        old = grading.grade_points(0 * y, y, np.full(len(y), 0.0), grading.PlanPack(plans))
+        p = plans[1]
+        own = np.interp(y, np.asarray(p.xy)[:, 1], np.asarray(p.z))
+        # (within 5 cm: kernels 708 / 720's side band and junction holds, newer than this fix, still lay a smooth
+        # ~4 cm offset over the mouth's first 12 m; the side ease's dip it removes was 16 cm, then a climb)
+        self.assertLess(float(np.abs(mine - mine[-1] - (own - own[-1])).max()), 0.05, "on its own plan")
+        self.assertGreater(float(np.abs(old - old[-1] - (own - own[-1])).max()), 0.10, "the ease pulled it down")
+        # (its second difference: no climb steeper than its plan's)
+        self.assertLessEqual(float(np.abs(np.diff(mine, 2)).max()), float(np.abs(np.diff(own, 2)).max()) + 0.002)
+
+    def test_a_mouth_off_the_streets_height_is_not_marked(self):
+        plans, _pack = self.plans(dz=0.4)
+        self.assertEqual(tuple(plans[1].mouth), (False, False))
+
+    def test_the_mark_round_trips_the_plan_cache(self):
+        import plancache
+        plans, _pack = self.plans()
+        meta = plancache._plans_meta([("a", plans[0]), ("b", plans[1])])
+        arrays = {}
+        plancache._pack_plans(arrays, [("a", plans[0]), ("b", plans[1])])
+        back = plancache._plans_from(meta, _Npz(arrays))
+        self.assertEqual([tuple(q.mouth) for _f, q in back], [(False, False), (True, False)])
+
+
+class _Npz(dict):
+    """A dict read as an npz (plancache._plans_from reads .files)."""
+
+    @property
+    def files(self):
+        return list(self)

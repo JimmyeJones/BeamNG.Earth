@@ -45,6 +45,13 @@ pub const STEEP: u8 = 1;
 /// blend it stepped down to the section's held carriageway at its edge (Kennedybruecke in Vienna: a bus lane over the
 /// open "Unterfahrung" stepped 1.2 m, GitHub #1169).
 pub const OPEN_TUNNEL: u8 = 2;
+/// ... and a side road's mouth that already meets the higher road it joins at that road's height (planset: trim_core
+/// landed its end on the painted edge at the surface there and ramped it to its own profile over grading.TRIM_RAMP_M;
+/// the segments within planset::MOUTH_MET_M of that end). Past the painted edge such a road eases onto the higher
+/// road's ground only where it runs beside it, as a dirt road: eased onto it where it leaves (a paved driveway off a
+/// street, residential side streets) its mouth sat flat for the ease's 8 m and then climbed at up to twice its grade
+/// to its plan, a bump at every driveway along a road (the tester, 2026-12-20; kernel 715)
+pub const MOUTH_MET: u8 = 8;
 /// the steepest a segment's line is carried on past its end (extrap): steeper than any road's grade; a steeper
 /// segment (a step held in a plan over a few cm) is carried on at this
 pub const EXTRAP_MAX_GRADE: f64 = 0.35;
@@ -77,7 +84,7 @@ struct Seg {
     len: f64,       // l2.sqrt()
     ext: f64,       // extrap / len
     width_delta: f64, za: f64, zb: f64, h: f64, rh: f64, rid: i64, rk: i64,
-    abut: bool, steep: bool, open: bool, link: u8, banked: bool, has_cut: bool, cut_reach: f64, ba: f64, bb: f64,
+    abut: bool, steep: bool, open: bool, met: bool, link: u8, banked: bool, has_cut: bool, cut_reach: f64, ba: f64, bb: f64,
     cut: [f64; 6], da: f64, db: f64, far0: f64, far0_base: f64,
 }
 
@@ -106,6 +113,7 @@ fn prep(s: &Segs, i: usize, p: &Prm) -> Seg {
         width_delta: s.width_delta.as_ref().map_or(0.0, |d| d[i]),
         ax, ay, abx, aby, l2, lox: ax.min(bx), hix: ax.max(bx), loy: ay.min(by), hiy: ay.max(by), len: l2.sqrt(), ext: p.extrap / l2.sqrt(), za: s.za[i], zb: s.zb[i], h, rh, rid: s.rid[i], rk,
         abut: s.abut[i] != 0, steep: s.steep[i] & STEEP != 0, open: s.steep[i] & OPEN_TUNNEL != 0,
+        met: s.steep[i] & MOUTH_MET != 0,
         link: s.link[i], banked: s.ba[i] != 0.0 || s.bb[i] != 0.0,
         has_cut, cut_reach, ba: s.ba[i], bb: s.bb[i], cut, da: s.abut_d[[i, 0]], db: s.abut_d[[i, 1]], far0, far0_base,
     }
@@ -580,8 +588,9 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         // a side road's mouth, keeps its own plan, which trim_side_mouths already landed on the edge. Eased onto the
         // shoulder too, a dirt road's mouth sat flat, then climbed at twice its grade to its plan: 0.9 g at 45 mph
         // where dirt meets asphalt, Discord 2026-11-06)
-        // (an unpaved road only: paved side roads over Vienna's lids stepped 1-3 m without the ease, drivability)
-        let align = if st.hcar || g.rk >= RANK_BUILT { 1.0 } else {
+        // (an unpaved road, and a built one only at a mouth that already meets the higher road's height (MOUTH_MET):
+        // paved side roads whose plans did not meet it, over Vienna's lids, stepped 1-3 m without the ease, drivability)
+        let align = if st.hcar || (g.rk >= RANK_BUILT && !g.met) { 1.0 } else {
             let c = ((g.abx * st.hdx + g.aby * st.hdy) / g.len.max(1e-9)).abs();
             smooth((c - 0.5) / (0.866 - 0.5))
         };

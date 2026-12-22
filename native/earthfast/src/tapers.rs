@@ -128,15 +128,22 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                 let Some(hi) = hi else { continue };
                 let mut best: Option<(f64, usize, usize)> = None;
                 let mut meeting = 0usize;
+                let mut straight = 0usize;      // (the roads going straight on from it, of any class)
                 if let Some(list) = ends.get(&key(lon, lat)) {
                     meeting = list.len();
                     for &(j, ej) in list {
-                        if j == i || at[[j, 1]] != at[[i, 1]] {
+                        if j == i {
                             continue;
                         }
                         let (hj, _) = leaving(j, ej);
                         let Some(hj) = hj else { continue };
                         let dot = hi[0] * hj[0] + hi[1] * hj[1];
+                        if dot <= -cos_max {
+                            straight += 1;
+                        }
+                        if at[[j, 1]] != at[[i, 1]] {
+                            continue;
+                        }
                         if dot <= -cos_max && best.map_or(true, |b| dot < b.0) {
                             best = Some((dot, j, ej));
                         }
@@ -158,7 +165,11 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                 if wj.is_nan() || (w - wj).abs() < min_dw {
                     continue;
                 }
-                if meeting > 2 {
+                if meeting > 2 && (deck || straight != 1) {
+                    // (a junction where this road goes straight on into the one other road that does, a side street
+                    // or two joining there, tapers as at a plain joint: a 7.1 m Tanyard Road met its 13.7 m four-lane
+                    // continuation at a T and the edge lines jumped, Rocky Mount VA, the playtest of 2026-12-21;
+                    // kernel 740)
                     // a junction: the width changes across it, as real streets' do; a deck's end where it splits into
                     // the carriageways of a divided road (East Pratt Street's 21.8 m deck into two 12 m ones): each
                     // widened to the deck's width over the other and the river bank, under the trees beside them
