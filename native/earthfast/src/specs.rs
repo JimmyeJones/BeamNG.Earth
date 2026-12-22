@@ -31,9 +31,6 @@ const PAVED: i8 = 0;
 const GRAVEL: i8 = 2;
 
 // class flags (RoadRules: from the Python's class sets and names)
-/// a slip road of a class under trunk (RoadRules::link_rule): its lanes' width and the strips beside them
-const MINOR_LINK_LANE_M: f64 = 4.0;
-const MINOR_LINK_EDGE_M: f64 = 0.5;
 const F_HW: u32 = 1;             // roadlanes.HIGHWAYS
 const F_PARK: u32 = 2;           // PARKING_CLASSES
 const F_DUAL: u32 = 4;           // DUAL_CLASSES
@@ -179,18 +176,6 @@ impl RoadRules {
             return (w + 2.0 * (if r.es.is_nan() { self.edge_strip } else { r.es }), false);
         }
         (w, false)
-    }
-
-    /// A link's rule width (no mapped one): a motorway / trunk ramp's LINK_M (a lane and its shoulders), any other
-    /// class's slip road MINOR_LINK_LANE_M a lane and MINOR_LINK_EDGE_M each side (a one-lane urban primary_link at
-    /// Pell Avenue, Rocky Mount VA, was drawn 8.3 m, a freeway ramp's, the playtest of 2026-12-21; kernel 740).
-    fn link_rule(&self, c: usize, lanes: Option<i64>, oneway: bool) -> f64 {
-        let l = lanes.filter(|&v| v != 0).unwrap_or(if oneway { 1 } else { 2 });
-        if self.has(c, F_MOTORWAY | F_TRUNK) {
-            self.link_width(l)
-        } else {
-            l.max(1) as f64 * MINOR_LINK_LANE_M + 2.0 * MINOR_LINK_EDGE_M
-        }
     }
 
     /// roads._link_width.
@@ -953,7 +938,7 @@ fn base_bridge(l: &Layer, rules: &RoadRules, i: usize, lanes: Option<i64>) -> (S
     let ow = l.has_ow[i];
     let link = l.link[i];
     if rule_w.is_none() && link {
-        rule_w = Some(rules.link_rule(c, lanes, ow));
+        rule_w = Some(rules.link_width(lanes.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 })));
     }
     let (w, _) = rules.cw(c, l.built(kind), false, rule_w, ow, lanes.map(|v| v as f64), link);
     (Sp { width: w, w32: false, kind, urban: false, cls: c, oneway: ow, dir: l.dir(i), kmh: None, gap: None,
@@ -1122,7 +1107,7 @@ impl RoadRules {
             let ow = l.has_ow[i];
             let link = l.link[i];
             if rule_w.is_none() && link {
-                rule_w = Some(self.link_rule(c, ln, ow));
+                rule_w = Some(self.link_width(ln.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 })));
             }
             let dir = l.dir(i);
             let mut kmh = if l.has_k[i] && l.kv[i] > 0.0 { Some(l.kv[i]) } else { None };

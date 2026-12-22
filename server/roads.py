@@ -2962,7 +2962,8 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
             (franceroads.VERSION,) if franceroads.ON else ()) + (
             ()) + ((europewalks.VERSION,) if europewalks.enabled() else ()) + (
             (germanroads.VERSION,) if germanroads.ON else ()) + roadsurf.layer_tags(feats) + (
-            (("service_streets", 1),) if SERVICE_STREETS_ON else ())     # (_named_service_streets)
+            (("service_streets", 1),) if SERVICE_STREETS_ON else ()) + (
+            (("slip_lanes", 1),) if SLIP_LANES_ON else ())     # (_named_service_streets, _slip_lanes)
         cid = _fact_cell(feats.__dict__)
         # (the land cover's too, by this process's urban_fn: its own Surface, the same all along; a city layer's
         # specs with its parking widths were ~0.37 s of each of its road tiles after every reload, 2026-11-02)
@@ -4090,6 +4091,7 @@ def _road_specs(feats, urban_fn, left_hand, towns=None):
     if towns is not None:
         towns[:] = d["towns"].tolist()
     out = _named_service_streets(feats, out)
+    out = _slip_lanes(feats, out)
     import germanroads          # (Germany's surveyed widths, lanes and surfaces where the map has none)
     de = germanroads.adjust_specs(feats, out)
     surveyed = {i for i, (x, y) in enumerate(zip(out, de)) if x is not None and y is not None and x.width != y.width}
@@ -4132,6 +4134,74 @@ def _named_service_streets(feats, out):
             continue
         w = default_width("residential", sp.kind, sp.urban, False, "US" if sp.state else "other")
         if w > sp.width:
+            if got is None:
+                got = list(out)
+            got[j] = sp._replace(width=float(w))
+    return out if got is None else got
+
+
+# A slip lane between two ordinary roads is its lanes, not a freeway ramp (a one-lane primary_link at Pell Avenue,
+# Rocky Mount VA, drawn 8.3 m wide with a freeway ramp's shoulders beside the 10 m street it left: broken median slabs
+# in the lanes, the playtest of 2026-12-21): a built link under trunk class with no mapped width, no bridge or tunnel
+# and neither end on a motorway or trunk road (a connector of one, its links included) takes SLIP_LANE_M a lane and
+# SLIP_EDGE_M each side. Kept a ramp's LINK_M: an interchange's ramps (Porte Maillot's and Vienna's lids, where the
+# narrower ramps let the ground of the ramps at other levels close in on them: steps 4.3 -> 7.0 m, drivability).
+# BNE_SLIP_LANES=off: as before.
+SLIP_LANES_ON = os.environ.get("BNE_SLIP_LANES", "on").lower() not in ("off", "0", "false")
+SLIP_LANE_M = 4.0
+SLIP_EDGE_M = 0.5
+_RAMP_CLASSES = ("motorway", "trunk")
+
+
+def _slip_lanes(feats, out):
+    """out (_road_specs' list) with SLIP_LANES_ON's narrowing of the slip lanes between ordinary roads (a new list
+    where one changed)."""
+    if not SLIP_LANES_ON or not len(feats):
+        return out
+    cand = [j for j, sp in enumerate(out) if sp is not None and sp.link and sp.cls not in _RAMP_CLASSES
+            and sp.kind in BUILT]
+    if not cand:
+        return out
+    con = feats.rules.get("connectors")
+    if con is None or not len(con.feature):
+        return out
+    cf = np.asarray(con.feature, np.int64)
+    cv = [str(v) for v in con.value]
+    cat = np.asarray(con.start, np.float64)
+    ramp_nodes = set()
+    cls_attr = feats.attrs.get("class")
+    for r in range(len(cf)):
+        sp = out[cf[r]]
+        c = sp.cls if sp is not None else (str(cls_attr[cf[r]]).removesuffix("_link") if cls_attr is not None else "")
+        if c in _RAMP_CLASSES:
+            ramp_nodes.add(cv[r])
+    ends = {}
+    for r in range(len(cf)):
+        if cat[r] <= 1e-6 or cat[r] >= 1 - 1e-6:
+            ends.setdefault(int(cf[r]), []).append(cv[r])
+    flags = feats.rules.get("flags")
+    level = feats.rules.get("level")
+    structured = set()
+    for t, name in ((flags, "flags"), (level, "level")):
+        fi, _a, _b, kind = _tag_rule_rows(t, name)
+        structured.update(int(x) for x, k in zip(fi.tolist(), kind.tolist()) if k)
+    lay = feats.attrs.get("osm_layer")
+    got = None
+    for j in cand:
+        sp = out[j]
+        if j in structured or any(c in ramp_nodes for c in ends.get(j, ())):
+            continue
+        if lay is not None:
+            try:
+                if lay[j] is not None and float(lay[j]) != 0.0:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        if mapped_rule_width(feats, j) is not None or mapped_osm_width(feats, j, *OSM_WIDTH_M) is not None:
+            continue
+        lanes = int(sp.lanes) if sp.lanes else (1 if sp.oneway else 2)
+        w = max(lanes, 1) * SLIP_LANE_M + 2.0 * SLIP_EDGE_M
+        if w < sp.width:
             if got is None:
                 got = list(out)
             got[j] = sp._replace(width=float(w))

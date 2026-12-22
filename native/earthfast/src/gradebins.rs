@@ -595,7 +595,10 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         // where dirt meets asphalt, Discord 2026-11-06)
         // (an unpaved road, and a built one only at a mouth that already meets the higher road's height (MOUTH_MET):
         // paved side roads whose plans did not meet it, over Vienna's lids, stepped 1-3 m without the ease, drivability)
-        let align = if st.hcar || (g.rk >= RANK_BUILT && !g.met) { 1.0 } else {
+        // (not over a tunnel's open section: a mouth met the road it was trimmed onto, not the open section's level the
+        // side ease brings it to: a service road's met mouth over Vienna's Kennedybruecke underpass kept its own plan
+        // and lifted the secondary beside it 0.42 m, 0.95 -> 1.18 g, drivability)
+        let align = if st.hcar || (g.rk >= RANK_BUILT && (!g.met || st.hopen)) { 1.0 } else {
             let c = ((g.abx * st.hdx + g.aby * st.hdy) / g.len.max(1e-9)).abs();
             smooth((c - 0.5) / (0.866 - 0.5))
         };

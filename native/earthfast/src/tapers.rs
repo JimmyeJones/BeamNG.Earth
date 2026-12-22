@@ -129,6 +129,7 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                 let mut best: Option<(f64, usize, usize)> = None;
                 let mut meeting = 0usize;
                 let mut straight = 0usize;      // (the roads going straight on from it, of any class)
+                let mut fork = 0usize;          // (the roads leaving the junction along it: a fork or a divided road's split)
                 if let Some(list) = ends.get(&key(lon, lat)) {
                     meeting = list.len();
                     for &(j, ej) in list {
@@ -140,6 +141,9 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                         let dot = hi[0] * hj[0] + hi[1] * hj[1];
                         if dot <= -cos_max {
                             straight += 1;
+                        }
+                        if dot >= cos_max {
+                            fork += 1;
                         }
                         if at[[j, 1]] != at[[i, 1]] {
                             continue;
@@ -165,7 +169,10 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                 if wj.is_nan() || (w - wj).abs() < min_dw {
                     continue;
                 }
-                if meeting > 2 && (deck || straight != 1) {
+                if meeting > 2 && (deck || straight != 1 || fork > 0) {
+                    // (not where another road leaves along it: the one-way legs of Tanyard Road's split into a divided
+                    // road (7.1 m each off a 13.2 m two-way road) each tapered to 10.2 m and overlapped, a too-wide
+                    // patch with a diagonal edge line, 37.0047,-79.8800)
                     // (a junction where this road goes straight on into the one other road that does, a side street
                     // or two joining there, tapers as at a plain joint: a 7.1 m Tanyard Road met its 13.7 m four-lane
                     // continuation at a T and the edge lines jumped, Rocky Mount VA, the playtest of 2026-12-21;
