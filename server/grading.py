@@ -3639,9 +3639,10 @@ class _Planner:
                         p.z = np.maximum(p.z, p.z[-1 if stubs[pn] else 0])
                     import lanesections
                     fi = feats.index(fid)
-                    # (the graded core follows the tapers: a lane section's, and with the speed tapers every
-                    # road's, roads.SPEED_TAPERS)
-                    if fi >= 0 and (roadsmod.SPEED_TAPERS or lanesections.profile(feats, fi)):
+                    # (the graded core follows the tapers: a lane section's, a deck's outer lanes' after a fork, and
+                    # with the speed tapers every road's, roads.SPEED_TAPERS)
+                    if fi >= 0 and (roadsmod.SPEED_TAPERS or lanesections.profile(feats, fi) or
+                                    fi in roadsmod.fork_tapers(feats)):
                         la, lo, _ = self.frame.enu_to_geodetic(p.xy[:, 0], p.xy[:, 1], 0.)
                         tp = roadsmod.road_tapers(feats, None, self.widths)[fi]
                         ws = roadsmod.taper_widths(part[1].width, tp, lo, la)

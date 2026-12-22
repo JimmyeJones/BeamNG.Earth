@@ -504,6 +504,26 @@ class DeckTaperScenarios(unittest.TestCase):
             w = roads.taper_widths(bs[i].width, tp[i], lo, la)
             self.assertAlmostEqual(float(w[0]), (bs[0].width + bs[1].width) / 2, delta=0.05)
 
+    def _fork(self, bridged=(0, 1, 2), oneway=(0, 1, 2)):
+        """A 22 m deck parting into a 14 m carriageway and an 8 m ramp at one point (Norfolk's I-264)."""
+        f = chain([22.0, 14.0], classes=["motorway", "motorway"], bridged=bridged,
+                  extra=[([(0, 0), (100, -20), (200, -60)], "motorway")])
+        f.rules["oneway"] = rules([(k, 1.0) for k in oneway], "float")
+        return f
+
+    def test_a_fork_carries_the_wide_decks_edge_on(self):
+        f = self._fork()
+        bs, tp = roads.bridge_specs(f), roads.deck_tapers(f)
+        self.assertFalse(tp[0], "the wide deck keeps its width")
+        self.assertFalse(tp[2], "the ramp its own")
+        lo, la, w, span = tp[1][0]
+        self.assertAlmostEqual(w, bs[0].width, delta=0.01)
+        self.assertGreaterEqual(span, 15.0)
+        self.assertAlmostEqual(float(roads.taper_widths(bs[1].width, tp[1], np.array([lo]), np.array([la]))[0]),
+                               bs[0].width, delta=0.01)
+        self.assertFalse(roads.fork_tapers(self._fork(bridged=())), "on the ground: none")
+        self.assertFalse(roads.fork_tapers(self._fork(oneway=(1, 2))), "a two-way road parting: none")
+
     def test_ribbon_follows_its_widths(self):
         import roadmesh
         pts = np.c_[np.linspace(0, 40, 11), np.zeros(11), np.full(11, 10.0)]

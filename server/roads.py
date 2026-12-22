@@ -3081,6 +3081,8 @@ def road_tapers(feats, urban_fn=None, widths=None, left_hand=False):
 def _road_tapers_made(feats, urban_fn, widths, left_hand):
     specs = road_specs(feats, urban_fn, widths, left_hand)
     got = _tapers(feats, specs)
+    for i, t in fork_tapers(feats).items():     # (a deck's outer lanes at a fork carried on over the ground after it)
+        got[i] = tuple(got[i] or ()) + t[0]
     for i, sp in enumerate(specs):          # (a pass road's hairpins: hairpin_tapers)
         if sp is not None and sp.mountain:
             a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
@@ -3230,7 +3232,83 @@ def deck_tapers(feats):
     way: _tapers' deck mode), as road_tapers. A deck kept its width at such a joint: the I-95 viaduct by the Middle
     Branch stepped 1.8 m where a 24.0 m deck went on as a 20.4 m one (deckedges.py, the user 2026-10-31). Pure;
     remembered on feats (_layer_memo)."""
-    return _layer_memo(feats, "_deck_tapers", lambda: _tapers(feats, road_specs(feats), decks=True))
+    return _layer_memo(feats, "_deck_tapers", lambda: _deck_tapers_made(feats))
+
+
+def _deck_tapers_made(feats):
+    got = _tapers(feats, road_specs(feats), decks=True)
+    for i, t in fork_tapers(feats).items():
+        got[i] = tuple(got[i] or ()) + t[1]
+    return got
+
+
+# Forks on decks. The map draws every branch of a fork from one point, the middle of the road before it, and the kernel's
+# rule leaves a joint of three roads alone: I-264's 22 m deck in Norfolk ends where a 14 m carriageway and two 8.3 m ramps
+# go on, all on its middle line, and its outer lanes drove off the end of it, 6.9 m down (36.84475, -76.28454); the same
+# where two decks merge into a wider one (36.84448, -76.27747) and on I-95 in Richmond (37.53394, -77.42996). So the
+# branch going on (the widest that is no ramp) has the wide road's width at the fork and runs to its own over a taper,
+# deck and ground alike; the ramps leave it from inside. Only one-way roads (a two-way deck splitting into a divided
+# road's carriageways: East Pratt Street's reached over the river bank) and only with a deck at the fork: on the ground
+# there is ground beside the road. BNE_FORK_TAPERS=off: as before.
+FORK_TAPERS_ON = os.environ.get("BNE_FORK_TAPERS", "on") != "off"
+
+
+def fork_tapers(feats):
+    """{feature: (its ground's tapers, its deck's)} of the branches carrying a wider one-way road on from a fork or a
+    merge with a deck at it (FORK_TAPERS_ON), rows as road_tapers'. Pure; remembered on feats."""
+    return _layer_memo(feats, "_fork_tapers", lambda: _fork_tapers_made(feats)) if FORK_TAPERS_ON else {}
+
+
+def _fork_tapers_made(feats):
+    specs, bridge, ends, out = road_specs(feats), bridge_specs(feats), {}, {}
+    for i in range(len(feats)):
+        if specs[i] is None and bridge[i] is None:
+            continue
+        a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
+        b = feats.coord_off[feats.ring_off[feats.part_off[i + 1]]]
+        if b - a >= 2:
+            for e, v in ((0, a), (1, b - 1)):
+                lo, la = feats.lonlat[v]
+                ends.setdefault((round(float(lo) * 1e6), round(float(la) * 1e6)), []).append((i, e, int(a), int(b)))
+    for at in ends.values():
+        if len(at) < 3 or not any(bridge[i] is not None for i, *_ in at) or \
+                not all((specs[i] or bridge[i]).oneway for i, *_ in at) or len({i for i, *_ in at}) < len(at):
+            continue
+        rows = []                       # (feature, end, on a deck there, width there, direction away, length)
+        for i, e, a, b in at:
+            ll = np.asarray(feats.lonlat[a:b], np.float64)
+            if e:
+                ll = ll[::-1]
+            q = (ll - ll[0]) * (111320.0 * dmath.cos(math.radians(float(ll[0, 1]))), 110540.0)
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(q, axis=0).T))]
+            v = q[min(int(np.searchsorted(s, 10.0)), len(q) - 1)]
+            rng = [r for r in level_ranges(feats, i) if r[2] == "bridge"] if bridge[i] is not None else []
+            deck = any(r[0] <= 1e-3 if e == 0 else r[1] >= 1 - 1e-3 for r in rng)
+            sp = bridge[i] if deck else specs[i]
+            n = float(dnp.hypot(*v))
+            if sp is None or n < 1e-6:
+                break
+            rows.append((i, deck, float(sp.width), v / n, float(s[-1]), ll[0]))
+        if len(rows) < len(at) or not any(r[1] for r in rows):
+            continue
+        cos_ = dmath.cos(math.radians(TAPER_MAX_TURN))
+        for k, wide in enumerate(rows):
+            on = rows[:k] + rows[k + 1:]
+            if not all(float(r[3] @ wide[3]) <= -cos_ for r in on):
+                continue                # (every other road goes on from it: it is the one the fork splits)
+            i, deck, w, _v, length, p = min(on, key=lambda r: (
+                bool(getattr(specs[r[0]] or bridge[r[0]], "link", False)), -r[2], float(r[3] @ wide[3]), r[0]))
+            dw = wide[2] - w
+            if dw < TAPER_MIN_DW:
+                break
+            span = min(max(dw * TAPER_M_PER_M, TAPER_M[0]), TAPER_M[1], TAPER_SHARE * length)
+            # (the same metres on its deck and on its ground, each on its own width: one edge across its abutment)
+            row = [((float(p[0]), float(p[1]), float(sp.width) + dw, span),) if sp is not None else ()
+                   for sp in (specs[i], bridge[i])]
+            old = out.get(i, ((), ()))
+            out[i] = (old[0] + row[0], old[1] + row[1])
+            break
+    return out
 
 
 def deck_width_fn(frame, cells):
