@@ -793,6 +793,36 @@ class PlanTest(unittest.TestCase):
         self.assertAlmostEqual(s.height, 18.0)
         self.assertEqual(s.floors, 6)
 
+    def test_neighbour_tops_lower_quartile_of_mapped(self):
+        # six mapped towers round a footprint without data: it takes their lower quartile; houses, sheds, small and
+        # machine-learned neighbours and a mapped house's own lack of data do not count
+        rings = [rect(i * 22.0, 0, 20, 20) for i in range(6)] + [rect(0, 40, 20, 20), rect(30, 40, 20, 20),
+                                                                   rect(60, 40, 6, 6), rect(90, 40, 20, 20)]
+        attrs = [{"class": "", "height": h} for h in (20.0, 30.0, 40.0, 50.0, 60.0, 70.0)] + [
+            {"class": ""}, {"class": "house"}, {"class": "", "height": 99.0},
+            {"class": "", "height": 99.0, "height_src": "Microsoft ML Buildings"}]
+        tops = bld.neighbour_tops(rings, attrs, [0.0] * len(rings))
+        self.assertEqual(set(tops), {6})
+        self.assertAlmostEqual(tops[6], float(np.percentile([20, 30, 40, 50, 60, 70], bld.NB_Q)))
+        few = bld.neighbour_tops(rings[3:7], attrs[3:7], [0.0] * 4)
+        self.assertEqual(few, {}, "fewer than NB_MIN mapped neighbours: the prediction")
+        with mock.patch.object(bld, "NB_ON", False):
+            self.assertEqual(bld.neighbour_tops(rings, attrs, [0.0] * len(rings)), {})
+
+    def test_neighbour_top_raises_a_predicted_block_only(self):
+        base = bld.plan(rect(0, 0, 20, 20), {"class": ""})
+        tall = bld.plan(rect(0, 0, 40, 40), {"class": "", "_nb_top": 36.6})
+        self.assertEqual(tall.floors, 12)
+        self.assertGreater(tall.height, 35.0)
+        small = bld.plan(rect(0, 0, 20, 20), {"class": "", "_nb_top": 60.0})
+        self.assertEqual(small.floors, 6, "no taller than NB_SLENDER times the root of its area (20 m)")
+        low = bld.plan(rect(0, 0, 20, 20), {"class": "", "_nb_top": 3.0})
+        self.assertEqual((low.floors, low.height), (base.floors, base.height), "never lower than predicted")
+        mapped = bld.plan(rect(0, 0, 20, 20), {"class": "", "height": 18.0, "_nb_top": 60.0})
+        self.assertAlmostEqual(mapped.height, 18.0)
+        house = bld.plan(rect(0, 0, 10, 12), {"class": "house", "_nb_top": 60.0})
+        self.assertLessEqual(house.floors, 2)
+
     def test_row_house_three_storeys_or_two_flat(self):
         s = bld.plan(rect(0, 0, 5, 18), {"class": ""}, neighbours=2)
         self.assertIn(s.floors, (2, 3))
