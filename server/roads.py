@@ -5701,6 +5701,9 @@ WATER_CLEAR_MAX = 40.0
 WATER_CAUSEWAY_M = 1500.0
 WATER_CAUSEWAY_CLEAR = 5.0
 WATER_STEP_M = 16.0         # m between a wet run's clearance points
+CAUSEWAY_MEASURED_ON = os.environ.get("BNE_CAUSEWAY_MEASURED", "on") != "off"   # (BridgeProfiles._causeway_clear)
+CAUSEWAY_PIECE_M = 400.0        # m pieces a causeway's part is asked of the lidar by
+CAUSEWAY_MEASURED_MIN_M = 200.0     # m of measured wet deck its height is taken from at least
 WATER_SEA_CLEAR_M = WATER_CLEAR_MIN     # m a deck over a wet run stands over the sea's surface at least (BridgeProfiles._water)
 NAV_RUN_M = 100.0           # a wet run this long takes the bridge's navigation clearance (NBI item 39)
 GAP_DIP_M = 2.0             # BridgeProfiles._gap: the chain's lowest ground this far under its highest end, ...
@@ -9027,11 +9030,57 @@ class BridgeProfiles:
         self.depth = {}                         # (fid, j) -> m of slab and girders under its road (deck_depth)
         self.lock = threading.Lock()
 
-    def _water(self, lines, nav=0.0, depth=None, channel=0.0):
+    def _causeway_clear(self, comp, pool, lines):
+        """m: the deck's height over the sea's surface the lidar measured on the chain's long wet runs (a causeway's
+        trestle), the median over its measured wet points, or None (under CAUSEWAY_MEASURED_MIN_M of them). Each part
+        is asked by pieces of CAUSEWAY_PIECE_M (roadz takes a source by a part's middle and a share of it: a 5.4 km
+        trestle measured along its first 1.3 km, the Chesapeake Bay Bridge-Tunnel's by Virginia Beach, read nothing)."""
+        import roadz
+        prov = roadz.PROVIDER
+        if prov is None or not prov.enabled or self.wet is None:
+            return None
+        got, length = [], 0.0
+        for k, ln in zip(comp, lines):
+            xy = np.asarray(ln, np.float64)[:, :2]
+            if len(xy) < 2:
+                continue
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+            if s[-1] < WATER_CAUSEWAY_M:
+                continue
+            la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+            wet = np.asarray(self.wet(la, lo), np.float64) > 0.5
+            if wet.sum() * (s[-1] / max(len(s) - 1, 1)) < WATER_CAUSEWAY_M:
+                continue
+            spec = pool[k][0]
+            nm = pool[k][5] if len(pool[k]) > 5 else ""
+            nm = "" if nm in ("None", "nan") else nm
+            for a in np.arange(0.0, s[-1], CAUSEWAY_PIECE_M):
+                idx = np.flatnonzero((s >= a) & (s <= a + CAUSEWAY_PIECE_M))
+                if len(idx) < 2 or not wet[idx].any():
+                    continue
+                z = prov.observed(self.frame, xy[idx], spec.width / 2, 1, nm)
+                if z is None:
+                    continue
+                z = np.asarray(z, np.float64)
+                ok = np.isfinite(z) & wet[idx]
+                if not ok.any():
+                    continue
+                ii = idx[ok]
+                top = np.asarray(self.frame.geodetic_to_enu(la[ii], lo[ii], z[ok])[2], np.float64)
+                sea = np.asarray(self.frame.geodetic_to_enu(la[ii], lo[ii], np.zeros(len(ii)))[2], np.float64)
+                got.append(top - sea)
+                length += float(ok.sum()) * (s[-1] / max(len(s) - 1, 1))
+        if not got or length < CAUSEWAY_MEASURED_MIN_M:
+            return None
+        return float(np.clip(np.median(np.concatenate(got)), WATER_CAUSEWAY_CLEAR, WATER_CLEAR_MAX))
+
+    def _water(self, lines, nav=0.0, depth=None, channel=0.0, measured=None):
         """Clearance requirements over water (deck_profile_once crossings with their own clearance): every
         WATER_STEP_M along each wet run of each line, water_clear of the run's length over the ground there; over a
         run of NAV_RUN_M or more at least nav (m: the bridge's navigation clearance, bridgetypes.nav_clearance) plus
-        the slab and girders under the road."""
+        the slab and girders under the road. measured (m, _causeway_clear): over a causeway's run (WATER_CAUSEWAY_M or
+        longer) the deck's measured height over the sea's surface, held along the whole run."""
         out = []
         if self.wet is None:
             return out
@@ -9057,6 +9106,10 @@ class BridgeProfiles:
                     j += 1
                 c = water_clear(s[j] - s[i] + (s[1] - s[0]))
                 base = g
+                if measured is not None and nav <= 0 and s[j] - s[i] + (s[1] - s[0]) > WATER_CAUSEWAY_M:
+                    # (a causeway stands at one height over the water along it: where the lidar saw a stretch of it,
+                    # that height, from the sea's surface; the rest of it is out at sea, past the lidar's flights)
+                    c, base = float(measured), np.maximum(g, sea)
                 if nav > 0:
                     # the inventory's clearance decides over the share-of-span rule, from the water's surface (sea
                     # level) not the carved bed: a causeway's 100 m channel bridge with 3.8 m of clearance was asked
@@ -9575,7 +9628,13 @@ class BridgeProfiles:
             channel = bridgetypes.nav_span(self.frame, lines) if nav > 0 else 0.0
         except Exception:
             channel = 0.0
-        water = self._water(lines, nav, depth, channel)
+        try:
+            measured = self._causeway_clear(comp, pool, lines) if nav <= 0 and CAUSEWAY_MEASURED_ON else None
+        except Exception as ex:             # (the causeway rule alone)
+            log.debug("causeway clearance: %s: %s", type(ex).__name__, ex)
+            measured = None
+        water = self._water(lines, nav, depth, channel) if measured is None else \
+            self._water(lines, nav, depth, channel, measured=measured)
         if not water and nav > 0 and bridge_profile_mode() == "curve":
             water = self._gap(lines, nav, depth)
         levels = [pool[k][3] for k in comp]
