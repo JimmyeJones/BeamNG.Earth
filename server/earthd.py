@@ -4561,12 +4561,13 @@ class Server:
             z = emb.apply(la, lo, z)
         z = self.lids.apply(la, lo, z) if getattr(self, "lids", None) is not None else z
         import seaislands
-        return seaislands.apply(getattr(self, "sea", None), la, lo, z)    # (blockworker.plan_elev's)
+        return seaislands.apply(getattr(self, "sea", None), la, lo, z, portals=True)    # (blockworker.plan_elev's)
 
-    def ground(self, frame, la, lo, z, grader=None, yards=True, airports=True):
+    def ground(self, frame, la, lo, z, grader=None, yards=True, airports=True, islands=True):
         """blockworker.ground here: runways graded in, the sea floor carved, the land off the roads roughened (off the
         built roads' sides with grader, the Grader that grades it after this); yards=False, airports=False: the bus
-        stations' yards and the airports left out (the tunnels' raw ground, as blockworker.ground's)."""
+        stations' yards and the airports left out (the tunnels' raw ground, as blockworker.ground's); islands=False:
+        seaislands' lift left out (the tunnels' raw ground too, as blockworker.ground's)."""
         z = np.asarray(z, np.float64) + gradingmod.terrain_bumps(np.asarray(la, np.float64), np.asarray(lo, np.float64),
                                                                  grader)
         air = blockworker.airports_of(self) if airports else None     # (none inside blockworker.airport_free)
@@ -4578,8 +4579,9 @@ class Server:
             z = blockworker._level_yards_of(self, z, la, lo)
         if self.sea is not None:
             z = self.sea.carve(la, lo, z)
-            import seaislands
-            z = seaislands.apply(self.sea, la, lo, z)     # (blockworker.ground's)
+            if islands:
+                import seaislands
+                z = seaislands.apply(self.sea, la, lo, z)     # (blockworker.ground's)
         return z
 
     def grader_for(self, anchor):
@@ -4602,7 +4604,7 @@ class Server:
                 grader.wet = self.sea.depth if self.sea is not None else None    # (no dams: underwater tunnels)
                 grader.water = self.sea.water if self.sea is not None else None
                 grader.tunnel_raw = lambda la, lo: self.ground(None, la, lo,
-                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False)
+                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False, islands=False)
                 grader.dem = self.dem                # (its urgent lane: _plan_missing)
                 grader.shared = plancachemod.for_grader(self.cache_dir, grader, self.road_widths, grader.wet)
                 anchor.grader = grader       # publish only after a pinned bundle passed compatibility checks
@@ -5493,7 +5495,7 @@ class Server:
                     t.wet = self.sea.depth if self.sea is not None else None
                     t.water = self.sea.water if self.sea is not None else None
                     t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),
-                                                       yards=False, airports=False)
+                                                       yards=False, airports=False, islands=False)
                     if g is not None:
                         t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
                         t.stage = lambda la, lo: gradingmod.roads_ground_points(  # noqa: E731

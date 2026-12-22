@@ -266,7 +266,7 @@ class _State:
                     grader.wet = self.sea.depth if getattr(self, "sea", None) is not None else None
                     grader.water = self.sea.water if getattr(self, "sea", None) is not None else None
                     grader.tunnel_raw = lambda la, lo: ground(None, la, lo,
-                        self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False)
+                        self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False, islands=False)
                     grader.dem = self.dem          # (its urgent lane: _plan_missing)
                     grader.shared = _plan_cache(self.cache_dir, grader, self.widths)
                 self.graders[aid] = grader
@@ -881,7 +881,7 @@ def airports_of(holder):
     return None if getattr(_no_airports, "on", False) else getattr(holder, "airports", None)
 
 
-def ground(frame, la, lo, z, grader=None, yards=True, airports=True):
+def ground(frame, la, lo, z, grader=None, yards=True, airports=True, islands=True):
     """The DEM heights z at (la, lo) shaped before the road grading: runways graded in (--airports on),
     the sea floor carved in (--sea on), and the land off the roads roughened (grading.terrain_bumps; grader: the
     Grader that grades it after this, which keeps the bumps off the built roads' sides). yards=False: the bus stations'
@@ -889,7 +889,11 @@ def ground(frame, la, lo, z, grader=None, yards=True, airports=True):
     happened to stream in first, tq410 A2; the terrain itself keeps them levelled). airports=False: the runways and
     the ground smoothed round them left out (the tunnels' raw ground too: no road plan depends on the airports, so
     their key, packs, archives and sharing are dev's; #1588 unit G, the user 2026-12-14; a covered section under an
-    apron is solved on the DEM: test_airportgrade.TunnelCoverClampTest; inside airport_free the same)."""
+    apron is solved on the DEM: test_airportgrade.TunnelCoverClampTest; inside airport_free the same). islands=False:
+    seaislands' lift left out (the tunnels' raw ground too: a portal at the end of an island the DEM left at the sea's
+    level is pinned where it was, the grading's portal trench takes its road down from the island's top; lifted, the
+    subsea floor could not leave a portal 60 m from the island's end and get under the bed: the Monitor-Merrimac's
+    bores left out whole, 2026-12-22)."""
     import grading
     st = _st()          # (the server's own process too: _profile_pins' first stage, _elev_stage1)
     z = np.asarray(z, np.float64) + grading.terrain_bumps(np.asarray(la, np.float64), np.asarray(lo, np.float64),
@@ -903,7 +907,8 @@ def ground(frame, la, lo, z, grader=None, yards=True, airports=True):
         z = _level_yards_of(st, z, la, lo)
     if st.sea is not None:
         z = st.sea.carve(la, lo, z)
-        z = seaislands.apply(st.sea, la, lo, z)     # (a man-made island the DEM left at the sea's level)
+        if islands:
+            z = seaislands.apply(st.sea, la, lo, z)     # (a man-made island the DEM left at the sea's level)
     return z
 
 
@@ -917,7 +922,7 @@ def plan_elev(la, lo):
     if emb is not None:
         z = emb.apply(la, lo, z)
     z = st.lids.apply(la, lo, z) if getattr(st, "lids", None) is not None else z
-    return seaislands.apply(getattr(st, "sea", None), la, lo, z)     # (as ground's: the plans on the island's top)
+    return seaislands.apply(getattr(st, "sea", None), la, lo, z, portals=True)    # (as ground's, down to its portals)
 
 
 def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
@@ -2700,7 +2705,7 @@ def _frame_grader(frame):
     gr.wet = _s.sea.depth if getattr(_s, "sea", None) is not None else None
     gr.water = _s.sea.water if getattr(_s, "sea", None) is not None else None
     gr.tunnel_raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False,
-                                          airports=False)
+                                          airports=False, islands=False)
     gr.dem = _s.dem
     if getattr(_s.plan_store, "shared", None) is None:
         gr.shared = _plan_cache(_s.cache_dir, gr, _s.widths)
@@ -4494,7 +4499,7 @@ def tunnel_profiles(aid, frame, elev, g=None):
         t.wet = sea.depth if sea is not None else None
         t.water = sea.water if sea is not None else None
         t.raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),  # noqa: E731
-                                      yards=False, airports=False)
+                                      yards=False, airports=False, islands=False)
         if g is not None:
             t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)    # noqa: E731
             # (the safety net's road stage: point by point, as the grading's own store reads it)
