@@ -557,6 +557,7 @@ class RampBesideScenarios(unittest.TestCase):
 
     def test_a_ramp_on_the_ground_keeps_its_line(self):
         self.assertFalse(roads.lane_shifts(self._split(bridged=(0, 1)))[2])
+        self.assertFalse(roads.lane_shifts(self._split(bridged=(1, 2)))[2], "nor from a wide road on the ground")
 
 
 class HiddenUnderCapTest(unittest.TestCase):

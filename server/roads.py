@@ -3512,7 +3512,8 @@ def _lane_shifts_made(feats, urban_fn, widths, left_hand):
 # Norfolk went on as 14 m on its left and nothing on its right, the 13 m ramp drawn over the 14 m road, and the right
 # lanes drove off the end of it, 7.4 m down (36.84448, -76.27747); 21.6 m on I-95 in Richmond (37.53394, -77.42996).
 # So the ramp starts in the strip the road leaves of the wide one, its outer edge the wide one's, and is on its own line
-# again where that has moved as far aside. Only a ramp still on its deck there: the graded ground keeps the map's line.
+# again where that has moved as far aside. Only from a deck and for a ramp still on its own there: the graded ground
+# keeps the map's line.
 # BNE_RAMP_BESIDE=off: as before.
 RAMP_BESIDE_ON = os.environ.get("BNE_RAMP_BESIDE", "on") != "off"
 
@@ -3546,6 +3547,8 @@ def _ramps_beside(feats, attrs, got):
             if len(mains) != 1 or not ramps or len(on) + 1 != len(index[k]):
                 continue
             strip = float(attrs[i, 1] - attrs[mains[0], 1])
+            if not _deck_end(feats, i, e):
+                continue                    # (graded ground is not moved with its paint)
             if strip < SHIFT_MIN_M or abs(abs(shift) - strip / 2.0) > 0.01:
                 continue                    # (moved for another reason)
             _q, _s, d, _p = line(i, e)
