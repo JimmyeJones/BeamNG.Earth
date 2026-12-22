@@ -793,6 +793,37 @@ class PlanTest(unittest.TestCase):
         self.assertAlmostEqual(s.height, 18.0)
         self.assertEqual(s.floors, 6)
 
+    def test_neighbour_tops_lower_quartile_of_mapped(self):
+        # six mapped towers and a machine-learned one round a footprint without data: it takes their lower quartile;
+        # a small neighbour and a mapped house's own lack of data do not count
+        rings = [rect(i * 22.0, 0, 20, 20) for i in range(6)] + [rect(0, 40, 20, 20), rect(30, 40, 20, 20),
+                                                                   rect(60, 40, 6, 6), rect(90, 40, 20, 20)]
+        attrs = [{"class": "", "height": h} for h in (20.0, 30.0, 40.0, 50.0, 60.0, 70.0)] + [
+            {"class": ""}, {"class": "house"}, {"class": "", "height": 99.0},
+            {"class": "", "height": 99.0, "height_src": "Microsoft ML Buildings"}]
+        tops = bld.neighbour_tops(rings, attrs, [0.0] * len(rings))
+        self.assertEqual(set(tops), {6})
+        self.assertAlmostEqual(tops[6], float(np.percentile([20, 30, 40, 50, 60, 70, 99.0 / 0.85], bld.NB_Q)),
+                               msg="a machine-learned height counts as its mean (ML_MEAN_SHARE)")
+        few = bld.neighbour_tops(rings[3:7], attrs[3:7], [0.0] * 4)
+        self.assertEqual(few, {}, "fewer than NB_MIN mapped neighbours: the prediction")
+        with mock.patch.object(bld, "NB_ON", False):
+            self.assertEqual(bld.neighbour_tops(rings, attrs, [0.0] * len(rings)), {})
+
+    def test_neighbour_top_raises_a_predicted_block_only(self):
+        base = bld.plan(rect(0, 0, 20, 20), {"class": ""})
+        tall = bld.plan(rect(0, 0, 40, 40), {"class": "", "_nb_top": 36.6})
+        self.assertEqual(tall.floors, 12)
+        self.assertGreater(tall.height, 35.0)
+        small = bld.plan(rect(0, 0, 20, 20), {"class": "", "_nb_top": 60.0})
+        self.assertEqual(small.floors, 6, "no taller than NB_SLENDER times the root of its area (20 m)")
+        low = bld.plan(rect(0, 0, 20, 20), {"class": "", "_nb_top": 3.0})
+        self.assertEqual((low.floors, low.height), (base.floors, base.height), "never lower than predicted")
+        mapped = bld.plan(rect(0, 0, 20, 20), {"class": "", "height": 18.0, "_nb_top": 60.0})
+        self.assertAlmostEqual(mapped.height, 18.0)
+        house = bld.plan(rect(0, 0, 10, 12), {"class": "house", "_nb_top": 60.0})
+        self.assertLessEqual(house.floors, 2)
+
     def test_row_house_three_storeys_or_two_flat(self):
         s = bld.plan(rect(0, 0, 5, 18), {"class": ""}, neighbours=2)
         self.assertIn(s.floors, (2, 3))
@@ -2733,6 +2764,29 @@ class FarLampTest(unittest.TestCase):
         self.assertEqual(empty, [], "no built-up square: none, the ramp's either (nothing to light past)")
         country = bld.far_lamps(FRAME, [f], 0.0, 0.0, 256.0, {(5, 5)}, ground)
         self.assertTrue(country and all(abs(p[1] - 150) < 10 for p in country), "elsewhere built-up: the ramp only")
+
+    def test_far_lamps_of_a_dense_core(self):
+        """A dense core's squares (dense_squares: footprints over POLES_COVERAGE) lit at the dense cores' spacing, as
+        the near road tiles light them (furniture.place town False), the other built squares at the usual one."""
+        import furniture
+        from test_roads import features, FRAME
+        f = features([[(-100, 50), (700, 50)]], ["tertiary"])
+        ground = lambda la, lo: np.zeros(np.shape(la))          # noqa: E731
+        blocks = [(bld.plan(rect(x, y, 40, 40), {"class": "", "height": 20.0}, 0), 0.0, 0.0)
+                  for x in range(0, 256, 50) for y in range(60, 256, 50)]
+        self.assertEqual(bld.dense_squares(blocks), {(0, 0)})
+        self.assertEqual(bld.dense_squares(blocks[:3]), set(), "a few buildings: not a dense core")
+        built = {(0, 0), (1, 0)}
+        lamps = bld.far_lamps(FRAME, [f], 0.0, 0.0, 512.0, built, ground, "na", dense=bld.dense_squares(blocks))
+        core = [p for p in lamps if p[0] < 256]
+        rest = [p for p in lamps if p[0] >= 256]
+        every_d, both_d = furniture.lamp_spacing("na", dense=True)["tertiary"]
+        every, both = furniture.lamp_spacing("na")["tertiary"]
+        self.assertTrue(both_d and not both)
+        self.assertAlmostEqual(len(core), 2 * 256 / every_d, delta=2)
+        self.assertAlmostEqual(len(rest), 256 / every, delta=1)
+        plain = bld.far_lamps(FRAME, [f], 0.0, 0.0, 512.0, built, ground, "na")
+        self.assertEqual(sorted(p for p in plain if p[0] >= 256), sorted(rest), "the usual squares as before")
 
     def test_skyline_windows(self):
         spec = bld.plan(rect(0, 0, 30, 20), {"class": "", "height": 30.0}, 0)

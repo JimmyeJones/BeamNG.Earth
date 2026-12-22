@@ -4,7 +4,10 @@ every colliding mesh (decks, tunnels, barriers, cliffs). Reports walls (a surfac
 up to car height) and ground over the road. A wall is also a near-vertical face (a slab's edge, a parapet's end) the
 lane's step crosses (zero area in plan: the top-face rays never see it). Env: ANCHOR=lat,lon (the game's anchor),
 OFFS=a,b,.. lane offsets (m), MESHES=dmesh,tmesh,barrier_mesh[,rmesh], MINRANK, GRID=s0,s1 (the highest surface
-over the lane |off|<=4 m), XS=s,.. cross-sections, VFONLY=1 (walls from vertical faces only), TIEOLD=1 (the measured
+over the lane |off|<=4 m), XS=s,.. cross-sections, VFONLY=1 (walls from vertical faces only), EDGE (m, default 1.0: a lane counts as on the drawn road where its line is
+this far inside the edge of the piece it is on: a deck's spec width, tapered, about its lane shift / placement; a plan's
+carriageway; walls carry on_road, each lane an on-road step line: the fixed OFFS sit off a one-lane ramp's 8.3 m deck,
+or off a deck drawn 2 m beside its line, and read its neighbour's edge as a drop), TIEOLD=1 (the measured
 ramp tie before TIE_OVERLAP_DZ_M)."""
 import sys,os,queue,json,time
 if __name__=="__main__":
@@ -79,14 +82,20 @@ def main():
     la,lo,_=fr.enu_to_geodetic(np.array([-W,W,-W,W]),np.array([-W,-W,W,W]),0.)
     keys=mapcells.cells_for_bbox(float(la.min()),float(lo.min()),float(la.max()),float(lo.max()))
     feats=[cd.layers.get("roads") for cd in mapcells.load_cells(bw._s.md,keys,("roads",))]
-    pieces=[]
+    pieces=[]; meta=[]      # meta: per piece (half width m, (k,) lateral shift m + left of its line or None)
     for p in g.plans(la,lo,roads_only=True):
-        if p.rank>=int(os.environ.get('MINRANK','118')): pieces.append(("plan",np.asarray(p.xy,float)[:,:2],np.asarray(p.z,float),p.rid))
+        if p.rank>=int(os.environ.get('MINRANK','118')):
+            pieces.append(("plan",np.asarray(p.xy,float)[:,:2],np.asarray(p.z,float),p.rid)); meta.append((float(p.road_half),None))
     el0=deckseat.tile_elev(fr,bw._s.dem.sample,16,g,bw.ground)
+    shift_of=roads.deck_shift_fn(fr,feats); width_of=roads.deck_width_fn(fr,feats)
     for fid,spec,pxy,pz,_ in bw._bridges(None,fr,el0).parts(feats,(-W,-W,W,W)):
         pieces.append(("deck:"+str(getattr(spec,"cls",None)),np.asarray(pxy,float)[:,:2],np.asarray(pz,float),fid))
+        try: sh=shift_of(fid,np.asarray(pxy,float)); ws=width_of(fid,np.asarray(pxy,float))
+        except Exception as ex: print("deck shift/width",fid,type(ex).__name__,ex); sh=ws=None
+        hw=float(spec.width)/2 if ws is None else np.asarray(ws,float)/2
+        meta.append((hw,None if sh is None else np.asarray(sh,float)))
     for fid,spec,pxy,pz,_ in bw.tunnel_profiles(None,fr,el0,g).parts(feats,(-W,-W,W,W)):
-        pieces.append(("tube:"+str(getattr(spec,"cls",None)),np.asarray(pxy,float)[:,:2],np.asarray(pz,float),fid))
+        pieces.append(("tube:"+str(getattr(spec,"cls",None)),np.asarray(pxy,float)[:,:2],np.asarray(pz,float),fid)); meta.append((float(spec.width)/2,None))
     def dirn(e,j):
         j2=min(j+1,len(e)-1); j1=max(j-1,0); t=e[j2]-e[j1]; return t/max(np.hypot(*t),1e-9)
     dirAB=(B-A)/np.hypot(*(B-A))
@@ -97,7 +106,7 @@ def main():
         if d[j]>20 or dirn(e,j)@dirAB<0.3: continue
         if best is None or d[j]<best[0]: best=(d[j],i)
     assert best, "no carriageway at A"
-    path=[pieces[best[1]][1]]; pz=[pieces[best[1]][2]]; used={best[1]}; kinds=[pieces[best[1]][0]]
+    path=[pieces[best[1]][1]]; pz=[pieces[best[1]][2]]; used={best[1]}; kinds=[pieces[best[1]][0]]; pidx=[best[1]]
     for fwd in (True,False):
         for _ in range(40):
             end=path[-1][-1] if fwd else path[0][0]
@@ -112,8 +121,8 @@ def main():
                 if t@tin>0.85: cand.append((-(t@tin),i))
             if not cand: break
             i=min(cand)[1]; used.add(i)
-            if fwd: path.append(pieces[i][1]); pz.append(pieces[i][2]); kinds.append(pieces[i][0])
-            else: path.insert(0,pieces[i][1]); pz.insert(0,pieces[i][2]); kinds.insert(0,pieces[i][0])
+            if fwd: path.append(pieces[i][1]); pz.append(pieces[i][2]); kinds.append(pieces[i][0]); pidx.append(i)
+            else: path.insert(0,pieces[i][1]); pz.insert(0,pieces[i][2]); kinds.insert(0,pieces[i][0]); pidx.insert(0,i)
             L=sum(np.hypot(*np.diff(p,axis=0).T).sum() for p in path)
             P_=np.vstack(path)
             if fwd and np.hypot(*(P_[-1]-B))>EXT and np.hypot(*(P_-B).T).argmin()<len(P_)-1: break
@@ -124,10 +133,17 @@ def main():
         if dd<150: print("PIECE",pc[0],pc[3],"near mid",round(float(dd)),"start",e[0].round(1),"z",pc[2][0].round(2),"end",e[-1].round(1),"z",pc[2][-1].round(2),"zmin",pc[2].min().round(2),"zmax",pc[2].max().round(2))
     xy=np.vstack([p if i==0 else p[1:] for i,p in enumerate(path)])
     zz=np.concatenate([z if i==0 else z[1:] for i,z in enumerate(pz)])
+    # the drawn road's half width and lateral shift per vertex (a deck's spec width, tapered, and its lane shift /
+    # placement, as build_tile draws it; a plan's carriageway half width): a lane off the drawn road is no lane
+    def _pv(i,j):
+        h,sh=meta[j]; n=len(path[i]); h=np.broadcast_to(np.asarray(h,float),(n,)); sh=np.zeros(n) if sh is None else sh
+        return (h,sh) if i==0 else (h[1:],sh[1:])
+    HV=np.concatenate([_pv(i,j)[0] for i,j in enumerate(pidx)]); SV=np.concatenate([_pv(i,j)[1] for i,j in enumerate(pidx)])
     s=np.r_[0,np.cumsum(np.hypot(*np.diff(xy,axis=0).T))]
     sA=s[np.hypot(*(xy-A).T).argmin()]; sB=s[np.hypot(*(xy-B).T).argmin()]
     q=np.arange(max(0,sA-EXT),min(s[-1],sB+EXT),DS)
     X=np.c_[np.interp(q,s,xy[:,0]),np.interp(q,s,xy[:,1])]; ZP=np.interp(q,s,zz)
+    HQ=np.interp(q,s,HV); SQ=np.interp(q,s,SV)
     _b=np.cumsum([0]+[np.hypot(*np.diff(p,axis=0).T).sum() for p in path]); print("piece bounds s-sA",[round(float(v-s[np.hypot(*(xy-A).T).argmin()]),1) for v in _b],"z at bounds",[round(float(np.interp(v,s,zz)),2) for v in _b])
     print("path",ids,"len","len",round(s[-1]),"sA",round(sA),"sB",round(sB),"samples",len(q),flush=True)
     # tiles along the probed run
@@ -226,6 +242,7 @@ def main():
                 zt0=float(np.asarray(elev(la_,lo_),float)[0])
                 print("   off %+5.1f terrain %8.2f  meshes %s"%(off,zt0," ".join("%s:%.2f"%(nm[:2],z) for nm,r in rays for z in sorted(r.zs(*P0)))))
     offs=[float(v) for v in os.environ.get("OFFS","-5.25,-1.75,1.75,5.25").split(",")]
+    EDGE=float(os.environ.get("EDGE","1.0"))   # m: a lane is on the drawn road where its line is this far inside the edge
     T_=np.gradient(X,axis=0); T_/=np.hypot(*T_.T)[:,None]; N=np.c_[-T_[:,1],T_[:,0]]
     res={"walls":[],"into_ground":[],"guardrails_inside":res_gr}
     for off in offs:
@@ -233,9 +250,12 @@ def main():
         la_,lo_,_=fr.enu_to_geodetic(Y[:,0],Y[:,1],0*Y[:,0])
         zt=np.asarray(elev(la_,lo_),float)
         cur=None; prof=[]
+        onr=np.abs(off-SQ)<=HQ-EDGE
         for k in range(len(Y)):
             surf=[("terrain",zt[k])]+[(nm,z) for nm,r in rays for z in r.zs(*Y[k])]
-            if cur is None:
+            # (a lane coming onto the drawn road, where it widens or its line moves over: set down on it again, as at the
+            # start; off the road it followed whatever was under it, and a fall there is no fall of the road's)
+            if cur is None or (onr[k] and not onr[k-1]):
                 cur=min((z for _,z in surf),key=lambda z:abs(z-ZP[k])) ; prof.append(cur); continue
             sup=[(nm,z) for nm,z in surf if z<=cur+STEP]
             hit=[(nm,z) for nm,z in surf if cur+STEP<z<=cur+CAR_H] if not os.environ.get("VFONLY") else []
@@ -243,7 +263,7 @@ def main():
                 vh=vfaces(Y[k-1],Y[k],cur)
                 if vh: hit=[("vface:"+vh[0],vh[1])]
             if hit:
-                nm,z=min(hit,key=lambda t:t[1]); res["walls"].append(dict(off=off,s=float(q[k]-sA),what=nm,rise=float(z-cur),x=float(Y[k,0]),y=float(Y[k,1]),lat=float(la_[k]),lon=float(lo_[k])))
+                nm,z=min(hit,key=lambda t:t[1]); res["walls"].append(dict(off=off,on_road=bool(onr[k]),s=float(q[k]-sA),what=nm,rise=float(z-cur),x=float(Y[k,0]),y=float(Y[k,1]),lat=float(la_[k]),lon=float(lo_[k])))
             if sup: nm,z=max(sup,key=lambda t:t[1]); 
             else: nm,z="fall",max(z for _,z in surf)  # nothing under: take what is there
             if nm!="terrain" and zt[k]>z+0.3 and zt[k]<=z+CAR_H+3: res["into_ground"].append(dict(off=off,s=float(q[k]-sA),over=float(zt[k]-z),lat=float(la_[k]),lon=float(lo_[k])))
@@ -254,17 +274,20 @@ def main():
         res.setdefault("lanes",[]).append(dict(off=off,s=(q-sA).tolist(),z=prof.tolist(),zt=zt.tolist()))
         i1,i2=int(acc.argmax()),int(acc.argmin())
         print("lane off %+.2f: max step down %.2f at s %.0f, up %.2f at s %.0f | at 216 km/h: sag %.1f g at s %.0f, crest %.1f g at s %.0f | steps>=0.08m: %d"%(off,-d.min(),q[d.argmin()]-sA,d.max(),q[d.argmax()]-sA,acc[i1],q[i1]-sA,acc[i2],q[i2]-sA,int((np.abs(d)>=0.08).sum())))
-        res.setdefault("lane_stats",[]).append(dict(off=off,step_dn=float(-d.min()),step_up=float(d.max()),sag_g=float(acc[i1]),crest_g=float(acc[i2]),s_sag=float(q[i1]-sA),s_crest=float(q[i2]-sA),nsteps=int((np.abs(d)>=0.08).sum())))
+        both=onr[1:]&onr[:-1]; dn=np.where(both,-d,0.0); up=np.where(both,d,0.0)
+        print("   on the drawn road %.0f %% of the run (|off - shift| <= half width - %.1f m): max step down %.2f at s %.0f, up %.2f at s %.0f"%(100*onr.mean(),EDGE,dn.max(),q[1:][dn.argmax()]-sA,up.max(),q[1:][up.argmax()]-sA))
+        res.setdefault("lane_stats",[]).append(dict(off=off,on_road_share=float(onr.mean()),on_road_step_dn=float(dn.max()),on_road_step_up=float(up.max()),step_dn=float(-d.min()),step_up=float(d.max()),sag_g=float(acc[i1]),crest_g=float(acc[i2]),s_sag=float(q[i1]-sA),s_crest=float(q[i2]-sA),nsteps=int((np.abs(d)>=0.08).sum())))
     # collapse wall hits into events (per lane, s within 3 m)
     for key in ("walls","into_ground"):
         ev=[]
         for r in sorted(res[key],key=lambda r:(r["off"],r["s"])):
-            if ev and ev[-1]["off"]==r["off"] and r["s"]-ev[-1]["s1"]<=3: ev[-1]["s1"]=r["s"]; ev[-1]["n"]+=1; continue
+            if ev and ev[-1]["off"]==r["off"] and ev[-1].get("on_road")==r.get("on_road") and r["s"]-ev[-1]["s1"]<=3: ev[-1]["s1"]=r["s"]; ev[-1]["n"]+=1; continue
             ev.append(dict(r,s1=r["s"],n=1))
         res[key+"_events"]=ev
         print(key,"events",len(ev))
         for e in ev[:40]: print("  ",{k:(round(v,2) if isinstance(v,float) else v) for k,v in e.items() if k not in("x","y")})
-    print("RESULT walls %d into_ground %d guardrails_inside %d  t %.0f"%(len(res["walls_events"]),len(res["into_ground_events"]),len(res_gr),time.time()-t0))
+    onw=sum(1 for e in res["walls_events"] if e.get("on_road"))
+    print("RESULT walls %d (on the drawn road %d) into_ground %d guardrails_inside %d  t %.0f"%(len(res["walls_events"]),onw,len(res["into_ground_events"]),len(res_gr),time.time()-t0))
     if OUT: json.dump(res,open(OUT,"w"),indent=0)
 if __name__=="__main__":
     main()
