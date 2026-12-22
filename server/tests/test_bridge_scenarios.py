@@ -538,6 +538,23 @@ class RampBesideScenarios(unittest.TestCase):
         self.assertAlmostEqual(ls[0][0][2] + w, m, delta=0.02, msg="the road's edge the wide deck's")
         self.assertAlmostEqual(ls[2][0][2] - r, ls[0][0][2] - w, delta=0.02, msg="the ramp's edge the wide deck's")
 
+    def test_a_moved_deck_reaches_over_the_wedge_at_its_joint(self):
+        sp = roads.Spec(width=20.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        t = np.radians(3.0)
+        a = np.array([[-50.0, 0.0, 9.0], [0.0, 0.0, 9.0]])
+        b = np.array([[0.0, 0.0, 9.0], [50 * np.cos(t), -50 * np.sin(t), 9.0]])
+        decks = [("a", sp, a, None), ("b", sp, b, None)]
+        off = np.array([np.sin(t), np.cos(t), 0.0]) * -4.0
+        got = roads._seam_laps(decks, {0: a, 1: b + off})
+        np.testing.assert_array_equal(got[0], a, "an end on its joint stays")
+        lap = float(np.hypot(*(got[1][0] - (b + off)[0])[:2]))
+        self.assertGreater(lap, 14.0 * np.sin(t), "over the whole wedge")
+        self.assertLess(lap, 1.5)
+        np.testing.assert_array_equal(got[1][1], (b + off)[1])
+        up = b + [0.0, 0.0, 6.0]
+        np.testing.assert_array_equal(roads._seam_laps([decks[0], ("b", sp, up, None)], {0: a, 1: up + off})[1],
+                                      up + off, "a deck on another level is no joint")
+
     def test_a_ramp_on_the_ground_keeps_its_line(self):
         self.assertFalse(roads.lane_shifts(self._split(bridged=(0, 1)))[2])
 

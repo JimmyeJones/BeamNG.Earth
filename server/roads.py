@@ -16197,6 +16197,48 @@ def deck_shift_fn(frame, cells, urban_fn=None, widths=None, left_hand=False):
     return shift_of
 
 
+# A deck moved aside at a joint is no part of the joint's pad (deck_pads joins ends by where they lie), and two slabs
+# each cut square to its own line left a wedge open on the outside of the bend between them: 0.1-0.2 m wide across the
+# lanes of I-264 in Norfolk, 7.3 m deep (36.84458, -76.27747). So such an end reaches as far past the joint as the
+# wedge is wide at its edge. BNE_SEAM_LAP=off: as before.
+SEAM_LAP_ON = os.environ.get("BNE_SEAM_LAP", "on") != "off"
+SEAM_LAP_M = (0.1, 1.5)     # m past the joint at the least (the slabs' rounding) and most
+SEAM_SHIFT_M = 0.1          # m: an end moved aside less than this is on its joint
+
+
+def _seam_laps(decks, shifted):
+    """shifted ({i: deck i's line where lane_shifts moved it}) with each end moved aside at a joint another deck goes on
+    from drawn on past it (SEAM_LAP_M). decks: build_tile's [(fid, spec, pts, lon)]. Pure."""
+    ends = []                   # (deck, end, its place on the map, its height, its direction out)
+    for i, (_fid, _spec, pts, _lon) in enumerate(decks):
+        p = np.asarray(pts, np.float64)
+        if len(p) < 2:
+            continue
+        for e in (0, -1):
+            v = p[e, :2] - p[1 if e == 0 else -2, :2]
+            n = float(dnp.hypot(*v))
+            if n > 1e-6:
+                ends.append((i, e, p[e, :2], float(p[e, 2]), v / n))
+    out = dict(shifted)
+    cos_ = dmath.cos(math.radians(TAPER_MAX_TURN))
+    for i, e, q, z, v in ends:
+        aside = float(dnp.hypot(*(np.asarray(shifted[i], np.float64)[e, :2] - q)))
+        if aside < SEAM_SHIFT_M:
+            continue
+        sin_ = [abs(float(v[0] * v2[1] - v[1] * v2[0])) for j, _e, q2, z2, v2 in ends
+                if j != i and dnp.hypot(*(q - q2)) < DECK_JOIN_M and abs(z - z2) <= PAD_JOIN_Z_M and float(v @ v2) <= -cos_]
+        if not sin_:
+            continue
+        lap = min(max((aside + float(decks[i][1].width) / 2.0) * max(sin_) + SEAM_LAP_M[0], SEAM_LAP_M[0]), SEAM_LAP_M[1])
+        line = np.array(out[i], np.float64)
+        w = line[e, :2] - line[1 if e == 0 else -2, :2]
+        n = float(dnp.hypot(*w))
+        if n > 1e-6:
+            line[e, :2] += w / n * lap
+            out[i] = line
+    return out
+
+
 def shifted_parts(parts, shift_of):
     """bridges.parts' (fid, spec, xy, z, lon) with each xy shifted by shift_of (deck_shift_fn)."""
     out = []
@@ -17231,6 +17273,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     for i, (fid, spec, pts, lon) in enumerate(decks):
         sh = shift_of(fid, pts) if shift_of else None
         shifted[i] = offset_polyline(pts, sh) if sh is not None else pts
+    if SEAM_LAP_ON:
+        shifted = _seam_laps(decks, shifted)
     sheet = _sheet_finish(sheet_recs, decks, shifted, width_of) if sheet_recs else {}
     # (BNE_ROADSHAPE=profile, P3e: the parts of an exit union, through or branch, drawn on their lines' own vertices,
     # never simplified: SIMPLIFY_Z_M let a through deck's rows leave its line by up to 5 cm, which the branch's surface
