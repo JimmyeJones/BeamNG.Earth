@@ -2116,6 +2116,16 @@ def tag_level_ranges(feats, i):
     return list(got[i])
 
 
+def _tunnel_ways(feats):
+    """(n,) int8: 1 where a feature has a tunnel range (flags is_tunnel or a level below 0), for the kernel's pairing
+    of unpaired named motorways (specs.rs dual): a tunnel under a road is not beside it."""
+    out = np.zeros(len(feats), np.int8)
+    for t, name in ((feats.rules.get("flags"), "flags"), (feats.rules.get("level"), "level")):
+        fi, _a, _b, kind = _tag_rule_rows(t, name)
+        out[fi[kind == 2]] = 1
+    return out
+
+
 def _tag_rule_rows(t, name):
     """(feature, start, end, kind) arrays of a flags / level rule table (kind 1 bridge, 2 tunnel, 0 neither)."""
     if t is None or len(t.feature) == 0:
@@ -2962,7 +2972,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
             (franceroads.VERSION,) if franceroads.ON else ()) + (
             ()) + ((europewalks.VERSION,) if europewalks.enabled() else ()) + (
             (germanroads.VERSION,) if germanroads.ON else ()) + roadsurf.layer_tags(feats) + (
-            (("service_streets", 1),) if SERVICE_STREETS_ON else ()) + (
+            (("service_streets", 2),) if SERVICE_STREETS_ON else ()) + (
             (("slip_lanes", 1),) if SLIP_LANES_ON else ())     # (_named_service_streets, _slip_lanes)
         cid = _fact_cell(feats.__dict__)
         # (the land cover's too, by this process's urban_fn: its own Surface, the same all along; a city layer's
@@ -4111,24 +4121,63 @@ SERVICE_STREET_SKIP = {"alley", "parking_aisle", "parking", "drive-through", "dr
                        "fire_lane", "bus", "slipway"}
 
 
+def _end_connectors(feats):
+    """({feature: [its end connector ids (at 0 or 1)]}, {connector id: [features]}) from the connectors rule, or
+    (None, None) without one."""
+    con = feats.rules.get("connectors")
+    if con is None or not len(con.feature):
+        return None, None
+    cf = np.asarray(con.feature, np.int64).tolist()
+    cv = [str(v) for v in con.value]
+    cat = np.asarray(con.start, np.float64).tolist()
+    ends, at = {}, {}
+    for f, v, a in zip(cf, cv, cat):
+        at.setdefault(v, []).append(f)
+        if a <= 1e-6 or a >= 1 - 1e-6:
+            ends.setdefault(f, []).append(v)
+    return ends, at
+
+
+# ... and an unnamed driveway joining roads other than service ways at both its ends is a street the houses along it
+# share, not one house's drive (w20017010 in Rocky Mount VA: OSM service=driveway access=private, a TIGER local road,
+# 350 m between Middle School Road and Trail Drive with 8 houses along it, drawn 4 m; Overture has no access, only the
+# subclass). A sample of 15 there on the aerials: the 9 single-house drives (dead ends) all kept narrow, both shared
+# streets widened, one ghost line wrongly widened.
+def _through_driveway(j, sub_j, ends, at, out):
+    # (US roads only, spec state set: the TIGER import's streets filed as driveways; a European one joining two
+    # streets is a private drive through an estate, Vienna's w1499439211 / w945696074 access=private / no)
+    if sub_j is None or str(sub_j).strip().lower() != "driveway" or ends is None or not out[j].state:
+        return False
+    mine = ends.get(j, [])
+    if len(set(mine)) < 2:
+        return False
+    def joins(c):
+        return any(k != j and out[k] is not None and out[k].cls != "service" for k in at.get(c, ()))
+    return all(joins(c) for c in set(mine))
+
+
 def _named_service_streets(feats, out):
     """out (a list of Spec / None, one per feature: _road_specs') with SERVICE_STREETS_ON's widening of the named
-    service streets (a new list where one changed)."""
+    service streets and the through driveways (_through_driveway; a new list where one changed)."""
     if not SERVICE_STREETS_ON or not len(feats):
         return out
     names = feats.attrs.get("name")
-    if names is None:
-        return out
     sub = feats.attrs.get("subclass")
+    ends = at = None
     got = None
     for j, sp in enumerate(out):
         if sp is None or sp.cls != "service" or sp.oneway or sp.kind not in BUILT or sp.lanes or sp.link:
             continue
-        nm = names[j]
-        if nm is None or not str(nm).strip() or str(nm).strip().lower() in ("nan", "none"):
-            continue
+        nm = names[j] if names is not None else None
         sc = _rule_value(feats.rules.get("subclass"), j) if sub is None else sub[j]
-        if sc is not None and str(sc).strip().lower() in SERVICE_STREET_SKIP:
+        if nm is None or not str(nm).strip() or str(nm).strip().lower() in ("nan", "none"):
+            if ends is None:
+                ends, at = _end_connectors(feats)
+                if ends is None:
+                    ends, at = {}, {}
+            if not _through_driveway(j, sc, ends, at, out):
+                continue
+        elif sc is not None and str(sc).strip().lower() in SERVICE_STREET_SKIP:
             continue
         if mapped_rule_width(feats, j) is not None or mapped_osm_width(feats, j, *OSM_WIDTH_M) is not None:
             continue
@@ -4143,7 +4192,10 @@ def _named_service_streets(feats, out):
 # A slip lane between two ordinary roads is its lanes, not a freeway ramp (a one-lane primary_link at Pell Avenue,
 # Rocky Mount VA, drawn 8.3 m wide with a freeway ramp's shoulders beside the 10 m street it left: broken median slabs
 # in the lanes, the playtest of 2026-12-21): a built link under trunk class with no mapped width, no bridge or tunnel
-# and neither end on a motorway or trunk road (a connector of one, its links included) takes SLIP_LANE_M a lane and
+# and neither end on a motorway or trunk road (a connector of one, its links included), on another link (a ramp
+# network) or on a bridge, tunnel or layered road, and crossing no other road (a lid or overpass mapped on the
+# ground) or within SLIP_RAMP_CLEAR_M of a motorway or trunk road (an interchange's terminal, whose grading is tied
+# to the ramps': Vienna's S1 at Breitenleer Straße) takes SLIP_LANE_M a lane and
 # SLIP_EDGE_M each side. Kept a ramp's LINK_M: an interchange's ramps (Porte Maillot's and Vienna's lids, where the
 # narrower ramps let the ground of the ramps at other levels close in on them: steps 4.3 -> 7.0 m, drivability).
 # BNE_SLIP_LANES=off: as before.
@@ -4151,6 +4203,100 @@ SLIP_LANES_ON = os.environ.get("BNE_SLIP_LANES", "on").lower() not in ("off", "0
 SLIP_LANE_M = 4.0
 SLIP_EDGE_M = 0.5
 _RAMP_CLASSES = ("motorway", "trunk")
+
+
+def _osm_way_codes(feats):
+    """(n,) int64: each feature's OpenStreetMap way (src_record "w<id>@<k>": the way Overture cut it from), -1 where
+    none (the spec kernel's urban test pools the pieces of one way: a way cut into segments read built-up land piece by
+    piece, its width flipping 7.1 / 11.2 m along it, the playtest of 2026-12-21; kernel 740)."""
+    n = len(feats)
+    out = np.full(n, -1, np.int64)
+    rec = feats.attrs.get("src_record")
+    if rec is None:
+        return out
+    for i in range(n):
+        v = rec[i]
+        if v is None:
+            continue
+        s = str(v)
+        if len(s) > 1 and s[0] == "w":
+            j = s.find("@")
+            num = s[1:j] if j > 0 else s[1:]
+            if num.isdigit():
+                out[i] = int(num)
+    return out
+
+
+SLIP_RAMP_CLEAR_M = 30.0      # a slip lane this near a motorway or trunk road is in an interchange: kept as it was
+
+
+def _feat_span(feats, i):
+    """(a, b): feature i's coordinates are feats.lonlat[a:b] (all its parts and rings)."""
+    ro, po = feats.ring_off, feats.part_off
+    return int(feats.coord_off[ro[po[i]]]), int(feats.coord_off[ro[po[i + 1]]])
+
+
+def _ramp_lines(feats, out):
+    """The local metre lines (m, 2) of the motorway and trunk roads (their links too), and the metres-per-degree
+    (lon, lat) they were made with."""
+    ll = np.asarray(feats.lonlat, np.float64)
+    m = (111320.0 * math.cos(math.radians(float(np.mean(ll[:, 1])))) if len(ll) else 111320.0, 110540.0)
+    cls = feats.attrs.get("class")
+    lines = []
+    for k in range(len(out)):
+        sp = out[k]
+        c = sp.cls if sp is not None else (str(cls[k]).removesuffix("_link") if cls is not None else "")
+        a, b = _feat_span(feats, k)
+        if c in _RAMP_CLASSES and b - a >= 2:
+            lines.append(ll[a:b] * m)
+    return lines, m
+
+
+def _near_lines(feats, j, big, r):
+    """Whether a vertex of feature j (or its middle) is within r m of one of _ramp_lines' lines."""
+    lines, m = big
+    if not lines:
+        return False
+    a, b = _feat_span(feats, j)
+    p = np.asarray(feats.lonlat, np.float64)[a:b] * m
+    pts = np.vstack([p, 0.5 * (p[:-1] + p[1:])]) if len(p) > 1 else p
+    lo, hi = pts.min(axis=0) - r, pts.max(axis=0) + r
+    for ln in lines:
+        if np.any(ln.max(axis=0) < lo) or np.any(ln.min(axis=0) > hi):
+            continue
+        if any(_line_dist(q, ln) < r for q in pts):
+            return True
+    return False
+
+
+def _crosses_unjoined(feats, j, joined):
+    """Whether feature j's line crosses another road's line (one not in joined) away from both lines' ends: a road
+    over or under it, mapped or not as a structure (Vienna's lids over the S1, GitHub #1083)."""
+    ll = np.asarray(feats.lonlat, np.float64)
+    a0, a1 = _feat_span(feats, j)
+    a = ll[a0:a1]
+    if len(a) < 2:
+        return False
+    lo, hi = a.min(axis=0), a.max(axis=0)
+    p, d = a[:-1], np.diff(a, axis=0)
+    for k in range(len(feats)):
+        b0, b1 = _feat_span(feats, k)
+        if k == j or k in joined or b1 - b0 < 2:
+            continue
+        b = ll[b0:b1]
+        if (b[:, 0].max() < lo[0] or b[:, 0].min() > hi[0] or b[:, 1].max() < lo[1] or b[:, 1].min() > hi[1]):
+            continue
+        q, e = b[:-1], np.diff(b, axis=0)
+        den = d[:, None, 0] * e[None, :, 1] - d[:, None, 1] * e[None, :, 0]
+        rx = q[None, :, 0] - p[:, None, 0]
+        ry = q[None, :, 1] - p[:, None, 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (rx * e[None, :, 1] - ry * e[None, :, 0]) / den
+            u = (rx * d[:, None, 1] - ry * d[:, None, 0]) / den
+        eps = 1e-3
+        if np.any((den != 0) & (t > eps) & (t < 1 - eps) & (u > eps) & (u < 1 - eps)):
+            return True
+    return False
 
 
 def _slip_lanes(feats, out):
@@ -4162,41 +4308,47 @@ def _slip_lanes(feats, out):
             and sp.kind in BUILT]
     if not cand:
         return out
-    con = feats.rules.get("connectors")
-    if con is None or not len(con.feature):
+    ends, at = _end_connectors(feats)
+    if ends is None:
         return out
-    cf = np.asarray(con.feature, np.int64)
-    cv = [str(v) for v in con.value]
-    cat = np.asarray(con.start, np.float64)
-    ramp_nodes = set()
-    cls_attr = feats.attrs.get("class")
-    for r in range(len(cf)):
-        sp = out[cf[r]]
-        c = sp.cls if sp is not None else (str(cls_attr[cf[r]]).removesuffix("_link") if cls_attr is not None else "")
-        if c in _RAMP_CLASSES:
-            ramp_nodes.add(cv[r])
-    ends = {}
-    for r in range(len(cf)):
-        if cat[r] <= 1e-6 or cat[r] >= 1 - 1e-6:
-            ends.setdefault(int(cf[r]), []).append(cv[r])
-    flags = feats.rules.get("flags")
-    level = feats.rules.get("level")
     structured = set()
-    for t, name in ((flags, "flags"), (level, "level")):
+    for t, name in ((feats.rules.get("flags"), "flags"), (feats.rules.get("level"), "level")):
         fi, _a, _b, kind = _tag_rule_rows(t, name)
         structured.update(int(x) for x, k in zip(fi.tolist(), kind.tolist()) if k)
     lay = feats.attrs.get("osm_layer")
-    got = None
-    for j in cand:
-        sp = out[j]
-        if j in structured or any(c in ramp_nodes for c in ends.get(j, ())):
-            continue
-        if lay is not None:
+    if lay is not None:
+        for k in range(len(out)):
             try:
-                if lay[j] is not None and float(lay[j]) != 0.0:
-                    continue
+                if lay[k] is not None and math.isfinite(float(lay[k])) and float(lay[k]) != 0.0:
+                    structured.add(k)
             except (TypeError, ValueError):
                 pass
+    cls_attr = feats.attrs.get("class")
+
+    def ramp_like(k):           # (a motorway / trunk road or its link, another link, a road on a structure)
+        if k in structured:
+            return True
+        sp = out[k]
+        if sp is None:
+            c = str(cls_attr[k]) if cls_attr is not None else ""
+            return c.removesuffix("_link") in _RAMP_CLASSES or c.endswith("_link")
+        return sp.cls in _RAMP_CLASSES or bool(sp.link)
+
+    got = None
+    big = None
+    for j in cand:
+        sp = out[j]
+        mine = set(ends.get(j, ()))
+        if j in structured or len(mine) < 2:
+            continue
+        if any(ramp_like(k) for c in mine for k in at.get(c, ()) if k != j):
+            continue
+        if _crosses_unjoined(feats, j, {k for c in mine for k in at.get(c, ())}):
+            continue
+        if big is None:
+            big = _ramp_lines(feats, out)
+        if _near_lines(feats, j, big, SLIP_RAMP_CLEAR_M):
+            continue
         if mapped_rule_width(feats, j) is not None or mapped_osm_width(feats, j, *OSM_WIDTH_M) is not None:
             continue
         lanes = int(sp.lanes) if sp.lanes else (1 if sp.oneway else 2)
@@ -4622,7 +4774,7 @@ def _spec_inputs_made(feats):
             "over": over, "gen": gen, "ring": ring, "radius": radius, "link": np.asarray(roadlanes.links(feats), bool),
             "skind": skind, "stok": stok, "reg_pre": reg_pre, "name": name, "eu_country": eu, "sides": sides,
             "sweden": se, "se_tag": se_tag, "se_kind": se_kind, "se_tok": se_tok, "aisle": aisle,
-            "region": _width_regions(feats)}
+            "region": _width_regions(feats), "way": _osm_way_codes(feats), "tunnel": _tunnel_ways(feats)}
     got = {"geo": (ll, co, ro, po), "cols": cols, "built": [k in BUILT for k in _KINDS], "names": names, "pos": pos,
            "tokens": tokens}
     return got
@@ -6981,14 +7133,56 @@ def cut_outside(pts, blockers, spacing=2.0, min_piece=None):
     if not blockers:
         return [pts]
     d = densify(np.asarray(pts, np.float64), spacing)
+    inside = _blocked(blockers, d[:, :2])
+    return _runs_outside(d, inside, MIN_PIECE_M if min_piece is None else min_piece)
+
+
+def _blocked(blockers, xy):
+    """(k,) bool: the points xy (k, 2) inside a blocker (cut_outside's)."""
     import fast
     fast.require(0, "inside_blockers")      # the Rust test (712 calls a tile set, ~1 s of numpy)
     if isinstance(blockers, _RoadCuts):
-        inside = blockers.inside(np.ascontiguousarray(d[:, :2]))
-    else:
-        segs, starts, hws = _blocker_segments(blockers)
-        inside = np.asarray(fast._ef.inside_blockers(np.ascontiguousarray(d[:, :2]), segs, starts, hws))
-    return _runs_outside(d, inside, MIN_PIECE_M if min_piece is None else min_piece)
+        return np.asarray(blockers.inside(np.ascontiguousarray(xy, np.float64)), bool)
+    segs, starts, hws = _blocker_segments(blockers)
+    return np.asarray(fast._ef.inside_blockers(np.ascontiguousarray(xy, np.float64), segs, starts, hws), bool)
+
+
+# A sidewalk run is cut where its curb edge enters another carriageway too, not only its centre line: a walk meeting a
+# road at a shallow angle overhung it by its half width x cot(angle) (a slip road's walk at Pell Avenue, Rocky Mount VA,
+# its curb corner 0.9-1.1 m inside two primary carriageways, the playtest of 2026-12-21). BNE_WALK_CURB_CUT=off: the
+# centre line alone, as before.
+WALK_CURB_CUT_ON = os.environ.get("BNE_WALK_CURB_CUT", "on").lower() not in ("off", "0", "false")
+WALK_CURB_IN_M = 0.1        # m the curb test line stays off the walk's own road's edge
+
+
+def _line_dist(p, line):
+    """m from the point p (2,) to the polyline line (m, 2)."""
+    a, b = line[:-1], line[1:]
+    ab = b - a
+    l2 = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12)
+    t = np.clip(np.einsum("ij,ij->i", p - a, ab) / l2, 0.0, 1.0)
+    q = a + ab * t[:, None]
+    return float(np.min(np.hypot(*(q - p).T))) if len(a) else float(np.hypot(*(line[0] - p)))
+
+
+def cut_outside_curb(pts, blockers, road, half_w, spacing=0.5):
+    """cut_outside of a sidewalk's centre line pts with its curb edge tested too: the line half_w toward its own road
+    (road: that road's centre line (m, >= 2)), WALK_CURB_IN_M short of it."""
+    if not blockers or not WALK_CURB_CUT_ON or half_w <= WALK_CURB_IN_M:
+        return cut_outside(pts, blockers, spacing)
+    d = densify(np.asarray(pts, np.float64), spacing)
+    xy = d[:, :2]
+    road = np.asarray(road, np.float64)[:, :2]
+    if len(xy) < 2 or len(road) < 2:
+        return cut_outside(pts, blockers, spacing)
+    t = np.gradient(xy, axis=0)
+    t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+    nrm = np.c_[-t[:, 1], t[:, 0]]
+    off = half_w - WALK_CURB_IN_M
+    m = len(xy) // 2
+    sgn = 1.0 if _line_dist(xy[m] + nrm[m] * off, road) < _line_dist(xy[m] - nrm[m] * off, road) else -1.0
+    inside = _blocked(blockers, xy) | _blocked(blockers, xy + sgn * off * nrm)
+    return _runs_outside(d, inside, MIN_PIECE_M)
 
 
 class _TileRoads:
@@ -16915,6 +17109,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     corners, jcuts, crosswalks, jramps, jlines, jinternal = ({}, {}, [], {}, {}, set()) if walks is None else \
         junctions.find(roads, has_sidewalks, None, left_hand=left_hand,
                        single_lane=_single_lane_fn(line_country, roads[0][3] if roads else None))
+    import roadcorners
+    # (taken here: the name corners is an arrow's quad further down, markings.arrow_quad)
+    corner_fills = [p for c in corners for p in roadcorners.polygons(c)]
     teeth = []                                  # Sweden's give-way lines (markings.give_way_lines), M16's squares;
                                                 # Germany's Wartelinie (markings.wait_lines)
     zebras = []                                 # ... and its crossings, which a road's lines stop at (secrossings.place)
@@ -17123,7 +17320,6 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # (their asphalt kept clear of furniture: roadcorners.corner_spokes), the curb returns' too: the asphalt between
     # the arc and the old square corner (surface.curb_corners paints it), where a signal boom stood 1 m off the
     # straight edge (37.0125,-79.8689, the playtest of 2026-12-21)
-    corner_fills = [p for c in corners for p in roadcorners.polygons(c)]
     corner_chunks, corner_cuts = roadcorners.tile(
         roads, box, not ROADS_IN_GROUND, line_country, left_hand,
         rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact,
@@ -17274,7 +17470,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 # whole runs near the tile first (joined across tile borders below), clipped to the tile after
                 for piece in clip_polyline(line, *near):
                     for cpiece, (j0, j1) in junctions.apply_cuts(piece, [] if detached else jcuts.get((fid, side), [])):
-                        pieces = (densify(simplify(r0)) for r0 in cut_outside(cpiece, wb, 0.5))
+                        pieces = (densify(simplify(r0)) for r0 in (cut_outside(cpiece, wb, 0.5) if detached else
+                                                                   cut_outside_curb(cpiece, wb, pts, 0.5 * w)))
                         for run in (pieces if detached else (r for p in pieces for r in _on_level(frame, elev, p))):
                             if len(run) < 2:
                                 continue

@@ -16,6 +16,7 @@ ribbons in one mesh draw in a fixed order and do not flicker). No collision: the
 terrain, whose surface masks carry the asphalt / dirt ground models. Pure given elev.
 """
 from runtimeprofiler import step as profile_step
+import logging
 import math
 import os
 
@@ -28,6 +29,8 @@ import heightmap
 import portals
 import shells
 import roadshape as _roadshape
+
+log = logging.getLogger("earthd.roadmesh")
 
 DRAPE_STEP = 2.0        # m between ribbon cross-sections (the physics block's lattice)
 # Metres above the physics ground, which grading.ROAD_LIFT raises under roads.
@@ -1221,6 +1224,17 @@ FOLLOW_TOL = 0.02       # m a road triangle may depart from the drawn ground ins
                         # the triangles); at 2 cm 1.7x in Baltimore, 5.7x on the E6 in Norway, 7.5x in San Francisco
 
 
+def _finite_ground(h, la, lo):
+    """h with a warning naming the first non-finite ground sample (a cold bake's road tile at the HRBT drew one corner
+    at +inf, 2026-12-22: its source not found on a warm cache; this names it next time). Unchanged."""
+    bad = ~np.isfinite(h)
+    if bad.any():
+        k = int(np.flatnonzero(bad)[0])
+        log.warning("road mesh ground: %d non-finite samples, first %r at %.6f, %.6f", int(bad.sum()), float(h[k]),
+                    float(np.ravel(la)[k]), float(np.ravel(lo)[k]))
+    return h
+
+
 def _height_grid(frame, elev, xy, q=None, cell=GRID_M, tris=None):
     """(grid [j, i], i0, j0): the terrain block's samples (elev on the cell lattice, rounded to the height quantum q
     as heightmap.write_png does) over the points xy (n, 2) and a sample around. One elev call. tris (m, 3) into xy:
@@ -1238,7 +1252,7 @@ def _height_grid(frame, elev, xy, q=None, cell=GRID_M, tris=None):
     if tris is None or not len(tris):
         gx, gy = np.meshgrid(np.arange(i0, i1 + 1) * cell, np.arange(j0, j1 + 1) * cell)
         la, lo, _ = frame.enu_to_geodetic(gx.ravel(), gy.ravel(), 0.0)
-        h = np.asarray(elev(la, lo), np.float64)
+        h = _finite_ground(np.asarray(elev(la, lo), np.float64), la, lo)
         u = np.asarray(frame.geodetic_to_enu(la, lo, h)[2], np.float64).reshape(gx.shape)
         if q:
             u = np.rint(u / q) * q
@@ -1259,7 +1273,7 @@ def _height_grid(frame, elev, xy, q=None, cell=GRID_M, tris=None):
         return _height_grid(frame, elev, xy, q, cell)
     ex, ey = (nodes % nx + i0) * cell, (nodes // nx + j0) * cell
     la, lo, _ = frame.enu_to_geodetic(ex.astype(np.float64), ey.astype(np.float64), 0.0)
-    h = np.asarray(elev(la, lo), np.float64)
+    h = _finite_ground(np.asarray(elev(la, lo), np.float64), la, lo)
     u = np.asarray(frame.geodetic_to_enu(la, lo, h)[2], np.float64)
     grid = np.full(ny * nx, np.nan)
     grid[nodes] = np.rint(u / q) * q if q else u
@@ -1301,7 +1315,11 @@ def drawn_ground(frame, drawn, xy, q=None, cell=GRID_M):
     grid = grid.reshape(ny, nx)
     fx, fy = gx - i, gy - j
     a, b, c, d = grid[lj, li], grid[lj, li + 1], grid[lj + 1, li], grid[lj + 1, li + 1]
-    z = np.where(fy > fx, a + fy * (c - a) + fx * (d - c), a + fx * (b - a) + fy * (d - b))
+    # (a weight-0 node not read, as earthfast terrain_at: one NaN node past a tile's far edge made its corner NaN)
+    def t(f, p, r):
+        with np.errstate(invalid="ignore"):
+            return np.where(f == 0.0, 0.0, f * (r - p))
+    z = np.where(fy > fx, a + t(fy, a, c) + t(fx, c, d), a + t(fx, a, b) + t(fy, b, d))
     return np.where(ok, z, np.nan)
 
 

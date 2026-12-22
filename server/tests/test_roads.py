@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import geodesy  # noqa: E402
 import mapgeom  # noqa: E402
 import roads  # noqa: E402
+import roadmesh  # noqa: E402
 import surface as sf  # noqa: E402
 
 LAT, LON = 39.2834, -76.5934
@@ -366,9 +367,7 @@ class BuildTileTest(unittest.TestCase):
         s = roads.road_specs(f)
         self.assertEqual(s[0].width, roads.LINK_M[1], "a one-way motorway ramp")
         self.assertGreater(s[1].width, 10.0, "the motorway itself")
-        # (a slip road under trunk class: its own lanes, not a freeway ramp's 13.1 m; kernel 740, the playtest of
-        # 2026-12-21: a one-lane urban primary_link in Rocky Mount VA drawn 8.3 m)
-        self.assertEqual(s[2].width, 2 * 4.0 + 2 * 0.5, "a two-way slip road")
+        self.assertEqual(s[2].width, roads.LINK_M[2], "a two-way slip road (no junctions: not one between roads)")
         self.assertEqual(roads.bridge_specs(features([[(0, 0), (100, 0)]], ["motorway"])), [None])
 
     def test_motorway_lanes_default_two_in_town_and_country(self):
@@ -1838,6 +1837,44 @@ class NamelessCarriagewaysTest(unittest.TestCase):
         self.assertAlmostEqual(got[1].width, 6.4, 1)
         self.assertIsNone(got[0].median, "no town median between them")
 
+    def test_a_nameless_motorway_s_carriageways_do_not_overlap(self):
+        """I-581 in Roanoke (earthfast 780): two nameless one-way motorway carriageways 11.5 m apart, 4 and 3 lanes,
+        drawn 22 m and 18 m: the median rail stood in both sides' lanes. They share the room by their lanes now; far
+        apart they keep their widths."""
+        a = roads.Spec(22.0, "paved", True, "motorway", True, dir=1, kmh=100.0, lanes=4)
+        b = roads.Spec(18.0, "paved", True, "motorway", True, dir=1, kmh=100.0, lanes=3)
+        for gap, capped in ((11.5, True), (40.0, False)):
+            f = features([[(0, 0), (0, 400)], [(gap, 400), (gap, 0)]], ["motorway", "motorway"], subtypes=["road", "road"])
+            f.attrs["name"] = np.array(["", ""], dtype=object)
+            got = roads.dual_carriageways(f, [a, b])
+            if capped:
+                self.assertLessEqual((got[0].width + got[1].width) / 2.0 + roads.DUAL_MIN_MEDIAN_M, gap + 0.05)   # (3 cm: the 3 lanes keep 3 m each)
+                self.assertGreater(got[0].width, got[1].width)
+            else:
+                self.assertEqual([got[0].width, got[1].width], [22.0, 18.0])
+
+    def test_a_nameless_motorway_beside_the_other_side_s_short_pieces(self):
+        """I-581 in Roanoke (earthfast 780): one side whole, the other cut in short pieces where its lanes change (none
+        DUAL_SHARE of the long side), the gap 24 m narrowing to 14: the long side takes the narrow gap's room, never
+        under its lanes; a piece going on from another of the same side is not beside it."""
+        def sp(lanes):
+            return roads.Spec(18.0, "paved", True, "motorway", True, dir=1, kmh=100.0, lanes=lanes)
+        long = [(0, 0), (0, 900), (0, 1200)]
+        back = [[(14, 1200), (14, 900)], [(14, 900), (24, 500)], [(24, 500), (24, 0)]]
+        f = features([long] + back, ["motorway"] * 4, subtypes=["road"] * 4)
+        f.attrs["name"] = np.array([""] * 4, dtype=object)
+        got = roads.dual_carriageways(f, [sp(3)] * 4)
+        self.assertLessEqual((got[0].width + got[1].width) / 2.0 + roads.DUAL_MIN_MEDIAN_M, 14.0 + 0.1)
+        self.assertGreaterEqual(got[0].width, 3 * 3.0)
+        self.assertEqual(got[3].width, 18.0, "24 m apart: its own width")
+        f = features([[(0, 0), (0, 400)], [(0, 400), (0, 800)]], ["motorway"] * 2, subtypes=["road"] * 2)
+        f.attrs["name"] = np.array(["", ""], dtype=object)
+        self.assertEqual([s.width for s in roads.dual_carriageways(f, [sp(3)] * 2)], [18.0, 18.0], "end to end")
+        # (a pinch at a gore keeps the lanes)
+        f = features([[(0, 0), (0, 400)], [(5, 400), (5, 0)]], ["motorway"] * 2, subtypes=["road"] * 2)
+        f.attrs["name"] = np.array(["", ""], dtype=object)
+        self.assertGreaterEqual(min(s.width for s in roads.dual_carriageways(f, [sp(3)] * 2)), 3 * 3.0)
+
     def test_a_fast_carriageway_past_houses_has_no_sidewalks(self):
         sp = roads.Spec(7.0, "paved", True, "primary", True, 2.5, 1, 100.0)
         self.assertFalse(roads.has_sidewalks(sp))
@@ -2628,6 +2665,11 @@ class JunctionTaperTest(unittest.TestCase):
         fork = features([[(-100.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (100.0, 3.0)], [(0.0, 0.0), (100.0, -3.0)]],
                         ["secondary", "secondary", "secondary"], widths=[(0, 7.0), (1, 13.0), (2, 13.0)])
         self.assertFalse(roads.road_tapers(fork)[0], "two roads going on: a split, no taper")
+        # (Tanyard Road's diagonal split, 37.0047,-79.8800: one branch dead straight on, the other 14 degrees off it -
+        # still a fork, the edge lines were drawn across the split)
+        skew = features([[(-100.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (100.0, 0.0)], [(0.0, 0.0), (100.0, 25.0)]],
+                        ["secondary", "secondary", "secondary"], widths=[(0, 7.0), (1, 13.0), (2, 7.0)])
+        self.assertFalse(roads.road_tapers(skew)[0], "a straight branch and a slanting one: a split, no taper")
 
 class NamedServiceStreetTest(unittest.TestCase):
     def test_a_named_service_way_is_a_street(self):
@@ -2648,6 +2690,119 @@ class NamedServiceStreetTest(unittest.TestCase):
             self.assertAlmostEqual(roads._named_service_streets(f, got[:1] + [None] * 4)[0].width, street)
             off = roads._named_service_streets(f, [got[0]._replace(width=4.0)] + [None] * 4)
             self.assertAlmostEqual(off[0].width, 4.0)
+
+class SlipLaneTest(unittest.TestCase):
+    """Pell Avenue's slip lane in Rocky Mount VA (w307666016, the playtest of 2026-12-21): a one-lane primary_link
+    between two primaries drawn 8.3 m, a freeway ramp's width. Between ordinary roads at grade it takes its own lanes;
+    a ramp of an interchange, a link on a structure or crossing a road unjoined (Vienna's lids, GitHub #1083), or one
+    within SLIP_RAMP_CLEAR_M of a motorway keeps the ramp width."""
+
+    def build(self, extra=(), classes=("primary", "primary"), extra_classes=()):
+        lines = [[(0.0, 0.0), (200.0, 0.0)], [(200.0, 0.0), (200.0, 200.0)], [(150.0, 0.0), (200.0, 50.0)]]
+        lines += list(extra)
+        f = features(lines, list(classes) + ["primary"] + list(extra_classes))
+        f.rules["subclass"] = rules([(2, "link")])
+        f.rules["oneway"] = rules([(2, 1.0)], "float")
+        f.rules["connectors"] = rules([(0, "a", 0.0, 0.0), (0, "s", 0.75, 0.75), (0, "c", 1.0, 1.0),
+                                       (1, "c", 0.0, 0.0), (1, "e", 0.25, 0.25), (1, "d", 1.0, 1.0),
+                                       (2, "s", 0.0, 0.0), (2, "e", 1.0, 1.0)])
+        f.attrs["src_record"] = np.array([f"w{k + 1}@1" for k in range(len(lines))])
+        return roads.road_specs(f)[2].width
+
+    def test_slip_lane_widths(self):
+        lane = 1 * roads.SLIP_LANE_M + 2 * roads.SLIP_EDGE_M
+        self.assertAlmostEqual(self.build(), lane, msg="a slip lane between two primaries")
+        with unittest.mock.patch.object(roads, "SLIP_LANES_ON", False):
+            ramp = self.build()
+        self.assertGreater(ramp, lane)
+        self.assertAlmostEqual(self.build(classes=("primary", "trunk")), ramp, msg="an end on a trunk road")
+        self.assertAlmostEqual(self.build(extra=[[(160.0, 40.0), (190.0, 10.0)]], extra_classes=["residential"]),
+                               ramp, msg="a road crossing it unjoined: an overpass")
+        self.assertAlmostEqual(self.build(extra=[[(120.0, 60.0), (220.0, 60.0)]], extra_classes=["motorway"]),
+                               ramp, msg="in an interchange")
+
+
+class ThroughDrivewayTest(unittest.TestCase):
+    def test_a_us_driveway_between_two_streets_is_a_street(self):
+        """w20017010 in Rocky Mount VA: service=driveway, 350 m between two streets with 8 houses along it, drawn
+        4 m. A US driveway joining non-service roads at both ends is widened; a dead end, one onto a service way, a
+        European one (no state) stay narrow."""
+        sp = roads.Spec(4.0, "paved", False, "service", False, 2.5, 0, state="VA")
+        res = roads.Spec(9.0, "paved", False, "residential", False, 2.5, 0, state="VA")
+        out = [sp, res, res, sp._replace(state=None)]
+        ends = {0: ["a", "b"], 3: ["a", "b"]}
+        at = {"a": [0, 1, 3], "b": [0, 2, 3]}
+        self.assertTrue(roads._through_driveway(0, "driveway", ends, at, out))
+        self.assertFalse(roads._through_driveway(0, "parking_aisle", ends, at, out))
+        self.assertFalse(roads._through_driveway(3, "driveway", ends, at, out), "not in the US")
+        self.assertFalse(roads._through_driveway(0, "driveway", {0: ["a"]}, at, out), "a dead end")
+        self.assertFalse(roads._through_driveway(0, "driveway", ends, {"a": [0, 1], "b": [0]}, out), "an end alone")
+
+
+class NamedMotorwayOverlapTest(unittest.TestCase):
+    def test_parallel_named_carriageways_share_the_room(self):
+        """The Hampton Roads Bridge-Tunnel (36.9665,-76.2949): the old trestle ("Hampton Roads Beltway") and the new
+        one ("... Expansion Project") beside it, both eastbound, 2 lanes, 10.2 m apart, drawn 14 m each: the guardrails
+        stood in the other's lanes. Unpaired named carriageways are capped to the room between them; a tunnel under
+        an open carriageway is not beside it."""
+        def pair(flags=()):
+            f = features([[(0.0, 0.0), (400.0, 0.0)], [(0.0, 8.0), (400.0, 8.0)]], ["motorway", "motorway"],
+                         flags=flags)
+            f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+            f.rules["lanes"] = rules([(0, 2.0), (1, 2.0)], "float")
+            f.attrs["name"] = np.array(["Hampton Roads Beltway", "Expansion Project"])
+            return roads.road_specs(f)
+        got = pair()
+        self.assertLessEqual(got[0].width / 2 + got[1].width / 2, 8.0 + 1e-6, "no overlap")
+        self.assertGreater(pair([(1, "is_tunnel", 0.0, 0.4)])[0].width, got[0].width,
+                           "a tunnel under it (along part of it): not capped")
+
+
+class UrbanPerWayTest(unittest.TestCase):
+    def test_one_osm_way_is_town_or_country_as_a_whole(self):
+        """Rocky Mount VA: one OpenStreetMap way, cut into Overture segments, flipped 7.1 / 11.2 m from piece to
+        piece as each read the land cover alone. The pieces of a way share one town-or-country reading."""
+        def run(recs):
+            f = features([[(0.0, 0.0), (300.0, 0.0)], [(300.0, 0.0), (400.0, 0.0)]], ["secondary", "secondary"])
+            f.attrs["src_record"] = np.array(recs)
+            return roads.road_specs(f, lambda la, lo: (np.asarray(lo) - LON) * M_LON < 300.0)
+        one = run(["w5@1", "w5@2"])
+        self.assertEqual(one[0].urban, one[1].urban)
+        self.assertAlmostEqual(one[0].width, one[1].width)
+        two = run(["w5@1", "w6@1"])
+        self.assertNotEqual(two[0].urban, two[1].urban, "two ways: each its own")
+
+
+class CurbCutTest(unittest.TestCase):
+    def test_a_walk_stops_where_its_curb_enters_another_carriageway(self):
+        """Pell Avenue, Rocky Mount VA (37.0057,-79.8789): a slip road's sidewalk meeting a primary at a shallow angle
+        was cut where its centre line entered the primary, its curb corner already 1 m inside the carriageway. The
+        curb edge (toward the walk's own road) is tested too."""
+        own = np.array([[0.0, 0.0], [100.0, 0.0]])                  # the walk's road, the walk 4 m north of it
+        walk = np.array([[0.0, 4.0, 0.0], [100.0, 4.0, 0.0]])
+        other = [(np.array([[50.0, -50.0], [150.0, 50.0]]), 4.0)]   # a carriageway crossing at 45 degrees
+        centre = roads.cut_outside(walk, other, 0.5)
+        curb = roads.cut_outside_curb(walk, other, own, 1.0, 0.5)
+        end = lambda pieces: max(float(p[:, 0].max()) for p in pieces)
+        self.assertLess(end(curb), end(centre) - 0.5, "the curb's corner reaches the carriageway first")
+        with mock.patch.object(roads, "WALK_CURB_CUT_ON", False):
+            self.assertAlmostEqual(end(roads.cut_outside_curb(walk, other, own, 1.0, 0.5)), end(centre))
+
+
+class DrawnGroundNanTest(unittest.TestCase):
+    def test_a_nan_sample_beyond_the_far_edge_stays_out(self):
+        """Road tile 1,-1,-1 near the HRBT (2026-12-22): a ground sample beyond the tile's far corner was NaN; the
+        bilinear weight 0 times NaN made the corner vertex NaN, the drape's min() then +inf, and the tile failed to
+        write. A point on the grid line takes nothing from the samples beyond it."""
+        cell = roadmesh.GRID_M
+
+        def drawn(lat, lon):
+            e, n = (np.asarray(lon) - LON) * M_LON, (np.asarray(lat) - LAT) * M_LAT
+            return np.where((e > 2 * cell + 0.5) | (n > 2 * cell + 0.5), np.nan, 5.0)
+        z = roadmesh.drawn_ground(FRAME, drawn, np.array([[2 * cell, 2 * cell], [cell, cell]]))
+        self.assertTrue(np.all(np.isfinite(z)), z)
+        self.assertTrue(np.allclose(z, 5.0, atol=0.1), z)
+
 
 if __name__ == "__main__":
     unittest.main()

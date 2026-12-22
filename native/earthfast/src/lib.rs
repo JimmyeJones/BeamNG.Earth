@@ -5703,7 +5703,16 @@ fn terrain_at(grid: &numpy::ndarray::ArrayView2<f64>, i0: i64, j0: i64, cell: f6
     let (fx, fy) = (gx - i as f64, gy - j as f64);
     let (li, lj) = (li as usize, lj as usize);
     let (a, b, c, d) = (grid[[lj, li]], grid[[lj, li + 1]], grid[[lj + 1, li]], grid[[lj + 1, li + 1]]);
-    if fy > fx { a + fy * (c - a) + fx * (d - c) } else { a + fx * (b - a) + fy * (d - b) }
+    // (a weight-0 node not read: a point on a tile's far edge or corner sits in the square past it, and one NaN node
+    // there made it NaN (0 x NaN), +inf after follow_tris' cap: the HRBT tile 1,-1,-1 lost every road, 2026-12-22)
+    let t = |f: f64, p: f64, q: f64| if f == 0.0 { 0.0 } else { f * (q - p) };
+    if fy > fx { a + t(fy, a, c) + t(fx, c, d) } else { a + t(fx, a, b) + t(fy, b, d) }
+}
+
+/// x.min(cap) keeping a NaN (f64::min returns the other operand: missing ground under an uncapped cell became +inf)
+#[inline]
+fn nan_min(x: f64, cap: f64) -> f64 {
+    if x.is_nan() { x } else { x.min(cap) }
 }
 
 /// roadmesh.build's road surface on the terrain block: triangles (t, 3) over points (n, 2), uvs (n, 2), each given
@@ -5870,7 +5879,7 @@ fn follow_tris<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, uv: PyRead
                 }
                 for (k, q) in tri.iter().enumerate() {
                     let cz = if clear.is_finite() { whole_cap } else { cap(q[0], q[1]) };
-                    p_out.push([q[0], q[1], z[k].min(cz)]);
+                    p_out.push([q[0], q[1], nan_min(z[k], cz)]);
                     uv_out.push([q[2], q[3]]);
                 }
                 t_out.push([base, base + 1, base + 2]);
@@ -5940,7 +5949,7 @@ fn follow_tris<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, uv: PyRead
                         if forced { tz = z[0] + s * (z[1] - z[0]) + t * (z[2] - z[0]); }
                         cut.push((p_out.len(), corners, [1.0 - s - t, s, t], tz, cz));
                     }
-                    p_out.push([q[0], q[1], tz.min(cz)]);
+                    p_out.push([q[0], q[1], nan_min(tz, cz)]);
                     uv_out.push([q[2], q[3]]);
                 }
                 for a in 1..(poly.len() as i64 - 1) {
@@ -5953,12 +5962,12 @@ fn follow_tris<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, uv: PyRead
         // corners' raises interpolated; the step cap wins)
         for (base, vi, zr, cp) in whole.iter() {
             for k in 0..3 {
-                p_out[base + k][2] = (zr[k] + raise[vi[k]]).min(cp[k]);
+                p_out[base + k][2] = nan_min(zr[k] + raise[vi[k]], cp[k]);
             }
         }
         for (i, vi, w, tz, cz) in cut.iter() {
             let r = (w[0] * raise[vi[0]] + w[1] * raise[vi[1]] + w[2] * raise[vi[2]]).max(0.0);
-            p_out[*i][2] = (tz + r).min(*cz);
+            p_out[*i][2] = nan_min(tz + r, *cz);
         }
         (p_out, uv_out, t_out, src)
     });
