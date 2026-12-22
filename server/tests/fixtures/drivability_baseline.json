@@ -50,25 +50,15 @@
   }
  },
  "a61_928": {
-  "steps": 64,
+  "steps": 49,
   "parts": {
    "bridge:b62acf67-af2f-4d3d-a6fc-89f53295a925": {
     "step_m": 0.0108,
     "grade": 0.0139,
     "lift_g": 0.2082
    },
-   "ground:b62acf67-af2f-4d3d-a6fc-89f53295a925": {
-    "step_m": 7.2935,
-    "grade": 0.0116,
-    "lift_g": 0.0283
-   },
-   "ground:ceb36d5a-d36a-4615-b2c7-94a4c6937e97": {
-    "step_m": 6.5874,
-    "grade": 0.0118,
-    "lift_g": 0.0304
-   },
    "ground:e72a543d-4c89-4932-9678-59e8c82ef438": {
-    "step_m": 0.7555,
+    "step_m": 0.7554,
     "grade": 0.0,
     "lift_g": 0.0
    }
@@ -100,7 +90,7 @@
   }
  },
  "boston_bowker": {
-  "steps": 136,
+  "steps": 115,
   "parts": {
    "bridge:347fec82-6337-4d8a-8851-d0e47606773c": {
     "step_m": 0.1954,
@@ -165,7 +155,7 @@
    "ground:3847f614-f6ad-4b9c-9361-09e53bc363f6": {
     "step_m": 0.1233,
     "grade": 0.0624,
-    "lift_g": 0.5798
+    "lift_g": 0.5813
    },
    "ground:3cd5f587-05ba-484e-9cc2-c9cb050bb805": {
     "step_m": 0.023,
@@ -179,8 +169,8 @@
    },
    "ground:64dc338c-cfdb-4df3-abda-123224c4adf6": {
     "step_m": 0.2032,
-    "grade": 0.1093,
-    "lift_g": 0.8225
+    "grade": 0.1094,
+    "lift_g": 0.8227
    },
    "ground:6f5f3464-6d22-47f6-8a87-c02c13f56fd6": {
     "step_m": 0.1493,
@@ -219,11 +209,11 @@
    },
    "ground:d26fb6db-9d90-49d3-aae7-4ddd7755f56c": {
     "step_m": 0.0176,
-    "grade": 0.1024,
-    "lift_g": 1.6055
+    "grade": 0.1026,
+    "lift_g": 1.6033
    },
    "ground:d9ad1a8f-2f25-4645-91a7-71632a8dcc1b": {
-    "step_m": 0.3721,
+    "step_m": 0.2033,
     "grade": 0.0133,
     "lift_g": 0.2401
    }
@@ -711,11 +701,6 @@
     "step_m": 0.0245,
     "grade": 0.0531,
     "lift_g": 0.6292
-   },
-   "ground:c477911f-be06-4703-bb3d-d304b707b3ac~lanes701012671-1000000000": {
-    "step_m": 0.0071,
-    "grade": 0.0642,
-    "lift_g": 0.2032
    },
    "ground:c722a6ce-d451-4293-9964-7fde75d2dbd4": {
     "step_m": 0.2392,
@@ -1579,7 +1564,7 @@
   }
  },
  "riva_gardesana": {
-  "steps": 12,
+  "steps": 11,
   "parts": {
    "bridge:1b0c91f1-2de3-4429-9b04-012efa9429fe": {
     "step_m": 0.2697,
@@ -1588,8 +1573,8 @@
    },
    "bridge:61527e5f-c205-41c9-8f24-bdcc81946211": {
     "step_m": 0.1182,
-    "grade": 0.0734,
-    "lift_g": 0.8764
+    "grade": 0.0736,
+    "lift_g": 0.879
    },
    "bridge:a8a2d516-4d1a-4033-b21e-d2ea606e4b63": {
     "step_m": 1.3333,
@@ -1602,9 +1587,9 @@
     "lift_g": 1.0606
    },
    "ground:1b0c91f1-2de3-4429-9b04-012efa9429fe": {
-    "step_m": 0.0657,
-    "grade": 0.0916,
-    "lift_g": 0.9525
+    "step_m": 0.0623,
+    "grade": 0.0663,
+    "lift_g": 0.66
    },
    "ground:2998b2fd-495c-4eeb-82d5-dc05ea270856": {
     "step_m": 0.0602,
@@ -1625,16 +1610,11 @@
     "step_m": 0.0395,
     "grade": 0.0354,
     "lift_g": 0.2273
-   },
-   "ground:d1e3bd1a-3c6d-45eb-893f-a1e0d0dd1f54": {
-    "step_m": 0.1096,
-    "grade": 0.0,
-    "lift_g": 0.0
    }
   }
  },
  "riva_pontera_tunnel": {
-  "steps": 47,
+  "steps": 49,
   "parts": {
    "bridge:37df2d39-f647-49a8-ada8-0344c81bb17f": {
     "step_m": 0.118,
@@ -1677,7 +1657,7 @@
     "lift_g": 0.0
    },
    "ground:b7a10fd8-ea29-4a77-b22c-ec3ad2fb456d": {
-    "step_m": 0.2262,
+    "step_m": 0.2057,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -1719,7 +1699,7 @@
   }
  },
  "tamar_bridge_1112": {
-  "steps": 46,
+  "steps": 41,
   "parts": {
    "bridge:4e06ec6a-61f7-41dc-ba40-30345db4afb1": {
     "step_m": 0.051,
@@ -1746,11 +1726,6 @@
     "grade": 0.0584,
     "lift_g": 0.8332
    },
-   "ground:37e3c8cc-aaff-46d1-8503-66f9256f06f7": {
-    "step_m": 1.5245,
-    "grade": 0.0,
-    "lift_g": 0.0
-   },
    "ground:501cc40b-375d-41a0-8f9f-256765c8d571": {
     "step_m": 0.1095,
     "grade": 0.0,
@@ -1776,6 +1751,11 @@
     "grade": 0.0,
     "lift_g": 0.0
    },
+   "ground:a0e533e9-7792-45eb-9a77-8a08c1f893ab": {
+    "step_m": 0.1144,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
    "ground:b500b5d7-f195-47ac-a755-9f49e56f2871": {
     "step_m": 0.0157,
     "grade": 0.0594,
@@ -1797,7 +1777,7 @@
     "lift_g": 0.0
    },
    "ground:f9e46443-5a03-42d9-8320-f442e0f5dd0f": {
-    "step_m": 0.2215,
+    "step_m": 0.2087,
     "grade": 0.0,
     "lift_g": 0.0
    },
