@@ -2031,8 +2031,8 @@ NB_MIN_M2 = 60.0        # a neighbour's footprint at least (a mapped kiosk says 
 def neighbour_tops(rings, attrs, mins):
     """{index: top m} for the footprints of a tile (local rings, their attrs and min heights) that lidar_wants (no
     height, no floors, not a house or a shed) with NB_MIN mapped neighbours within NB_R_M: the NB_Q percentile of those
-    neighbours' tops (a mapped height, not a machine-learned one; else MAPPED_STOREY_M a mapped storey). Parts, raised
-    footprints and landmarks are no neighbours."""
+    neighbours' tops (a mapped height; else MAPPED_STOREY_M a mapped storey; else a machine-learned or lidar height read
+    as its mean, ML_MEAN_SHARE). Parts, raised footprints and landmarks are no neighbours."""
     if not NB_ON or len(rings) < NB_MIN + 1:
         return {}
     kc, kh, want = [], [], []
@@ -2045,8 +2045,11 @@ def neighbour_tops(rings, attrs, mins):
         h = float(h) if h is not None and np.isfinite(h) and h > 0 else None
         nf = float(nf) if nf is not None and np.isfinite(nf) and nf > 0 else None
         src = str(at.get("height_src") or "")
+        # (a mapped height; else mapped storeys, over a machine-learned height too (plan's floors win where the two
+        # disagree); else a mean height (ML, lidar) as its source reads: ML_MEAN_SHARE)
         top = h if h is not None and src not in MEAN_HEIGHT_SOURCES else \
-            nf * MAPPED_STOREY_M + 0.6 if h is None and nf is not None else None
+            nf * MAPPED_STOREY_M + 0.6 if nf is not None else \
+            h / ML_MEAN_SHARE.get(src, 1.0) if h is not None else None
         if top is not None and area >= NB_MIN_M2:
             kc.append(r.mean(0))
             kh.append(top)

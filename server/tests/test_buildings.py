@@ -794,8 +794,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(s.floors, 6)
 
     def test_neighbour_tops_lower_quartile_of_mapped(self):
-        # six mapped towers round a footprint without data: it takes their lower quartile; houses, sheds, small and
-        # machine-learned neighbours and a mapped house's own lack of data do not count
+        # six mapped towers and a machine-learned one round a footprint without data: it takes their lower quartile;
+        # a small neighbour and a mapped house's own lack of data do not count
         rings = [rect(i * 22.0, 0, 20, 20) for i in range(6)] + [rect(0, 40, 20, 20), rect(30, 40, 20, 20),
                                                                    rect(60, 40, 6, 6), rect(90, 40, 20, 20)]
         attrs = [{"class": "", "height": h} for h in (20.0, 30.0, 40.0, 50.0, 60.0, 70.0)] + [
@@ -803,7 +803,8 @@ class PlanTest(unittest.TestCase):
             {"class": "", "height": 99.0, "height_src": "Microsoft ML Buildings"}]
         tops = bld.neighbour_tops(rings, attrs, [0.0] * len(rings))
         self.assertEqual(set(tops), {6})
-        self.assertAlmostEqual(tops[6], float(np.percentile([20, 30, 40, 50, 60, 70], bld.NB_Q)))
+        self.assertAlmostEqual(tops[6], float(np.percentile([20, 30, 40, 50, 60, 70, 99.0 / 0.85], bld.NB_Q)),
+                               msg="a machine-learned height counts as its mean (ML_MEAN_SHARE)")
         few = bld.neighbour_tops(rings[3:7], attrs[3:7], [0.0] * 4)
         self.assertEqual(few, {}, "fewer than NB_MIN mapped neighbours: the prediction")
         with mock.patch.object(bld, "NB_ON", False):
