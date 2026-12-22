@@ -161,6 +161,118 @@ def plan_line(x0, x1, y, kind="paved", cls="residential", w=6.0):
     return grading.Plan(xy[keep], z[keep], width / 2 + grading.shoulder(spec)), spec
 
 
+class DrawnCoreTest(unittest.TestCase):
+    """The ground is flat across the road as it is drawn and its shoulder, no wider: the ramps of the Springfield
+    interchange (38.7900,-77.1800), drawn 8.3 m wide, lay on 16 m of flat ground (their class's 14 m, a carriageway's)."""
+
+    def planner(self, feats, urban=None):
+        class Md:
+            def cell(self, key, layers=(), kind=None):
+                return types.SimpleNamespace(layers={"roads": feats})
+
+            def has(self, key, layer):
+                return True
+        store = types.SimpleNamespace(surface=None if urban is None else types.SimpleNamespace(urban=urban))
+        return grading._Planner(FRAME, Md(), lambda la, lo: np.zeros(np.shape(la)), store=store)
+
+    def cores(self, feats, urban=None):
+        return self.planner(feats, urban)._cores(feats, roads.road_specs(feats))
+
+    def ramp(self, lanes="1"):
+        f = features([[(0.0, 0.0), (300.0, 0.0)]], ["motorway"])
+        f.rules["subclass"] = rules([(0, "link")])
+        f.rules["oneway"] = rules([(0, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array([lanes], dtype=object)
+        return f
+
+    def test_a_ramp_is_graded_as_wide_as_it_is_drawn(self):
+        for lanes in ("1", "2"):
+            f = self.ramp(lanes)
+            sp = roads.road_specs(f)[0]
+            self.assertTrue(sp.link)
+            self.assertAlmostEqual(sp.width, roads.LINK_M[int(lanes)])
+            for urban in (None, lambda la, lo: np.ones(np.shape(la), bool)):
+                (half, road_half, _least), _t = self.cores(f, urban)[0]
+                self.assertAlmostEqual(road_half, sp.width / 2)
+                self.assertAlmostEqual(half, sp.width / 2 + grading.SHOULDER_M)
+
+    def test_the_town_test_decides_as_for_the_drawn_road(self):
+        f = features([[(0.0, 0.0), (300.0, 0.0)]], ["residential"])
+        town = lambda la, lo: np.ones(np.shape(la), bool)       # noqa: E731
+        country = lambda la, lo: np.zeros(np.shape(la), bool)   # noqa: E731
+        t, c = roads.road_specs(f, town)[0], roads.road_specs(f, country)[0]
+        self.assertGreater(t.width, c.width + 1.0)
+        self.assertAlmostEqual(self.cores(f, country)[0][0][0], c.width / 2 + grading.RURAL_MINOR_SHOULDER_M)
+        self.assertGreaterEqual(self.cores(f, town)[0][0][0], t.width / 2 + grading.RURAL_MINOR_SHOULDER_M)
+        self.assertAlmostEqual(self.cores(f, town)[0][0][1], c.width / 2, msg="its parking lanes hold no ground")
+        self.assertGreaterEqual(self.cores(f, None)[0][0][0], t.width / 2, "not known: it covers either")
+
+    def test_a_copy_in_each_cell_gives_one_core(self):
+        """The town test pools a way's pieces by cell: a road drawn as a street in one cell and a country road in the
+        next has the wider's ground whichever cell plans it."""
+        a, b = (features([[(0.0, 0.0), (300.0, 0.0)]], ["residential"]) for _ in range(2))
+        specs = roads.road_specs(a)
+        town = lambda la, lo: np.ones(np.shape(la), bool)       # noqa: E731
+        wide = roads.road_specs(b, town)
+        for f in (a, b):
+            g = self.planner(f)
+            with unittest.mock.patch.object(roads, "_context_layers", lambda feats, i, r: [a, b]), \
+                    unittest.mock.patch.object(g, "_town_specs",
+                                               lambda f: (specs, [()]) if f is a else (wide, [()])):
+                got = g._cores(f, specs)[0][0]
+            self.assertAlmostEqual(got[0], grading.flat_half(wide[0]))
+
+    @staticmethod
+    def fitted(y, z, half, rid, fit=None):
+        x = np.arange(0., 201., 4.)
+        p = grading.Plan(np.c_[x, np.full(len(x), y)], np.full(len(x), z) if np.isscalar(z) else z(x), half,
+                         road_half=half - 1.)
+        p.rid, p.rank, p.fit = rid, 100, fit
+        return p
+
+    def laid_out(self, *others, z=0., abut=(False, False)):
+        """(half of the ground, half of the carriageway) by segment of a ramp planned 16 m wide and drawn 8.3 m."""
+        p = self.fitted(0., z, 8., 1, (5.15, 4.15, None))
+        p.abut = abut
+        plans = [p, *others]
+        pack = grading.fit_cores(plans)
+        m = np.asarray(pack.of) == 0
+        return np.asarray(pack.h)[m], np.asarray(pack.rh)[m]
+
+    def test_the_ground_is_laid_out_as_wide_as_the_road_is_drawn(self):
+        h, rh = self.laid_out()
+        np.testing.assert_allclose(h, 5.15)
+        np.testing.assert_allclose(rh, 4.15)
+
+    def test_the_planned_ground_stays_where_another_road_leaves_no_room_for_a_slope(self):
+        h, rh = self.laid_out(self.fitted(11., 4., 8., 2))
+        np.testing.assert_allclose(h, 8., err_msg="4 m higher, 11 m off")
+        np.testing.assert_allclose(rh, 7.)
+        self.assertAlmostEqual(float(self.laid_out(self.fitted(11., 0., 8., 2))[0].max()), 5.15, msg="at its level")
+        self.assertAlmostEqual(float(self.laid_out(self.fitted(30., 4., 8., 2))[0].max()), 5.15, msg="far off")
+
+    def test_the_next_piece_of_a_road_up_a_hill_is_no_other_level(self):
+        q = self.fitted(0., lambda x: .08 * (x + 200.), 8., 2)
+        q.xy = q.xy + [200., 0.]
+        self.assertAlmostEqual(float(self.laid_out(q, z=lambda x: .08 * x)[0].max()), 5.15)
+
+    def test_a_bridge_end_keeps_its_fill(self):
+        h, _rh = self.laid_out(abut=(True, False))
+        self.assertAlmostEqual(float(h[0]), 8.)
+        self.assertAlmostEqual(float(h[-1]), 5.15)
+
+    def test_the_drawn_road_is_kept_with_the_plans(self):
+        import plancache
+        ps = [("a", self.fitted(0., 0., 8., 1, (5.15, 4.15, np.array([[0., 0., 1.5]])))),
+              ("b", self.fitted(9., 0., 8., 2, (6., 5., None))), ("c", self.fitted(20., 0., 8., 3))]
+        arrays = {}
+        plancache._pack_plans(arrays, ps)
+        got = plancache._plans_from(plancache._plans_meta(ps), type("F", (dict,), {"files": list(arrays)})(arrays))
+        self.assertEqual(got[0][1].fit[:2], (5.15, 4.15))
+        np.testing.assert_array_equal(got[0][1].fit[2], [[0., 0., 1.5]])
+        self.assertEqual([p.fit for _f, p in got[1:]], [(6., 5., None), None])
+
+
 class GradePointsTest(unittest.TestCase):
     def grid(self):
         xs, ys = np.meshgrid(np.arange(-60.0, 60.1, 1.0), np.arange(-40.0, 40.1, 1.0))
