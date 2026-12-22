@@ -2867,6 +2867,20 @@ class DividedRoadTest(unittest.TestCase):
         other = self.pair(10.0, names=("Franklin Road", "Access Road"))
         self.assertAlmostEqual(other[0].width, self.pair(20.0)[0].width, msg="another road beside it")
 
+    def test_a_town_side_holds_its_lanes(self):
+        """Hampton's Mercury Boulevard (37.0388,-76.4015): four lanes drawn 3.5 m wide in town."""
+        f = features([[(0.0, 0.0), (400.0, 0.0)], [(400.0, 21.0), (0.0, 21.0)], [(0.0, 4.0), (400.0, 4.0)]], ["trunk"] * 3)
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0), (2, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array(["4", "4", "4"], dtype=object)
+        f.attrs["name"] = np.array(["Mercury Boulevard"] * 2 + ["Other Road"])
+        town = lambda la, lo: np.ones(np.shape(la), bool)  # noqa: E731
+        sp = roads.road_specs(f, town)
+        self.assertTrue(sp[0].urban)
+        cramped = [s._replace(width=3.5, median=0.0) if i == 0 else s for i, s in enumerate(sp)]
+        got = roads._divided_rooms(f, cramped)
+        self.assertGreaterEqual(got[0].width, 0.6 * 4 * roads.LANE_W["trunk"])
+        self.assertEqual(got[1:], cramped[1:], "a side wide enough for its lanes stays")
+
     def test_each_cells_copy_decides_alike(self):
         """The kernel pairs a road with what its own cell holds: 9.2 m and 9.6 m (no median) in two cells."""
         import mapcells
