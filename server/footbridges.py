@@ -42,6 +42,19 @@ CLEAR_ROAD_M = 4.5          # m its underside stands over a carriageway under it
 RAISE_ON = os.environ.get("BNE_FOOT_RAISE", "on") != "off"
 RAISE_GRADE = 0.125
 RAISE_MAX_M = 6.0
+# A footbridge over a railway (a ground piece of a drawn line, railways.parts) clears its track too: its underside
+# CLEAR_RAIL_M over the track's ground (the bed line the track is graded to; the railheads stand ~0.6 m over it), so
+# ~5.9 m over the rails, where a train and its wires pass. Mapped with its ends on the ground (its stairs other ways), it
+# lay as for any ground: 1-3 m over the ballast (Roanoke's footbridge over the Norfolk Southern main line by the Hotel
+# Roanoke, 37.2732 N 79.9394 W: 3.2-3.5 m over the ballast, a train's height is 4.5-6 m). It rises as over a street
+# (RAISE_GRADE ramps, the ends standing up as at stairs where they cannot reach them), by RAIL_RAISE_MAX_M over its line
+# at most (a footbridge on level ground asks CLEAR_RAIL_M + DECK_D): a railway never leaves a footbridge out (the rise
+# past that is not made). RAIL_REACH_M: from the track's centre line (its ballast's top and a little).
+# BNE_FOOT_RAIL_CLEAR=off: as before.
+RAIL_CLEAR_ON = os.environ.get("BNE_FOOT_RAIL_CLEAR", "on") != "off"
+CLEAR_RAIL_M = 6.5
+RAIL_RAISE_MAX_M = 7.5
+RAIL_REACH_M = 2.5
 LEN_RANGE_M = (4.0, 400.0)  # a bridge piece's length (shorter: a culvert's boardwalk; longer: bad data)
 PIER_EVERY = 20.0           # m between piers
 PIER_ALONG = 0.6            # m
@@ -84,6 +97,8 @@ class Footbridge:
     # per point: 0, or ON_GROUND_ROAD / ON_ROAD_BRIDGE where its cross-section reaches a road's carriageway (TRIM_ON;
     # None: nowhere)
     on_road: tuple | None = field(default=None, compare=False)
+    # per point: over a railway track's ground piece (RAIL_CLEAR_ON; None: nowhere)
+    over_rail: tuple | None = field(default=None, compare=False)
 
 
 def _layer(feats, i):
@@ -172,7 +187,35 @@ def parts(frame, cells, box, reach=REACH_M):
                                            None if on is None or not on.any() else tuple(int(v) for v in on))
                         out.append((fid, xy, w, style))
     out.sort(key=lambda p: (p[0], float(p[1][0, 0]), float(p[1][0, 1])))
+    if RAIL_CLEAR_ON and out:
+        tracks = [np.asarray(xy, np.float64)[:, :2] for _f, _c, kind, xy in railways.parts(frame, cells, near, reach=0.0)
+                  if kind == "ground" and len(xy) >= 2]
+        if tracks:
+            out = [(fid, xy, w, _with_rail(style, over_tracks(xy, tracks))) for fid, xy, w, style in out]
     return out
+
+
+def over_tracks(xy, tracks, reach=RAIL_REACH_M):
+    """Per point of xy (k, 2): within reach of a track's centre line (tracks: [(m, 2)]). Pure."""
+    xy = np.asarray(xy, np.float64)
+    on = np.zeros(len(xy), bool)
+    lo, hi = xy.min(0) - reach, xy.max(0) + reach
+    for line in tracks:
+        if len(line) < 2 or (line.max(0) < lo).any() or (line.min(0) > hi).any():
+            continue
+        a, b = line[:-1], line[1:]
+        d = b - a
+        L2 = np.maximum((d * d).sum(1), 1e-12)
+        t = np.clip(((xy[:, None, :] - a[None]) * d[None]).sum(2) / L2[None], 0.0, 1.0)
+        dist = dnp.hypot(*(xy[:, None, :] - (a[None] + t[..., None] * d[None])).transpose(2, 0, 1)).min(1)
+        on |= dist <= reach
+    return on
+
+
+def _with_rail(style, on):
+    if not on.any():
+        return style
+    return Footbridge(style.material, style.light, style.on_road, tuple(bool(v) for v in on))
 
 
 def road_decks(frame, cells, box):
@@ -320,10 +363,11 @@ def _over_roads(xy, crossers):
     return on
 
 
-def deck(xy, zg, crossers):
+def deck(xy, zg, crossers, over_rail=None):
     """The walking surface's heights (k,) of a bridge piece xy (k, 2) over the ground zg (k,) there (the drawn ground:
     a road under it is its surface): the straight line between its ends, raised over the carriageways of crossers
-    (RAISE_*); None where it does not clear what it crosses (CLEAR_*). Pure."""
+    (RAISE_*) and over the railway tracks at over_rail's points (per point, or None: CLEAR_RAIL_M); None where it does
+    not clear what it crosses (CLEAR_*). Pure."""
     import railways
     s = railways._arc(xy)
     L = float(s[-1])
@@ -342,6 +386,12 @@ def deck(xy, zg, crossers):
         if float(np.max(up - z)) > RAISE_MAX_M:
             return None
         z = np.maximum(z, up)
+    if RAIL_CLEAR_ON and over_rail is not None:
+        rail = mid & np.asarray(over_rail, bool)
+        if ((z - DECK_D - zg)[rail] < CLEAR_RAIL_M).any():
+            need = np.where(rail, zg + DECK_D + CLEAR_RAIL_M, -np.inf)
+            up = np.max(need[None, :] - RAISE_GRADE * np.abs(s[:, None] - s[None, :]), axis=1)
+            z = np.maximum(z, np.minimum(up, z + RAIL_RAISE_MAX_M))
     room = z - DECK_D - zg
     if (z[mid] < zg[mid] - BURIED_M).any() or room[mid].max() < CLEAR_GROUND_M:
         return None                 # (in the ground: the elevation's own bridge, a hill; or nothing under it)
@@ -386,7 +436,7 @@ def add(mesh, bridges, ground, crossers, ex, concrete, small, obstacles=None):
         zg = zg_all[k:k + len(xy)]
         k += len(xy)
         open_rails = style.light
-        z = deck(xy, zg, crossers)
+        z = deck(xy, zg, crossers, style.over_rail)
         depth = LIGHT_DEPTH_M if open_rails else DECK_D
         reach = STEP_M
         if z is None:
