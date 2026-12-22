@@ -4,8 +4,8 @@ towers anywhere round Smith Mountain Lake, though OSM maps WYTI-AM's and WBLU-AM
 Overture's infrastructure theme keeps man_made=communications_tower (its communication_tower class, which
 worldprops._towers draws) but not the far commoner man_made=mast / man_made=tower with tower:type=communication: the
 cached Virginia cells have no tower class within 195 m of WYTI's mast. The points here are an ODbL extract of those
-tags (nodes, and way centres; tools/fetch_towers.py, from the public Overpass mirrors), kept beside this module as
-data/towers.npz: lat and lon in 1e-7 degrees (int32), the OSM id (int64, negative for a way), the mapped height in
+tags for the whole world (nodes, and way centres; tools/build_towers.py; provenance: data/towers.NOTICE.md), kept beside
+this module as data/towers.npz: lat and lon in 1e-7 degrees (int32), the OSM id (int64, negative for a way), the mapped height in
 decimetres (uint16, 0 when not mapped) and the kind (KINDS). © OpenStreetMap contributors.
 """
 import logging
@@ -43,10 +43,11 @@ class Source:
             if i1 <= i0:
                 continue
             sl = slice(i0, i1)
-            keep = (self._lon[sl] >= lon0) & (self._lon[sl] < lon1)
+            lon = self._lon[sl] * 1e-7
+            keep = (lon >= lon0) & (lon < lon1)
             if keep.any():
-                found.append(features_of(self._id[sl][keep], self._lat[sl][keep], self._lon[sl][keep],
-                                         self._h[sl][keep], self._kind[sl][keep]))
+                found.append(features_of(self._id[sl][keep], self._lat[sl][keep], lon[keep],
+                                         self._h[sl][keep] * 0.1, self._kind[sl][keep]))
         return found
 
     def _load(self):
@@ -56,12 +57,12 @@ class Source:
         try:
             with np.load(self.path, allow_pickle=False) as z:
                 lat = np.asarray(z["lat"], np.int64) * 1e-7
-                order = np.argsort(lat, kind="stable")
-                self._lat = lat[order]
-                self._lon = (np.asarray(z["lon"], np.int64) * 1e-7)[order]
+                order = slice(None) if (np.diff(lat) >= 0).all() else np.argsort(lat, kind="stable")
+                self._lon = np.asarray(z["lon"], np.int32)[order]       # (as stored: 546,000 rows in every worker)
                 self._id = np.asarray(z["id"], np.int64)[order]
-                self._h = np.asarray(z["height_dm"], np.float64)[order] * 0.1
-                self._kind = np.asarray(z["kind"], np.int64)[order]
+                self._h = np.asarray(z["height_dm"], np.uint16)[order]
+                self._kind = np.asarray(z["kind"], np.uint8)[order]
+                self._lat = lat[order]
         except FileNotFoundError:
             log.info("towers: %s is missing", self.path)
             self._lat = np.zeros(0, np.float64)

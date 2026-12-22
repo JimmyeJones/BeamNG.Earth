@@ -177,6 +177,7 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
   | `server/treegenus_2020.npz` | `c757e759d2fa32f0eae7386e4b67758e225fb998784d2c2b748872889835b403` | the tiles of Zenodo record 13341104 (`ulx_*.zip`) in one folder; `python tools/build_treegenus.py <folder>` (overview level 2, 40 m; tifffile, imagecodecs) |
   | `server/leaftype_cci_2015.png` | (none) | not built or shipped yet: `ESACCI-LC-L4-LCCS-Map-300m-P1Y-2015-v2.0.7.tif` from CEDA (https://dap.ceda.ac.uk/neodc/esacci/land_cover/data/land_cover_maps/v2.0.7/); `python tools/build_leaftype_cci.py <that tif>` (tifffile; imagecodecs if compressed). Once built it needs a sha256 here, a `tools/build_app.py` line and `leaftype.PATHS` |
 - **Oil wells and refineries** (OpenStreetMap, exported once): pump jacks, refinery sounds.
+- **Communication masts and towers** (OpenStreetMap, exported once, the whole world): the cell and radio towers.
 - **Power plants** (OpenStreetMap through GMWID, WRI's Global Power Plant Database, Global Energy Monitor,
   GeoNuclearData, powerplantmatching; bundled, no requests while playing): the map's Power plants layer, the plants'
   steam plumes and lights, the real cooling towers and chimneys.
