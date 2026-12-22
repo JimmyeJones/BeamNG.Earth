@@ -103,6 +103,9 @@ class _MainState:
                           lambda self, v: self._server() is not None and setattr(self._server(), "bus_grader", v))
     lot_grader = property(lambda self: getattr(self._server(), "lot_grader", None),     # (lotlevel's, likewise)
                           lambda self, v: self._server() is not None and setattr(self._server(), "lot_grader", v))
+    plan_lot_grader = property(lambda self: getattr(self._server(), "plan_lot_grader", None),
+                               lambda self, v: self._server() is not None
+                               and setattr(self._server(), "plan_lot_grader", v))
 
 
 def attach_main(server):
@@ -839,6 +842,19 @@ def _level_lots_of(holder, z, la, lo):
     return grader.apply(la, lo, z)
 
 
+def _plan_lots_of(holder, z, la, lo):
+    """The road plans' ground z with the mapped lots levelled, as the ground under the roads is (_level_lots_of), their
+    cells waited for (lotlevel.MapLots); holder: the worker's state (md) or earthd.Server (mapdata)."""
+    import lotlevel
+    md = getattr(holder, "md", None) or getattr(holder, "mapdata", None)
+    if not lotlevel.ON or md is None:
+        return z
+    grader = getattr(holder, "plan_lot_grader", None)
+    if grader is None:
+        grader = holder.plan_lot_grader = lotlevel.LotGrader(holder.dem, lotlevel.MapLots(md))
+    return grader.apply(la, lo, z)
+
+
 def sea_ahead(frame, cx, cy, half):
     """The sea floors of the block's cells built in the background (seacarve.SeaCarver.prefetch_points) beside its road
     plans (plan_ahead), so its heights wait for the slower of the two, not the sum."""
@@ -922,14 +938,16 @@ def ground(frame, la, lo, z, grader=None, yards=True, airports=True):
 
 def plan_elev(la, lo):
     """The road plans' ground (PlanStore's elev): the DEM at grading.PROFILE_ZOOM with the tunnels' lids
-    (tunnellids), as earthd.Server._plan_elev (roadsys.GROUND in every process: the server's own reads its state,
+    (tunnellids) and the mapped lots level (lotlevel), as earthd.Server._plan_elev (roadsys.GROUND in every process: the server's own reads its state,
     _st)."""
     st = _st()
     z = st.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)
     emb = embankfield.of(st)          # (M5 round 8: a road's embankment the surface model's filter cut; off by default)
     if emb is not None:
         z = emb.apply(la, lo, z)
-    return st.lids.apply(la, lo, z) if getattr(st, "lids", None) is not None else z
+    if getattr(st, "lids", None) is not None:
+        z = st.lids.apply(la, lo, z)
+    return _plan_lots_of(st, z, la, lo)
 
 
 def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
@@ -5666,13 +5684,16 @@ def _square_disk():
 def _ground_state(st):
     """(689, tq240 Codex r240c) The optional inputs of plan_elev, the squares' ground, as key parts: the tunnels' lids
     (state.lids: made only where grading is on, so with BNE_TUNNEL_LIDS=on a server grading and one not shared a key
-    over different ground) and the embankments (embankfield.of: with the road widths or without). () when neither:
+    over different ground) and the embankments (embankfield.of: with the road widths or without), the level lots (lotlevel). () when none:
     the keys as before."""
     out = ()
     if getattr(st, "lids", None) is not None:
         out += ("lids",)
     if embankfield.of(st) is not None:
         out += ("embank", "widths" if (getattr(st, "widths", None) or getattr(st, "road_widths", None)) else "")
+    import lotlevel
+    if lotlevel.ON and (getattr(st, "md", None) or getattr(st, "mapdata", None)) is not None:
+        out += ("lots",)
     return out
 
 

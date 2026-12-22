@@ -6,9 +6,9 @@ A mapped lot's ground is a plane fitted to the DEM over it (busyard.YardPlan, th
 of a tree or a wall left out once, the ground blended back to the terrain over FLAT_BLEND_M outside it), falling at most
 LOT_SLOPE_MAX; a lot whose plane would move the ground more than LOT_MAX_CUT_M somewhere (terraced, on a shoulder) keeps
 its terrain. Applied where the bus yards are (blockworker.ground, earthd.Server.ground: the DEM shaped before the road
-grading), so the aisles and roads through a lot are graded onto the levelled ground after, with their own batters: no
-step where they enter. Not the virtual aprons (aprons.py: their extent is a guess) and nothing the road plans read
-(plan_elev is the DEM's). The lots come from Surface.mapped_lots (the cached infrastructure cells, which the block's
+grading) and in the road plans' own ground (plan_elev), so an aisle or a road through a lot runs on its plane: planned on
+the raw DEM they stood up to 1.2 m over or under the marina's levelled lot, 1.9 m in Bedford (37.3351,-79.5224). Not the
+virtual aprons (aprons.py: their extent is a guess). The lots come from Surface.mapped_lots (the cached infrastructure cells, which the block's
 painters read anyway, and a neighbour's within the blend's reach: a lot by a cell's edge is level on both sides of it); a
 cell not cached yet levels nothing and the block is not kept (revisit.fault). A ground() call by no lot costs one test
 of the cell's lots' boxes; a lot's plane is fitted when a point first comes near it.
@@ -20,6 +20,7 @@ import numpy as np
 
 import busyard
 import dmath
+import mapcells
 import mapgeom
 import revisit
 
@@ -115,6 +116,20 @@ class _Bins:
         i0 = np.searchsorted(self.code, rows + c0)
         i1 = np.searchsorted(self.code, rows + c1)
         return np.concatenate([self.idx[a:z] for a, z in zip(i0, i1)] or [np.zeros(0, np.int64)])
+
+
+class MapLots:
+    """Surface.mapped_lots for the road plans: the cells read as the plans read their others, waiting for them."""
+
+    def __init__(self, md):
+        self.md = md
+
+    def mapped_lots(self, lat, lon, pad_m=0.0):
+        pla = pad_m / 110574.0
+        plo = pad_m / (111320.0 * max(0.01, dmath.cos(np.radians(float(np.max(np.abs(lat)))))))
+        got = [self.md.cell(k, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
+               for k in mapcells.cells_for_points(lat, lon, pla, plo)]
+        return [f for f in got if f is not None and len(f)]
 
 
 class LotGrader(busyard.YardGrader):

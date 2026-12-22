@@ -4555,13 +4555,16 @@ class Server:
         return round(float(anchor.frame.geodetic_to_enu(la, lo, z)[2]), 3)
 
     def _plan_elev(self, la, lo):
-        """The road plans' ground: the DEM at grading.PROFILE_ZOOM with the tunnels' lids (tunnellids)."""
+        """The road plans' ground: the DEM at grading.PROFILE_ZOOM with the tunnels' lids (tunnellids) and the mapped
+        lots level (lotlevel): blockworker.plan_elev's."""
         z = self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)
         import embankfield
         emb = embankfield.of(self)        # (M5 round 8: a road's embankment, blockworker.plan_elev's)
         if emb is not None:
             z = emb.apply(la, lo, z)
-        return self.lids.apply(la, lo, z) if getattr(self, "lids", None) is not None else z
+        if getattr(self, "lids", None) is not None:
+            z = self.lids.apply(la, lo, z)
+        return blockworker._plan_lots_of(self, z, la, lo)
 
     def ground(self, frame, la, lo, z, grader=None, yards=True, airports=True):
         """blockworker.ground here: runways graded in, the sea floor carved, the land off the roads roughened (off the
@@ -4589,8 +4592,7 @@ class Server:
                 # (every anchor's view of one store: the plans are the planning regions', whatever the anchor)
                 if getattr(self, "plan_store", None) is None:
                     self.plan_store = gradingmod.PlanStore(
-                        self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
-                        else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths)
+                        self.mapdata, self._plan_elev, self.road_widths)
                     if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
                         self.plan_store.delegate = self.plan_elsewhere
                 # (plan_elsewhere: an anchor for the worker's store settings)
