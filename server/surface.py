@@ -1631,9 +1631,13 @@ PAVE_GRID_M = 2.0           # the paving is found on this grid (a 1 m block's sa
 
 def _box_size(shape, k):
     """_box_count of an all-set mask: the clipped boxes' sizes."""
-    rows = np.convolve(np.ones(shape[0]), np.ones(k), "same")
-    cols = np.convolve(np.ones(shape[1]), np.ones(k), "same")
-    return np.rint(np.outer(rows, cols)).astype(np.int32)
+    r = k // 2
+
+    def span(n):
+        i = np.arange(n)
+        return np.minimum(i + r, n - 1) - np.maximum(i - r, 0) + 1
+
+    return np.outer(span(shape[0]), span(shape[1])).astype(np.int32)
 
 
 def paved_samples(rgb, n, square):
