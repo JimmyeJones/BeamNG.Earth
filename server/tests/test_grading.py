@@ -242,7 +242,7 @@ class DrawnCoreTest(unittest.TestCase):
     def test_the_ground_is_laid_out_as_wide_as_the_road_is_drawn(self):
         h, rh = self.laid_out()
         np.testing.assert_allclose(h, 5.15)
-        np.testing.assert_allclose(rh, 4.15)
+        np.testing.assert_allclose(rh, 4.15 + grading.FIT_HOLD_M, err_msg="a little past its painted edge")
 
     def test_the_planned_ground_stays_where_another_road_leaves_no_room_for_a_slope(self):
         h, rh = self.laid_out(self.fitted(11., 4., 8., 2))
