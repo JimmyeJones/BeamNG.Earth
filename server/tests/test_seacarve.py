@@ -717,11 +717,16 @@ class SeaAtTest(unittest.TestCase):
         class Dem:
             def sample(self, lat, lon, zoom, progress=None):
                 return np.where(np.asarray(lon) > LON0, 0.1, 25.0)     # east: sea level, west: land
-        sc = seacarve.SeaCarver(FakeMapData(), None)
         lat = np.array([south(-500), south(-500), south(500)])
         lon = np.array([LON0 + 0.01, LON0 - 0.01, LON0 - 0.01])
+        self.assertEqual(list(seacarve.SeaCarver(FakeMapData(), None).sea_at(Dem(), lat, lon, 4096.0)),
+                         [True, False, False], "large, no cell held: the DEM band")
+        sc = seacarve.SeaCarver(FakeMapData(), None)
         self.assertEqual(list(sc.sea_at(Dem(), lat, lon, 512.0)), [False, False, True], "small: the polygons")
-        self.assertEqual(list(sc.sea_at(Dem(), lat, lon, 4096.0)), [True, False, False], "large: the DEM band")
+        got = list(sc.sea_at(Dem(), lat, lon, 4096.0))
+        self.assertFalse(got[0], "large, its cell held: the polygons' land, as the small tiles there, not the band's sea")
+        self.assertFalse(got[1])
+        # (the third: its held raster lacks the bathymetry by the sea, so not known without waiting: the DEM band)
 
 
 
@@ -879,6 +884,40 @@ class UndergroundLinesTest(unittest.TestCase):
         sc._carve_lines(0, 0, 0.0, 0.0, n, 1.0, np.zeros((n, n)), np.full((n, n), np.nan), np.zeros((n, n), bool))
         self.assertEqual(len(carved), 1, "the open river once (one cell's lines seen once), the piped one never")
         self.assertTrue(riverlines.underground(Lines(), 1))
+
+
+class FarSeaTest(unittest.TestCase):
+    """The far tiles' sea (sea_at above POLY_TILE_MAX): the polygons where their cells are held, the DEM band only
+    elsewhere (the Chesapeake Bay Bridge-Tunnel's islands, 0 m in the DEM, looked flooded from afar)."""
+
+    def test_far_tiles_take_the_held_polygons(self):
+        import threading
+        sc = seacarve.SeaCarver.__new__(seacarve.SeaCarver)
+        sc._lock = threading.Lock()
+        sc._mem, sc._land, sc._heights_short = {}, {}, set()
+        lat = np.array([36.964, 40.0])           # an island the DEM has at 0 m; a point far off, no cell held
+        lon = np.array([-76.1125, -70.0])
+        asked = []
+
+        def water(la, lo, wait=True, held_only=False):
+            asked.append((wait, held_only))
+            return (np.zeros(2), np.full(2, np.nan), np.array([True, False]))   # the island's cell: land
+        sc.water = water
+        dem = type("Dem", (), {"sample": lambda self, la, lo, z: np.zeros(np.shape(la))})()
+        got = sc.sea_at(dem, lat, lon, 8192.0)
+        self.assertEqual(asked, [(False, True)], "held cells only: nothing read or built")
+        self.assertFalse(got[0], "the held polygons: land")
+        self.assertTrue(got[1], "no cell held: the DEM band (0 m) is the sea")
+
+    def test_held_only_reads_nothing(self):
+        import threading
+        sc = seacarve.SeaCarver.__new__(seacarve.SeaCarver)
+        sc._lock = threading.Lock()
+        sc._mem, sc._land, sc._heights_short = {}, {}, set()
+        sc.warm = lambda keys: self.fail("built")
+        sc.ready = lambda x, y: self.fail("asked the disk")
+        d, lv, known = sc.water(np.array([36.96]), np.array([-76.11]), wait=False, held_only=True)
+        self.assertFalse(known.any())
 
 
 if __name__ == "__main__":
