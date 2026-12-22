@@ -40,7 +40,7 @@ import staging
 
 log = logging.getLogger("earthd.seacarve")
 
-VERSION = 22                # (20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
+VERSION = 23                # (23: a raised lake's arms (the untagged lakes and the rivers joined to it in its drawdown) at its level, _arms; 20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
                             # a v20 raster can hold a neighbour's failed water read as complete (its pool thread's
                             # fault was lost before _waters): every raster built again; 22: a lake at its mapped normal
                             # level, LAKE_ELE, and the water under its covered slips. Only the folder's name reads
@@ -138,6 +138,29 @@ ELE_UP_MIN_M = 0.5          # m: an ele this little over the DEM's level changes
 ELE_UP_MAX_M = 3.0          # m: nor one more than this over it (bad tags, deep drawdowns: Lake Mead's ~40 m)
 GROW_MAX_M = 40.0           # m from the DEM's water the drowned shore reaches at most
 GROW_BELOW_M = 0.5          # m under the DEM's level the drowned shore reaches no lower
+ARM_BAND_M = ELE_UP_MAX_M + GROW_BELOW_M + 1.0     # m under a lake's ele its arms' grid looks (+ ARM_DROP_M)
+# A raised lake's arms (_arm_field): the untagged lake outlines and the river polygons joined to it at the surface the
+# lidar saw it at are its water at its normal level (Smith Mountain Lake's Roanoke and Blackwater arms, an untagged
+# outline and a river, at 240.9 m beside the lake's 242.0: a 1.1 m step, 2026-12-22); upstream of them the river's own
+# level, already over the lake's, carries on rising. Which water is an arm is decided over the whole body of it, never in
+# one cell's raster (an arm's junction with the lake can lie cells away from the arm's far end: raised in one cell, not
+# in the next): on a grid of ARM_PX z16 pixels a node, the river and untagged lake nodes whose DEM is from up -
+# ARM_BAND_M to up (up: the lake's ele), followed whole across the cells they reach (ARM_CELLS at most: past it, none of
+# it is an arm), each body judged on its own: where it meets the lake (its outline, or the ground it drowns at up within
+# GROW_MAX_M: a pond behind a strip of shore lower than up, 241.5 m by Smith Mountain Lake's 242.0) the DEM's median is
+# its surface the day the lidar flew, and its arm is its nodes from that less GROW_BELOW_M to up, taken when that surface
+# is under up by no more than ELE_UP_MAX_M. A river below a dam reads far under it (Leesville's 184 m under Smith
+# Mountain Lake's dam) and stays a pool of its own; a body falling on past its foot within ARM_DROP_PX by less than
+# ARM_DROP_M is the lake draining through it (no dam: a raise would leave the step at the arm's end) and is left as it
+# is. Each cell looks for the tagged lakes within ARM_FIND_CELLS of it.
+ARM_DROP_M = 1.0            # m: water this far under an arm's foot beside it within ARM_DROP_PX is below a dam (a pool
+ARM_DROP_PX = 24            # under it); less is the river falling freely from the lake (that body no arm)
+LINE_RAMP = 0.05            # a raised lake's level falling along a line from its edge (_raise_lines: 1 m in 20 m)
+ARM_PX = 4                  # z16 pixels per node of the arms' grid (~7.6 m at 37 deg)
+ARM_CELLS = 96              # cells one body of arm water may reach (past it: no arm, in every cell alike)
+ARM_KEPT = 512              # cells' arm grids kept
+ARM_FIND_CELLS = 2          # cells round a cell its tagged lakes are looked for in (an arm's lake: the arm's far end
+                            # no further than this from the lake's outline)
 ROAD_KEEP_M = 4.0           # m either side of a road's line (off its bridges and tunnels) the water never reaches
 # A covered slip (a roof, building=roof, over a mapped pier touching the lake): the water under it too, to ROOF_DEM_M over
 # the level (a lidar sees no ground under a roof: its DEM there spans the water to the bank behind, 240.8-243.8 m at
@@ -755,6 +778,8 @@ class SeaCarver:
         lake = np.full((n, n), -1, np.int32)
         lake_ids = []
         lake_tags = {}
+        tagged_px = np.zeros((n, n), bool)     # (the lakes with an ele tag: an untagged outline over them is theirs)
+        lake_cxy = {}                   # (gid -> its bbox centre: _canon_p50's cell)
         around = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
         got = dict(zip(around, self._waters([(mapcells.ZOOM, x + dx, y + dy) for dx, dy in around])))    # (side by side)
         got[(0, 0)] = own
@@ -781,8 +806,16 @@ class SeaCarver:
                             lake_ids.append(gid)
                             tg = f.attrs.get("tags")
                             lake_tags[gid] = str(tg[i]) if tg is not None else ""
+                            cxa, cya = f.attrs.get("cx"), f.attrs.get("cy")
+                            if cxa is not None and cya is not None:
+                                lake_cxy[gid] = (float(cxa[i]), float(cya[i]))
                         m = np.zeros((n, n), bool)
                         self._rasterise(f, i, m, ox, oy)
+                        if LAKE_ELE_ON:     # (an untagged outline drawn over a lake with its level mapped is that lake's:
+                            if _ele_of(lake_tags[gid]) is not None:     # one 0.5 m under Smith Mountain Lake inside
+                                tagged_px |= m                          # it, whichever came first, 2026-12-22)
+                            else:
+                                m &= ~tagged_px
                         lake[m] = lake_ids.index(gid)
         lat_c = math.degrees(dmath.atan(dmath.sinh(math.pi * (1 - 2 * (y + 0.5) / (1 << mapcells.ZOOM)))))
         px = _px_m(lat_c)
@@ -792,6 +825,14 @@ class SeaCarver:
         river &= ~sea & (lake < 0)
         outline = river.copy()          # every river outline (riverlines.py measures widths across it)
         through = self._river_line_px(x, y, ox, oy, n) if (self.dem is not None and lake_ids) else None
+        # the raised lakes' arms (_arm_field: the same from every cell), out of the rivers and untagged lakes: each at its
+        # lake's level, after the lakes
+        arms, armw = self._arms_of(x, y, ox, oy, n, river, lake, lake_ids, lake_tags) if LAKE_ELE_ON else ([], None)
+        if armw is not None:
+            river &= ~armw
+            outline &= ~armw
+            lake[armw] = -1
+        raised = []                     # (its water, its level, its band's foot): the raised lakes (_raise_lines)
         for k in range(len(lake_ids)):
             m = lake == k
             info = {}
@@ -802,7 +843,8 @@ class SeaCarver:
                 # Mountain Lake on the Roanoke) is still water at that level, in every cell alike
                 if LAKE_ELE_ON:
                     lv = self._lake_level(m, ox, oy, px, wet=sea | river | (lake >= 0), info=info)
-                    up = self._ele_level(lake_tags.get(lake_ids[k]), info.get("p50")) if lv is not None else None
+                    up = self._ele_level(lake_tags.get(lake_ids[k]), self._p50_for(lake_ids[k], lake_tags, lake_cxy, info)) \
+                        if lv is not None else None
                 if up is None:
                     river |= m
                     continue
@@ -818,17 +860,20 @@ class SeaCarver:
             m &= ~self._lake_dry(m, lv, ox, oy)
             other = sea | river | ((lake >= 0) & (lake != k))
             if up is None and LAKE_ELE_ON:
-                up = self._ele_level(lake_tags.get(lake_ids[k]), info.get("p50"))
+                up = self._ele_level(lake_tags.get(lake_ids[k]), self._p50_for(lake_ids[k], lake_tags, lake_cxy, info))
+            if armw is not None:
+                other = other | armw
             if up is not None and up > lv:
                 grown = self._raise_lake(m, up, info["p50"], ox, oy, px, other, x, y)
                 if grown is not None:       # (a map read short: its DEM level, the cell built short and not kept)
                     m, lv = grown, up
+                    raised.append((m, up, float(round((info["p50"] - GROW_BELOW_M) / LEVEL_Q) * LEVEL_Q)))
             if LAKE_ELE_ON and m.any():
                 slips = self._covered_slips(m, lv, ox, oy, other, x, y)
                 if slips is not None:
                     m |= slips
             kmax = int(math.ceil(LAKE_DEPTH_CAP / DEPTH_SLOPE / px)) + 2
-            st = shore_steps(m, kmax).astype(np.float32)
+            st = shore_steps(m | armw if armw is not None else m, kmax).astype(np.float32)    # (no bar under its arms)
             depth[m] = np.minimum(LAKE_DEPTH_CAP, DEPTH_SLOPE * (st[m] - 0.5) * px)
             if natural.BATHY:           # the depth bands' floor where deeper (natural.py)
                 band = self._bands(x, y, ox, oy, n)
@@ -839,6 +884,16 @@ class SeaCarver:
                     floor = np.minimum(np.minimum(band[deep], BATHY_MAX), SHORE_SLOPE * (sb[deep] - 0.5) * px)
                     depth[deep] = np.maximum(depth[deep], floor)
             level[m] = lv
+        for a, up, foot in arms:        # (each body's arm at its lake's level, its banks drowned as its lake's)
+            other = sea | river | (lake >= 0) | np.isfinite(level) | (armw & ~a)
+            grown = self._raise_lake(a, up, foot + GROW_BELOW_M, ox, oy, px, other, x, y)
+            if grown is not None:
+                a = grown
+            kmax = int(math.ceil(LAKE_DEPTH_CAP / DEPTH_SLOPE / px)) + 2
+            st = shore_steps(a | np.isfinite(level) | armw, kmax).astype(np.float32)   # (from the land, not the lake)
+            depth[a] = np.minimum(LAKE_DEPTH_CAP, DEPTH_SLOPE * (st[a] - 0.5) * px)
+            level[a] = up
+            raised.append((a, up, foot))
         if river.any():
             rl = self._river_levels(river, ox, oy)
             if rl is not None:
@@ -861,7 +916,10 @@ class SeaCarver:
                     wide = (q[1:-1, 1:-1] | q[:-2, 1:-1] | q[2:, 1:-1] | q[1:-1, :-2] | q[1:-1, 2:]) & river
                 outline &= ~wide
         if self.dem is not None:        # streams and the rivers the DEM does not flatten: their lines
+            held = np.isfinite(level)
             self._carve_lines(x, y, ox, oy, n, px, depth, level, outline)
+            if raised:
+                self._raise_lines(raised, level, held, px)
         pre = None
         if not with_bathy and sea.any():
             # (kept for the build with the bathymetry, land_raster's in the background: only the sea's floor is left to
@@ -1248,6 +1306,391 @@ class SeaCarver:
         jj, ii = np.nonzero(m)
         dry[jj, ii] = e[jj // k - j0, ii // k - i0] > level + WATER_BANK_M
         return dry
+
+    @staticmethod
+    def _raise_lines(raised, level, held, px):
+        """The stream and river lines (_carve_lines: level's pixels not held before them) at a raised lake (raised: (its
+        water, its level up, its band's foot lo_b)): the line water joined to it (8-connected) from lo_b - ARM_DROP_M
+        to up (a creek's mouth at 241.3 m beside Smith Mountain Lake's 242.0; the Roanoke's line below its dam at 184.4
+        beside Leesville Lake's 186.0, 2026-12-22). One rising past up (an inflow) is at up to where its own level passes
+        it; one that never does (falling away from the lake) takes the lake's level falling LINE_RAMP from its edge
+        where that is higher, meeting its own where the ramp reaches it: no step either way. A line far under the band
+        (below a dam) is left as it is."""
+        line = np.isfinite(level) & ~held
+        if not line.any():
+            return
+        for m, up, lo_b in raised:
+            cand = line & (level >= lo_b - ARM_DROP_M) & (level < up)
+            if not cand.any():
+                continue
+            reach = int(math.ceil((up - lo_b + ARM_DROP_M) / (LINE_RAMP * px))) + 1
+            dist = shore_steps(~m, reach + 1).astype(np.float64)
+            ramp = up - LINE_RAMP * np.maximum(dist - 0.5, 0.0) * px
+            q = np.pad(m, 1)
+            beside = q[1:-1, 1:-1] | q[:-2, 1:-1] | q[2:, 1:-1] | q[1:-1, :-2] | q[1:-1, 2:]
+            h = np.pad(line & (level >= up), 1)
+            rises = np.zeros(level.shape, bool)         # (beside the line's own water over up: an inflow)
+            for a, b in ((0, 1), (2, 1), (1, 0), (1, 2), (0, 0), (0, 2), (2, 0), (2, 2)):
+                rises |= h[a:a + level.shape[0], b:b + level.shape[1]]
+            for jj, ii in _components(cand):
+                if not beside[jj, ii].any():
+                    continue
+                if rises[jj, ii].any():                 # (flat at up to where its own level passes it)
+                    level[jj, ii] = np.float32(up)
+                else:                                   # (the ramp down to its own level)
+                    level[jj, ii] = np.maximum(level[jj, ii], ramp[jj, ii]).astype(np.float32)
+
+    def _p50_for(self, gid, lake_tags, lake_cxy, info):
+        """The DEM level LAKE_ELE tests lake gid's ele against: _canon_p50's (the same from every cell) where it can
+        be had, else this raster's (info's p50); NaN (no raise) where the lake is not flat there."""
+        if _ele_of(lake_tags.get(gid)) is None:
+            return info.get("p50")
+        got = self._canon_p50(gid, lake_cxy.get(gid))
+        return info.get("p50") if got is None else got
+
+    def _canon_p50(self, gid, cxy):
+        """Lake gid's DEM median for LAKE_ELE, the same whichever cell asks: as _lake_level's, over its outline in the
+        3 x 3 cells round the cell owning its bbox centre cxy (mapcells.owner: its one cell). NaN when it is not flat
+        (LAKE_FLAT_M) or too small there (LAKE_MIN_PX), None when it cannot be had (no centre, a read short)."""
+        if cxy is None or not all(math.isfinite(v) for v in cxy):
+            return None
+        memo = self.__dict__.setdefault("_canon", OrderedDict())
+        with self._lock:
+            if gid in memo:
+                return memo[gid]
+        kx, ky = mapcells.owner(np.array([cxy[0]]), np.array([cxy[1]]), mapcells.ZOOM)
+        kx, ky = int(kx[0]), int(ky[0])
+        n = CELL_PX + 2 * PAD_PX
+        ox, oy = kx * CELL_PX - PAD_PX, ky * CELL_PX - PAD_PX
+        keys = [(mapcells.ZOOM, kx + dx, ky + dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+        f0 = revisit.thread_faults()
+        got = self._waters(keys)
+        if revisit.thread_faults() != f0:
+            return None
+        m = np.zeros((n, n), bool)
+        for f in got:
+            if f is None or not len(f.kind):
+                continue
+            for i in self._lake_rows(f):
+                if str(f.ids[i]) == gid:
+                    self._rasterise(f, i, m, ox, oy)
+        out = float("nan")
+        if int(m.sum()) >= LAKE_MIN_PX:
+            inner = shore_steps(m, 3) >= 3
+            jj, ii = np.nonzero(inner if inner.sum() >= 20 else m)
+            if len(jj) > LEVEL_SAMPLES:
+                sel = np.linspace(0, len(jj) - 1, LEVEL_SAMPLES).astype(np.int64)   # deterministic subsample
+                jj, ii = jj[sel], ii[sel]
+            lat, lon = _lonlat(ox + ii + 0.5, oy + jj + 0.5)
+            try:
+                e = np.asarray(self.dem.sample(lat, lon, LAKE_DEM_ZOOM), np.float64)
+            except Exception as ex:
+                log.debug("lake level: %s", ex)
+                return None
+            if revisit.thread_faults() != f0:
+                return None
+            p10, p50, p90 = np.percentile(e, [10, 50, 90])
+            if p90 - p10 <= LAKE_FLAT_M:
+                out = float(p50)
+        with self._lock:
+            memo[gid] = out
+            while len(memo) > LAND_CELLS:
+                memo.popitem(last=False)
+        return out
+
+    def _arms_of(self, x, y, ox, oy, n, river, lake, lake_ids, lake_tags):
+        """The raised lakes' arm water on cell (x, y)'s raster: ([(its pixels, its lake's level up, its foot)], all of
+        them) or ([], None): the river pixels and the untagged lakes (whole, when half of one is) on _arm_field's arm
+        water of the tagged lakes near (_tagged_near), their banks over up + WATER_BANK_M left out."""
+        untagged = np.zeros((n, n), bool)
+        for j, gid in enumerate(lake_ids):
+            if _ele_of(lake_tags.get(gid)) is None:
+                untagged |= lake == j
+        water = river | untagged
+        if not water.any():
+            return [], None
+        near = self._tagged_near(x, y)
+        if not near:
+            return [], None
+        out, allw = [], np.zeros((n, n), bool)
+        for gid, up in near:
+            got = self._arm_field(gid, up, ox, oy, n)
+            if got is None:             # (a read short: none, the raster built short and not kept)
+                continue
+            field, foot = got
+            a = water & field & ~allw
+            if not a.any():
+                continue
+            foot = foot.copy()
+            for j in sorted(set(np.unique(lake[a & untagged]).tolist())):
+                mj = lake == j
+                part = a & mj
+                if int(part.sum()) * 2 >= int(mj.sum()):    # (an outline is one level: all of it, at its arm's foot)
+                    whole = mj & ~allw
+                    foot[whole] = float(np.min(foot[part]))
+                    a |= whole
+                else:
+                    a &= ~mj
+            for ft in sorted(set(np.unique(foot[a]).tolist())):
+                aa = a & (foot == ft)
+                # (the edge pixels of its water a node on its banks left out: one node more of its own water, on ground
+                # from its foot less ARM_DROP_M to up + WATER_BANK_M; else a sliver of the river left, too small to
+                # level, dry)
+                g = aa.copy()
+                for _ in range(ARM_PX):
+                    q = np.pad(g, 1)
+                    g = (q[1:-1, 1:-1] | q[:-2, 1:-1] | q[2:, 1:-1] | q[1:-1, :-2] | q[1:-1, 2:]) & water & ~allw
+                edge = g & ~aa & ~a
+                if edge.any():
+                    c = self._coarse_dem(edge, ox, oy)
+                    if c is not None:
+                        e, j0, i0 = c
+                        jj, ii = np.nonzero(edge)
+                        v = e[jj // RIVER_DEM_STEP - j0, ii // RIVER_DEM_STEP - i0]
+                        ok = (v >= ft - ARM_DROP_M) & (v <= up + WATER_BANK_M)
+                        aa[jj[ok], ii[ok]] = True
+                aa &= ~self._lake_dry(aa, up, ox, oy)
+                if aa.any():
+                    out.append((aa, up, float(ft)))
+                    allw |= aa
+        return out, (allw if allw.any() else None)
+
+    def _tagged_near(self, x, y):
+        """[(gid, up)] of the lakes with an ele tag (their normal level up, LEVEL_Q) in the cells within ARM_FIND_CELLS
+        of cell (x, y), sorted; None when a read was short."""
+        keys = [(mapcells.ZOOM, x + dx, y + dy) for dy in range(-ARM_FIND_CELLS, ARM_FIND_CELLS + 1)
+                for dx in range(-ARM_FIND_CELLS, ARM_FIND_CELLS + 1)]
+        f0 = revisit.thread_faults()
+        got = self._waters(keys)
+        if revisit.thread_faults() != f0:
+            return None
+        out = set()
+        for f in got:
+            if f is None or not len(f.kind):
+                continue
+            tags = f.attrs.get("tags")
+            if tags is None:
+                continue
+            for i in self._lake_rows(f):
+                e = _ele_of(str(tags[i]))
+                if e is not None and e > SEA_HI + 1.0:
+                    out.add((str(f.ids[i]), float(round(e / LEVEL_Q) * LEVEL_Q)))
+        return sorted(out)
+
+    def _arm_cell(self, cx, cy, gid, up):
+        """Cell (cx, cy) on the arms' grid (CELL_PX // ARM_PX nodes square) for the lake gid at its normal level up:
+        (lab: the 4-connected bodies of its band nodes, -1 off them; their count; target: the lake's own nodes and the
+        ground it drowns at up joined to them within GROW_MAX_M; e: the DEM at the band nodes, NaN off them). Band nodes: the river and untagged lake pixels (not the sea's, not a
+        tagged lake's) whose DEM is from up - ARM_BAND_M to up. None when its read was short."""
+        memo = self.__dict__.setdefault("_arm_cells", OrderedDict())
+        key = (cx, cy, gid, up)
+        with self._lock:
+            got = memo.get(key)
+            if got is not None:
+                memo.move_to_end(key)
+                return got
+        g = CELL_PX // ARM_PX
+        empty = (np.full((g, g), -1, np.int32), 0, np.zeros((g, g), bool), np.full((g, g), np.nan, np.float32),
+                 np.zeros((g, g), bool))
+        if not 0 <= cy < (1 << mapcells.ZOOM):
+            return empty
+        f0 = revisit.thread_faults()
+        f = self._water((mapcells.ZOOM, cx, cy))
+        if revisit.thread_faults() != f0:
+            return None
+        if f is None or not len(f.kind):
+            out = empty
+        else:
+            ox, oy = cx * CELL_PX, cy * CELL_PX
+            cand = np.zeros((CELL_PX, CELL_PX), bool)
+            block = np.zeros((CELL_PX, CELL_PX), bool)      # (the sea, a tagged lake: never arm water)
+            tgt = np.zeros((CELL_PX, CELL_PX), bool)
+            tags = f.attrs.get("tags")
+            for i in self._sea_rows(f):
+                self._rasterise(f, i, block, ox, oy)
+            for i in self._lake_rows(f):
+                if str(f.ids[i]) == gid:
+                    self._rasterise(f, i, tgt, ox, oy)
+                elif _ele_of(str(tags[i]) if tags is not None else "") is not None:
+                    self._rasterise(f, i, block, ox, oy)
+                else:
+                    self._rasterise(f, i, cand, ox, oy)
+            for i in self._river_rows(f):
+                self._rasterise(f, i, cand, ox, oy)
+            down = lambda a: a.reshape(g, ARM_PX, g, ARM_PX).any(axis=(1, 3))     # noqa: E731
+            target = down(tgt)
+            cg = down(cand & ~block & ~tgt) & ~target
+            # (the ground the lake drowns at up, within GROW_MAX_M of it: its reach, as the build's drowned shore)
+            k = int(math.ceil(GROW_MAX_M / (_px_m(float(_lonlat(np.array([ox + CELL_PX / 2.0]),
+                                                                np.array([oy + CELL_PX / 2.0]))[0][0])) * ARM_PX)))
+            # (and round its band water: ground the arms drown joins them as it joins the lake; it is never water)
+            wetn = target | cg
+            ring = ((shore_steps(~wetn, k + 1) <= k) & ~wetn & ~down(block)) if wetn.any() else np.zeros((g, g), bool)
+            near_t = (shore_steps(~target, k + 1) <= k) if target.any() else np.zeros((g, g), bool)
+            e = np.full((g, g), np.nan, np.float32)
+            band = np.zeros((g, g), bool)
+            jj, ii = np.nonzero(cg | ring)
+            if len(jj):
+                lat, lon = _lonlat(ox + (ii + 0.5) * ARM_PX, oy + (jj + 0.5) * ARM_PX)
+                try:
+                    v = np.asarray(self.dem.sample(lat, lon, LAKE_DEM_ZOOM), np.float64)
+                except Exception as ex:
+                    log.debug("lake arms' heights: %s", ex)
+                    return None
+                if revisit.thread_faults() != f0:
+                    return None
+                ok = np.isfinite(v) & (v >= up - ARM_BAND_M) & (v <= up)
+                w = cg[jj, ii]
+                band[jj[ok], ii[ok]] = True         # (water and the ground joining it)
+                e[jj[ok & w], ii[ok & w]] = v[ok & w]       # (water only: NaN on the ground)
+            lab = np.full((g, g), -1, np.int32)
+            nb = 0
+            if band.any():
+                import fast
+                fast.require(820, "cliff_components")
+                for idx in fast._ef.cliff_components(np.ascontiguousarray(band)):
+                    lab.reshape(-1)[np.asarray(idx, np.int64)] = nb
+                    nb += 1
+            out = (lab, nb, target, e, near_t)
+        with self._lock:
+            memo[key] = out
+            while len(memo) > ARM_KEPT:
+                memo.popitem(last=False)
+        return out
+
+    def _arm_body(self, c0, b0, gid, up):
+        """The body of arm water holding body b0 of cell c0 (_arm_cell), followed across the cells' edges: ({cell:
+        [its bodies]}, its arm level's foot or None). The foot: the DEM's median where the body meets the lake gid (its
+        surface the day the lidar flew) less GROW_BELOW_M; None (no arm) when it never meets it, reaches past
+        ARM_CELLS cells, meets it no more than ELE_UP_MAX_M under up (and under it), or falls on past the foot within
+        ARM_DROP_PX by less than ARM_DROP_M (the lake drains through it, no dam). (None, None): a read was short."""
+        g = CELL_PX // ARM_PX
+        body = {}
+        contact = []
+        stack = [(c0, b0)]
+        cells = {}
+
+        def cell(c):
+            if c not in cells:
+                cells[c] = self._arm_cell(c[0], c[1], gid, up)
+            return cells[c]
+        over = False
+        while stack:
+            c, b = stack.pop()
+            if b in body.get(c, ()):
+                continue
+            if c not in body and len(body) >= ARM_CELLS:
+                over = True
+                continue
+            got = cell(c)
+            if got is None:
+                return None, None
+            lab, _nb, target, e, near_t = got
+            body.setdefault(c, set()).add(b)
+            mine = lab == b
+            at = mine & near_t & np.isfinite(e)     # (its water within the lake's reach)
+            if at.any():
+                contact.extend(e[at].tolist())
+            cx, cy = c
+            for dj, di, sl in ((-1, 0, (0, slice(None))), (1, 0, (g - 1, slice(None))),
+                               (0, -1, (slice(None), 0)), (0, 1, (slice(None), g - 1))):
+                side = mine[sl]
+                if not side.any():
+                    continue
+                nc = (cx + di, cy + dj)
+                ng = cell(nc)
+                if ng is None:
+                    return None, None
+                nlab, _n2, nt, _ne, _nn = ng
+                osl = (g - 1, slice(None)) if dj < 0 else (0, slice(None)) if dj > 0 else \
+                    (slice(None), g - 1) if di < 0 else (slice(None), 0)
+                hit = side & nt[osl] & np.isfinite(e[sl])
+                if hit.any():
+                    contact.extend(e[sl][hit].tolist())
+                for b2 in sorted(set(nlab[osl][side & (nlab[osl] >= 0)].tolist())):
+                    stack.append((nc, int(b2)))
+        if over or not contact:
+            return body, None
+        c_lv = float(np.median(np.sort(np.asarray(contact, np.float64))))
+        if not 0.0 < up - c_lv <= ELE_UP_MAX_M:
+            return body, None
+        foot = c_lv - GROW_BELOW_M
+        k = int(math.ceil(ARM_DROP_PX / ARM_PX))
+        for c, bs in sorted(body.items()):
+            lab, _nb, _t, e, _n = cells[c]
+            mine = np.isin(lab, sorted(bs))
+            arm = mine & (e >= foot)
+            low = mine & (e < foot) & (e >= foot - ARM_DROP_M)
+            if arm.any() and low.any():
+                grown = arm.copy()
+                for _ in range(k):
+                    q = np.pad(grown, 1)
+                    grown = q[1:-1, 1:-1] | q[:-2, 1:-1] | q[2:, 1:-1] | q[1:-1, :-2] | q[1:-1, 2:]
+                if (grown & low).any():
+                    return body, None
+        return body, foot
+
+    def _arm_grid(self, c0, gid, up):
+        """(arm, foot) of cell c0 on the arms' grid: its nodes that are the lake gid's arm water (each body followed
+        whole, _arm_body), and each such node's foot (NaN off them). None when a read was short."""
+        g = CELL_PX // ARM_PX
+        done = self.__dict__.setdefault("_arm_done", OrderedDict())
+        key = (c0, gid, up)
+        with self._lock:
+            got = done.get(key)
+            if got is not None:
+                done.move_to_end(key)
+                return got
+        got = self._arm_cell(c0[0], c0[1], gid, up)
+        if got is None:
+            return None
+        lab, nb, _t, e, _n = got
+        arm = np.zeros((g, g), bool)
+        foot = np.full((g, g), np.nan, np.float32)
+        left = set(range(nb))
+        while left:
+            b0 = min(left)
+            body, ft = self._arm_body(c0, b0, gid, up)
+            if body is None:
+                return None
+            mine = body.get(c0, {b0})
+            left -= mine
+            if ft is not None:
+                sel = np.isin(lab, sorted(mine)) & (e >= ft)
+                arm |= sel
+                foot[sel] = ft
+        out = (arm, foot)
+        with self._lock:
+            done[key] = out
+            while len(done) > ARM_KEPT:
+                done.popitem(last=False)
+        return out
+
+    def _arm_field(self, gid, up, ox, oy, n):
+        """(arm, foot) on the raster (n x n at z16 pixel ox, oy): its pixels on the lake gid's arm water (_arm_grid)
+        and their feet (NaN off them). None when a read was short (the raster built short)."""
+        g = CELL_PX // ARM_PX
+        arm = np.zeros((n, n), bool)
+        foot = np.full((n, n), np.nan, np.float32)
+        for cy in range(oy // CELL_PX, (oy + n - 1) // CELL_PX + 1):
+            for cx in range(ox // CELL_PX, (ox + n - 1) // CELL_PX + 1):
+                got = self._arm_grid((cx, cy), gid, up)
+                if got is None:
+                    return None
+                a, ft = got
+                if not a.any():
+                    continue
+                j0, i0 = cy * CELL_PX - oy, cx * CELL_PX - ox
+                sj0, si0 = max(0, -j0), max(0, -i0)
+                dj0, di0 = max(0, j0), max(0, i0)
+                h, w = min(CELL_PX - sj0, n - dj0), min(CELL_PX - si0, n - di0)
+                if h <= 0 or w <= 0:
+                    continue
+                rows = (np.arange(sj0, sj0 + h) // ARM_PX)[:, None]
+                cols = (np.arange(si0, si0 + w) // ARM_PX)[None, :]
+                arm[dj0:dj0 + h, di0:di0 + w] = a[rows, cols]
+                foot[dj0:dj0 + h, di0:di0 + w] = ft[rows, cols]
+        return arm, foot
 
     @staticmethod
     def _ele_level(tags, p50):
@@ -1868,15 +2311,21 @@ def sink(e, lat=None, lon=None, cover=None):
 
 
 class SeaDem:
-    """A dem.Dem-like sampler with the sea floor carved in (carver) or, for the far levels without map
-    data (carver None), the DEM's sea sunk (sink)."""
+    """A dem.Dem-like sampler with the sea floor carved in and the man-made islands lifted (carver: seaislands.apply)
+    or, for the far levels without map data (carver None), the DEM's sea sunk (sink)."""
 
     def __init__(self, dem, carver=None, cover=None):
         self.dem, self.carver, self.cover = dem, carver, cover      # (cover: sink's, cover_of)
 
     def sample(self, lat, lon, zoom, progress=None):
         z = self.dem.sample(lat, lon, zoom, progress) if progress is not None else self.dem.sample(lat, lon, zoom)
-        return self.carver.carve(lat, lon, z) if self.carver is not None else sink(z, lat, lon, self.cover)
+        if self.carver is None:
+            return sink(z, lat, lon, self.cover)
+        # (carved, the man-made islands the DEM left at the sea's level lifted, as the near ground is: blockworker.ground;
+        # without them the far tiles showed the Chesapeake Bay Bridge-Tunnel's islands at 0 m under buildings standing
+        # on the near ground's 5 m until the near blocks came, 2026-12-22)
+        import seaislands
+        return seaislands.apply(self.carver, lat, lon, self.carver.carve(lat, lon, z))
 
     def __getattr__(self, name):
         return getattr(self.dem, name)

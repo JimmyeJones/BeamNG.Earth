@@ -4971,6 +4971,40 @@ def _far_dem(graded):
     return _s.airports.wrap(_s.dem) if _s.airports is not None and graded else _s.dem
 
 
+LOTS_FAR_MAX_LEVEL = 0          # far tiles up to this level level the mapped parking lots (far_base)
+
+
+class _LotsDem:
+    """A dem.Dem-like sampler with the mapped parking lots levelled as the road plans' ground has them (_plan_lots_of:
+    lotlevel.MapLots, its cells waited for, so the same in every process whatever its road tiles loaded)."""
+
+    def __init__(self, dem, holder):
+        self._dem, self._holder = dem, holder
+
+    def sample(self, lat, lon, zoom, progress=None):
+        z = self._dem.sample(lat, lon, zoom, progress) if progress is not None else self._dem.sample(lat, lon, zoom)
+        return _plan_lots_of(self._holder, np.asarray(z, np.float64), lat, lon)
+
+    def __getattr__(self, name):
+        return getattr(self._dem, name)
+
+
+def far_base(holder, base, level):
+    """An anchor far tile's ground before its grading (_far_geometry, earthd's own far builds), shaped as the near
+    ground (ground) is where the two meet: the mapped lots levelled on the levels up to LOTS_FAR_MAX_LEVEL (the ring
+    beside the near blocks, whose roads GradedDem grades: a marina's lot stood 2.3 m under the near block's beside it;
+    past it a lot is a few vertices), then the sea carved and its man-made islands lifted to CARVE_MAX_LEVEL, sunk
+    past it (seacarve.SeaDem). holder: the worker's state or earthd.Server."""
+    if level <= LOTS_FAR_MAX_LEVEL:
+        base = _LotsDem(base, holder)
+    sea = getattr(holder, "sea", None)
+    if sea is not None:
+        md = getattr(holder, "md", None) or getattr(holder, "mapdata", None)
+        base = seacarvemod.SeaDem(base, sea if level <= seacarvemod.CARVE_MAX_LEVEL else None,
+                                  cover=seacarvemod.cover_of(md))
+    return base
+
+
 def _far_global_key(z, x, y, zoom, ref_zoom, layout):
     """What a global far tile's geometry is built from (no anchor: the revisit key any anchor finds). A tile coarser
     than airportgrade.MIN_GRADED_ZOOM reads the bare DEM: the airports-off key (False)."""
@@ -5042,10 +5076,7 @@ def _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     g, _ = _s.anchor(aid, lat, lon)
     frame = geodesy.EnuFrame(lat, lon)
     import airportgrade
-    base = _far_dem(airportgrade.graded_level(tile.level))
-    if _s.sea is not None:
-        base = seacarvemod.SeaDem(base, _s.sea if tile.level <= seacarvemod.CARVE_MAX_LEVEL else None,
-                                  cover=seacarvemod.cover_of(getattr(_s, "md", None)))
+    base = far_base(_s, _far_dem(airportgrade.graded_level(tile.level)), tile.level)
     # (past the graded levels: the bridges the elevation holds under decks taken out where already found, DeckGroundDem)
     src = (gradingmod.GradedDem(base, g) if tile.level <= 0 else gradingmod.DeckGroundDem(base, g)) \
         if g is not None else base

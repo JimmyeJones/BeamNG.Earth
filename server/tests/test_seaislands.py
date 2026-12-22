@@ -119,6 +119,29 @@ class IslandsTest(unittest.TestCase):
             raw = np.asarray(bw.ground(None, la, lo, np.zeros(1), yards=False, islands=False))
         self.assertAlmostEqual(float(lifted[0] - raw[0]), seaislands.ABOVE_M, delta=0.5)
 
+    def test_the_far_tiles_lift_it_as_the_near_ground_does(self):
+        # (seacarve.SeaDem with a carver, blockworker.far_base: the far tiles' ground; the Chesapeake Bay's islands
+        # stood at 0 m from afar under buildings on the near ground's 5 m, 2026-12-22)
+        import blockworker as bw
+        from types import SimpleNamespace
+        carver = FakeCarver()
+        carver.carve = lambda la, lo, z: z
+        end = _ll(0.0, 240.0)
+        carver._islands = self.isl(carver, [(float(end[0]), float(end[1]))])
+        la, lo = _ll(np.array([0.0, 45.0]), np.array([-100.0, -100.0]))
+        near_st = SimpleNamespace(sea=carver, airports=None, lids=None)
+        with mock.patch.object(bw, "_st", lambda: near_st), mock.patch.object(bw, "airports_of", lambda _s: None):
+            near = np.asarray(bw.ground(None, la, lo, np.zeros(2), yards=False))
+        dem = SimpleNamespace(sample=lambda a, o, zoom, progress=None: np.zeros(np.shape(a)))
+        holder = SimpleNamespace(sea=carver, md=None, dem=dem)
+        for level in (-1, 0, seacarve.CARVE_MAX_LEVEL):
+            with self.subTest(level=level):
+                far = np.asarray(bw.far_base(holder, dem, level).sample(la, lo, 15))
+                np.testing.assert_allclose(far, near, atol=1e-9)
+        self.assertAlmostEqual(float(near[0]), seaislands.ABOVE_M, places=6)
+        past = np.asarray(bw.far_base(holder, dem, seacarve.CARVE_MAX_LEVEL + 1).sample(la, lo, 15))
+        self.assertLess(float(past[0]), 1.0, "past the carved levels: no map data, sunk as before")
+
     def test_measured_land_the_mainland_and_a_lake_island_are_not(self):
         end = _ll(0.0, 140.0)
         seed = [(float(end[0]), float(end[1]))]
