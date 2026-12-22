@@ -411,6 +411,11 @@ TRIM_GAP_M = 0.05                   # ... each slab ends this short of halfway b
 # the B 254 cut to a tenth of its half width round the crossing point, a 4 m deep hole across both lanes; the autodrive
 # fell into it at 80 km/h on two survey drives (2026-11-15/16).
 TRIM_ALONG_DEG = 30.0
+# (nor where a car fits under the higher deck, TRIM_CLEAR_M under its slab and girders ("dd"): it passes over, no fork
+# (earthfast 790). A 6 m bridge 3.3-4.1 m over Houston's ramp 8a7f1709 at a slant cut 2.2 m off the ramp's left side, the
+# shoulder falling to the ground, 2026-12-22.) BNE_TRIM_CLEAR=off: up to TRIM_DZ[1]
+TRIM_CLEAR_M = 1.6
+TRIM_CLEAR_ON = os.environ.get("BNE_TRIM_CLEAR", "on") != "off"
 TRIM_ALONG_COS = dmath.cos(math.radians(TRIM_ALONG_DEG))
 # (BNE_ROADSHAPE=profile, P3e) two decks' surfaces meeting at their coplanar seam (trim_overlaps' coplanar cut: each
 # one's centre height and cross slope there) at most this far apart: one surface, butted; further, both kept (a step
@@ -856,12 +861,12 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     if not rb:
         return rb
     import fast
-    fast.require(536 if coplanar else (709 if TRIM_PAST_END_ON else 373),
+    fast.require(790 if TRIM_CLEAR_ON else 536 if coplanar else (709 if TRIM_PAST_END_ON else 373),
                  "deck_trim_coplanar" if coplanar else "deck_trim_overlaps")
     # (the cuts are native: earthfast deck_trim_overlaps, meshtrim.rs; each deck against every other deck near it was
     # a numpy round of a few rows, hundreds a tile)
     owners, groups, lefts, rights, zs, lens, own_in, targets = {}, {}, [], [], [], [], [], []
-    oid, gid, sh, bks, pes, vecs = [], [], [], [], [], []
+    oid, gid, sh, bks, pes, vecs, depths = [], [], [], [], [], [], []
     for n, ((left, right, v, m, layer, z), c) in enumerate(list(rb) + list(context)):
         # Paint on the higher carriageway of a divided road can run above the neighbouring
         # carriageway. Only physical surfaces own an edge that can trim another surface.
@@ -887,6 +892,7 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
         rights.append(np.asarray(right, np.float64)[:, :2])
         vecs.append(_travel_vec(lefts[-1], rights[-1], c.get("tdir", 0) if c.get("deck") and not c.get("tunnel") else 0))
         zs.append(np.asarray(z, np.float64).reshape(-1))
+        depths.append(float(c.get("dd") or (DECK_DEPTH + GIRDER_D)))
         lens.append(len(lefts[-1]))
     if not targets:
         return list(rb)
@@ -895,7 +901,8 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
             np.array(oid, np.int64), np.array(gid, np.int64), np.array(sh, bool), np.array(targets, np.int64))
     tl_all, tr_all = fast._ef.deck_trim_overlaps(*args, np.array(
         [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS]
-        + ([0.0, 1.0] if TRIM_PAST_END_ON else []), np.float64))
+        + ([0.0, 1.0] if TRIM_PAST_END_ON else []), np.float64),
+        *((np.array(depths, np.float64) + TRIM_CLEAR_M,) if TRIM_CLEAR_ON else ()))
     opc = None
     if TRIM_OPPOSITE_ON and TRIM_PAST_END_ON:
         dz_cut = np.c_[tl_all, tr_all]
@@ -2220,6 +2227,13 @@ GIRDER_EVERY = 3.0      # m between girders across the deck
 PARAPET_W = 0.45        # m: the slab reaches this far past the road's edge, a parapet on it ...
 PARAPET_H = 0.84        # ... this high over the road (a jersey barrier's: JERSEY_H)
 PARAPET_COVER_DZ = 2.0  # m: another deck's surface within this height at an edge point: no parapet there
+# ... but the higher deck keeps its parapet where the decks at its edge all lie PARAPET_DROP_M or more under it (up to
+# PARAPET_COVER_DZ, past which none counts), its edge PARAPET_DROP_IN_M or more off its own middle: West Seattle Bridge's
+# westbound deck runs 1.2 m over the ramp beside it with nothing between them (47.57119, -122.35716), 2026-12-22.
+# BNE_PARAPET_DROP=off: none there, as before
+PARAPET_DROP_ON = os.environ.get("BNE_PARAPET_DROP", "on") != "off"
+PARAPET_DROP_M = 0.6
+PARAPET_DROP_IN_M = 2.5
 BRIDGE_RAILS = True     # stock rail modules on decks with mapped support; unsupported decks keep full parapets
 BRIDGE_CURB_H = 0.3     # m curb under generated guardrails, only on decks supported by mapped data
 PARAPET_MIN_M = 8.0     # m: a parapet run shorter than this is left out (stubs stood in the Queensboro Bridge's lanes
@@ -3134,6 +3148,64 @@ def _parapet_cover(rb, context=()):
 
 
 
+def _drop_edges(rb, edges, ctx=()):
+    """Per deck ribbon of rb ((left, right) bool per point) whether its drawn slab edge (edges: [(left, right)]) has other
+    decks' slabs beside it only PARAPET_DROP_M to PARAPET_COVER_DZ lower: a drop, its parapet stays (PARAPET_DROP_ON).
+    ctx: the decks around the tile [(ribbon, chunk)]."""
+    import fast
+    none = [(np.zeros(len(r[5]), bool), np.zeros(len(r[5]), bool)) for r, _c in rb]
+    decks = [(r, c) for r, c in list(rb) + [q for q in ctx if q[1].get("deck")] if len(r[5]) >= 2]
+    if not PARAPET_DROP_ON or not rb or len(decks) < 2:
+        return none
+    pts, own, A, B, HW, OS = [], [], [], [], [], []
+    for (left, right, _v, _m, _l, z), c in decks:
+        mid, hw = np.c_[(left + right) / 2, z], dnp.hypot(*(left - right).T) / 2 + PARAPET_W
+        A.append(mid[:-1])
+        B.append(mid[1:])
+        HW.append((hw[:-1] + hw[1:]) / 2)
+        OS.append(np.full(len(z) - 1, hash(c.get("fid", "")) & 0x3FFFFFFF, np.int64))
+    for (r, c), (el, er) in zip(rb, edges):
+        lat = r[0] - r[1]
+        u = lat / np.maximum(dnp.hypot(lat[:, 0], lat[:, 1]), 1e-9)[:, None]
+        for e in (el + u * 0.1, er - u * 0.1):
+            pts.append(np.c_[e, r[5]])
+            own.append(np.full(len(e), hash(c.get("fid", "")) & 0x3FFFFFFF, np.int64))
+    pts, own = np.ascontiguousarray(np.concatenate(pts)), np.concatenate(own)
+    segs = [np.ascontiguousarray(np.concatenate(q)) for q in (A, B, HW, OS)]
+    lower = pts - np.array([0.0, 0.0, (PARAPET_COVER_DZ + PARAPET_DROP_M) / 2])
+    under = np.asarray(fast._ef.deck_edges_covered(np.ascontiguousarray(lower), own, *segs,
+                                                   (PARAPET_COVER_DZ - PARAPET_DROP_M) / 2), bool)
+    if not under.any():
+        return none
+    level = np.asarray(fast._ef.deck_edges_covered(pts, own, *segs, PARAPET_DROP_M), bool)
+    over = np.asarray(fast._ef.deck_edges_covered(np.ascontiguousarray(2 * pts - lower), own, *segs,
+                                                  (PARAPET_COVER_DZ - PARAPET_DROP_M) / 2), bool)
+    drop, out, k0 = under & ~level & ~over, [], 0
+    for (r, _c), (el, er) in zip(rb, edges):
+        k, mid = len(r[5]), (r[0] + r[1]) / 2
+        out.append((drop[k0:k0 + k] & (dnp.hypot(*(el - mid).T) >= PARAPET_DROP_IN_M),
+                    drop[k0 + k:k0 + 2 * k] & (dnp.hypot(*(er - mid).T) >= PARAPET_DROP_IN_M)))
+        k0 += 2 * k
+    return out
+
+
+def _stop_runs(n, c, mid, el, er, z):
+    """The parapet runs across the ends of deck chunk n where the deck stops in mid-air (its "stop": [its first node, its
+    last], roads.deck_stops), a full barrier from edge to edge."""
+    out = []
+    for e, j, on in zip((0, -1), (1, -2), c.get("stop") or ()):
+        if not on or len(z) < 2:
+            continue
+        t = mid[j] - mid[e]
+        t = t / max(float(dnp.hypot(*t)), 1e-9)
+        edge = np.array([el[e], er[e]])
+        inner = edge + t * PARAPET_W
+        out.append({"mid": edge, "ends": [], "deck": n, "line": (edge + inner) * 0.5, "edge": edge, "inner": inner,
+                    "z": np.full(2, float(z[e])), "v": np.array([0.0, float(dnp.hypot(*(edge[1] - edge[0])))]),
+                    "out": np.array([-t, -t]), "nose": True})
+    return out
+
+
 def _open_face_runs(runs, roads, pads):
     """Open the free outline wherever an approach or junction pad occupies its height."""
     import fast
@@ -3209,12 +3281,15 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=()):
     covered = _parapet_cover(rb, list(zip(cr, context)) + approaches)
     medians = _slab_medians(rb, context)
     out = face_runs
+    slabs = [_slab_edges(r, c, medians[n]) for n, (r, c) in enumerate(rb)]
+    drops = _drop_edges(rb, [(q[1], q[2]) for q in slabs], ctx)
     for n, (r, c) in enumerate(rb):
         left, right, v, _m, _layer, z = r
         if c.get("surface_ref") or c.get("tunnel"):       # deck() draws the tunnel floor without parapets
             continue
-        u, el, er, (cl, cr_), nose = _slab_edges(r, c, medians[n])
-        covered[n] = (covered[n][0] | cl, covered[n][1] | cr_)
+        u, el, er, (cl, cr_), nose = slabs[n]
+        covered[n] = ((covered[n][0] | cl) & ~drops[n][0], (covered[n][1] | cr_) & ~drops[n][1])
+        out.extend(_stop_runs(n, c, (left + right) / 2, el, er, z))
         if len(pads):               # (none inside a junction pad: roads.deck_pads)
             import roads as _roads
             covered[n] = (covered[n][0] | _roads.pad_inside(pads, left, z=z),
