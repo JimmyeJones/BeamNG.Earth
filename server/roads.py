@@ -8577,6 +8577,27 @@ def geom_span(lines):
     if L <= 1.5 * PIER_SPAN_M:
         return L
     return L / max(1, int(round(L / PIER_SPAN_M)))
+
+
+# A short multi-span bridge (an overpass, up to SPAN_SHORT_MAX_M) is drawn with no span longer than PIER_SPAN_M: its
+# parts' count rounded up, not to the nearest (a 65-80 m overpass across an interstate is three or four spans, end spans
+# over the shoulders and a pier in the median, not two of 33-40 m). Two drew it 1.5-1.8 m deep, and the interstate
+# under it, measured 5.0-5.6 m under its deck, was dug 0.3-0.6 m to keep 4.35 m under those girders (Richmond's I-95 /
+# I-64, Roanoke's I-581, 2026-12-22). The deck's depth as drawn (_depth, roadsys._deck_depth) and the dig under it
+# (grading._lower_underpasses) read it; the abutments' clearance lifts keep geom_span's (deeper: never less room).
+# BNE_SPAN_SHORT_CEIL=off: geom_span, as before.
+SPAN_SHORT_CEIL = os.environ.get("BNE_SPAN_SHORT_CEIL", "on") != "off"
+SPAN_SHORT_MAX_M = 96.0
+
+
+def drawn_span(lines):
+    """m: a bridge chain's main span as its deck is drawn: geom_span, a short multi-span one's (1.5 PIER_SPAN_M ..
+    SPAN_SHORT_MAX_M long) with its parts' count rounded up (SPAN_SHORT_CEIL). Pure."""
+    L = max((float(dnp.hypot(*np.diff(np.asarray(ln, np.float64)[:, :2], axis=0).T).sum())
+             for ln in lines if len(ln) >= 2), default=0.0)
+    if SPAN_SHORT_CEIL and 1.5 * PIER_SPAN_M < L <= SPAN_SHORT_MAX_M:
+        return L / int(math.ceil(L / PIER_SPAN_M))
+    return geom_span(lines)
 DECK_CLEAR_REACH_M = 20.0   # full headroom either side of a road crossing (matches approach fills' flat reach)
 DECK_GRADE = 0.05       # that requirement falls 5 % along the deck from the crossing
 DECK_MAX_GRADE = 0.06   # a deck climbs no steeper than this from an abutment
@@ -9830,7 +9851,7 @@ class BridgeProfiles:
                 span = bridgetypes.record(got[0][1])["span"]
         except Exception as ex:
             log.debug("deck span: %s: %s", type(ex).__name__, ex)
-        return deck_depth(span if span > 0 else geom_span(lines))
+        return deck_depth(span if span > 0 else drawn_span(lines))
 
     def depth_of(self, fid):
         """m of slab and girders under part fid's road (DECK_FULL_DEPTH when not solved here)."""

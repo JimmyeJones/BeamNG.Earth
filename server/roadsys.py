@@ -427,7 +427,7 @@ def _deck_depth(ll, a, b):
             span, kind = float(rec["span"]), int(rec["type"])
     except Exception as ex:
         log.debug("roadsys deck span: %s: %s", type(ex).__name__, ex)
-    return structure_depth(span if span > 0 else roads.geom_span([part]), kind)
+    return structure_depth(span if span > 0 else roads.drawn_span([part]), kind)
 
 
 # (M5, the user 2026-11-24: "some bridges are thicker than others": a floor is the lower road's clearance + THIS
