@@ -481,6 +481,69 @@ def base_kinds(classes, lat, lon):
     return base
 
 
+# Unmapped paving (the BeamMP test 2026-12-21: "no parking lot", Bojangles "on sand", stall lines on dirt, dirt in front
+# of shops; Rocky Mount, Westlake). Most small-town lots and aprons are not in OSM (the Rocky Mount school's lot is only
+# its parking_aisle ways, Bojangles a lone fast_food node), so no polygon makes them paved: WorldCover calls them
+# built-up, and base_kinds a lawn (surface.lawns' patches) or built, drawn in the lot's own Sentinel-2 colour, a pale
+# beige at 10 m, with lawn grain: sand. Sentinel-2 shows them still: a lot is grey with little chroma (Bojangles':
+# max - min channel 12-18 over a 30 x 40 m lot) where dormant grass and lawns round it are warm (29-49). A built, lawn
+# or bare texel turns PAVED (the photo's own colour; the ground's asphalt layer follows from it, surface.photo_lawns)
+# where the 10 m colour is such grey over an area S2_PAVE_OPEN_M across, S2_PAVE_CLEAR_M clear of the drawn roads and
+# the buildings' footprints: their own grey smears ~10 m into a 10 m photo (verges, the halo round a house).
+S2_PAVE_FROM = (BUILT, LAWN, BARE)
+S2_PAVE_CHROMA = 20         # max - min of r, g, b at most
+S2_PAVE_WARM = 20           # |r - b| at most
+S2_PAVE_GREEN = 16          # 2g - r - b at most
+S2_PAVE_SUM = (3 * 70, 3 * 215)
+S2_PAVE_CELL_M = 2.0        # the test's grid (the photo averaged over it): Sentinel-2's pixels are 10 m
+S2_PAVE_CLEAR_M = 6.0
+S2_PAVE_OPEN_M = 14.0
+
+
+def s2_paving(base, s2, cover, t):
+    """base (px, px) with S2_PAVE_FROM texels PAVED where the Sentinel-2 photo s2 (px, px, 3) shows unmapped paving
+    (above); cover: inputs()'s (2: drawn roads, 4: building footprints); t: m a texel. A new array when changed."""
+    import surface as surfacemod
+    cand = np.isin(base, S2_PAVE_FROM)
+    if not cand.any():
+        return base
+    px = base.shape[0]
+    f = max(1, int(round(S2_PAVE_CELL_M / t)))
+    while f > 1 and px % f:
+        f -= 1
+    g, cell = px // f, t * f
+    rgb = np.asarray(s2, np.uint8)[:, :, :3]
+    if f > 1:
+        from PIL import Image
+        rgb = np.asarray(Image.fromarray(np.ascontiguousarray(rgb), "RGB").resize((g, g), Image.BOX))
+    c = rgb.astype(np.int16)
+    r, gr, b = c[..., 0], c[..., 1], c[..., 2]
+    s = r + gr + b
+    grey = ((np.maximum(np.maximum(r, gr), b) - np.minimum(np.minimum(r, gr), b) <= S2_PAVE_CHROMA)
+            & (np.abs(r - b) <= S2_PAVE_WARM) & (2 * gr - r - b <= S2_PAVE_GREEN)
+            & (s >= S2_PAVE_SUM[0]) & (s <= S2_PAVE_SUM[1]))
+    if not grey.any():
+        return base
+    blocked = np.asarray(cover) & 6
+    if f > 1:
+        blocked = blocked.reshape(g, f, g, f).max(axis=(1, 3))
+    k = surfacemod._odd(2 * S2_PAVE_CLEAR_M, cell)
+    grey &= surfacemod._box_count(blocked > 0, k) == 0
+    k = surfacemod._odd(S2_PAVE_OPEN_M, cell)
+    ones = surfacemod._box_size(grey.shape, k)
+    grey = surfacemod._box_count(surfacemod._box_count(grey, k) == ones, k) > 0      # the opening
+    if not grey.any():
+        return base
+    if f > 1:
+        grey = np.repeat(np.repeat(grey, f, 0), f, 1)
+    hit = cand & grey
+    if not hit.any():
+        return base
+    out = base.copy()
+    out[hit] = PAVED
+    return out
+
+
 def _tags(f, i):
     """OSM's tags of feature i (Overture's source_tags JSON), {} when none."""
     t = f.attrs.get("tags")
@@ -1432,9 +1495,10 @@ def shade_ready(frame, x0, y0, size, keys, dem):
     return ready
 
 
-def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None):
+def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None, s2=None):
     """(kind, region, canopy, complete, poly, dirs, phases) of the square for gen_ground, from the cached map data
-    (never waits: what is missing is queued, a revisit fault, and complete is False)."""
+    (never waits: what is missing is queued, a revisit fault, and complete is False). s2: the square's Sentinel-2
+    photo (px, px, 3): unmapped paving found in it (s2_paving)."""
     import buildings as buildingsmod
     import surface as surfacemod
     fast.require(NEED, "generated ground")
@@ -1495,6 +1559,8 @@ def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None):
             mode = 2
     else:
         floor, mode = tree_floor(frame, x0, y0, size, px, veg, missing)
+    if s2 is not None:
+        base = s2_paving(base, s2, cover, size / px)
     kind, region = fast._ef.gg_regions(np.ascontiguousarray(base), poly, pkinds, line, lkinds, canopy, cover,
                                        float(size / px), floor, mode == 0)
     return kind, region, canopy, bool(complete) and not missing, poly, dirs, phases, floor, mode
@@ -1518,7 +1584,7 @@ def generate(rgb, frame, x0, y0, size, px, md, surface, widths=None, veg=None, d
         raise ValueError(f"generated ground: a {rgb.shape[:2]} photo for {px} px")
     t0 = time.perf_counter()
     kind, region, canopy, complete, poly, dirs, phases, floor, mode = inputs(frame, x0, y0, size, px, md, surface,
-                                                                             widths, veg)
+                                                                             widths, veg, s2=rgb)
     _timed("inputs", t0)
     t = size / px
     # (the global texel grid of the anchor frame: the blocks' texels lie on it, so their lattices agree)

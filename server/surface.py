@@ -1595,6 +1595,15 @@ PAVE_CLOSE_M = 6.0
 PAVE_OPEN_M = 8.0
 
 
+def _photo_paving():
+    """The photo's paving test is for aerial photos: the generated ground (genground.ON, the default) finds the paving in
+    Sentinel-2 itself (genground.s2_paving) and draws it in the photo's own colour, which this test cannot tell from
+    the generator's grey road smear and forest edges (offline 2026-12-22: 2-6 % of a block, mostly roads and
+    wood edges, the Bojangles lot itself missed)."""
+    import genground
+    return not genground.ON
+
+
 def _box_count(mask, k):
     """Per cell: how many cells of the k x k box around it (k odd, clipped at the edges) are set."""
     r = k // 2
@@ -1674,7 +1683,8 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     lay = to_glob[lay]
     lawn = lay == LAWN
     snow = lay == SNOW
-    pave = np.isin(lay, PAVE_FROM) if to_local[ASPHALT] != heightmap.TER_HOLE else np.zeros_like(lawn)
+    pave = np.isin(lay, PAVE_FROM) if to_local[ASPHALT] != heightmap.TER_HOLE and _photo_paving() \
+        else np.zeros_like(lawn)
     if pave.any():
         square = heightmap.SIZE * heightmap.SQUARE / n
         pave &= paved_samples(rgb, n, square)[::-1]

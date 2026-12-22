@@ -150,6 +150,38 @@ class RegionsTest(unittest.TestCase):
                          "a pitch over the park (no canopy trees on it); commercial land's lawns paved; an orchard")
 
 
+class S2PavingTest(unittest.TestCase):
+    """Unmapped lots in the Sentinel-2 photo (genground.s2_paving; the BeamMP test 2026-12-21, Bojangles at Westlake)."""
+
+    def _square(self):
+        px, t = 256, 0.5                    # 128 m at 0.5 m texels
+        base = np.full((px, px), gg.LAWN, np.uint8)
+        base[:, 200:] = gg.GRASS            # (grassland is never paved: a dormant field's grey would be)
+        rgb = np.zeros((px, px, 3), np.uint8)
+        rgb[:] = (151, 140, 114)            # dormant lawn and grass: warm (chroma 37)
+        rgb[40:120, 40:140] = (180, 174, 167)       # a 40 x 50 m lot (chroma 13)
+        rgb[:, 200:] = (160, 156, 150)              # grey grassland
+        rgb[180:186, :190] = (150, 150, 146)        # a 3 m grey strip (a road's smear)
+        cover = np.zeros((px, px), np.uint8)
+        return base, rgb, cover, t
+
+    def test_lot_paved_lawn_and_strip_not(self):
+        base, rgb, cover, t = self._square()
+        out = gg.s2_paving(base, rgb, cover, t)
+        self.assertTrue((out[60:100, 60:120] == gg.PAVED).all(), "the lot's middle")
+        self.assertFalse((out[150:256, :200] == gg.PAVED).any(), "the lawn and the grey strip")
+        self.assertTrue((out[:, 200:] == gg.GRASS).all())
+        self.assertTrue((base == np.where(np.arange(256) >= 200, gg.GRASS, gg.LAWN)[None, :]).all(), "base untouched")
+
+    def test_clear_of_roads_and_buildings(self):
+        base, rgb, cover, t = self._square()
+        cover[40:120, 30:36] = 2            # a drawn road along the lot's west side
+        cover[40:60, 100:140] = 4           # a building in its north-east corner
+        out = gg.s2_paving(base, rgb, cover, t)
+        self.assertFalse((out[40:120, 30:46] == gg.PAVED).any(), "6 m off the road")
+        self.assertFalse((out[44:56, 100:140] == gg.PAVED).any(), "the building")
+        self.assertTrue((out[90:110, 60:120] == gg.PAVED).all())
+
 class GenGroundTest(unittest.TestCase):
     def test_border_takes_each_regions_own_colour(self):
         n, col = 96, 48
