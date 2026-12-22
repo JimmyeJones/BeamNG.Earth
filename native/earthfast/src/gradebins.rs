@@ -52,6 +52,11 @@ pub const OPEN_TUNNEL: u8 = 2;
 /// street, residential side streets) its mouth sat flat for the ease's 8 m and then climbed at up to twice its grade
 /// to its plan, a bump at every driveway along a road (the tester, 2026-12-20; kernel 715)
 pub const MOUTH_MET: u8 = 8;
+/// ... a met mouth keeps its own plan past the painted edge only on a road of this grade rank or under: a built service
+/// road or driveway (grading.GRADE_RANK_BUILT + 2 x JUNCTION_RANK["service"]); a side street's mouth eases onto the
+/// higher road's ground as before (met at every street, the ease's loss left 0.13-0.28 m steps in the wheel tracks of
+/// residential and primary mouths, drivability: Riva's Pontera, Tamar Bridge, Boston's Bowker; kernel 740)
+pub const MOUTH_MET_MAX_RANK: i64 = RANK_BUILT + 2;
 /// the steepest a segment's line is carried on past its end (extrap): steeper than any road's grade; a steeper
 /// segment (a step held in a plan over a few cm) is carried on at this
 pub const EXTRAP_MAX_GRADE: f64 = 0.35;
@@ -113,7 +118,7 @@ fn prep(s: &Segs, i: usize, p: &Prm) -> Seg {
         width_delta: s.width_delta.as_ref().map_or(0.0, |d| d[i]),
         ax, ay, abx, aby, l2, lox: ax.min(bx), hix: ax.max(bx), loy: ay.min(by), hiy: ay.max(by), len: l2.sqrt(), ext: p.extrap / l2.sqrt(), za: s.za[i], zb: s.zb[i], h, rh, rid: s.rid[i], rk,
         abut: s.abut[i] != 0, steep: s.steep[i] & STEEP != 0, open: s.steep[i] & OPEN_TUNNEL != 0,
-        met: s.steep[i] & MOUTH_MET != 0,
+        met: s.steep[i] & MOUTH_MET != 0 && rk <= MOUTH_MET_MAX_RANK,
         link: s.link[i], banked: s.ba[i] != 0.0 || s.bb[i] != 0.0,
         has_cut, cut_reach, ba: s.ba[i], bb: s.bb[i], cut, da: s.abut_d[[i, 0]], db: s.abut_d[[i, 1]], far0, far0_base,
     }
