@@ -285,7 +285,6 @@ struct Layer<'a> {
     aisle: Vec<bool>,
     region: Option<Vec<i64>>, // roads.WIDTH_REGIONS' index of the feature's region (None: all 0)
     way: Option<Vec<i64>>,    // roads._osm_way_codes: the OpenStreetMap way each feature was cut from (-1: none)
-    tunnel: Option<Vec<i8>>,  // roads._tunnel_ways: 1 where the feature has a tunnel range (None: all 0)
     built: [bool; 4],
 }
 
@@ -327,7 +326,7 @@ impl<'a> Layer<'a> {
             name: opt_col(d, "name", n)?, eu_country: col(d, "eu_country", n)?, sides: col(d, "sides", n)?,
             sweden: col(d, "sweden", n)?, se_tag: col(d, "se_tag", n)?, se_kind: col(d, "se_kind", n)?,
             se_tok: col(d, "se_tok", n)?, aisle: col(d, "aisle", n)?, region: opt_col(d, "region", n)?,
-            way: opt_col(d, "way", n)?, tunnel: opt_col(d, "tunnel", n)?, built,
+            way: opt_col(d, "way", n)?, built,
         })
     }
 
@@ -794,7 +793,7 @@ fn centre_gap(a: ArrayView2<f64>, b: ArrayView2<f64>, gap1: f64) -> f64 {
 /// dual_share of it, and the gap between the two varies: its median left them overlapping where it narrows (I-581 in
 /// Roanoke, 14 m of 14-27 m). Only points square beside a piece going the other way, so its own next piece is none.
 /// None with fewer than MW_MIN_N of them.
-fn motorway_gap(xy: &[Vec<f64>], t: usize, gap0: f64, gap1: f64, cos: f64, any_dir: bool) -> Option<(f64, usize)> {
+fn motorway_gap(xy: &[Vec<f64>], t: usize, gap0: f64, gap1: f64, cos: f64) -> Option<(f64, usize)> {
     const MW_STEP_M: f64 = 10.0;
     const MW_GAP_Q: f64 = 0.1;
     const MW_MIN_N: usize = 3;
@@ -821,9 +820,8 @@ fn motorway_gap(xy: &[Vec<f64>], t: usize, gap0: f64, gap1: f64, cos: f64, any_d
             let mut best: Option<(f64, usize)> = None;
             for (j, bs) in &others {
                 for b in bs {
-                    // (any_dir: a parallel carriageway going the same way too, kernel 740)
                     let dot = s[2] * b[2] + s[3] * b[3];
-                    if if any_dir { dot.abs() < cos } else { dot > -cos } {
+                    if dot > -cos {
                         continue;
                     }
                     let along = (x - b[0]) * b[2] + (y - b[1]) * b[3];
@@ -893,7 +891,7 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
         for (ti, &i) in idx.iter().enumerate() {
             let si = input[i].as_ref().unwrap();
             if key.0 < 0 && rules.has(si.cls, F_MOTORWAY) {
-                if let Some((gap, tj)) = motorway_gap(&xy, ti, prm.dual_gap0, prm.dual_gap1, prm.dual_cos, false) {
+                if let Some((gap, tj)) = motorway_gap(&xy, ti, prm.dual_gap0, prm.dual_gap1, prm.dual_cos) {
                     let other = input[idx[tj]].as_ref().unwrap();
                     if (si.width + other.width) / 2.0 + rules.dual_min_median > gap {
                         // (never under its lanes at 3 m each: a pinch at a gore must not take a lane away)
@@ -989,59 +987,6 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
             s.w32 = keep && w32;
             s.median = Some(gap);
             changed[i] = 3;
-        }
-    }
-    // A named one-way motorway carriageway left unpaired shares the room with the carriageways of every name beside it,
-    // either way, as a nameless one does with the other side's (motorway_gap any_dir): the Hampton Roads
-    // Bridge-Tunnel's old trestle ("Hampton Roads Beltway", w38241454) and its new parallel one beside it ("Expansion
-    // Project", w1257803211), both eastbound, 2 lanes, centre lines 10.2 m apart and drawn 14 m wide each: the
-    // guardrails stood in the other's lanes, the playtest of 2026-12-21 (kernel 740).
-    let mw: Vec<usize> = (0..n).filter(|&i| specs[i].as_ref().is_some_and(|s| s.oneway && !s.link
-        && rules.has(s.cls, F_MOTORWAY))).collect();
-    let lone: Vec<usize> = (0..mw.len()).filter(|&t| {
-        let i = mw[t];
-        names[i] >= 0 && changed[i] == 0 && specs[i].as_ref().is_some_and(|s| s.median.is_none())
-    }).collect();
-    if !lone.is_empty() && mw.len() >= 2 {
-        let lines: Vec<(usize, usize)> = mw.iter().map(|&i| l.all_pts(i)).collect();
-        let lat: Vec<f64> = lines.iter().flat_map(|&(a, b)| (a..b).map(|k| l.ll[[k, 1]])).collect();
-        let lat0 = np_mean(&lat);
-        let m = [111320.0 * lat0.to_radians().dcos(), 110540.0];
-        let r0 = l.pt(lines[0].0);
-        let xy: Vec<Vec<f64>> = lines.iter().map(|&(a, b)| {
-            let mut v = Vec::with_capacity(2 * (b - a));
-            for k in a..b {
-                v.push((l.ll[[k, 0]] - r0[0]) * m[0]);
-                v.push((l.ll[[k, 1]] - r0[1]) * m[1]);
-            }
-            v
-        }).collect();
-        let input: Vec<Option<Sp>> = specs.to_vec();
-        // (a tunnel only beside a tunnel, an open carriageway beside an open one: the A23's Tunnel Hirschstetten,
-        // w29285253, runs under the Südosttangente, w8741891, not beside it)
-        let tun = |i: usize| l.tunnel.as_ref().is_some_and(|v| v[i] != 0);
-        let mut xy = xy;
-        for t in lone {
-            let i = mw[t];
-            let si = input[i].as_ref().unwrap();
-            let hide: Vec<usize> = (0..mw.len()).filter(|&u| u != t && tun(mw[u]) != tun(i)).collect();
-            let kept: Vec<Vec<f64>> = hide.iter().map(|&u| std::mem::take(&mut xy[u])).collect();
-            let found = motorway_gap(&xy, t, prm.dual_gap0, prm.dual_gap1, prm.dual_cos, true);
-            for (u, v) in hide.into_iter().zip(kept) {
-                xy[u] = v;
-            }
-            if let Some((gap, tj)) = found {
-                let other = input[mw[tj]].as_ref().unwrap();
-                if (si.width + other.width) / 2.0 + rules.dual_min_median > gap {
-                    let lanes = si.lanes.map(|v| v as f64);
-                    let w = rules.cap(gap, si.width, lanes, other.lanes.map(|v| v as f64))
-                        .max(3.0 * lanes.unwrap_or(2.0) + 0.4).min(si.width);
-                    let s = specs[i].as_mut().unwrap();
-                    s.width = w;
-                    s.w32 = false;
-                    changed[i] = 1;
-                }
-            }
         }
     }
     changed

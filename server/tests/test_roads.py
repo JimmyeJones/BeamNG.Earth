@@ -2723,39 +2723,91 @@ class SlipLaneTest(unittest.TestCase):
 
 
 class ThroughDrivewayTest(unittest.TestCase):
+    def drive(self, ends=("residential", "residential"), sub="driveway", dead=False):
+        lines = [[(0.0, 0.0), (200.0, 0.0)], [(0.0, -100.0), (0.0, 100.0)], [(200.0, -100.0), (200.0, 100.0)]]
+        f = features(lines, ["service", *ends], subclasses=[(0, sub)])
+        con = [(0, "a", 0.0, 0.0), (1, "a", 0.5, 0.5), (2, "b", 0.5, 0.5)] + ([] if dead else [(0, "b", 1.0, 1.0)])
+        f.rules["connectors"] = rules(con)
+        return roads.road_specs(f)[0].width
+
     def test_a_us_driveway_between_two_streets_is_a_street(self):
         """w20017010 in Rocky Mount VA: service=driveway, 350 m between two streets with 8 houses along it, drawn
         4 m. A US driveway joining non-service roads at both ends is widened; a dead end, one onto a service way, a
-        European one (no state) stay narrow."""
-        sp = roads.Spec(4.0, "paved", False, "service", False, 2.5, 0, state="VA")
-        res = roads.Spec(9.0, "paved", False, "residential", False, 2.5, 0, state="VA")
-        out = [sp, res, res, sp._replace(state=None)]
-        ends = {0: ["a", "b"], 3: ["a", "b"]}
-        at = {"a": [0, 1, 3], "b": [0, 2, 3]}
-        self.assertTrue(roads._through_driveway(0, "driveway", ends, at, out))
-        self.assertFalse(roads._through_driveway(0, "parking_aisle", ends, at, out))
-        self.assertFalse(roads._through_driveway(3, "driveway", ends, at, out), "not in the US")
-        self.assertFalse(roads._through_driveway(0, "driveway", {0: ["a"]}, at, out), "a dead end")
-        self.assertFalse(roads._through_driveway(0, "driveway", ends, {"a": [0, 1], "b": [0]}, out), "an end alone")
+        parking aisle stay narrow."""
+        narrow = roads.STYLE["service"][0]
+        self.assertGreater(self.drive(), narrow)
+        self.assertAlmostEqual(self.drive(ends=("residential", "service")), narrow)
+        self.assertAlmostEqual(self.drive(dead=True), narrow)
+        self.assertAlmostEqual(self.drive(sub="parking_aisle"), narrow)
+
+
+class CellContextTest(unittest.TestCase):
+    """The review of integ-1222 (2026-12-22): a road's copy in each cell sees only that cell's roads; the through
+    driveways, slip lanes and named motorways' room read their neighbours per cell, so one road had a width by cell
+    (roads.build_tile keeps one cell's copy, the plans another's). The roads round it are read from every cell within
+    reach (_context_layers): each copy decides alike."""
+
+    def split(self, lines, classes, con, west_idx, east_idx, sub=()):
+        import mapcells
+        k = mapcells.cell_of(LAT, LON)
+        k2 = mapcells.CellKey(k.z, k.x + 1, k.y)
+        layers = {}
+        for key, idx in ((k, west_idx), (k2, east_idx)):
+            pos = {i: n for n, i in enumerate(idx)}
+            f = features([lines[i] for i in idx], [classes[i] for i in idx], ids=[f"id{i:03d}" for i in idx],
+                         subclasses=[(pos[i], v) for i, v in sub if i in pos])
+            f.rules["connectors"] = rules([(pos[i], c, a, b) for i, c, a, b in con if i in pos])
+            f.__dict__["_bnge_cell"] = (str(key), "roads", "{}")
+            layers[str(key)] = f
+        for name, f in layers.items():
+            other = [g for n, g in layers.items() if n != name]
+
+            def hook(want=None, other=other):
+                return other
+            hook.names = [n for n in layers if n != name]
+            f.__dict__["_bnge_neighbours"] = hook
+        return layers[str(k)], layers[str(k2)], (mapcells._lon_of(k.x + 1, 1 << k.z) - LON) * M_LON
+
+    def test_a_driveway_across_a_cell_edge_is_one_width(self):
+        import mapcells
+        k = mapcells.cell_of(LAT, LON)
+        e0 = (mapcells._lon_of(k.x + 1, 1 << k.z) - LON) * M_LON
+        lines = [[(e0 - 100.0, 0.0), (e0 + 100.0, 0.0)], [(e0 - 100.0, -80.0), (e0 - 100.0, 80.0)],
+                 [(e0 + 100.0, -80.0), (e0 + 100.0, 80.0)]]
+        con = [(0, "a", 0.0, 0.0), (0, "b", 1.0, 1.0), (1, "a", 0.5, 0.5), (2, "b", 0.5, 0.5)]
+        west, east, _ = self.split(lines, ["service", "residential", "residential"], con, [0, 1], [0, 2],
+                                   sub=[(0, "driveway")])
+        ww, we = roads.road_specs(west)[0].width, roads.road_specs(east)[0].width
+        self.assertAlmostEqual(ww, we, msg="both copies")
+        self.assertGreater(ww, roads.STYLE["service"][0], "a through driveway, its ends in two cells")
+        west.__dict__.pop("_bnge_neighbours")
+        west.__dict__.pop("_bnge_ctx_index", None)
+        alone = roads._road_specs(west, None, False)[0].width
+        self.assertAlmostEqual(alone, roads.STYLE["service"][0], msg="one cell's roads alone: the other end unseen")
 
 
 class NamedMotorwayOverlapTest(unittest.TestCase):
+    def pair(self, gap, levels=(), lanes=(2.0, 2.0)):
+        f = features([[(0.0, 0.0), (400.0, 0.0)], [(0.0, gap), (400.0, gap)]], ["motorway", "motorway"],
+                     levels=levels)
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array([str(int(v)) for v in lanes], dtype=object)
+        f.attrs["name"] = np.array(["Hampton Roads Beltway", "Expansion Project"])
+        return roads.road_specs(f)
+
     def test_parallel_named_carriageways_share_the_room(self):
         """The Hampton Roads Bridge-Tunnel (36.9665,-76.2949): the old trestle ("Hampton Roads Beltway") and the new
         one ("... Expansion Project") beside it, both eastbound, 2 lanes, 10.2 m apart, drawn 14 m each: the guardrails
-        stood in the other's lanes. Unpaired named carriageways are capped to the room between them; a tunnel under
-        an open carriageway is not beside it."""
-        def pair(flags=()):
-            f = features([[(0.0, 0.0), (400.0, 0.0)], [(0.0, 8.0), (400.0, 8.0)]], ["motorway", "motorway"],
-                         flags=flags)
-            f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
-            f.rules["lanes"] = rules([(0, 2.0), (1, 2.0)], "float")
-            f.attrs["name"] = np.array(["Hampton Roads Beltway", "Expansion Project"])
-            return roads.road_specs(f)
-        got = pair()
-        self.assertLessEqual(got[0].width / 2 + got[1].width / 2, 8.0 + 1e-6, "no overlap")
-        self.assertGreater(pair([(1, "is_tunnel", 0.0, 0.4)])[0].width, got[0].width,
-                           "a tunnel under it (along part of it): not capped")
+        stood in the other's lanes. Unpaired named carriageways share the room between them, never narrower than their
+        lanes; one over or under the other (closer than their lanes allow, or at another level) is not beside it (the
+        Gowanus Expressway's levels at 40.6122,-74.0292 went 14 to 6.4 m)."""
+        wide = self.pair(40.0)[0].width
+        got = self.pair(10.2)
+        self.assertLess(got[0].width, wide)
+        self.assertLessEqual(got[0].width / 2 + got[1].width / 2, 10.2 + 1e-6, "no overlap")
+        self.assertGreaterEqual(min(s.width for s in got), roads._mw_floor(2) - 1e-9, "its lanes")
+        self.assertAlmostEqual(self.pair(2.0)[0].width, wide, msg="stacked: not beside it")
+        self.assertAlmostEqual(self.pair(10.2, levels=[(1, 1.0)])[0].width, wide, msg="at another level")
 
 
 class UrbanPerWayTest(unittest.TestCase):
