@@ -3558,10 +3558,10 @@ def _ramps_beside(feats, attrs, got):
             lay = []
             for j, f in ramps:
                 q, s, dj, p = line(j, f)
-                if float(dj @ d) > -cos_:
+                if float(dj[0] * d[0] + dj[1] * d[1]) > -cos_:
                     lay = []
                     break                   # (a road meeting at an angle: a junction)
-                side = q @ n
+                side = q[:, 0] * n[0] + q[:, 1] * n[1]
                 lay.append((float(dnp.interp(min(60.0, s[-1]), s, side)), j, f, q, s, dj, side, p))
             lay.sort(key=lambda r: (r[0], r[1]))        # (nearest the road first)
             total, before = sum(float(attrs[r[1], 1]) for r in lay), 0.0
@@ -3578,8 +3578,8 @@ def _ramps_beside(feats, attrs, got):
                             if kind == "bridge" and (a0 <= 1e-3 if f == 0 else b0 >= 1 - 1e-3)), default=0.0)
                 if span > SHIFT_SHARE * float(s[-1]) or span > deck * float(s[-1]):
                     continue
-                left = np.array([-dj[1], dj[0]]) * (1.0 if f == 0 else -1.0)
-                out.setdefault(j, []).append((float(p[0]), float(p[1]), c * math.copysign(1.0, float(left @ n)), span))
+                left = (dj[0] * n[1] - dj[1] * n[0]) * (1.0 if f == 0 else -1.0)      # (its geometry's left against n)
+                out.setdefault(j, []).append((float(p[0]), float(p[1]), c * math.copysign(1.0, float(left)), span))
     return out
 
 
@@ -16229,10 +16229,11 @@ def _seam_laps(decks, shifted):
         if aside < SEAM_SHIFT_M:
             continue
         sin_ = [abs(float(v[0] * v2[1] - v[1] * v2[0])) for j, _e, q2, z2, v2 in ends
-                if j != i and dnp.hypot(*(q - q2)) < DECK_JOIN_M and abs(z - z2) <= PAD_JOIN_Z_M and float(v @ v2) <= -cos_]
+                if j != i and dnp.hypot(*(q - q2)) < DECK_JOIN_M and abs(z - z2) <= PAD_JOIN_Z_M
+                and float(v[0] * v2[0] + v[1] * v2[1]) <= -cos_]
         if not sin_:
             continue
-        lap = min(max((aside + float(decks[i][1].width) / 2.0) * max(sin_) + SEAM_LAP_M[0], SEAM_LAP_M[0]), SEAM_LAP_M[1])
+        lap = min((aside + float(decks[i][1].width) / 2.0) * max(sin_) + SEAM_LAP_M[0], SEAM_LAP_M[1])
         line = np.array(out[i], np.float64)
         w = line[e, :2] - line[1 if e == 0 else -2, :2]
         n = float(dnp.hypot(*w))
