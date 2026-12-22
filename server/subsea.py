@@ -97,6 +97,33 @@ def _valley(z):
     return np.maximum(np.minimum.accumulate(z), np.minimum.accumulate(z[::-1])[::-1])
 
 
+# ... and in one even sag: its grade only growing from one end to the other (the lower convex hull of the solved floor,
+# its samples STEP apart). Held no higher than a valley, the floor still followed the bed's own steps down and up at its
+# cover: the Chesapeake Bay Bridge-Tunnel's Thimble Shoal tube 1.2 % then 5.7 % then 1.4 % then 3.7 % every 60 m of its
+# climb, "wavy" (2026-12-21). The hull's grades lie between the floor's own (a chord's grade never steeper than the
+# steepest grade along it). BNE_SUBSEA_SAG=off: the valley as before.
+SAG = os.environ.get("BNE_SUBSEA_SAG", "on").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _sag(z):
+    """The largest convex profile under z (samples evenly spaced): its lower hull, interpolated at every sample."""
+    z = np.asarray(z, np.float64)
+    n = len(z)
+    if n < 3:
+        return z.copy()
+    hull = []
+    for i in range(n):
+        while len(hull) >= 2:
+            a, b = hull[-2], hull[-1]
+            # (b over or on the chord from a to i: not on the lower hull)
+            if (z[b] - z[a]) * (i - a) >= (z[i] - z[a]) * (b - a):
+                hull.pop()
+            else:
+                break
+        hull.append(i)
+    return dnp.interp(np.arange(n, dtype=np.float64), np.asarray(hull, np.float64), z[hull])
+
+
 def _flat_floors(z, info, solve, last, wets, offsets, targets, weights, name):
     """(z, info) with the crests of the floors' wet runs flattened (FLAT_TOL_M, FLAT_W, FLAT_ROUNDS), solved on the
     bounds of the stage that solved z (last: solve's arguments); z, info as they are where none stands or the solve
@@ -108,7 +135,7 @@ def _flat_floors(z, info, solve, last, wets, offsets, targets, weights, name):
             a = int(offsets[k])
             for i, j in _wet_runs(wet):
                 zz = z[a + i:a + j]
-                v = _valley(zz)
+                v = _sag(zz) if SAG else _valley(zz)
                 if float(np.max(zz - v)) <= FLAT_TOL_M:
                     continue
                 cut = (v < t[a + i:a + j] - 1e-9) & (weights[a + i:a + j] < FLAT_W)
