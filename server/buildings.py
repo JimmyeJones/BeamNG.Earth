@@ -808,6 +808,9 @@ MASONRY_WARM = (0.60, 0.30, 0.02)   # brightest channel at least, saturation at 
 MASONRY_PALE = (0.80, 0.08)         # brightest channel at least, saturation at most
 MASONRY_NOT = ("glass", "metal", "steel", "aluminium", "stainless_steel", "plastic")
 MAST_MAX_M2 = 100.0         # m2: a mast's footprint at most ...
+# ... or up to MAST_WIDE_M2 when mapped steel and slender both (LC-39B's three lightning towers, OSM 3D: 240 m2, 146 m
+# of white metal with pyramidal tops, were drawn as 146 m office slabs with windows; the BeamMP test 2026-12-21)
+MAST_WIDE_M2 = 400.0
 MAST_MIN_H = 20.0           # ... this tall ...
 MAST_MATERIALS = ("metal", "steel")     # ... of steel, or slender past MAST_SLENDER (height / sqrt(area))
 MAST_SLENDER = 8.0
@@ -1311,7 +1314,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # the ground to just over its roof is a chimney stack, a turret or a corner bay of the walls: The Plaza's eight
     # stacks and turrets, 86-93 m on 17-81 m² over its 85 m roof, were bare steel masts; streets.gl / Google Earth
     # comparison 2026-11-14)
-    if area <= MAST_MAX_M2 and h is not None and np.isfinite(h) and h >= MAST_MIN_H and not attrs.get("bridge_part") \
+    if h is not None and np.isfinite(h) and (area <= MAST_MAX_M2 or (
+            area <= MAST_WIDE_M2 and str(attrs.get("facade_material") or "").lower() in MAST_MATERIALS
+            and h / math.sqrt(max(area, 1.0)) >= MAST_SLENDER and not part)) \
+            and h >= MAST_MIN_H and not attrs.get("bridge_part") \
             and ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower()) \
             not in ("skillion", "gabled", "hipped", "half-hipped") \
             and (str(attrs.get("facade_material") or "").lower() in MAST_MATERIALS
