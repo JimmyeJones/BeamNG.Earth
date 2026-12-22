@@ -989,16 +989,27 @@ class ReservoirMapData(FakeMapData):
     """The reservoir (subtype reservoir, its ele tag), a road down to it through the drowned shore east of x = 400 m,
     a house in that shore at x = 200 m, a covered slip (a roof over a pier) and a bare roof in it on the south."""
 
-    def __init__(self, ele='"ele":"101.2"', slips=True):
+    def __init__(self, ele='"ele":"101.2"', slips=True, arms=False):
         super().__init__()
-        self.ele, self.slips = ele, slips
+        self.ele, self.slips, self.arms = ele, slips, arms
 
     def cell(self, key, layers=None, kind="demand"):
         self.calls += 1
         n = RES_LAT + RD
         out = {}
         tags = "{" + self.ele + ',"natural":"water"}' if self.ele else '{"natural":"water"}'
-        out["water"] = Feats([(3, _rect(RES_LAT, RES_LON, RD, 600 * M_LON), {"subtype": "reservoir", "tags": tags})], ["res"])
+        rows = [(3, _rect(RES_LAT, RES_LON, RD, 600 * M_LON), {"subtype": "reservoir", "tags": tags})]
+        ids = ["res"]
+        if self.arms:                   # (ReservoirDem's arms: an untagged lake, the river on from it, one below the dam)
+            band = lambda x0, x1, y0, y1: _rect(RES_LAT + y0 * M_LAT, RES_LON + x0 * M_LON, (y1 - y0) * M_LAT,  # noqa
+                                                (x1 - x0) * M_LON)
+            rows += [(3, band(600, 900, 250, 350), {"subtype": "lake", "tags": '{"natural":"water"}'}),
+                     (3, band(900, 5600, 250, 350), {"subtype": "river", "tags": '{"water":"river"}'}),
+                     (3, band(-2500, 0, 280, 320), {"subtype": "river", "tags": '{"water":"river"}'}),
+                     (3, band(100, 200, 100, 200), {"subtype": "water", "tags": '{"natural":"water"}'}),   # (over it)
+                     (3, band(450, 550, 640, 670), {"subtype": "pond", "tags": '{"natural":"water"}'})]    # (its shore)
+            ids += ["arm", "riv", "tail", "over", "pond"]
+        out["water"] = Feats(rows, ids)
         road_x = RES_LON + 400 * M_LON
         out["roads"] = Feats([(2, [(road_x, n + 100 * M_LAT), (road_x, n - 5 * M_LAT)], {"class": "service"})])
         out["buildings"] = Feats(
@@ -1014,7 +1025,12 @@ class ReservoirMapData(FakeMapData):
 
 class ReservoirDem:
     """100 m over the reservoir (its water when the lidar flew); north of it a drowned shore at 100.8 m for 80 m, then
-    105 m; west of it, past a dam 100 m long, a valley at 98 m; south 102.5 m (a bank, the slips over it); east 104 m."""
+    105 m; west of it, past a dam 100 m long, a valley at 98 m; south 102.5 m (a bank, the slips over it); east 104 m.
+    arms: east of it, y 250-350, its arm the lidar saw at 100.2 m to x = 4600 (4 km: past a cell, and its raster, from
+    where it joins the reservoir), rising 3 m a km on from there (falling 1 m a km: fall, the lake drains through it)."""
+
+    def __init__(self, arms=False, fall=False):
+        self.arms, self.fall = arms, fall
 
     def sample(self, lat, lon, zoom, progress=None):
         lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
@@ -1026,6 +1042,9 @@ class ReservoirDem:
         e[(y > 680)] = 105.0
         e[(x < 0) & (y > 250) & (y < 350)] = 98.0
         e[(x > 0) & (x < 600) & (y > 0) & (y < 600)] = 100.0
+        if self.arms:
+            a = (x >= 600) & (x <= 5600) & (y > 250) & (y < 350)
+            e[a] = 100.2 + np.clip(x[a] - 4600.0, 0.0, None) * (-0.001 if self.fall else 0.003)
         return e
 
 
@@ -1035,9 +1054,9 @@ class ReservoirTest(unittest.TestCase):
     out, the shore that level drowns joined to it (never a road, a building, other water, down a dam's face or past
     GROW_MAX_M); its covered slips over water; a tag the DEM does not bear out changes nothing."""
 
-    def carver(self, **kw):
+    def carver(self, fall=False, **kw):
         with mock.patch("roads.tag_level_ranges", lambda f, i: []):
-            sc = seacarve.SeaCarver(ReservoirMapData(**kw), None, dem=ReservoirDem())
+            sc = seacarve.SeaCarver(ReservoirMapData(**kw), None, dem=ReservoirDem(kw.get("arms", False), fall))
             sc.water(*self.pt(300, 300))        # (built now, under the patch)
         return sc
 
@@ -1060,6 +1079,70 @@ class ReservoirTest(unittest.TestCase):
         z = sc.carve(*self.pt(300, 620), np.array([100.8]))
         self.assertLess(float(z[0]), 101.2 - 0.3, "its floor under the water")
 
+    def surface(self, sc, xs, y=300.0):
+        xs = np.asarray(xs, np.float64)
+        la, lo = self.pt(xs, np.full(xs.shape, float(y)))
+        d, lv = sc.water(la.reshape(-1), lo.reshape(-1))
+        return np.where(np.asarray(d) > 0, np.asarray(lv, np.float64), np.nan)
+
+    def test_its_arms_rise_with_it_and_the_river_carries_on_from_them(self):
+        sc = self.carver(arms=True, slips=False)
+        self.assertAlmostEqual(self.level(sc, 300, 300), 101.2, places=4)
+        xs = np.arange(620.0, 5560.0, 10.0)
+        lv = self.surface(sc, xs)
+        self.assertTrue(np.isfinite(lv).all(), "water all along its arm")
+        arm = xs < 4600
+        np.testing.assert_allclose(lv[arm], 101.2, atol=1e-4, err_msg="the arm the lidar saw drawn down: the lake's level")
+        self.assertGreater(float(lv[-1]), 101.2 + 1.0, "upstream: the river's own level, over the lake's")
+        steps = np.abs(np.diff(lv))
+        self.assertLess(float(steps.max()), 0.25, "no step from the lake up its arm and the river")
+        self.assertTrue((np.diff(lv) >= -1e-4).all(), "never lower than the water it flows into")
+        below = self.surface(sc, np.array([-1500.0, -300.0]))
+        self.assertTrue(np.isfinite(below).all())
+        self.assertLess(float(below.max()), 99.0, "the river below its dam: a pool of its own")
+        self.assertAlmostEqual(self.level(sc, 150, 150), 101.2, places=4, msg="an untagged outline drawn over it: its")
+        self.assertAlmostEqual(self.level(sc, 500, 655), 101.2, places=4,
+                               msg="a pond its drowned shore reaches: its water, at its level")
+        # (the same from every cell: a point 3.4 km up its arm, its cell's raster not reaching the reservoir, asked of a
+        # carver that built nothing else first)
+        with mock.patch("roads.tag_level_ranges", lambda f, i: []):
+            fresh = seacarve.SeaCarver(ReservoirMapData(arms=True, slips=False), None, dem=ReservoirDem(True))
+            far_up = float(self.surface(fresh, np.array([4000.0]))[0])
+        self.assertAlmostEqual(far_up, 101.2, places=4)
+        rx, ry = seacarve._merc(*self.pt(4000.0, 300.0))
+        res = seacarve._merc(*self.pt(600.0, 300.0))[0]
+        self.assertGreater(float(rx[0]) // seacarve.CELL_PX - float(res[0]) // seacarve.CELL_PX, 1,
+                           "(the fixture: its cell's raster does not reach the lake)")
+
+    def test_the_lines_at_it_meet_it(self):
+        # (_raise_lines: a creek rising from the lake's edge, one falling away from it, a tailwater far under it)
+        n, px = 200, 2.0
+        m = np.zeros((n, n), bool)
+        m[:, :50] = True
+        held = m.copy()
+        level = np.full((n, n), np.nan, np.float32)
+        level[m] = 101.2
+        xs = np.arange(50, 150)
+        level[60, 50:150] = 100.3 + (xs - 50) * 0.04          # rising: 100.3 at the edge, over 101.2 at 23 px
+        level[120, 50:150] = 100.3 - (xs - 50) * 0.01         # falling away
+        level[180, 50:150] = 90.0                              # below a dam
+        seacarve.SeaCarver._raise_lines([(m, 101.2, 99.5)], level, held, px)
+        for row in (60, 120):
+            run = np.concatenate([[101.2], level[row, 50:150].astype(np.float64)])
+            self.assertLessEqual(float(np.abs(np.diff(run)).max()), seacarve.LINE_RAMP * px + 0.05, row)
+        self.assertTrue((np.diff(level[60, 50:150].astype(np.float64)) >= -1e-5).all(), "a creek: never down upstream")
+        self.assertGreater(float(level[60, 149]), 103.0, "and its own level upstream")
+        np.testing.assert_allclose(level[180, 50:150], 90.0)
+
+    def test_a_river_draining_it_freely_is_left_at_its_own_level(self):
+        # (no dam: the lake drains through it at its DEM's level, the evidence against its tag; that river is no arm, in
+        # every cell alike, and keeps its own fall)
+        sc = self.carver(arms=True, slips=False, fall=True)
+        lv = self.surface(sc, np.arange(920.0, 5560.0, 10.0))
+        self.assertTrue(np.isfinite(lv).all())
+        self.assertLess(float(lv.max()), 101.2 - 0.5, "not raised")
+        self.assertLess(float(np.abs(np.diff(lv)).max()), 0.25, "no step along it")
+
     def test_its_covered_slips_stand_over_water(self):
         sc = self.carver()
         self.assertAlmostEqual(self.level(sc, 306, -10), 101.2, places=4, msg="the roof over a pier")
@@ -1079,3 +1162,47 @@ class ReservoirTest(unittest.TestCase):
             sc = self.carver()
             self.assertAlmostEqual(self.level(sc, 300, 300), 100.0, places=4)
             self.assertTrue(np.isnan(self.level(sc, 306, -10)))
+
+
+LONG_LAT, LONG_LON = 39.50, -76.70        # a lake 6 km long, its ele 101.2: its DEM 100.75, 100.5, 100.35 in its thirds
+LONG_W = 6000 / (111320.0 * math.cos(math.radians(LONG_LAT)))
+LONG_H = 300 / 111320.0
+
+
+class LongLakeMapData(FakeMapData):
+    def cell(self, key, layers=None, kind="demand"):
+        self.calls += 1
+        ring = _rect(LONG_LAT, LONG_LON, LONG_H, LONG_W)
+        f = Feats([(3, ring, {"subtype": "lake", "tags": '{"ele":"101.2"}',
+                              "cx": LONG_LON + LONG_W / 2, "cy": LONG_LAT + LONG_H / 2})], ["long"])
+        f.attrs["cx"] = np.array([LONG_LON + LONG_W / 2])
+        f.attrs["cy"] = np.array([LONG_LAT + LONG_H / 2])
+        out = {"water": f, "roads": Feats([]), "buildings": Feats([]), "infrastructure": Feats([])}
+        return types.SimpleNamespace(layers={k: v for k, v in out.items() if layers is None or k in layers})
+
+
+class LongLakeDem:
+    def sample(self, lat, lon, zoom, progress=None):
+        lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+        inside = (lat > LONG_LAT) & (lat < LONG_LAT + LONG_H) & (lon > LONG_LON) & (lon < LONG_LON + LONG_W)
+        e = np.full(lat.shape, 106.0)
+        t = (lon[inside] - LONG_LON) / LONG_W
+        e[inside] = np.where(t < 1 / 3, 100.75, np.where(t < 2 / 3, 100.5, 100.35))
+        return e
+
+
+@unittest.skipUnless(hasattr(seacarve, "LAKE_ELE_ON"), "LAKE_ELE")
+class LongLakeTest(unittest.TestCase):
+    """A lake many cells long is raised, or not, alike in every cell: its DEM level for LAKE_ELE is taken once, round the
+    cell owning its centre (_canon_p50), not in each cell's raster (Lake Gaston stepped 0.6 m at a cell's edge where one
+    raster's median passed ELE_UP_MIN_M and the next's did not, 2026-12-22)."""
+
+    def test_one_level_from_end_to_end(self):
+        mid = LONG_LAT + LONG_H / 2
+        out = []
+        for frac in (0.03, 0.97, 0.5):      # (each asked first of a carver of its own)
+            with mock.patch("roads.tag_level_ranges", lambda f, i: []):
+                sc = seacarve.SeaCarver(LongLakeMapData(), None, dem=LongLakeDem())
+                out.append(float(sc.lake_at(np.array([mid]), np.array([LONG_LON + frac * LONG_W]))[0]))
+        np.testing.assert_allclose(out, 101.2, atol=1e-4, err_msg="raised in every cell (its west end's own raster: 0.45 m "
+                                                                   "under its ele, not; its centre's: raised)")
