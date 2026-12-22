@@ -422,6 +422,12 @@ def photo_process(cpus=None, small=None):
 # A block waits at most this long for its stand-in photo started beside it (cold: the photo process queued behind
 # imagery downloads and a block built in 1.4 s waited 99.5 s for it, nyc_speed.py --cold 2026-11-02)
 STANDIN_WAIT_S = 1.0
+# A block the game asked for (LANE_REQUEST: the car is driving towards its edge) waits at most this long for a stand-in
+# photo made for it then, and then goes without one (the stand-in follows as block_base, _quick_later). Unbounded, the
+# stand-in held a finished block 5.7-11 s on a busy first visit and the car was stopped at the edge (2026-12-21,
+# 37.14,-79.62 at 100 mph: "terrain ... in 9.01 s (... baseQuick 8.26 baseWait 8.26 baseLater 1.00)", the block sent
+# without its photo after all). A prefetched block (nobody waiting yet) still waits for it, unbounded.
+REQUEST_STANDIN_MAX_S = 1.5
 QUICK_SYNC_MAX_V = 150.0        # m/s (335 mph): slower, a block built ahead gets its stand-in photo before it is ready (224 mph left a player at 230 mph with brown flashes)
 RECENT_FULL = 2                 # full ground photos kept for the stand-ins' overlap (write_quick_base)
 QUICK_SHARE_WAIT_S = 30.0       # Server._quick_once: a caller waits this long for the stand-in being made
@@ -6160,12 +6166,15 @@ class Server:
                 except Exception as e:
                     log.info("stand-in photo %s: %s", (anchor.id, cx, cy), e)
                 info["stages"]["baseQuick"] = time.perf_counter() - t1
+            standin_late = False
             if not base.done() and not quick and early is None and getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V \
                     and self.imagery is not None:     # (an early one tried: not again here, _quick_later)
-                quick = self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy) or (
+                quick, standin_late = Server._quick_bounded(self, anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy) or (
                     self._quick_elsewhere(anchor, cx, cy, lane) if lane == LANE_REQUEST else None)
-                    or self.write_quick_base(anchor, cx, cy))
+                    or self.write_quick_base(anchor, cx, cy), REQUEST_STANDIN_MAX_S if lane == LANE_REQUEST else None)
                 info["stages"]["baseQuick"] = time.perf_counter() - t1
+                if standin_late:
+                    info["stages"]["standInLate"] = 1.0
             if not quick and ground and not base.done():
                 # (a teleport's first block, no imagery stand-in (its imagery not on disk, or the early one late): the
                 # stand-in from its own ground layers, l0roads.py; the car is placed now and the photo comes as
@@ -6174,7 +6183,8 @@ class Server:
                 info["stages"]["baseGround"] = time.perf_counter() - t1
             if not base.done() and not quick and early is None and getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V \
                     and self.imagery is not None:
-                if not quick and not self.fast:
+                if not quick and not self.fast and not standin_late:
+                    # (a stand-in merely late, for a block the car waits on: not waited for, it follows as block_base)
                     # (no stand-in to show: slower, the photo is waited for, BASE_NO_STANDIN_MAX_S at most: without a
                     # limit an imagery host that kept failing held the block and the car at the edge for good,
                     # "paused until the server answers terrain requests", a player in Nova Scotia, 2026-11-03)
@@ -6388,6 +6398,28 @@ class Server:
         stand-ins at 2-9 s for 26 blocks of a 6 min drive (nyc_speed.py --cold, 2026-11-02)."""
         fast.require(578, "shared stand-in photo")
         return fast._ef.standin_once(self, (anchor.id, cx, cy), make, QUICK_SHARE_WAIT_S, QUICK_MADE_KEPT)
+
+    def _quick_bounded(self, anchor, cx, cy, make, wait):
+        """_quick_once(make), waited for at most `wait` s (None: as long as it takes, here). -> (file name or None, late):
+        late True when it is still being made after `wait` s (it goes on in the background; _quick_later, sharing it
+        through _quick_once, sends it to the mod as block_base once made). Called as Server._quick_bounded(self, ...)."""
+        once = getattr(self, "_quick_once", None) or (lambda *a: Server._quick_once(self, *a))
+        if wait is None:
+            return once(anchor, cx, cy, make), False
+        pool = self.__dict__.get("standin_sync_pool")
+        if pool is None:
+            pool = self.__dict__.setdefault("standin_sync_pool",
+                                            ThreadPoolExecutor(2, thread_name_prefix="standin-sync"))
+        fut = pool.submit(once, anchor, cx, cy, make)
+        try:
+            return fut.result(timeout=wait), False
+        except concurrent.futures.TimeoutError:
+            log.info("stand-in photo %s not made in %.1f s: the block goes without it, the photo after",
+                     (anchor.id, cx, cy), wait)
+            return None, True
+        except Exception as e:
+            log.info("stand-in photo %s: %s", (anchor.id, cx, cy), e)
+            return None, False
 
     def _quick_elsewhere(self, anchor, cx, cy, lane, pool=None):
         """write_quick_base in the block's own lane process (idle once its heights are built: blockworker.base_photo
