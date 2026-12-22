@@ -139,18 +139,22 @@ def fit(roads, tunnels, cells, chunks, parts):
     for c in todo:
         n = np.asarray(c["n"], np.float64)
         xy, z = n[:, :2], n[:, 2]
-        hw = float(c["w"]) / 2 + roadmesh.TUNNEL_SHOULDER
+        hws = np.full(len(xy), float(c["w"]) / 2 + roadmesh.TUNNEL_SHOULDER)
+        if c.get("ws") is not None and len(c["ws"]) == len(xy) and not c.get("deck"):
+            # (roads.TWIN_TAPER: a twin tube's own width at each point, roadmesh.tunnel's rows)
+            hws = np.asarray(c["ws"], np.float64) / 2 + roadmesh.TUNNEL_SHOULDER
         th = float(c.get("tunnel_h") or roadmesh.TUNNEL_H)
         d = np.gradient(xy, axis=0)
         d /= np.maximum(dnp.hypot(*d.T), 1e-9)[:, None]
         left = np.c_[-d[:, 1], d[:, 0]]
         cr = COVER_REACH
-        pts = [xy, xy + left * (hw + cr), xy - left * (hw + cr)]
+        pts = [xy, xy + left * (hws + cr)[:, None], xy - left * (hws + cr)[:, None]]
         ends = []
         for e, at in enumerate((0, len(xy) - 1)):
             if not (c.get("portal") or (False, False))[e]:
                 ends.append(None)
                 continue
+            hw = float(hws[at])
             t = xy[1] - xy[0] if e == 0 else xy[-1] - xy[-2]
             t = t / max(float(dnp.hypot(*t)), 1e-9)
             ul = np.array([-t[1], t[0]])

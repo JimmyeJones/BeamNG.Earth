@@ -3442,9 +3442,12 @@ def tunnel(chunks, origin, walls=()):
             sec = sec.copy()
             sec[[0, 1, -2, -1], 1] = TUBE_KERB_M
         k, m = len(mid), len(sec)
+        # (roads.TWIN_TAPER: a twin tube wider where its floors' edges lie wider apart, "ws" per point of its line: each
+        # row's section scaled across to its own half width; 1 elsewhere)
+        scale = _taper_scale(c, v, hw, k)
         rows = np.empty((m, k, 3))
         for j, (off, h) in enumerate(sec):
-            rows[j, :, :2] = mid + u * off
+            rows[j, :, :2] = mid + u * (off * scale)[:, None]
             rows[j, :, 2] = z + h
         if c.get("shoulder_dz") is not None:
             # The vault stays on the shared axis. Each shoulder lands on its own bore's slab.
@@ -3499,7 +3502,7 @@ def tunnel(chunks, origin, walls=()):
                     sb_ = portals.setback(f_)
                     gr = np.where(d_ <= sb_ + 0.5 if sb_ > 0 else False, np.inf, gr)
             nv = _add_blocks(P, T, UV, M, nv, portals.cover(mid - np.asarray(origin, np.float64)[:2], u, z - origin[2],
-                                                             gr - origin[2], hw, th, (False, False), CONCRETE_UV_M,
+                                                             gr - origin[2], hw * float(scale.max()), th, (False, False), CONCRETE_UV_M,
                                                              SOIL_UV_M, sec,
                                                              over=portals.COVER_OVER_BOX if c.get("uw_cover")
                                                              else portals.COVER_OVER), 0)
@@ -3522,8 +3525,10 @@ def tunnel(chunks, origin, walls=()):
                                    for w in walls if len(w["base"]))
                 stone_p = stone if low else False     # (a full tube's mouth: concrete, its hood or box; stone only
                                                       # on a park's low arch)
+                sec_at = sec * np.array([scale[at], 1.0])
                 nv = _add_blocks(P, T, UV, M, nv, portals.structure(
-                    fitd, np.r_[mid[at], z[at]] - origin, ul, outv, sec, th, hw, STONE_UV_M if stone_p else CONCRETE_UV_M,
+                    fitd, np.r_[mid[at], z[at]] - origin, ul, outv, sec_at, th, hw * float(scale[at]),
+                    STONE_UV_M if stone_p else CONCRETE_UV_M,
                     near, low), 2 if stone_p else 0, 2 if (low and stone_p) else 7)
                 if low and (cap_m is None or cap_m >= LOW_CAP_MIN):
                     # a low arch's top over its mouth (the terrain is cut away there): at the ground behind the
@@ -3535,7 +3540,7 @@ def tunnel(chunks, origin, walls=()):
                 continue
             # the face: from the opening's outline out to a frame PORTAL_FRAME wider and higher, both sides
             inner = rows[:, at]
-            o = sec.copy()
+            o = sec * np.array([scale[at], 1.0])
             up, side = (LOW_PORTAL_UP, LOW_PORTAL_SIDE) if low else (PORTAL_FRAME, PORTAL_FRAME)
             if pup is not None:     # to the ground over the portal (TunnelProfiles.portal_ups); a low arch's at least
                 # LOW_PORTAL_UP (under a hill higher than its top, the ground dipping into its mouth showed over it)
@@ -3571,6 +3576,18 @@ def tunnel(chunks, origin, walls=()):
     remap = np.zeros(len(allm), np.int64)
     remap[used] = np.arange(len(used))
     return (np.concatenate(P), Tall, np.concatenate(UV), [allm[i] for i in used], remap[Mall])
+
+
+def _taper_scale(c, v, hw, k):
+    """(roads.TWIN_TAPER) Per row (k) of a tube chunk c the factor its section's offsets take across: its "ws" (one width
+    per point of c["n"], at the rows' arc v * c["tl"]) over the tube's half width hw (shoulders in); ones without ws."""
+    ws = c.get("ws")
+    n = np.asarray(c["n"], np.float64)
+    if ws is None or len(ws) != len(n) or len(n) < 2 or c.get("deck"):
+        return np.ones(k)
+    st = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(n[:, :2], axis=0).T))]
+    want = dnp.interp(np.asarray(v, np.float64) * float(c.get("tl") or 10.0), st, np.asarray(ws, np.float64))
+    return np.maximum(want / 2 + TUNNEL_SHOULDER, 1e-3) / hw
 
 
 def _add_blocks(P, T, UV, M, nv, mesh, face_mat, collar_mat=7):
