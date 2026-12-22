@@ -19,8 +19,9 @@ Reads go through netfetch (rangeread.RemoteFile: the file's blocks cached on dis
 the decoded file tiles through a cog.TileCache. Rust projects the sample grid with the EPSG two-standard-parallel
 Lambert formula on GRS80 and interpolates the valid mosaic pixels. tests/test_bclidar.py checks projected positions.
 
-Horizontal datum: NAD83(CSRS) is taken as WGS84 (they differ by ~1-2 m on the west coast; below a 2 m terrain
-lattice's own error). Vertical: CGVD2013 vs Mapterhorn's EGM2008 differ by decimetres; dem.py feathers the seams.
+Horizontal datum: the mosaic is NAD83(CSRS); a tile's WGS84 pixel centres are read at their NAD83 coordinates
+(geodesy.nad83_delta, NAD83_MOVE). Taken as WGS84 until 2026-12-21, its heights sat 1.18 m west, 0.67 m north of
+Mapterhorn's (WGS84) at North Vancouver, the predicted datum shift. Vertical: CGVD2013 vs Mapterhorn's EGM2008 differ by decimetres; dem.py feathers the seams.
 """
 import logging
 import math
@@ -31,6 +32,7 @@ from collections import OrderedDict
 import numpy as np
 import dmath
 import fast
+import geodesy
 import bcproj
 
 import cog as cogmod
@@ -63,6 +65,7 @@ SOUTH = (
     41.80, 42.05, 42.10, 42.20, 42.35, 42.55, 43.45, 43.45, 43.45, 43.45, 43.55, 44.05, 44.35, 44.70, 44.80,
     44.80, 44.85, 44.85, 44.85, 44.85, 44.85, 45.05, 45.20, 45.75, 46.80, 47.00, 45.50, 44.95, 44.10, 43.10)
 TILE = 512                      # dem.py's tile size
+NAD83_MOVE = os.environ.get("BNE_HRDEM_NAD83", "1") != "0"    # (the Horizontal datum above; 0: as before)
 TILE_CACHE_BYTES = 256 * 1024 * 1024
 LATTICE_M = 1.0                 # m: the terrain's lattice; finer mosaic pixels are not read (z16's 0.8 m: the 1 m overview)
 MAX_LEVEL = 8                   # overviews asked down to 2^8 = 256 m pixels (dem.py asks z13 and deeper: <= 12 m)
@@ -150,7 +153,11 @@ class Hrdem:
         if not covers(z, x, y):
             return None
         lat, lon = tile_lat_lon(z, x, y, size)
-        ex, ny = lcc(lat, lon)
+        if NAD83_MOVE:
+            dlat, dlon = geodesy.nad83_delta(lat, lon)
+            ex, ny = lcc(lat + dlat, lon + dlon)
+        else:
+            ex, ny = lcc(lat, lon)
         fast.require(565, "HRDEM mosaic sampling")
         result = fast._ef.dem_hr_tile(ex, ny, lat[size // 2, 0], z, min_px, ITEM_M, MAX_LEVEL, NODATA_LIMIT, self._cog)
         with self._lock:

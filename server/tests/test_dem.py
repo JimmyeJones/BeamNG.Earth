@@ -66,7 +66,22 @@ class Nad83PointsTest(unittest.TestCase):
         dn = (la - lat) * 110574.0
         self.assertLess(dn[0], -0.5)
         self.assertEqual(dn[-1], 0.0)
-        self.assertLess(np.abs(np.diff(dn)).max(), 0.02)
+        self.assertLess(np.abs(np.diff(dn)).max(), 0.06)
+
+    def test_border_by_country_not_latitude(self):
+        us = ((42.33, -83.05), (42.89, -78.88), (46.68, -68.02), (48.99, -122.75))  # Detroit, Buffalo, Presque Isle, Blaine
+        ca = ((42.30, -83.02), (42.90, -78.93), (47.37, -68.33), (49.03, -122.75))  # Windsor, Fort Erie, Edmundston, White Rock
+        for lat, lon in us:
+            self.assertGreater(math.hypot(*self.offset_m(lat, lon)), 0.5, (lat, lon))
+        for lat, lon in ca:
+            self.assertLess(math.hypot(*self.offset_m(lat, lon)), 0.3, (lat, lon))
+
+    def test_hrdem_read_at_nad83(self):
+        import geodesy
+        dlat, dlon = geodesy.nad83_delta(np.array([49.36]), np.array([-123.08]))
+        de, dn = dlon[0] * 111320.0 * math.cos(math.radians(49.36)), dlat[0] * 110574.0
+        self.assertAlmostEqual(de, 1.18, delta=0.15)        # (measured: Mapterhorn against HRDEM read as WGS84)
+        self.assertAlmostEqual(dn, -0.67, delta=0.15)
 
     def test_off_switch_and_inputs_untouched(self):
         lat, lon = np.array([37.5, 10.0]), np.array([-77.4, 10.0])

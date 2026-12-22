@@ -56,6 +56,7 @@ import demledger
 import dsmground
 import fast
 import dmath
+import geodesy
 import dnp
 import hkdtm as hkdtmmod
 import hklidar
@@ -649,7 +650,7 @@ class DemUnavailable(IOError):
 # ones (a null datum shift): every height there was the ground ~0.9 m away (Virginia: 0.27 m west and 0.87 m north,
 # 2026-12-21: 300 points on five sloped sites against USGS EPQS, the slope regression's shift; read at the same
 # coordinates taken as NAD83 the shift was 0.03 m, rms 0.29 -> 0.11 m). WGS84 points are read at their NAD83
-# coordinates there: ITRF2008 -> NAD83(2011) (NGS, epoch 1997.0, the coordinate-frame rotation), lat >= NAD83_MIN_LAT
+# coordinates there (geodesy.nad83_delta), lat >= NAD83_MIN_LAT
 # and lon in NAD83_LON (the lower 48; Canada, Alaska, Hawaii and Greenland left alone: see nad83_points).
 # BNE_DEM_NAD83=0: as before.
 NAD83 = os.environ.get("BNE_DEM_NAD83", "1") != "0"
@@ -657,8 +658,42 @@ NAD83_MIN_LAT = 24.0
 NAD83_LON = (-126.0, -50.0)
 NAD83_GREENLAND_LON = -73.0
 NAD83_FADE_DEG = 0.1
-_NAD83_T = (0.99343, -1.90331, -0.52655)                    # m
-_NAD83_R = tuple(-v * math.pi / (180.0 * 3600.0 * 1000.0) for v in (25.91467, 9.42645, 11.59935))   # mas -> rad
+
+
+_US_GRID = []
+
+
+def _us_grid():
+    """(lat0, lat1, lon0, lon1, step, uint8 grid [rows, cols]) of data/nad83_us.bin (tools/build_nad83_us.py)."""
+    if not _US_GRID:
+        import struct
+        import zlib
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "nad83_us.bin"), "rb") as f:
+            raw = f.read()
+        if raw[:8] != b"BNNAD83\x01":
+            raise ValueError("nad83_us.bin: not a US share grid")
+        lat0, lat1, lon0, lon1, step, rows, cols = struct.unpack_from("<5d2i", raw, 8)
+        g = np.frombuffer(zlib.decompress(raw[8 + struct.calcsize("<5d2i"):]), np.uint8).reshape(rows, cols)
+        _US_GRID.append((lat0, lat1, lon0, lon1, step, g))
+    return _US_GRID[0]
+
+
+def _us_share(lat, lon):
+    """The US's share [0, 1] of the places (lat, lon) in the lower 48's box: the grid's, bilinear between its cells'
+    centres; south of it 1 (the US, the sea, Mexico's coarse ground), north of it or east of it 0 (Canada)."""
+    lat0, lat1, lon0, lon1, step, g = _us_grid()
+    rows, cols = g.shape
+    fin = np.isfinite(lat) & np.isfinite(lon)
+    lat, lon = np.where(fin, lat, lat1 + 1.0), np.where(fin, lon, lon0)     # (not finite: no share, as outside)
+    fr = np.clip((lat - lat0) / step - 0.5, 0.0, rows - 1.0)
+    fc = np.clip((lon - lon0) / step - 0.5, 0.0, cols - 1.0)
+    r0 = np.minimum(np.floor(fr).astype(np.int64), rows - 2)
+    c0 = np.minimum(np.floor(fc).astype(np.int64), cols - 2)
+    tr, tc = fr - r0, fc - c0
+    v = g.astype(np.float64) / 255.0
+    inside = ((v[r0, c0] * (1.0 - tc) + v[r0, c0 + 1] * tc) * (1.0 - tr)
+              + (v[r0 + 1, c0] * (1.0 - tc) + v[r0 + 1, c0 + 1] * tc) * tr)
+    return np.where(lat < lat0, 1.0, np.where((lat > lat1) | (lon > lon1) | (lon < lon0), 0.0, inside))
 
 
 def nad83_points(lat, lon):
@@ -671,35 +706,19 @@ def nad83_points(lat, lon):
     m = ((lat >= NAD83_MIN_LAT) & (lat <= 85.0) & (lon >= NAD83_LON[0]) & (lon <= NAD83_LON[1])
          & ~((lat > 59.5) & (lon > NAD83_GREENLAND_LON)))
     # Canada's own lidar in Mapterhorn is WGS84 already (North Vancouver: its tiles 1.18 m east, 0.67 m south of
-    # hrdem.py's NAD83(CSRS)-as-WGS84 reading, the predicted datum shift): only the US is moved. North of Canada's
-    # southernmost land (hrdem.SOUTH, interpolated between its columns, plus its 0.15 degree margin) the move fades
-    # out over NAD83_FADE_DEG of latitude, so there is no step. Alaska is left alone (west of NAD83_LON: Anchorage's
-    # tiles against EPQS's 5 m IfSAR, rms 0.86 m as they are, 0.98 m moved).
-    col = (lon - hrdemmod.SOUTH_W0) / hrdemmod.SOUTH_STEP - 0.5
-    south = np.asarray(hrdemmod.SOUTH, np.float64)
-    lim = dnp.interp(col, np.arange(len(south), dtype=np.float64), south) + 0.15
-    w = np.clip((lim - lat) / NAD83_FADE_DEG, 0.0, 1.0)
-    w = np.where((col > len(south) - 0.5) | (lon < NAD83_LON[0]), 0.0, w)
+    # hrdem.py's NAD83(CSRS)-as-WGS84 reading, the predicted datum shift): only the US is moved, by its share of the
+    # place (_us_share: a 0.02-degree grid of the US's share along the border, bilinear between cell centres: the move
+    # fades out across ~2 km, no step). Alaska is left alone (west of NAD83_LON: Anchorage's tiles against EPQS's 5 m
+    # IfSAR, rms 0.86 m as they are, 0.98 m moved).
+    w = np.where(m, _us_share(lat, lon), 0.0)
     m &= w > 0.0
     if not m.any():
         return lat, lon
     fade = w[m]
-    a, e2 = 6378137.0, 0.00669438002290
-    la, lo = np.radians(lat[m]), np.radians(lon[m])
-    sla, cla, slo, clo = dnp.sin(la), dnp.cos(la), dnp.sin(lo), dnp.cos(lo)
-    w = np.sqrt(1.0 - e2 * sla * sla)
-    rn = a / w                                  # prime vertical radius
-    rm = a * (1.0 - e2) / (w * w * w)           # meridian radius
-    x, y, z = rn * cla * clo, rn * cla * slo, rn * (1.0 - e2) * sla
-    rx, ry, rz = _NAD83_R
-    dx = _NAD83_T[0] - rz * y + ry * z
-    dy = _NAD83_T[1] + rz * x - rx * z
-    dz = _NAD83_T[2] - ry * x + rx * y
-    de = -slo * dx + clo * dy
-    dn = -sla * clo * dx - sla * slo * dy + cla * dz
+    dlat, dlon = geodesy.nad83_delta(lat[m], lon[m])
     lat, lon = lat.copy(), lon.copy()
-    lat[m] += fade * np.degrees(dn / rm)
-    lon[m] += fade * np.degrees(de / (rn * cla))
+    lat[m] += fade * dlat
+    lon[m] += fade * dlon
     return lat, lon
 
 
@@ -1787,6 +1806,11 @@ class Dem:
         # its bias, BNE_HRDEM_NEAR's whole HRDEM. Their tiles apart: off, the mirror's tiles as before)
         hk += ("b" if getattr(self, "lidarbc", None) is not None else "") + \
             ("n" if getattr(self, "hrdem_near", HRDEM_NEAR) else "")
+        # (HRDEM read at its NAD83 coordinates, hrdem.NAD83_MOVE, 2026-12-21: the tiles its bias or near heights went
+        # into apart from those made before, which read it ~1.3 m off; nowhere else is the mirror made again)
+        if (hrdemmod.NAD83_MOVE and getattr(self, "hrdem", None) is not None and hrdemmod.covers(z, x, y)
+                and (z in BIAS_ZOOMS or getattr(self, "hrdem_near", HRDEM_NEAR))):
+            hk += "d"
         return os.path.join(self.cache_dir, "decoded", f"v{DECODED_VERSION}m{MIRROR_GEN}",
                             _source_cache_id(self.release, self.cdn_release is not None),
                             f"g{int(self.ground_filter)}{hk}", str(z), str(x),
