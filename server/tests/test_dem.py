@@ -47,17 +47,26 @@ class Nad83PointsTest(unittest.TestCase):
         self.assertTrue(1.0 < de < 1.4 and -0.7 < dn < -0.3, (de, dn))
 
     def test_outside_north_america_unchanged(self):
-        lat = np.array([48.85, -33.9, 21.3, 51.5, 64.18, 49.36, 45.42, 43.65, 46.80, 44.65])
-        lon = np.array([2.35, 151.2, -157.85, -0.12, -51.7, -123.08, -75.70, -79.38, -71.25, -63.60])
-        # Paris, Sydney, Honolulu (PA11), London, Nuuk; North Vancouver, Ottawa, Toronto, Quebec City, Halifax
+        lat = np.array([48.85, -33.9, 21.3, 51.5, 64.18, 49.36, 45.42, 43.65, 46.80, 44.65, 61.22, 58.30])
+        lon = np.array([2.35, 151.2, -157.85, -0.12, -51.7, -123.08, -75.70, -79.38, -71.25, -63.60, -149.90, -134.42])
+        # Paris, Sydney, Honolulu, London, Nuuk; North Vancouver, Ottawa, Toronto, Quebec City, Halifax; Anchorage, Juneau
         la, lo = demmod.nad83_points(lat, lon)
         np.testing.assert_array_equal(la, lat)
         np.testing.assert_array_equal(lo, lon)
 
     def test_us_border_cities_moved(self):
-        for lat, lon in ((47.61, -122.33), (44.98, -93.27), (46.79, -92.10), (61.22, -149.90), (40.71, -74.01)):
-            de, dn = self.offset_m(lat, lon)          # Seattle, Minneapolis, Duluth, Anchorage, New York
+        for lat, lon in ((47.61, -122.33), (44.98, -93.27), (46.79, -92.10), (32.72, -117.16), (40.71, -74.01)):
+            de, dn = self.offset_m(lat, lon)          # Seattle, Minneapolis, Duluth, San Diego, New York
             self.assertGreater(math.hypot(de, dn), 0.5, (lat, lon))
+
+    def test_fades_out_north_of_the_border_without_a_step(self):
+        lat = np.arange(48.5, 49.3, 0.001)                  # (Minnesota's Red Lake into Ontario's Rainy River)
+        lon = np.full(lat.shape, -94.6)
+        la, _lo = demmod.nad83_points(lat, lon)
+        dn = (la - lat) * 110574.0
+        self.assertLess(dn[0], -0.5)
+        self.assertEqual(dn[-1], 0.0)
+        self.assertLess(np.abs(np.diff(dn)).max(), 0.02)
 
     def test_off_switch_and_inputs_untouched(self):
         lat, lon = np.array([37.5, 10.0]), np.array([-77.4, 10.0])
