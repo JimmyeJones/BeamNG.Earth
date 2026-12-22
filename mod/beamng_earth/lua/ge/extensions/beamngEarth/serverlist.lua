@@ -46,7 +46,8 @@ end
 function M.refresh()
   if waiting then return true end
   if not net.isConnected() then
-    finish(nil, "BeamNG.Earth's world server is not running (start the BeamNG.Earth app)")
+    finish(nil, net.problem() and "BeamNG.Earth's world server runs, but this game cannot use it (see the BeamNG.Earth settings)"
+      or "BeamNG.Earth's world server is not running (start the BeamNG.Earth app)")
     return false
   end
   net.send({ type = 'server_list' })

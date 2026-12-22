@@ -94,6 +94,16 @@ test("a setting reply after stopTile installs nothing (Codex review: lifecycle g
   }
 })
 
+test("the server's note says why a running server is no use, never \"not running\"", async () => {
+  const src = (await import("node:fs")).readFileSync(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/mainMenuTile.js", import.meta.url), "utf-8")
+  const label = new Function("serverWhy", "translate", src.match(/const label = ([^]*?)\n  if \(note/)[0].replace(/\n  if \(note$/, "") + "\nreturn label")
+  const say = why => label(why, (key, text) => key + "|" + text)
+  assert.equal(say("stuck"), "menu.serverStuck|Server is stuck")
+  assert.equal(say("moved"), "menu.serverOther|Server runs for another game folder")
+  assert.equal(say("other"), say("moved"))
+  assert.equal(say("down"), "menu.serverDown|Server not running")
+})
+
 test("the server's note: asked again shortly while net.lua checks, once the menu is left no more", async () => {
   const asked = [], timers = new Map()
   let id = 0

@@ -54,7 +54,13 @@ When another program has port 47613, or Windows has reserved it (WSL2 with
 `networkingMode=mirrored` reserves 44620-48715 while it runs, and no list shows it),
 the server takes any free port and the game finds it by itself: the port and the
 server's id are in `temp/beamngEarth/server.json` in the game's user folder
-(`server/serverport.py`). Only a server of the same user folder stops a new start.
+(`server/serverport.py`). Only a server of the same user folder stops a new start:
+it holds a lock on `server.lock` beside that file while it runs (Windows and Linux free
+it however the server ended, so the file itself never blocks a start). One that holds the
+lock and answers nobody for 8 s is reported as stuck; end it in the task manager, the
+launcher never does. A game that reads another user folder than the app writes to says so
+to the server it finds after 6 s: the app's next start uses the game's folder, unless a
+game of the server's own folder was there or the other folder has a server of its own.
 A mod from before this (a BeamMP server's older copy) only knows port 47613.
 
 Windows uses a short game-exit grace period; Linux retains its longer grace period

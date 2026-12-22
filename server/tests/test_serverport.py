@@ -67,9 +67,13 @@ class Fake:
 
     def __init__(self, lp, user_dir, old=False):
         self.lp, self.root, self.old = lp, serverport.folder(user_dir), old
+        self.user_dir = user_dir
         self.server_id, self.games, self.srv = None, [], None
         self.sid = "20261222-120000-" + os.urandom(2).hex()
         os.makedirs(os.path.join(self.root, self.sid), exist_ok=True)
+
+    def other_game(self, path):
+        return earthd.Server.other_game(self, path)
 
     async def handle(self, reader, writer):
         conn = types.SimpleNamespace(s=self, reader=reader, writer=writer)
@@ -80,6 +84,7 @@ class Fake:
                     return
                 if msg["type"] == "hello":
                     self.games.append(msg)
+                    earthd.Server.check_user_dir(self, types.SimpleNamespace(send=self.games.append), msg.get("userPath"))
                     m = {"type": "hello", "protocol": 4, "sessionId": self.sid}
                     if self.server_id:
                         m["serverId"] = self.server_id
@@ -391,8 +396,10 @@ class Game:
         g.jsonDecode = lambda s, *_: table(json.loads(s))
         g.py_encode = lambda t: json.dumps(dict(t))
         g.py_tcp, g.py_args = Sock, lua.table_from(list(args))
+        g.py_user = self.user = user_dir + os.sep
         lua.execute("""
           jsonEncode = function(t) return py_encode(t) end
+          FS = { getUserPath = function() return py_user end }
           Engine = { getStartingArgs = function() return py_args end }
           package.loaded.socket = { tcp = function()
             local s, c = py_tcp(), {}
@@ -416,7 +423,8 @@ class Game:
             for m in self.net.update(now - last).values():
                 self.events.append(m["type"])
                 if m["type"] == "_connected":
-                    self.net.send(self.lua.table_from({"type": "hello", "protocol": 4, "game": "real"}))
+                    self.net.send(self.lua.table_from({"type": "hello", "protocol": 4, "game": "real",
+                                                                 "userPath": self.user}))
             last = now
             if stop(self):
                 return True
@@ -505,6 +513,62 @@ class GameTest(Base):
         g = self.game(self.b)
         self.assertFalse(g.until(5))
         self.assertEqual((fa.games, g.events), ([], []))
+
+    def saving(self):
+        """app.json in a folder of its own, and the folder saved in it (apppaths)."""
+        import apppaths
+        for d in (self.a, self.b):
+            os.makedirs(os.path.join(d, "mods"), exist_ok=True)
+        p = mock.patch.object(apppaths, "data_dir", return_value=os.path.join(os.path.dirname(self.a), "data"))
+        p.start()
+        self.addCleanup(p.stop)
+        return apppaths.saved_user_dir
+
+    def test_the_game_s_folder_was_moved(self):
+        """GitHub #770: the app serves a, the game reads b: noticed, saved, said; the next start is found."""
+        saved = self.saving()
+        fa = Fake(self.lp, self.a).start()
+        g = self.game(self.b)
+        self.assertTrue(g.until(20, lambda g: "user_dir_mismatch" in g.events))
+        self.assertEqual(saved(), os.path.normpath(self.b))
+        self.assertEqual(g.net.problem(), "moved")
+        self.assertEqual((fa.games, g.net.isConnected()), ([], False), "and it is no game of that server")
+        fa.stop()
+        fb = Fake(self.lp, saved()).start()     # (the app started again: launcher.user_folder)
+        self.assertTrue(g.until(15))
+        self.assertEqual((int(g.net.PORT), g.net.problem()), (fb.port, None))
+
+    def test_a_second_game_changes_nothing(self):
+        saved = self.saving()
+        fa = Fake(self.lp, self.a).start()
+        ga = self.game(self.a)
+        self.assertTrue(ga.until(5))
+        self.real(fa)
+        gb = self.game(self.b)                  # (before its own server)
+        self.assertFalse(gb.until(11))
+        self.assertEqual((saved(), gb.events, gb.net.problem()), (None, [], "other"))
+        fb = Fake(self.lp, self.b).start()
+        self.assertTrue(gb.until(8))
+        self.assertEqual((int(gb.net.PORT), self.real(fb), saved()), (fb.port, 1, None))
+
+    def test_who_is_a_second_game(self):
+        saved = self.saving()
+        fa, fb = Fake(self.lp, self.a).start(), Fake(self.lp, self.b).start()
+        self.assertEqual(fa.other_game(self.b), "other", "its own server runs")
+        with mock.patch.object(serverport, "held", lambda root: False):
+            self.assertEqual(fa.other_game(self.b), "other", "... seen on a drive without locks too")
+        earthd.Server.check_user_dir(fa, types.SimpleNamespace(send=fa.games.append), self.b)     # (an older mod's hello)
+        self.assertEqual((saved(), fa.games[-1]["type"]), (None, "user_dir_mismatch"), "told, not saved")
+        fb.stop()
+        self.assertEqual((fa.other_game(self.a), fa.other_game("C:/users/steamuser/x"), fa.other_game(7)),
+                         ("same", "unknown", "unknown"))
+        self.assertIsNone(saved())
+        import apppaths
+        apppaths.set_user_dir(self.a)
+        self.assertEqual((fa.other_game(self.b), saved()), ("moved", os.path.normpath(self.b)))
+        earthd.Server.check_user_dir(fa, None, self.a)
+        self.assertEqual(saved(), os.path.normpath(self.a), "our own game came: the folder it had is back")
+        self.assertEqual((fa.other_game(self.b), saved()), ("other", os.path.normpath(self.a)))
 
     def test_a_restart_on_another_port(self):
         f = Fake(self.lp, self.a).start()

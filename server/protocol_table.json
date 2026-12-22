@@ -313,7 +313,9 @@
   },
   "server_who": {
    "doc": "net.lua, before the hello (and serverport.ask): which server is this? Answered 'server_here'; not a game's connection yet. An older server answers nothing",
-   "fields": {}
+   "fields": {
+    "userPath": {"type": "str", "optional": true, "doc": "only to a server that answered with another folder's id: the game's own user folder (Server.other_game, GitHub #770)"}
+   }
   },
   "world_reset": {
    "doc": "the mod's level started again after another level in the same game: forget what was sent",
@@ -1005,7 +1007,8 @@
   "server_here": {
    "doc": "the answer to 'server_who' (serverport.py): id is the one in this server's <user folder>/temp/beamngEarth/server.json, by which a game knows its own folder's server",
    "fields": {
-    "id": {"type": "str", "optional": true, "doc": "absent: the file could not be written"}
+    "id": {"type": "str", "optional": true, "doc": "absent: the file could not be written"},
+    "folder": {"type": "str", "optional": true, "doc": "the answer to userPath: same, moved (saved for the app's next start), other (a second game's) or unknown (a path the server cannot see)"}
    }
   },
   "hello": {

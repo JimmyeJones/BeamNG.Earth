@@ -8,7 +8,7 @@ jsonEncode = function(m) return '{"type":"' .. m.type .. '"}' end
 jsonDecode = function(s)
   local ty = s:match('"type":"([%w_]+)"')
   if not ty then return nil end
-  return { type = ty, id = s:match('"id":"(%x+)"'), serverId = s:match('"serverId":"(%x+)"'),
+  return { type = ty, folder = s:match('"folder":"(%a+)"'), id = s:match('"id":"(%x+)"'), serverId = s:match('"serverId":"(%x+)"'),
     protocol = tonumber(s:match('"protocol":(%d+)') or nil) }
 end
 
@@ -30,7 +30,7 @@ package.loaded.socket = { tcp = function()
     local ty = d:sub(5):match('"type":"([%w_]+)"')
     self.said[#self.said + 1] = ty
     log[#log + 1] = self.port .. ' ' .. ty
-    self.inbox = self.inbox .. (listeners[self.port](ty, self) or '')
+    self.inbox = self.inbox .. ((listeners[self.port] or function() end)(ty, self) or '')
     return #d
   end
   function c:receive()
@@ -152,4 +152,67 @@ T.check(net.menuStatus() == 'down', '... nobody there')
 file = ad(50123, MINE); listeners[50123] = new(MINE)
 net.menuStatus(); run(0.3)
 T.check(net.menuStatus() == 'up', '... the app started since')
+
+-- another folder's server (GitHub #770): told our folder after a while, once; what it says is shown, never "ours"
+local function judged(id, verdict)
+  return function(ty)
+    if ty == 'server_who' then
+      local c = conns[#conns]
+      local n = 0
+      for _, x in ipairs(c.said) do if x == 'server_who' then n = n + 1 end end
+      return F('{"type":"server_here","id":"' .. id .. '"' .. (n > 1 and ',"folder":"' .. verdict .. '"' or '') .. '}')
+    end
+  end
+end
+local function count(what) local n = 0; for _, l in ipairs(log) do if l == what then n = n + 1 end end return n end
+FS = { getUserPath = function() return 'B:/user/' end }
+fresh(); listeners[47613] = judged(OTHER, 'moved')
+local ev = run(5)
+T.check(ev == '' and count('47613 server_who') == #conns and net.problem() == 'other', 'at first only: it runs, for another folder')
+ev = run(20)
+T.check(ev == 'user_dir_mismatch' and net.problem() == 'moved' and not net.isConnected(), 'moved: said once, not connected: ' .. ev)
+T.check(count('47613 server_who') == #conns + 1 and not said('47613 hello'), '... our folder told once, never a hello')
+net.menuStatus(); run(0.3)
+T.check(net.menuStatus() == 'moved', '... the menu does not say "not running"')
+file = ad(50123, MINE); listeners[50123] = new(MINE)
+T.check(run(5) == '_connected' and net.problem() == nil, '... the app started again for our folder: connected')
+
+fresh(); listeners[47613] = judged(OTHER, 'other')
+T.check(run(25) == '' and net.problem() == 'other', 'a second game: no message')
+listeners[47613] = nil
+run(5)
+T.check(net.problem() == nil, '... its server gone: not running')
+
+fresh(); listeners[47613] = judged(OTHER, 'same')
+T.check(run(25) == '' and not net.isConnected(), 'a program that only says "same folder" is not ours')
+
+fresh(); file = ad(50123, MINE); listeners[50123], listeners[47613] = new(MINE), judged(OTHER, 'moved')
+T.check(run(30) == '_connected' and count('47613 server_who') == 0, 'with a server of our own the other one is told nothing')
+
+for _, port in ipairs({ 47613, 50123 }) do
+  fresh(); file = ad(port, MINE); listeners[port] = function() return nil end
+  run(4.5)
+  T.check(net.problem() == nil, 'silent once: maybe busy')
+  run(20)
+  T.check(net.problem() == 'stuck' and not net.isConnected(), 'ours, silent again and again: stuck, on ' .. port)
+  listeners[port] = nil
+  run(12)
+  T.check(net.problem() == nil, '... ended: not running')
+end
+fresh(); listeners[47613] = function() return nil end; run(40)
+T.check(net.problem() == nil, 'a silent program on the usual port without our file is not called stuck')
+fresh(); file = ad(50123, MINE); listeners[50123], listeners[47613] = function() return nil end, judged(OTHER, 'moved'); ev = run(60)
+T.check(net.problem() == 'stuck' and ev == ''
+  and not said('47613 hello'),
+  'ours stuck beside another folder\'s: stuck')
+FS = nil
+
+local banner = require('beamngEarth/banner')
+for _, p in ipairs({ 'moved', 'other', 'stuck' }) do
+  for _, ever in ipairs({ false, true }) do
+    local id, level, text = banner.compute({ net = 'disconnected', problem = p, everConnected = ever, attempts = 9 }, 60)
+    T.check(id == p and level == 'error' and not text:find('not running', 1, true) and #text > 20, 'the banner: ' .. text)
+  end
+end
+T.check(banner.compute({ net = 'disconnected', attempts = 9 }, 60) == 'noserver', '... and "not running" when none is')
 T.done('net_server')
