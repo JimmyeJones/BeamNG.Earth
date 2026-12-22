@@ -50,25 +50,15 @@
   }
  },
  "a61_928": {
-  "steps": 64,
+  "steps": 49,
   "parts": {
    "bridge:b62acf67-af2f-4d3d-a6fc-89f53295a925": {
     "step_m": 0.0108,
     "grade": 0.0139,
     "lift_g": 0.2082
    },
-   "ground:b62acf67-af2f-4d3d-a6fc-89f53295a925": {
-    "step_m": 7.2935,
-    "grade": 0.0116,
-    "lift_g": 0.0283
-   },
-   "ground:ceb36d5a-d36a-4615-b2c7-94a4c6937e97": {
-    "step_m": 6.5874,
-    "grade": 0.0118,
-    "lift_g": 0.0304
-   },
    "ground:e72a543d-4c89-4932-9678-59e8c82ef438": {
-    "step_m": 0.7555,
+    "step_m": 0.7554,
     "grade": 0.0,
     "lift_g": 0.0
    }
