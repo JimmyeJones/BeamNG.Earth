@@ -386,6 +386,34 @@ do
     'long after the gap was seen: none')
 end
 
+-- the rescue's place holds the car (2026-12-21, a 9 km trestle over the sea: the car set back over the water, its
+-- tile missing too, fell again and was set back there again every second for the whole window)
+do
+  local w = world({ x1 = 900 })
+  local g = guard({ { 300, 0, 600, 0, 900, 0 } })
+  look(g, w, 400, 0, 10.5, 30, 0, 0)          -- (found late: on the span, over the low ground, its tile missing)
+  T.check(g.ep ~= nil and g.ep.safe == nil, 'over the gap, nothing under the car: no place to set it back to')
+  T.check(G.fell(g, { clock = 1, x = 420, y = 0, z = 1, vx = 20, vy = 0, groundAt = w.groundAt, vehId = 1 }) == nil,
+    'fallen there: not set back over the water')
+  T.check(G.holds(G.pointGrid(w.deckAt), w.groundAt, 200, 0, 10.5), 'on the approach\'s ground: holds')
+  w.ready = true
+  T.check(G.holds(G.pointGrid(w.deckAt), w.groundAt, 400, 0, 10.5), 'over the gap with its tile in: holds')
+end
+
+-- a set-back that did not hold is not repeated
+do
+  local w = world()
+  local g = guard({ SPAN })
+  look(g, w, 200, 0, 10.5, 30, 0, 0)
+  look(g, w, 298, 0, 10.5, 30, 0, 0.25)
+  g.ep.safe = { 320, 0, 10.5, 0 }              -- (a place that turned out not to hold)
+  local r = G.fell(g, { clock = 1, x = 330, y = 0, z = 4, vx = 20, vy = 0, groundAt = w.groundAt, vehId = 1 })
+  T.check(r and r[1] == 320, 'fallen: set back')
+  T.check(G.fell(g, { clock = 2.2, x = 322, y = 0, z = 4, vx = 0, vy = 0, groundAt = w.groundAt, vehId = 1 }) == nil,
+    'fallen again where it was set back: not again')
+  T.check(g.ep == nil, '... the episode let go (the player\'s own reset is not undone)')
+end
+
 -- with the engine (stubbed): nothing called while nothing is ahead; braking, holding, giving up
 do
   local w = world()

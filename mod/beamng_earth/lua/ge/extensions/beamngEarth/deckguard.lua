@@ -58,6 +58,12 @@ M.RESUME_GRACE_S = 5
 M.RESCUE_DROP = 3           -- m under the deck's level
 M.RESCUE_WINDOW_S = 10
 M.RESCUE_GAP_S = 1
+M.SAFE_GROUND_M = 3         -- m: the block's ground this near under the car holds it (a place to set it back to) ...
+                            -- ... or its road tile is in: a spot over the gap's own water or valley, its tile missing
+                            -- too, was set back to and fallen from again every RESCUE_GAP_S for the whole window (the
+                            -- Chesapeake Bay trestles, 2026-12-21: 10 set-backs, the player's reset undone meanwhile)
+M.RESCUE_AGAIN_M = 15       -- m: found fallen again this near the place it was set back to: the set-back did not hold,
+                            -- the episode is let go (one set-back to a place, never a loop)
 M.GIVE_UP_S = 45            -- s at rest at the line (or held): let go
 M.WAIT_MS = 2.0             -- m/s: slower near the line is waiting (pose.deckWait, guardHold, the give-up clock)
 M.MAX_DT = 0.1
@@ -421,7 +427,8 @@ function M.look(g, inp)
     ep.level, ep.untilT = best.level, inp.clock + M.RESCUE_WINDOW_S
     if riding[best.id] then ep.confirmed = true end
     -- (on the approach at the deck's level: well short of the gap, or, found late, the nearest place short of it)
-    if best.d >= 3 and z >= best.level - M.LEVEL_M and (not ep.safe or best.d >= M.STOP_M + 3) then
+    if best.d >= 3 and z >= best.level - M.LEVEL_M and (not ep.safe or best.d >= M.STOP_M + 3)
+      and M.holds(grid, groundAt, x, y, z) then
       ep.safe = { x, y, z, th }
     end
   end
@@ -464,6 +471,16 @@ function M.brake(g, inp)
   return scale, hold
 end
 
+-- Pure: does something hold a car at (x, y, z) (a place to set it back to)? The block's ground within SAFE_GROUND_M
+-- under it, or the road tile there in (grid as look's).
+function M.holds(grid, groundAt, x, y, z)
+  local gz = groundAt and groundAt(x, y)
+  if gz and gz >= z - M.SAFE_GROUND_M then return true end
+  if not grid then return false end
+  local fx, fy = grid.xy(x, y)
+  return (grid.at(floor(fx), floor(fy))) == 'ready'
+end
+
 -- Pure: the place to set the car back to ({ x, y, z, heading }) when it went into the gap anyway, or nil.
 -- inp = { clock, x, y, z, vx, vy, groundAt, vehId (the car's: only the one that came up to the gap is set back) }: RESCUE_DROP under the deck's level where it is (its abutments' line), in
 -- the span's corridor going along it, within RESCUE_WINDOW_S of the last gap seen on that span, which the car entered
@@ -482,6 +499,13 @@ function M.fell(g, inp)
   if inp.z >= (lz or ep.level) - M.RESCUE_DROP then return nil end
   local v = sqrt(inp.vx * inp.vx + inp.vy * inp.vy)
   if v >= M.MOVE_MIN and abs((inp.vx * sx + inp.vy * sy) / v) < M.COS_MIN then return nil end   -- (a road under it)
+  local back = ep.back
+  if back and (inp.x - back[1]) ^ 2 + (inp.y - back[2]) ^ 2 <= M.RESCUE_AGAIN_M * M.RESCUE_AGAIN_M then
+    g.ep = nil                                      -- (fallen again where it was set back: let go, no loop)
+    g.stats.rescueLoops = (g.stats.rescueLoops or 0) + 1
+    return nil
+  end
+  ep.back = ep.safe
   g.lastRescue = inp.clock
   g.stats.rescues = g.stats.rescues + 1
   return ep.safe
