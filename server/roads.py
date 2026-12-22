@@ -9061,6 +9061,7 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
     pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
     arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))] if len(p) >= 2 else np.zeros(len(p)) for p in pts]
     cons, floors = {}, {}
+    by, through = {}, set()         # ({(lower part, cap): its higher part}; the (lower, higher) pairs it runs under too)
     for hi, sh, lo, sl in _deck_stacks(lines, levels, widths, step):
         if not (np.isfinite(zs[hi]).all() and np.isfinite(zs[lo]).all()):
             continue
@@ -9069,6 +9070,9 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
         floors.setdefault(hi, []).append((sh, under + clear))
         if under > top - OBS_STACK_GAP_M:
             cons.setdefault(lo, []).append((sl, top - clear, top))
+            by[(lo, cons[lo][-1])] = hi
+            if under >= top:
+                through.add((lo, hi))
     out = list(zs)
     for lo in list(cons):
         cs, xy = cons[lo], pts[lo]
@@ -9078,12 +9082,18 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
         if not cons[lo]:
             del cons[lo]
     joints, ends = {}, []
-    if OBS_STACK_JOINTS_ON and cons and all(len(p) >= 2 for p in pts) and all(np.isfinite(z).all() for z in zs):
+    # (a joint goes down only for a deck standing over the hidden one: beside the Zakim Bridge a layer-3 ramp runs down to
+    # the ground, 2.2 m, past the end of a layer-2 deck at 16.4 m, and its "cap" took their joint 4 m down, a hole in every
+    # lane of I-93's connector at 42.37758, -71.07526, 2026-12-22)
+    # Two decks passing through each other's height anywhere (through) are left out whole
+    over = {i: [q for q in cs if (i, by.get((i, q))) not in through] for i, cs in cons.items()}
+    over = {i: cs for i, cs in over.items() if cs}
+    if OBS_STACK_JOINTS_ON and over and all(len(p) >= 2 for p in pts) and all(np.isfinite(z).all() for z in zs):
         nk = _EndJoin()
         ends = [(nk(np.asarray(ln)[0]), nk(np.asarray(ln)[-1])) for ln in lines]
         deg, stay = {}, set()
         P = np.asarray([] if pins is None else [p[:2] for p in pins], np.float64).reshape(-1, 2)
-        near = {nd for i in cons for nd in ends[i]}
+        near = {nd for i in over for nd in ends[i]}
         for i, e in enumerate(ends):
             for nd, at in zip(e, (0, -1)):
                 deg[nd] = deg.get(nd, 0) + 1
@@ -9092,11 +9102,12 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
                         (len(P) and (dnp.hypot(P[:, 0] - q[0], P[:, 1] - q[1]) < PIN_M).any())
                         or not _covered_by_higher(q[None], widths[i] / 2, levels[i], comp[i], pool)[0]):
                     stay.add(nd)
-        joints = _cap_joints(arcs, zs, cons, floors if OBS_STACK_FLOOR_ON else {}, ends, deg, near - stay)
+        joints = _cap_joints(arcs, zs, over, floors if OBS_STACK_FLOOR_ON else {}, ends, deg, near - stay)
     if joints:
         for i, (a, b) in enumerate(ends):
             if a in joints or b in joints:
-                out[i] = _cap_to_joints(arcs[i], zs[i], cons.pop(i, ()), joints.get(a), joints.get(b))
+                cons.pop(i, None)
+                out[i] = _cap_to_joints(arcs[i], zs[i], over.get(i, ()), joints.get(a), joints.get(b))
                 fl = np.full(len(arcs[i]), -np.inf)
                 for sh, f in floors.get(i, ()) if OBS_STACK_FLOOR_ON else ():
                     fl = np.maximum(fl, f - DECK_GRADE * np.abs(arcs[i] - sh))

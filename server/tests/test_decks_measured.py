@@ -104,6 +104,17 @@ class HiddenJointTest(unittest.TestCase):
         _l, _z, out = self.run_cap(pins=np.array([[300.0, 0.0]]))
         self.assertEqual((float(out[0][-1]), float(out[1][0])), (243.3, 243.3))
 
+    def test_a_ramp_down_through_its_height_moves_no_joint(self):
+        # (the Zakim Bridge's: a ramp of a higher layer, clear over the joint, runs down past the lower deck to the ground)
+        lines = [flat((0, 0), (300, 0)), flat((300, 0), (600, 0)), flat((0, 0), (600, 0))]
+        zs = [np.full(len(lines[0]), 243.3), np.full(len(lines[1]), 243.3),
+              np.interp(lines[2][:, 0], (100., 280.), (230., 252.))]
+        comp = [("a", 0), ("b", 0), ("up", 0)]
+        pool = {k: (types.SimpleNamespace(width=14.0), ln, 0.0, lv) for k, ln, lv in zip(comp, lines, (2.0, 2.0, 3.0))}
+        out = roads._cap_hidden_under(lines, zs, comp, pool, 8.0)
+        self.assertEqual((float(out[0][-1]), float(out[1][0])), (243.3, 243.3))
+        self.assertLess(float(np.abs(np.diff(out[1])).max()), 1e-6)
+
 
 class OppositeTrimTest(unittest.TestCase):
     """The West Seattle Bridge's two directions, 10 m apart and 18 m wide, at nearly one height: each slab whole, 8 m into
