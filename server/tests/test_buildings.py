@@ -810,6 +810,31 @@ class PlanTest(unittest.TestCase):
         with mock.patch.object(bld, "NB_ON", False):
             self.assertEqual(bld.neighbour_tops(rings, attrs, [0.0] * len(rings)), {})
 
+    def test_neighbour_pool_reaches_past_the_tile(self):
+        # the map's footprints round the tile (nb_pool) stand as neighbours, the tile's own lidar heights with them
+        class F:
+            attrs = {"height": np.array([30.0, 40.0, np.nan, 50.0, 60.0, 99.0, 70.0]),
+                     "num_floors": np.array([np.nan, np.nan, 10.0, np.nan, np.nan, np.nan, np.nan]),
+                     "min_height": np.array([0.0, 0.0, 0.0, 0.0, 0.0, 8.0, 0.0]),
+                     "height_src": np.array(["", "", "", "", "", "", ""], object)}
+
+            def boxes(self, frame):
+                b = np.array([[cx - 10, cy - 10, cx + 10, cy + 10] for cx, cy in zip(xs, ys)], np.float64)
+                b[6] = [b[6, 0], b[6, 1], b[6, 0] + 5, b[6, 1] + 5]     # (a kiosk: under NB_MIN_M2)
+                return b
+        xs = np.array([-20.0, -40.0, -60.0, 10.0, 30.0, 50.0, 70.0])
+        ys = np.full(7, 10.0)
+        pool = bld.nb_pool(F(), None, xs, ys, 0.0, 0.0, 256.0, 256.0)
+        self.assertEqual(sorted(pool[2].tolist()), sorted([30.0, 40.0, 10 * bld.MAPPED_STOREY_M + 0.6, 50.0, 60.0]),
+                         "raised (min_height) and kiosk footprints are no neighbours")
+        rings = [rect(0, 0, 20, 20), rect(30, 0, 20, 20)]
+        attrs = [{"class": ""}, {"class": "", "height": 20.0 * 0.94, "height_src": "3DEP lidar"}]
+        tops = bld.neighbour_tops(rings, attrs, [0.0, 0.0], pool=pool)
+        self.assertEqual(set(tops), {0})
+        self.assertAlmostEqual(tops[0], float(np.percentile([20.0, 30, 40, 36.6, 50, 60], bld.NB_Q)))
+        self.assertEqual(bld.neighbour_tops(rings, attrs, [0.0, 0.0], pool=(np.zeros(0),) * 3), {},
+                         "an empty pool: only the tile's lidar, too few")
+
     def test_neighbour_top_raises_a_predicted_block_only(self):
         base = bld.plan(rect(0, 0, 20, 20), {"class": ""})
         tall = bld.plan(rect(0, 0, 40, 40), {"class": "", "_nb_top": 36.6})

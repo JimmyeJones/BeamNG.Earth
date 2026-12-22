@@ -2028,36 +2028,76 @@ NB_SLENDER = 1.0        # its top at most this times the square root of its area
 NB_MIN_M2 = 60.0        # a neighbour's footprint at least (a mapped kiosk says nothing of the block)
 
 
-def neighbour_tops(rings, attrs, mins):
+def _nb_top(h, nf, src):
+    """A neighbour's top (m) from its height, storeys and height source, or None: a mapped height; else mapped storeys
+    (MAPPED_STOREY_M), over a machine-learned height too (plan's floors win where the two disagree); else a mean height
+    (ML, lidar) as its source reads (ML_MEAN_SHARE)."""
+    h = float(h) if h is not None and np.isfinite(h) and h > 0 else None
+    nf = float(nf) if nf is not None and np.isfinite(nf) and nf > 0 else None
+    src = str(src or "")
+    return h if h is not None and src not in MEAN_HEIGHT_SOURCES else \
+        nf * MAPPED_STOREY_M + 0.6 if nf is not None else \
+        h / ML_MEAN_SHARE.get(src, 1.0) if h is not None else None
+
+
+def nb_pool(f, frame, cx, cy, x0, y0, x1, y1):
+    """(x, y, top) arrays, local to (x0, y0), of the footprints of map layer f (mapgeom.Features; cx, cy: their centres
+    in frame) centred within NB_R_M of the tile that can stand as neighbour_tops' neighbours: on the ground, not under
+    it, NB_MIN_M2 at least (by their box), with a top (_nb_top). Read before the tile's own filters, so a footprint's
+    neighbours across the tile's edge count, and so do the small ones a far tile leaves out (min_size)."""
+    r = NB_R_M
+    a = f.attrs
+    sel = np.flatnonzero((cx >= x0 - r) & (cx < x1 + r) & (cy >= y0 - r) & (cy < y1 + r))
+    if not len(sel):
+        return None
+    bb = f.boxes(frame)
+    xs, ys, ts = [], [], []
+
+    def val(k, i):
+        v = a.get(k)
+        return v[i] if v is not None else None
+    for i in sel.tolist():
+        if (bb[i, 2] - bb[i, 0]) * (bb[i, 3] - bb[i, 1]) < NB_MIN_M2:
+            continue
+        mh, lv, ug = val("min_height", i), val("level", i), val("is_underground", i)
+        if (mh is not None and np.isfinite(mh) and mh > 0.5) or (lv is not None and np.isfinite(lv) and lv < 0) \
+                or (ug is not None and bool(ug)):
+            continue
+        t = _nb_top(val("height", i), val("num_floors", i), val("height_src", i))
+        if t is not None:
+            xs.append(float(cx[i]) - x0)
+            ys.append(float(cy[i]) - y0)
+            ts.append(t)
+    return (np.asarray(xs), np.asarray(ys), np.asarray(ts)) if ts else None
+
+
+def neighbour_tops(rings, attrs, mins, pool=None):
     """{index: top m} for the footprints of a tile (local rings, their attrs and min heights) that lidar_wants (no
-    height, no floors, not a house or a shed) with NB_MIN mapped neighbours within NB_R_M: the NB_Q percentile of those
-    neighbours' tops (a mapped height; else MAPPED_STOREY_M a mapped storey; else a machine-learned or lidar height read
-    as its mean, ML_MEAN_SHARE). Parts, raised footprints and landmarks are no neighbours."""
-    if not NB_ON or len(rings) < NB_MIN + 1:
+    height, no floors, not a house or a shed) with NB_MIN neighbours with a top (_nb_top) within NB_R_M: the NB_Q
+    percentile of those tops. pool: nb_pool's (x, y, top) of the map's footprints round the tile, with the tile's own
+    lidar heights; None: the tile's own footprints. Parts, raised footprints and landmarks are no neighbours."""
+    if not NB_ON or not rings:
         return {}
     kc, kh, want = [], [], []
+    if pool is not None:
+        kc, kh = [np.c_[pool[0], pool[1]]], [pool[2]]
     for k, (r, at, mh) in enumerate(zip(rings, attrs, mins)):
         if mh > 0.5 or at.get("building_height") is not None or at.get("landmark") or at.get("ship"):
             continue
         r = np.asarray(r, np.float64)[:, :2]
         area = abs(_area2(r)) / 2
-        h, nf = at.get("height"), at.get("num_floors")
-        h = float(h) if h is not None and np.isfinite(h) and h > 0 else None
-        nf = float(nf) if nf is not None and np.isfinite(nf) and nf > 0 else None
         src = str(at.get("height_src") or "")
-        # (a mapped height; else mapped storeys, over a machine-learned height too (plan's floors win where the two
-        # disagree); else a mean height (ML, lidar) as its source reads: ML_MEAN_SHARE)
-        top = h if h is not None and src not in MEAN_HEIGHT_SOURCES else \
-            nf * MAPPED_STOREY_M + 0.6 if nf is not None else \
-            h / ML_MEAN_SHARE.get(src, 1.0) if h is not None else None
-        if top is not None and area >= NB_MIN_M2:
-            kc.append(r.mean(0))
-            kh.append(top)
-        elif h is None and nf is None and lidar_wants(at, area):
+        top = _nb_top(at.get("height"), at.get("num_floors"), src)
+        if top is not None and area >= NB_MIN_M2 and (pool is None or src == bldlidar.SRC):
+            kc.append(r.mean(0)[None])      # (with a pool: the tile's lidar heights, which the map has not)
+            kh.append([top])
+        elif top is None and lidar_wants(at, area):
             want.append((k, r.mean(0)))
-    if len(kh) < NB_MIN or not want:
+    if not want or not kh:
         return {}
-    kc, kh = np.asarray(kc), np.asarray(kh)
+    kc, kh = np.concatenate(kc), np.concatenate(kh)
+    if len(kh) < NB_MIN:
+        return {}
     out = {}
     for k, c in want:
         near = kh[np.hypot(kc[:, 0] - c[0], kc[:, 1] - c[1]) < NB_R_M]
@@ -5555,6 +5595,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     # (the mapped chimneys: those OSM maps as buildings by their way, the others drawn after the loop)
     pp_records, pp_free = _power_structures(frame, x0, y0, x1, y1, structures)
     rings, attrs, looks, mins = [], [], [], []
+    nb_pools = []                       # (neighbour_tops' pool: nb_pool's of each layer)
     for f in layers:
         if f is None or len(f.kind) == 0:
             continue
@@ -5567,6 +5608,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             ml_c = ml_box_centres(f, frame)
             if ml_c is not None:                # (a machine-learned outline's centre is its box's: ml_box_centres)
                 cx_, cy_ = np.where(np.isnan(ml_c[0]), cx_, ml_c[0]), np.where(np.isnan(ml_c[1]), cy_, ml_c[1])
+            if NB_ON:
+                nb_pools.append(nb_pool(f, frame, cx_, cy_, x0, y0, x1, y1))
             m = CENTRE_PREFILTER_M
             near_ = (cx_ >= x0 - m) & (cx_ < x1 + m) & (cy_ >= y0 - m) & (cy_ < y1 + m)
             if min_size is None:                # ... and the long ones reaching into it (its pieces: ground_pieces)
@@ -5930,7 +5973,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     shared = _shared_walls(rings)
     cover = sum(_area2(r) / 2 for r, mh in zip(rings, mins) if mh <= 0.5) / ((x1 - x0) * (y1 - y0))
     town, dense = cover < TOWN_COVERAGE, cover > BRICK_WALK_COVERAGE
-    nb_tops = neighbour_tops(rings, attrs, mins)
+    nb_pools = [p for p in nb_pools if p is not None]
+    nb_tops = neighbour_tops(rings, attrs, mins, pool=tuple(np.concatenate(c) for c in zip(*nb_pools))
+                             if nb_pools else (np.zeros(0), np.zeros(0), np.zeros(0)))
     clat, clon, _ = frame.enu_to_geodetic((x0 + x1) / 2, (y0 + y1) / 2, 0.0)
     clat, clon = float(clat), float(clon)
     alpine = False
