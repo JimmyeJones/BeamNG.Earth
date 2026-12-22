@@ -1413,7 +1413,7 @@ class SeaCarver:
         if not near:
             return [], None
         out, allw = [], np.zeros((n, n), bool)
-        for gid, up in near:
+        for gid, up, tags, cxy in near:
             got = self._arm_field(gid, up, ox, oy, n)
             if got is None:             # (a read short: none, the raster built short and not kept)
                 continue
@@ -1421,6 +1421,9 @@ class SeaCarver:
             a = water & field & ~allw
             if not a.any():
                 continue
+            p50 = self._canon_p50(gid, cxy)     # (None: not to be had, the lake's own cells go by their rasters')
+            if p50 is not None and self._ele_level(tags, p50) is None:
+                continue                # (the DEM does not bear its tag out: the lake is not raised, nor its arms)
             foot = foot.copy()
             for j in sorted(set(np.unique(lake[a & untagged]).tolist())):
                 mj = lake == j
@@ -1456,26 +1459,28 @@ class SeaCarver:
         return out, (allw if allw.any() else None)
 
     def _tagged_near(self, x, y):
-        """[(gid, up)] of the lakes with an ele tag (their normal level up, LEVEL_Q) in the cells within ARM_FIND_CELLS
-        of cell (x, y), sorted; None when a read was short."""
+        """[(gid, up, its tags, its bbox centre or None)] of the lakes with an ele tag (their normal level up, LEVEL_Q)
+        in the cells within ARM_FIND_CELLS of cell (x, y), sorted; None when a read was short."""
         keys = [(mapcells.ZOOM, x + dx, y + dy) for dy in range(-ARM_FIND_CELLS, ARM_FIND_CELLS + 1)
                 for dx in range(-ARM_FIND_CELLS, ARM_FIND_CELLS + 1)]
         f0 = revisit.thread_faults()
         got = self._waters(keys)
         if revisit.thread_faults() != f0:
             return None
-        out = set()
+        out = {}
         for f in got:
             if f is None or not len(f.kind):
                 continue
             tags = f.attrs.get("tags")
+            cx, cy = f.attrs.get("cx"), f.attrs.get("cy")
             if tags is None:
                 continue
             for i in self._lake_rows(f):
                 e = _ele_of(str(tags[i]))
                 if e is not None and e > SEA_HI + 1.0:
-                    out.add((str(f.ids[i]), float(round(e / LEVEL_Q) * LEVEL_Q)))
-        return sorted(out)
+                    out.setdefault((str(f.ids[i]), float(round(e / LEVEL_Q) * LEVEL_Q)),
+                                   (str(tags[i]), None if cx is None or cy is None else (float(cx[i]), float(cy[i]))))
+        return [k + out[k] for k in sorted(out)]
 
     def _arm_cell(self, cx, cy, gid, up):
         """Cell (cx, cy) on the arms' grid (CELL_PX // ARM_PX nodes square) for the lake gid at its normal level up:

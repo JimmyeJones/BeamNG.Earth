@@ -1143,6 +1143,25 @@ class ReservoirTest(unittest.TestCase):
         self.assertLess(float(lv.max()), 101.2 - 0.5, "not raised")
         self.assertLess(float(np.abs(np.diff(lv)).max()), 0.25, "no step along it")
 
+    def test_arms_of_a_lake_its_tag_does_not_raise_stay_too(self):
+        # (its ele 0.4 m over its DEM: under ELE_UP_MIN_M, the lake stays at 100.0; its arm, 0.2 m under the tag, was
+        # raised to it all the same)
+        md = ReservoirMapData(ele='"ele":"100.4"', slips=False, arms=True)
+        plain = md.cell
+
+        def cell(key, layers=None, kind="demand"):      # (with the centres its level is taken round: _canon_p50)
+            c = plain(key, layers, kind)
+            w = c.layers["water"]
+            box = [np.asarray(w.parts(i)[0][0]) for i in range(len(w))]
+            w.attrs["cx"] = np.array([(b[:, 0].min() + b[:, 0].max()) / 2 for b in box])
+            w.attrs["cy"] = np.array([(b[:, 1].min() + b[:, 1].max()) / 2 for b in box])
+            return c
+        md.cell = cell
+        with mock.patch("roads.tag_level_ranges", lambda f, i: []):
+            sc = seacarve.SeaCarver(md, None, dem=ReservoirDem(True))
+            self.assertAlmostEqual(self.level(sc, 300, 300), 100.0, places=4)
+            np.testing.assert_allclose(self.surface(sc, np.arange(620.0, 4500.0, 40.0)), 100.2, atol=0.051)
+
     def test_its_covered_slips_stand_over_water(self):
         sc = self.carver()
         self.assertAlmostEqual(self.level(sc, 306, -10), 101.2, places=4, msg="the roof over a pier")
