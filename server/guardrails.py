@@ -451,6 +451,7 @@ INTERIOR_MARGIN_M = 1.0         # m: a rail this far inside the road edge, or de
 ALONGSIDE_REACH_M = 4.0         # m beyond BRIDGE_SIDE_CLEARANCE_M: rails here are checked against the ground
 HANGING_DROP_M = 1.0            # m: ground this far under the deck there: not a ground rail
 MEDIAN_REACH_M = 12.0           # m: another deck this near, on the other side of the rail: a median
+SAME_LINE_M = 1.0               # m: a ground segment this near a carriageway's own line is that carriageway (_along_road)
 SPAN_TOL_M = 0.5                # m past a deck end along the road still counted as beside the deck
 JOIN_LENGTH_M = 24.0            # m an approach rail takes to leave the bridge rail's line / height
 JOIN_LATERAL_M = 2.5            # m: only rails this near the bridge rail's line are drawn onto it
@@ -647,6 +648,12 @@ def _along_road(a, b, rsegs):
     tied = cand[dots[cand] >= best - 1e-6]
     k = int(tied[np.argmin(np.abs(lateral[tied]))])
     unit = rsegs["unit"][k]
+    # (the carriageway's drawn half width: the widest of the segments on its own line here, a lane-section copy's or a
+    # widening's; the narrower one's edge pushed a side rail into the wider one's lanes)
+    n1 = rsegs["a"][k] + float(np.clip(along[k], 0.0, rsegs["len"][k])) * unit
+    w1 = n1 - rsegs["a"][cand]
+    same = cand[np.abs(w1[:, 0] * rsegs["unit"][cand][:, 1] - w1[:, 1] * rsegs["unit"][cand][:, 0]) < SAME_LINE_M]
+    half = max(float(rsegs["half"][k]), float(rsegs["half"][same].max()) if len(same) else 0.0)
     other = aligned & (np.arange(len(dots)) != k)
     median, gap = False, None
     if other.any():
@@ -654,6 +661,10 @@ def _along_road(a, b, rsegs):
         t2 = np.clip(np.sum((mid - a2) * u2, axis=1), 0.0, l2)
         n2 = a2 + t2[:, None] * u2
         d2 = dnp.hypot(*(mid - n2).T) - rsegs["half"][other]
+        # (a segment on this carriageway's own line, its next piece or its lane-section copy, is no other carriageway:
+        # it made a median rail between two overlapping carriageways a side rail, pushed out onto the other's lanes)
+        w2 = n2 - rsegs["a"][k]
+        d2 = np.where(np.abs(w2[:, 0] * unit[1] - w2[:, 1] * unit[0]) < SAME_LINE_M, np.inf, d2)
         j = int(np.argmin(d2))
         if float(d2[j]) <= MEDIAN_REACH_M:
             t1 = float(np.clip(along[k], 0.0, rsegs["len"][k]))
@@ -664,9 +675,9 @@ def _along_road(a, b, rsegs):
                 # or the middle of their overlap; a mapped median barrier inside either goes there, _shift_to_edge)
                 v2 = n2[j] - n1
                 sep = abs(float(v2[0] * unit[1] - v2[1] * unit[0]))
-                h1, h2 = float(rsegs["half"][k]), float(rsegs["half"][other][j])
+                h1, h2 = half, float(rsegs["half"][other][j])
                 gap = (h1, sep - h2, d2[j])
-    return {"dot": float(dots[k]), "lat": float(lateral[k]), "half": float(rsegs["half"][k]),
+    return {"dot": float(dots[k]), "lat": float(lateral[k]), "half": half,
             "origin": np.asarray(rsegs["a"][k], np.float64), "unit": np.asarray(unit, np.float64),
             "median": median, "gap": gap}
 
