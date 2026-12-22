@@ -1838,43 +1838,46 @@ class NamelessCarriagewaysTest(unittest.TestCase):
         self.assertAlmostEqual(got[1].width, 6.4, 1)
         self.assertIsNone(got[0].median, "no town median between them")
 
+    @staticmethod
+    def motorways(lines, lanes):
+        """road_specs of nameless one-way motorways (each one-way along its line) with mapped lane counts."""
+        f = features(lines, ["motorway"] * len(lines), subtypes=["road"] * len(lines))
+        f.rules["oneway"] = rules([(k, 1.0) for k in range(len(lines))], "float")
+        f.attrs["name"] = np.array([""] * len(lines), dtype=object)
+        f.attrs["osm_lanes"] = np.array([str(v) for v in lanes], dtype=object)
+        return roads.road_specs(f)
+
     def test_a_nameless_motorway_s_carriageways_do_not_overlap(self):
-        """I-581 in Roanoke (earthfast 780): two nameless one-way motorway carriageways 11.5 m apart, 4 and 3 lanes,
-        drawn 22 m and 18 m: the median rail stood in both sides' lanes. They share the room by their lanes now; far
-        apart they keep their widths."""
-        a = roads.Spec(22.0, "paved", True, "motorway", True, dir=1, kmh=100.0, lanes=4)
-        b = roads.Spec(18.0, "paved", True, "motorway", True, dir=1, kmh=100.0, lanes=3)
-        for gap, capped in ((11.5, True), (40.0, False)):
-            f = features([[(0, 0), (0, 400)], [(gap, 400), (gap, 0)]], ["motorway", "motorway"], subtypes=["road", "road"])
-            f.attrs["name"] = np.array(["", ""], dtype=object)
-            got = roads.dual_carriageways(f, [a, b])
-            if capped:
-                self.assertLessEqual((got[0].width + got[1].width) / 2.0 + roads.DUAL_MIN_MEDIAN_M, gap + 0.05)   # (3 cm: the 3 lanes keep 3 m each)
-                self.assertGreater(got[0].width, got[1].width)
-            else:
-                self.assertEqual([got[0].width, got[1].width], [22.0, 18.0])
+        """I-581 in Roanoke (earthfast 780; roads._motorway_rooms since 845): two nameless one-way motorway carriageways
+        11.5 m apart, 4 and 3 lanes, drawn 22 m and 18 m: the median rail stood in both sides' lanes. They share the
+        room by their lanes now; far apart they keep their widths."""
+        far = self.motorways([[(0, 0), (0, 400)], [(40.0, 400), (40.0, 0)]], [4, 3])
+        got = self.motorways([[(0, 0), (0, 400)], [(11.5, 400), (11.5, 0)]], [4, 3])
+        self.assertGreater(far[0].width, far[1].width)
+        self.assertLessEqual((got[0].width + got[1].width) / 2.0 + roads.DUAL_MIN_MEDIAN_M, 11.5 + 0.05)  # (3 cm: the 3 lanes keep 3 m each)
+        self.assertGreater(got[0].width, got[1].width)
+        self.assertLess(got[0].width, far[0].width)
+        self.assertGreaterEqual(got[1].width, 3 * roads.MW_NAMELESS_LANE_M)
+        same = self.motorways([[(0, 0), (0, 400)], [(11.5, 0), (11.5, 400)]], [4, 3])
+        self.assertEqual([s.width for s in same], [s.width for s in far], "both one way: not the other side")
 
     def test_a_nameless_motorway_beside_the_other_side_s_short_pieces(self):
         """I-581 in Roanoke (earthfast 780): one side whole, the other cut in short pieces where its lanes change (none
         DUAL_SHARE of the long side), the gap 24 m narrowing to 14: the long side takes the narrow gap's room, never
         under its lanes; a piece going on from another of the same side is not beside it."""
-        def sp(lanes):
-            return roads.Spec(18.0, "paved", True, "motorway", True, dir=1, kmh=100.0, lanes=lanes)
         long = [(0, 0), (0, 900), (0, 1200)]
         back = [[(14, 1200), (14, 900)], [(14, 900), (24, 500)], [(24, 500), (24, 0)]]
-        f = features([long] + back, ["motorway"] * 4, subtypes=["road"] * 4)
-        f.attrs["name"] = np.array([""] * 4, dtype=object)
-        got = roads.dual_carriageways(f, [sp(3)] * 4)
+        got = self.motorways([long] + back, [3] * 4)
+        alone = self.motorways([back[2]], [3])[0].width
         self.assertLessEqual((got[0].width + got[1].width) / 2.0 + roads.DUAL_MIN_MEDIAN_M, 14.0 + 0.1)
         self.assertGreaterEqual(got[0].width, 3 * 3.0)
-        self.assertEqual(got[3].width, 18.0, "24 m apart: its own width")
-        f = features([[(0, 0), (0, 400)], [(0, 400), (0, 800)]], ["motorway"] * 2, subtypes=["road"] * 2)
-        f.attrs["name"] = np.array(["", ""], dtype=object)
-        self.assertEqual([s.width for s in roads.dual_carriageways(f, [sp(3)] * 2)], [18.0, 18.0], "end to end")
+        self.assertEqual(got[3].width, alone, "24 m apart: its own width")
+        end = self.motorways([[(0, 0), (0, 400)], [(0, 400), (0, 800)]], [3, 3])
+        self.assertEqual(end[0].width, end[1].width, "end to end")
+        self.assertEqual(end[0].width, self.motorways([[(0, 0), (0, 400)]], [3])[0].width, "end to end: untouched")
         # (a pinch at a gore keeps the lanes)
-        f = features([[(0, 0), (0, 400)], [(5, 400), (5, 0)]], ["motorway"] * 2, subtypes=["road"] * 2)
-        f.attrs["name"] = np.array(["", ""], dtype=object)
-        self.assertGreaterEqual(min(s.width for s in roads.dual_carriageways(f, [sp(3)] * 2)), 3 * 3.0)
+        pinch = self.motorways([[(0, 0), (0, 400)], [(5, 400), (5, 0)]], [3, 3])
+        self.assertGreaterEqual(min(s.width for s in pinch), 3 * 3.0)
 
     def test_a_fast_carriageway_past_houses_has_no_sidewalks(self):
         sp = roads.Spec(7.0, "paved", True, "primary", True, 2.5, 1, 100.0)
@@ -2785,6 +2788,46 @@ class CellContextTest(unittest.TestCase):
         west.__dict__.pop("_bnge_ctx_index", None)
         alone = roads._road_specs(west, None, False)[0].width
         self.assertAlmostEqual(alone, roads.STYLE["service"][0], msg="one cell's roads alone: the other end unseen")
+
+    def test_a_ramp_junction_in_the_next_cell_is_the_home_copy_s(self):
+        """The review of integ-1222: a freeway's copy holding the ramp at its end asked the lane flow and the copy in
+        the next cell, without it, took two lanes: 14 and 18 m by cell (w49755010 in Richmond). Every copy takes its
+        home copy's ramp junction (the cell of its first point: _ramp_junction_home)."""
+        import mapcells
+        k = mapcells.cell_of(LAT, LON)
+        e0 = (mapcells._lon_of(k.x + 1, 1 << k.z) - LON) * M_LON
+        y = 100.0
+        lines = [[(e0 - 300.0, y), (e0 + 100.0, y)], [(e0 + 100.0, y), (e0 + 400.0, y)],
+                 [(e0 + 100.0, y), (e0 + 300.0, y + 60.0)]]
+        west, east, _ = self.split(lines, ["motorway", "motorway", "motorway"], [], [0], [0, 1, 2], tag="rj-home")
+        for f in (west, east):
+            f.attrs["subclass"] = np.array(["" if n < len(f) - 1 or len(f) == 1 else "link" for n in range(len(f))],
+                                           dtype=object)
+        self.assertTrue(bool(roads._ramp_junction(east)[0]), "the junction is in the east cell")
+        self.assertFalse(bool(roads._ramp_junction(west)[0]), "and not in the west one")
+        self.assertEqual(bool(roads._ramp_junction_home(west)[0]), bool(roads._ramp_junction_home(east)[0]))
+        self.assertEqual(roads.road_specs(west)[0].lanes, roads.road_specs(east)[0].lanes)
+        self.assertEqual(roads.road_specs(west)[0].width, roads.road_specs(east)[0].width)
+
+    def test_a_divided_road_reaching_into_the_next_cell_is_paired_in_both(self):
+        """The Gowanus Expressway at 40.6296,-74.0171 (128d4781): a carriageway reaching into the next cell without its
+        other side was paired with a 17.7 m median in one copy and not in the next. The kernel's pairing is handed the
+        other cells' carriageways of the group (_dual_extras): both copies pair it alike."""
+        import mapcells
+        k = mapcells.cell_of(LAT, LON)
+        e0 = (mapcells._lon_of(k.x + 1, 1 << k.z) - LON) * M_LON
+        y = 100.0
+        lines = [[(e0 - 400.0, y), (e0 + 60.0, y)], [(e0 - 20.0, y + 20.0), (e0 - 400.0, y + 20.0)]]
+        west, east, _ = self.split(lines, ["primary", "primary"], [], [0, 1], [0], tag="dual-ctx")
+        for f in (west, east):
+            f.attrs["name"] = np.array(["Main Street"] * len(f), dtype=object)
+        ws, es = roads.road_specs(west)[0], roads.road_specs(east)[0]
+        self.assertIsNotNone(ws.median, "paired where both are")
+        self.assertEqual((ws.median, ws.width, ws.oneway, ws.dir), (es.median, es.width, es.oneway, es.dir))
+        east.__dict__.pop("_bnge_neighbours")
+        east.__dict__.pop("_road_specs", None)
+        alone = roads._road_specs(east, None, False)[0]
+        self.assertIsNone(alone.median, "the east cell's pieces alone: no other side")
 
     def test_map_facts_from_every_copy(self):
         """OpenStreetMap's tags are joined into each cell on its own: the A23 at Vienna (w8741891) had lanes 2 in

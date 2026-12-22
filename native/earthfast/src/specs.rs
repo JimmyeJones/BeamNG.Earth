@@ -285,6 +285,7 @@ struct Layer<'a> {
     aisle: Vec<bool>,
     region: Option<Vec<i64>>, // roads.WIDTH_REGIONS' index of the feature's region (None: all 0)
     way: Option<Vec<i64>>,    // roads._osm_way_codes: the OpenStreetMap way each feature was cut from (-1: none)
+    rj: Option<Vec<bool>>,    // roads._ramp_junction_home: ramp_junction from each road's home copy (None: this layer's)
     built: [bool; 4],
 }
 
@@ -326,7 +327,7 @@ impl<'a> Layer<'a> {
             name: opt_col(d, "name", n)?, eu_country: col(d, "eu_country", n)?, sides: col(d, "sides", n)?,
             sweden: col(d, "sweden", n)?, se_tag: col(d, "se_tag", n)?, se_kind: col(d, "se_kind", n)?,
             se_tok: col(d, "se_tok", n)?, aisle: col(d, "aisle", n)?, region: opt_col(d, "region", n)?,
-            way: opt_col(d, "way", n)?, built,
+            way: opt_col(d, "way", n)?, rj: opt_col(d, "rj", n)?, built,
         })
     }
 
@@ -443,7 +444,9 @@ fn lane_counts(py: Python<'_>, l: &Layer, rules: &RoadRules, idx: &[usize], flow
         let c = l.cls[i].max(0) as usize;
         if g.is_none() {
             let hw = rules.has(c, F_HW);
-            let ask = !hw || rj.get_or_insert_with(|| ramp_junction(l, rules))[i];
+            // (845: the home copy's, roads._ramp_junction_home: a ramp meeting the road's end in the next cell is not
+            // in this one, so one copy asked the flow and the next took 2 lanes, 14 and 18 m by cell)
+            let ask = !hw || rj.get_or_insert_with(|| l.rj.clone().unwrap_or_else(|| ramp_junction(l, rules)))[i];
             if ask {
                 need.push(t);
             }
@@ -787,60 +790,6 @@ fn centre_gap(a: ArrayView2<f64>, b: ArrayView2<f64>, gap1: f64) -> f64 {
     if beside.is_empty() { np_median(&d) } else { np_median(&beside) }
 }
 
-/// A nameless motorway carriageway's room beside the opposite ones (780): lines[t] beside every opposite carriageway of
-/// its group taken together, sampled every MW_STEP_M: (the MW_GAP_Q quantile of the gaps to them, that one's index in
-/// lines). A long side runs beside many short pieces of the other (cut where the lanes change), none of them
-/// dual_share of it, and the gap between the two varies: its median left them overlapping where it narrows (I-581 in
-/// Roanoke, 14 m of 14-27 m). Only points square beside a piece going the other way, so its own next piece is none.
-/// None with fewer than MW_MIN_N of them.
-fn motorway_gap(xy: &[Vec<f64>], t: usize, gap0: f64, gap1: f64, cos: f64) -> Option<(f64, usize)> {
-    const MW_STEP_M: f64 = 10.0;
-    const MW_GAP_Q: f64 = 0.1;
-    const MW_MIN_N: usize = 3;
-    let segs = |v: &Vec<f64>| -> Vec<[f64; 5]> {        // (x, y, unit direction, length)
-        v.chunks_exact(2).zip(v.chunks_exact(2).skip(1)).filter_map(|(p, q)| {
-            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-            let l = (dx * dx + dy * dy).sqrt();
-            (l > 1e-6).then(|| [p[0], p[1], dx / l, dy / l, l])
-        }).collect()
-    };
-    let bound = |v: &Vec<f64>| v.chunks_exact(2).fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
-        |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
-    let ba = bound(&xy[t]);
-    let others: Vec<(usize, Vec<[f64; 5]>)> = (0..xy.len()).filter(|&j| {
-        let bb = bound(&xy[j]);
-        j != t && bb[0] <= ba[2] + gap1 && bb[2] >= ba[0] - gap1 && bb[1] <= ba[3] + gap1 && bb[3] >= ba[1] - gap1
-    }).map(|j| (j, segs(&xy[j]))).collect();
-    let mut gaps: Vec<(f64, usize)> = Vec::new();
-    for s in segs(&xy[t]) {
-        let n = (s[4] / MW_STEP_M).ceil().max(1.0) as usize;
-        for k in 0..n {
-            let u = s[4] * (k as f64 + 0.5) / n as f64;
-            let (x, y) = (s[0] + s[2] * u, s[1] + s[3] * u);
-            let mut best: Option<(f64, usize)> = None;
-            for (j, bs) in &others {
-                for b in bs {
-                    let dot = s[2] * b[2] + s[3] * b[3];
-                    if dot > -cos {
-                        continue;
-                    }
-                    let along = (x - b[0]) * b[2] + (y - b[1]) * b[3];
-                    let d = ((x - b[0]) * b[3] - (y - b[1]) * b[2]).abs();
-                    if along >= 0.0 && along <= b[4] && d >= gap0 && d <= gap1 && best.is_none_or(|v| d < v.0) {
-                        best = Some((d, *j));
-                    }
-                }
-            }
-            gaps.extend(best);
-        }
-    }
-    if gaps.len() < MW_MIN_N {
-        return None;
-    }
-    gaps.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    Some(gaps[(gaps.len() as f64 * MW_GAP_Q) as usize])
-}
-
 /// dual_carriageways on specs (in place): returns, per feature, what changed: 0 nothing, 1 the width (a nameless
 /// pair capped), 2 the median and width (a one-way carriageway), 3 one-way, dir, width and median.
 fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], european: bool, left_hand: bool)
@@ -873,39 +822,39 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
         if idx.len() < 2 {
             continue;
         }
-        // the lines in metres from the group's first point, at the group's mean latitude
+        // the lines in metres from each feature's own first point, at its own mean latitude (845: the group's frame
+        // was made of the pieces the cell holds, so a road's gap and width moved by a millimetre from cell to cell)
         let lines: Vec<(usize, usize)> = idx.iter().map(|&i| l.all_pts(i)).collect();
-        let lat: Vec<f64> = lines.iter().flat_map(|&(a, b)| (a..b).map(|k| l.ll[[k, 1]])).collect();
-        let lat0 = np_mean(&lat);
-        let m = [111320.0 * lat0.to_radians().dcos(), 110540.0];
-        let r0 = l.pt(lines[0].0);
-        let xy: Vec<Vec<f64>> = lines.iter().map(|&(a, b)| {
-            let mut v = Vec::with_capacity(2 * (b - a));
-            for k in a..b {
-                v.push((l.ll[[k, 0]] - r0[0]) * m[0]);
-                v.push((l.ll[[k, 1]] - r0[1]) * m[1]);
-            }
-            v
-        }).collect();
-        let view = |t: usize| ArrayView2::from_shape((xy[t].len() / 2, 2), &xy[t][..]).unwrap();
+        let boxes: Vec<[f64; 4]> = lines.iter().map(|&(a, b)| (a..b).fold(
+            [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+            |q, k| [q[0].min(l.ll[[k, 0]]), q[1].min(l.ll[[k, 1]]), q[2].max(l.ll[[k, 0]]), q[3].max(l.ll[[k, 1]])])).collect();
         for (ti, &i) in idx.iter().enumerate() {
             let si = input[i].as_ref().unwrap();
             if key.0 < 0 && rules.has(si.cls, F_MOTORWAY) {
-                if let Some((gap, tj)) = motorway_gap(&xy, ti, prm.dual_gap0, prm.dual_gap1, prm.dual_cos) {
-                    let other = input[idx[tj]].as_ref().unwrap();
-                    if (si.width + other.width) / 2.0 + rules.dual_min_median > gap {
-                        // (never under its lanes at 3 m each: a pinch at a gore must not take a lane away)
-                        let lanes = si.lanes.map(|v| v as f64);
-                        let w = rules.cap(gap, si.width, lanes, other.lanes.map(|v| v as f64))
-                            .max(3.0 * lanes.unwrap_or(2.0) + 0.4).min(si.width);
-                        let s = specs[i].as_mut().unwrap();
-                        s.width = w;
-                        s.w32 = false;
-                        changed[i] = 1;
-                    }
-                }
+                continue;               // (845: a nameless motorway's room is roads._motorway_rooms', read in every cell)
+            }
+            let (a0, b0) = lines[ti];
+            if b0 <= a0 {
                 continue;
             }
+            let lat: Vec<f64> = (a0..b0).map(|k| l.ll[[k, 1]]).collect();
+            let lat0 = np_mean(&lat);
+            let m = [111320.0 * lat0.to_radians().dcos(), 110540.0];
+            let r0 = l.pt(a0);
+            let reach_y = 2.0 * (prm.dual_gap1 + 1.0) / 110540.0;
+            let reach_x = 2.0 * (prm.dual_gap1 + 1.0) / m[0].max(1e-6);
+            let bi = boxes[ti];
+            let proj = |t: usize| -> Vec<f64> {
+                let (a, b) = lines[t];
+                let mut v = Vec::with_capacity(2 * (b - a));
+                for k in a..b {
+                    v.push((l.ll[[k, 0]] - r0[0]) * m[0]);
+                    v.push((l.ll[[k, 1]] - r0[1]) * m[1]);
+                }
+                v
+            };
+            let xi = proj(ti);
+            let vi = ArrayView2::from_shape((xi.len() / 2, 2), &xi[..]).unwrap();
             // (a two-way road made one carriageway of a divided road only beside another, not past its end: a short
             // piece of Pell Avenue (oneway=no) in Rocky Mount VA scored 0.6 against its own continuation and was
             // made one-way the wrong way with an 18 m "median", the playtest of 2026-12-21; kernel 740)
@@ -915,13 +864,19 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
                 if i == j {
                     continue;
                 }
-                let (share, side) = dual_side_core(view(ti), view(tj), prm.dual_gap0, prm.dual_gap1, prm.dual_cos, street);
+                let bj = boxes[tj];
+                if bj[0] > bi[2] + reach_x || bj[2] < bi[0] - reach_x || bj[1] > bi[3] + reach_y || bj[3] < bi[1] - reach_y {
+                    continue;           // (too far to be beside it: share 0)
+                }
+                let xj = proj(tj);
+                let vj = ArrayView2::from_shape((xj.len() / 2, 2), &xj[..]).unwrap();
+                let (share, side) = dual_side_core(vi, vj, prm.dual_gap0, prm.dual_gap1, prm.dual_cos, street);
                 if share >= prm.dual_share && side.abs() > 0.5 {
                     let sj = input[j].as_ref().unwrap();
                     if european && rules.has(si.cls, F_TERTIARY) && !(si.oneway && sj.oneway) && l.eu_country[i] {
                         continue;
                     }
-                    let gap = centre_gap(view(ti), view(tj), prm.dual_gap1);
+                    let gap = centre_gap(vi, vj, prm.dual_gap1);
                     if best.is_none() || gap < best.unwrap().2 {
                         best = Some((side, j, gap));
                     }

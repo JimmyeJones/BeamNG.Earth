@@ -546,7 +546,7 @@ def _map_lanes(feats, i, cls):
     if lanes is not None:
         return int(lanes)
     lanes = roadlanes.generated_counts(feats)[i]
-    if lanes is None and (cls not in roadlanes.HIGHWAYS or roads._ramp_junction(feats)[i]):
+    if lanes is None and (cls not in roadlanes.HIGHWAYS or roads._ramp_junction_home(feats)[i]):
         lanes = roads.lane_flow(feats)[i]
     if lanes is None and not roads.is_ring(feats, i):
         if roadlanes.is_link(feats, i):
