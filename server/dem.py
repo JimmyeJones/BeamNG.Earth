@@ -645,6 +645,64 @@ class DemUnavailable(IOError):
     """Neither Mapterhorn nor AWS could deliver a tile (network, offline)."""
 
 
+# The US lidar (USGS 3DEP) is in NAD83, and Mapterhorn's tiles carry its coordinates as WGS84
+# ones (a null datum shift): every height there was the ground ~0.9 m away (Virginia: 0.27 m west and 0.87 m north,
+# 2026-12-21: 300 points on five sloped sites against USGS EPQS, the slope regression's shift; read at the same
+# coordinates taken as NAD83 the shift was 0.03 m, rms 0.29 -> 0.11 m). WGS84 points are read at their NAD83
+# coordinates there: ITRF2008 -> NAD83(2011) (NGS, epoch 1997.0, the coordinate-frame rotation), lat >= NAD83_MIN_LAT
+# and lon in NAD83_LON (the lower 48; Canada, Alaska, Hawaii and Greenland left alone: see nad83_points).
+# BNE_DEM_NAD83=0: as before.
+NAD83 = os.environ.get("BNE_DEM_NAD83", "1") != "0"
+NAD83_MIN_LAT = 24.0
+NAD83_LON = (-126.0, -50.0)
+NAD83_GREENLAND_LON = -73.0
+NAD83_FADE_DEG = 0.1
+_NAD83_T = (0.99343, -1.90331, -0.52655)                    # m
+_NAD83_R = tuple(-v * math.pi / (180.0 * 3600.0 * 1000.0) for v in (25.91467, 9.42645, 11.59935))   # mas -> rad
+
+
+def nad83_points(lat, lon):
+    """(lat, lon) float64 arrays: WGS84 points moved to where NAD83-labelled heights hold them (see NAD83). Points
+    outside the area (or NAD83 off) unchanged; the inputs are not modified."""
+    lat = np.asarray(lat, np.float64)
+    lon = np.asarray(lon, np.float64)
+    if not NAD83 or not lat.size:
+        return lat, lon
+    m = ((lat >= NAD83_MIN_LAT) & (lat <= 85.0) & (lon >= NAD83_LON[0]) & (lon <= NAD83_LON[1])
+         & ~((lat > 59.5) & (lon > NAD83_GREENLAND_LON)))
+    # Canada's own lidar in Mapterhorn is WGS84 already (North Vancouver: its tiles 1.18 m east, 0.67 m south of
+    # hrdem.py's NAD83(CSRS)-as-WGS84 reading, the predicted datum shift): only the US is moved. North of Canada's
+    # southernmost land (hrdem.SOUTH, interpolated between its columns, plus its 0.15 degree margin) the move fades
+    # out over NAD83_FADE_DEG of latitude, so there is no step. Alaska is left alone (west of NAD83_LON: Anchorage's
+    # tiles against EPQS's 5 m IfSAR, rms 0.86 m as they are, 0.98 m moved).
+    col = (lon - hrdemmod.SOUTH_W0) / hrdemmod.SOUTH_STEP - 0.5
+    south = np.asarray(hrdemmod.SOUTH, np.float64)
+    lim = dnp.interp(col, np.arange(len(south), dtype=np.float64), south) + 0.15
+    w = np.clip((lim - lat) / NAD83_FADE_DEG, 0.0, 1.0)
+    w = np.where((col > len(south) - 0.5) | (lon < NAD83_LON[0]), 0.0, w)
+    m &= w > 0.0
+    if not m.any():
+        return lat, lon
+    fade = w[m]
+    a, e2 = 6378137.0, 0.00669438002290
+    la, lo = np.radians(lat[m]), np.radians(lon[m])
+    sla, cla, slo, clo = dnp.sin(la), dnp.cos(la), dnp.sin(lo), dnp.cos(lo)
+    w = np.sqrt(1.0 - e2 * sla * sla)
+    rn = a / w                                  # prime vertical radius
+    rm = a * (1.0 - e2) / (w * w * w)           # meridian radius
+    x, y, z = rn * cla * clo, rn * cla * slo, rn * (1.0 - e2) * sla
+    rx, ry, rz = _NAD83_R
+    dx = _NAD83_T[0] - rz * y + ry * z
+    dy = _NAD83_T[1] + rz * x - rx * z
+    dz = _NAD83_T[2] - ry * x + rx * y
+    de = -slo * dx + clo * dy
+    dn = -sla * clo * dx - sla * slo * dy + cla * dz
+    lat, lon = lat.copy(), lon.copy()
+    lat[m] += fade * np.degrees(dn / rm)
+    lon[m] += fade * np.degrees(de / (rn * cla))
+    return lat, lon
+
+
 def zoom_for(lat, pixel_m, max_zoom=MAX_ZOOM):
     """Smallest zoom whose 512 px tile pixels are <= pixel_m at this latitude."""
     c = 40075016.686 * max(dmath.cos(math.radians(min(abs(lat), MAX_LAT))), 1e-6)
@@ -2145,6 +2203,7 @@ class Dem:
         else:
             shape = np.broadcast(lat, lon).shape
             lat, lon = np.broadcast_to(lat, shape).ravel(), np.broadcast_to(lon, shape).ravel()
+        lat, lon = nad83_points(lat, lon)
         fast.require(484, "dem_sample")
         tiles = self._cached_sample_tiles if cached_only else lambda keys: self._sample_tiles(keys, progress)
         polar = lambda la, lo: self._polar_heights(la, lo, zoom, cached_only=cached_only)
@@ -2234,6 +2293,7 @@ class Dem:
         lat = np.asarray(lat, dtype=np.float64)
         lon = np.asarray(lon, dtype=np.float64)
         shape = lat.shape
+        lat, lon = nad83_points(lat, lon)
         fast.require(484, "dem_sample")
 
         def fetch(keys):
