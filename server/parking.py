@@ -619,6 +619,75 @@ def drop_covered(chunks, rings):
     return [ch for ch, h in zip(cand, hit) if not h]
 
 
+HELIPAD_CLASSES = {"helipad"}   # (surface.HELIPAD_CLASSES: their asphalt layer; genground: their concrete)
+HELIPAD_H_FRAC = 0.35           # the H's height over the pad's smaller side ...
+HELIPAD_H_M = (2.4, 5.0)        # ... within these (m)
+HELIPAD_H_STROKE = 0.16         # the H's stroke over its height
+HELIPAD_H_ASPECT = 0.6          # its width over its height
+HELIPAD_EDGE_IN_M = 0.6         # the outline this far inside the pad's oriented box
+HELIPAD_EDGE_W_M = 0.3
+HELIPAD_MIN_SIDE_M = 6.0        # smaller pads (a data error, a mapped dot): none
+
+
+def helipad_rings(frame, feats_list):
+    """The helipads' outer rings (Overture infrastructure class helipad, aeroway=helipad), in the anchor frame."""
+    out, seen = [], set()
+    for f in feats_list:
+        if f is None or len(f) == 0 or f.attrs.get("class") is None:
+            continue
+        for i in np.flatnonzero(np.isin(f.attrs["class"].astype(str), list(HELIPAD_CLASSES)) & (f.kind == 3)):
+            if f.ids[i] in seen:
+                continue
+            seen.add(f.ids[i])
+            for part in f.parts(i):
+                if part and len(part[0]) >= 3:
+                    ll = np.asarray(part[0], np.float64)
+                    e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+                    out.append(np.stack([e, n], 1))
+    return out
+
+
+def helipad_markings(rings, box, z_at):
+    """line_white chunks of each helipad's marking (the user's BeamMP test 2026-12-21: "no helipad" at a hospital): an H
+    across the pad's long axis in its middle and an outline just inside its oriented box. Clipped to the tile box,
+    draped by z_at(x, y). Deterministic."""
+    import buildings
+    segs = []
+    for ring in rings:
+        ring = np.asarray(ring, np.float64)
+        x0, y0, x1, y1 = box
+        if ring[:, 0].max() < x0 or ring[:, 0].min() >= x1 or ring[:, 1].max() < y0 or ring[:, 1].min() >= y1:
+            continue
+        c, u, hl, hw = buildings.oriented_box(ring)
+        if 2 * hw < HELIPAD_MIN_SIDE_M:
+            continue
+        v = np.array([-u[1], u[0]])
+        h = float(np.clip(HELIPAD_H_FRAC * 2 * hw, *HELIPAD_H_M))
+        stroke, half_w = h * HELIPAD_H_STROKE, h * HELIPAD_H_ASPECT / 2
+        # (the H stands across the long axis: its legs along v, the bar along u)
+        for s in (-1.0, 1.0):
+            leg = c + s * (half_w - stroke / 2) * u
+            segs.append((leg - v * h / 2, leg + v * h / 2, stroke))
+        segs.append((c - u * half_w, c + u * half_w, stroke))
+        a, b = hl - HELIPAD_EDGE_IN_M, hw - HELIPAD_EDGE_IN_M
+        corners = [c + sa * a * u + sb * b * v for sa, sb in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        for k in range(4):
+            segs.append((corners[k], corners[(k + 1) % 4], HELIPAD_EDGE_W_M))
+    out = []
+    for p, q, w in segs:
+        for ch in _boxed_chunks([((float(p[0]), float(p[1]), 0.0), (float(q[0]), float(q[1]), 0.0))], box):
+            ch["w"] = round(float(w), 2)
+            out.append(ch)
+    if not out:
+        return []
+    pts = np.array([(n[0], n[1]) for ch in out for n in ch["n"]], np.float64)
+    z = np.asarray(z_at(pts[:, 0], pts[:, 1]), np.float64)
+    for i, ch in enumerate(out):
+        ch["n"][0][2] = round(float(z[2 * i]), 3)
+        ch["n"][1][2] = round(float(z[2 * i + 1]), 3)
+    return out
+
+
 def finish_markings(frame, tx, ty, md, elev, items=None, marks=(), separate_bays=False):
     """A road tile's stall-line chunks: the aisle lines (marks, from build_tile) that are not inside a
     building or a mapped lot, plus lot_markings of the paved lots under the tile. elev(lat, lon) the ground."""
@@ -630,12 +699,14 @@ def finish_markings(frame, tx, ty, md, elev, items=None, marks=(), separate_bays
         feats = [md.cell(k, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
                  for k in roads.cells_of_tile(frame, tx, ty, margin=0.0)]
         rings = lot_rings(frame, feats, paved_only=True, bay_rings=bays)
+        pads = helipad_rings(frame, feats)
     except Exception:
-        rings = []
+        rings, pads = [], []
     blockers.extend(bays or [])
 
     def z_at(x, y):
         la, lo, _ = frame.enu_to_geodetic(np.asarray(x, np.float64), np.asarray(y, np.float64), 0.0)
         return frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2]
 
-    return drop_covered(marks, blockers + rings) + lot_markings(rings, box, z_at, blockers)
+    return (drop_covered(marks, blockers + rings + pads) + lot_markings(rings, box, z_at, blockers)
+            + helipad_markings(pads, box, z_at))

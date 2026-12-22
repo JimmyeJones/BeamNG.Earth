@@ -139,7 +139,8 @@ RAIL_HALF_M = 1.8               # a track's ballast
 # waterway lines: half-width m (a mapped width wins)
 WATERWAY_HALF = {"stream": 1.5, "ditch": 0.8, "drain": 0.8, "canal": 3.0, "river": 4.0, "brook": 1.0}
 # Overture infrastructure class -> kind, drawn over the water (a pier's deck is not water)
-INFRA_KIND = {"pier": BUILT, "dock": BUILT, "breakwater": BARE, "groyne": BARE}
+INFRA_KIND = {"pier": BUILT, "dock": BUILT, "breakwater": BARE, "groyne": BARE,
+              "helipad": CONCRETE}         # (aeroway=helipad: its H, parking.helipad_markings)
 PIER_HALF_M = 1.5               # man_made=pier lines (floating piers, boardwalks over the water)
 HEDGE_HALF_M = 1.2              # barrier=hedge
 TREE_ROW_HALF_M = 3.0           # natural=tree_row

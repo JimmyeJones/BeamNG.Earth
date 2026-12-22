@@ -1143,6 +1143,7 @@ PLAZA_CLASSES = {"pedestrian", "plaza"}
 # Substations' yards (Overture infrastructure class substation; powerlines.py fills them with switchgear): crushed
 # stone, as West Coast USA's yard (the gravel layer), 2026-10-26
 YARD_CLASSES = {"substation"}
+HELIPAD_CLASSES = {"helipad"}
 # Crop rows (Overture land_use class farmland). The physics is one dirt polygon — a striped 2 m grid would rumble —
 # and the photo draws the furrows (photo_fields), under the lots and the carriageways.
 FARM_CLASSES = {"farmland"}
@@ -1185,6 +1186,7 @@ def paint_lots(idx, lat, lon, feats_list, us_looks=None):
     grass layer's ground cover grew on lots), the substations' yards as gravel. Pure given us_looks."""
     idx = paint_plazas(idx, lat, lon, feats_list, us_looks)
     idx = _paint(idx, lat, lon, feats_list, _yards, LOOSE)
+    idx = _paint(idx, lat, lon, feats_list, _helipads, ASPHALT)
     return _paint(idx, lat, lon, feats_list, _parking, ASPHALT)
 
 
@@ -1483,6 +1485,13 @@ def _parking(feats):
         bare = np.array([str(v or "").strip().lower() in parking.LOT_UNPAVED for v in surf], bool)
         sel = sel & ~bare
     return sel
+
+
+def _helipads(feats):
+    """Helipads (Overture infrastructure class helipad, aeroway=helipad: a hospital's pad, 2026-12-21): the asphalt layer,
+    no grass on the pad (its concrete is the generated ground's, genground.INFRA_KIND; its H parking.helipad_markings)."""
+    cls = feats.attrs.get("class")
+    return None if cls is None else np.isin(cls.astype(str), list(HELIPAD_CLASSES))
 
 
 def _yards(feats):

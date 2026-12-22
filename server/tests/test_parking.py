@@ -279,3 +279,26 @@ class HitsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HelipadTest(unittest.TestCase):
+    """aeroway=helipad: an H and an outline (the BeamMP test 2026-12-21: "no helipad" at the Rocky Mount hospital)."""
+
+    def test_h_and_outline(self):
+        ring = np.array([(0.0, 0.0), (14.0, 0.0), (14.0, 14.0), (0.0, 14.0)])
+        ch = parking.helipad_markings([ring], (-50.0, -50.0, 50.0, 50.0), lambda x, y: np.full(np.shape(x), 2.0))
+        self.assertEqual(len(ch), 7)                    # two legs, the bar, four sides
+        h = parking.HELIPAD_H_FRAC * 14.0
+        legs = sorted(math.dist(c["n"][0][:2], c["n"][1][:2]) for c in ch[:2])
+        self.assertAlmostEqual(legs[0], h, places=2)
+        self.assertTrue(all(c["m"] == "line_white" and c["n"][0][2] == 2.0 for c in ch))
+        for c in ch:                                    # all on the pad
+            for x, y, _ in c["n"]:
+                self.assertTrue(0.0 <= x <= 14.0 and 0.0 <= y <= 14.0)
+
+    def test_small_pad_and_other_tile(self):
+        dot = np.array([(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0)])
+        self.assertEqual(parking.helipad_markings([dot], (-50.0, -50.0, 50.0, 50.0), lambda x, y: np.zeros(np.shape(x))), [])
+        ring = np.array([(0.0, 0.0), (14.0, 0.0), (14.0, 14.0), (0.0, 14.0)])
+        self.assertEqual(parking.helipad_markings([ring], (100.0, 100.0, 200.0, 200.0),
+                                                  lambda x, y: np.zeros(np.shape(x))), [])
