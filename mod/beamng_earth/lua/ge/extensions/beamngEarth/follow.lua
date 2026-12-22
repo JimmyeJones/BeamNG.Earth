@@ -216,7 +216,25 @@ function M.hardCommitDist(vx, vy)
   return max(M.COMMIT_DIST, min(M.HARD_COMMIT_DIST, edge - edgeguard.warnDistance(sp, M.warnCap()) - M.COMMIT_MARGIN))
 end
 
-function M.decide(px, py, vx, vy, cx, cy, pending, now, retryAt, gate, latency)
+-- A ready block without its photo waits for it past the hard commit distance too (2026-12-21: at 75 mph the whole ground
+-- turned the level's flat brown for 1.6 s, "world randomly unloads"; the server sends a block after 1.5 s without a
+-- photo rather than hold the car, and the photo came ~2 s after it), while waiting costs nothing: the car still on the
+-- block in use, PHOTO_NEAR_M of it ahead and PHOTO_LEAD_S before the edge guard's stop line (the nearer rule), and the
+-- waiting block not yet one that would ask for its own successor (that request would come late by the wait).
+M.PHOTO_NEAR_M = 100    -- m of the block in use left ahead at least (the far tiles' ground starts at its edge)
+M.PHOTO_LEAD_S = 2.0    -- s before the edge guard's stop line (its pause: PAUSE_LEAD_S)
+function M.photoHoldDist(vx, vy)
+  local sp = math.sqrt((vx or 0) ^ 2 + (vy or 0) ^ 2)
+  local edge = M.HALF - M.SQUARE_SIZE
+  return min(edge - M.PHOTO_NEAR_M, edge - edgeguard.STOP_M - M.COMMIT_MARGIN - M.PHOTO_LEAD_S * sp)
+end
+function M.photoHolds(px, py, vx, vy, d, pending)
+  return d <= M.photoHoldDist(vx, vy)
+    and (M.cheb(px, py, pending.cx, pending.cy) <= M.PREPARE_DIST or M.centreAhead(px, py, vx, vy, pending.cx, pending.cy))
+end
+
+-- photo: function() -> false while the ready block has no photo and the one in use shows one (nil: never waits for it)
+function M.decide(px, py, vx, vy, cx, cy, pending, now, retryAt, gate, latency, photo)
   if not cx then return nil end
   local _, reach, ahead = mode(vx, vy)
   local d = M.cheb(px, py, cx, cy)
@@ -240,7 +258,11 @@ function M.decide(px, py, vx, vy, cx, cy, pending, now, retryAt, gate, latency)
         and retargets(px, py, vx, vy, pending) then
         return 'discard'
       end
-      if d > M.hardCommitDist(vx, vy) or not gate or gate(pending.cx, pending.cy) then return 'commit' end
+      if d > M.hardCommitDist(vx, vy) then
+        if photo and not photo() and M.photoHolds(px, py, vx, vy, d, pending) then return nil end
+        return 'commit'
+      end
+      if not gate or gate(pending.cx, pending.cy) then return 'commit' end
       return nil -- better than the current block: wait for the uncovered strip's tiles, keep it
     end
     -- 512²: a ready block that is still no better than the current one where the

@@ -122,7 +122,8 @@ def _m_trace(rnd, frames, width):
         lr = rnd()
         latency = None if lr < 0.2 else lr * 2
         now, retry = rnd() * 10, rnd() * 10
-        a = modsim.follow_decide(px, py, vx, vy, cx, cy, pending, now, retry, lambda *_: gate_ok, latency, size)
+        a = modsim.follow_decide(px, py, vx, vy, cx, cy, pending, now, retry, lambda *_: gate_ok, latency, size,
+                                 photo=lambda: i % 3 != 0)
         tgx, tgy = modsim.follow_target(px, py, vx, vy, size)
         dist, dd = rnd() * 18000, rnd()
         rp = {"purpose": "rebase", "ready": dd < 0.4} if dd < 0.5 else None
