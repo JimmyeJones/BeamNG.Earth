@@ -4559,7 +4559,9 @@ class Server:
         emb = embankfield.of(self)        # (M5 round 8: a road's embankment, blockworker.plan_elev's)
         if emb is not None:
             z = emb.apply(la, lo, z)
-        return self.lids.apply(la, lo, z) if getattr(self, "lids", None) is not None else z
+        z = self.lids.apply(la, lo, z) if getattr(self, "lids", None) is not None else z
+        import seaislands
+        return seaislands.apply(getattr(self, "sea", None), la, lo, z)    # (blockworker.plan_elev's)
 
     def ground(self, frame, la, lo, z, grader=None, yards=True, airports=True):
         """blockworker.ground here: runways graded in, the sea floor carved, the land off the roads roughened (off the
@@ -4576,6 +4578,8 @@ class Server:
             z = blockworker._level_yards_of(self, z, la, lo)
         if self.sea is not None:
             z = self.sea.carve(la, lo, z)
+            import seaislands
+            z = seaislands.apply(self.sea, la, lo, z)     # (blockworker.ground's)
         return z
 
     def grader_for(self, anchor):

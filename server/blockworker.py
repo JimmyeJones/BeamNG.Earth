@@ -52,6 +52,7 @@ import plancache
 import roadwidth as roadwidthmod
 import roadwear
 import seacarve as seacarvemod
+import seaislands
 import serverlog
 import staging
 import surface as surfacemod
@@ -902,6 +903,7 @@ def ground(frame, la, lo, z, grader=None, yards=True, airports=True):
         z = _level_yards_of(st, z, la, lo)
     if st.sea is not None:
         z = st.sea.carve(la, lo, z)
+        z = seaislands.apply(st.sea, la, lo, z)     # (a man-made island the DEM left at the sea's level)
     return z
 
 
@@ -914,7 +916,8 @@ def plan_elev(la, lo):
     emb = embankfield.of(st)          # (M5 round 8: a road's embankment the surface model's filter cut; off by default)
     if emb is not None:
         z = emb.apply(la, lo, z)
-    return st.lids.apply(la, lo, z) if getattr(st, "lids", None) is not None else z
+    z = st.lids.apply(la, lo, z) if getattr(st, "lids", None) is not None else z
+    return seaislands.apply(getattr(st, "sea", None), la, lo, z)     # (as ground's: the plans on the island's top)
 
 
 def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
