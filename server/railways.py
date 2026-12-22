@@ -73,6 +73,12 @@ VERTS_MAX = 60000           # under the engine's 16-bit indices: one shape's ver
 PARTS_MAX = 3               # shapes a tile's track is cut into ("rail", "rail2", "rail3": roads.RAIL_PARTS_MAX, the mod's list)
 TILE_VERTS_MAX = 150000     # a tile's whole track (past it the tracks of lowest rank are left out; cut into PARTS_MAX
                             # shapes of at most VERTS_MAX: the packing wastes up to ~6000 of each)
+# A tile over TILE_VERTS_MAX with its sleepers (drawn only: RENDER_ONLY) thins them evenly over every track (a sleeper
+# every second or third), not the first tracks' whole and the rest bare (kernel 780; an older kernel cuts them as before).
+# The rails' physics boxes (COLLIDER) are built only with RAIL_COLLIDE (kernel 780): they no longer take a yard's room.
+SLEEPER_THIN = os.environ.get("BNE_RAIL_SLEEPER_THIN", "on") != "off"
+# ... and before that the rows of its straight ground track are merged (a row every 2 m, to 2 cm: kernel 780).
+ROW_THIN = os.environ.get("BNE_RAIL_ROW_THIN", "on") != "off"
 SPLIT_CHUNK_TRIS = 2000     # triangles taken into a shape at a time
 BALLAST = "bne_rail_ballast"
 FOOTBRIDGES_ON = os.environ.get("BNE_FOOTBRIDGES", "on") != "off"     # (footbridges.py)

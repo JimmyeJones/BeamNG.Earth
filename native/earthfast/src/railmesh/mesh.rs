@@ -134,6 +134,12 @@ impl RailMesh {
     pub(super) fn nv(&self) -> usize {
         self.p.len()
     }
+    pub(super) fn is_sleeper(&self, i: i64) -> bool {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| self.mats.get(i))
+            .is_some_and(|m| m.contains("sleeper"))
+    }
     pub(super) fn mat(&mut self, name: &str) -> i64 {
         if let Some(i) = self.mats.iter().position(|v| v == name) {
             return i as i64;

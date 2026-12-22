@@ -89,7 +89,11 @@ class RailwayTest(unittest.TestCase):
         mesh = railways.tile_mesh(FRAME, 0, 0, [f], flat, "fi")
         self.assertIsNotNone(mesh)
         P, T, UV, mats, M = mesh
-        self.assertEqual(mats, [railways.BALLAST, railways.CONCRETE, railways.STEEL, railways.SLEEPER, railways.COLLIDER])
+        # (the rails' physics boxes only with BNE_RAIL_COLLIDE=on, kernel 780: collision_mesh drops them otherwise)
+        self.assertEqual(mats, [railways.BALLAST, railways.CONCRETE, railways.STEEL, railways.SLEEPER])
+        with unittest.mock.patch.object(railways, "RAIL_COLLIDE", True):
+            self.assertEqual(railways.tile_mesh(FRAME, 0, 0, [f], flat, "fi")[3],
+                             [railways.BALLAST, railways.CONCRETE, railways.STEEL, railways.SLEEPER, railways.COLLIDER])
         self.assertLess(len(P), railways.VERTS_MAX)
         self.assertEqual(int(T.max()) + 1, len(P))
         steel = P[np.unique(T[M == 2])]
@@ -105,10 +109,15 @@ class RailwayTest(unittest.TestCase):
     def test_lean_collider_without_the_sleepers(self):
         # (PR #41) the collider is the bed alone; BNE_RAIL_COLLIDE=on adds the rails' own boxes (plan 035)
         f = features([[(-50.0, 100.0), (300.0, 100.0)]], ["standard_gauge"], subtypes=["rail"])
-        mesh = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        self.assertFalse(railways.RAIL_COLLIDE, "the rails collide only with BNE_RAIL_COLLIDE=on (2.7x the collider)")
+        default = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        self.assertNotIn(railways.COLLIDER, default[3], "no boxes built when they are not used (kernel 780)")
+        np.testing.assert_array_equal(railways.collision_mesh(default)[1],
+                                      default[1][np.asarray(default[4]) == default[3].index(railways.BALLAST)])
+        with unittest.mock.patch.object(railways, "RAIL_COLLIDE", True):
+            mesh = railways.tile_mesh(FRAME, 0, 0, [f], flat)
         P, T, UV, mats, M = mesh
         ball, coll = mats.index(railways.BALLAST), mats.index(railways.COLLIDER)
-        self.assertFalse(railways.RAIL_COLLIDE, "the rails collide only with BNE_RAIL_COLLIDE=on (2.7x the collider)")
         with unittest.mock.patch.object(railways, "RAIL_COLLIDE", True):
             cP, cT, cUV, cmats, cM = railways.collision_mesh(mesh)
             sleepers_left = railways.collision_mesh((P, T[M == mats.index(railways.SLEEPER)], UV, mats,
@@ -138,6 +147,7 @@ class RailwayTest(unittest.TestCase):
                             < 0.5 * os.path.getsize(os.path.join(tmp, "rail_1_0_0.cdae")))
         self.assertEqual(roads.shape_files(1, 0, 0)["railcol"], "railcol_1_0_0.cdae")
 
+    @unittest.mock.patch.object(railways, "RAIL_COLLIDE", True)
     def test_rail_collider_boxes_hold_the_gauge_and_are_thick(self):
         f = features([[(-50.0, 100.0), (300.0, 100.0)]], ["standard_gauge"], subtypes=["rail"])
         P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
@@ -153,6 +163,7 @@ class RailwayTest(unittest.TestCase):
         self.assertAlmostEqual(cl[3] - cl[2], railways.COLLIDER_W, delta=0.01)
         self.assertGreaterEqual(float(v[:, 2].max() - v[:, 2].min()), 0.30, "at least 30 cm tall")
 
+    @unittest.mock.patch.object(railways, "RAIL_COLLIDE", True)
     def test_collider_runs_through_a_level_crossing_and_stops_in_a_switch(self):
         f = features([[(-50.0, 100.0), (300.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]],
                      ["standard_gauge", "secondary"], subtypes=["rail", "road"])
@@ -492,6 +503,79 @@ class RailwayTest(unittest.TestCase):
         self.assertGreater(float(steel[:, 0].max() - steel[:, 0].min()), 250.0, "the long lines stay")
         self.assertLess(float(((steel[:, 0] > 100) & (steel[:, 0] < 130)).sum()), 8 * 4 * 60, "the shortest were left out")
 
+    @unittest.mock.patch.object(railways, "ROW_THIN", False)     # (the stage after the merged rows)
+    def test_a_yard_past_the_vertex_budget_keeps_every_track_its_sleepers_thinned(self):
+        """Roanoke's Shaffers Crossing yard (37.2792 N 79.9701 W, 2026-12-22): 13 km of track in a tile, 26-55 % of three
+        tiles' track left out for TILE_VERTS_MAX, a fifth of it the rails' physics boxes collision_mesh then dropped.
+        Kernel 780 builds those only with RAIL_COLLIDE; the sleepers past the room are thinned evenly over every track
+        (SLEEPER_THIN), not drawn whole on the first tracks and none on the rest."""
+        long = [[(-50.0, 20.0 + 6.0 * k), (300.0, 20.0 + 6.0 * k)] for k in range(8)]
+        f = features(long, ["standard_gauge"] * 8, subtypes=["rail"] * 8)
+        full = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        M = np.asarray(full[4])
+        sl = full[3].index(railways.SLEEPER)
+        main = len(np.unique(full[1][M != sl]))
+        budget = main + (len(full[0]) - main) // 3        # (room for about a third of the sleepers)
+
+        def per_track(mesh):
+            P, T, _uv, mats, MM = mesh
+            out = []
+            for mat in (railways.STEEL, railways.SLEEPER):
+                v = P[np.unique(T[np.asarray(MM) == mats.index(mat)])] if mat in mats else np.zeros((0, 3))
+                out.append([int((np.abs(v[:, 1] - (20.0 + 6.0 * k)) < 2.5).sum()) for k in range(8)])
+            return out
+        with unittest.mock.patch.object(railways, "TILE_VERTS_MAX", budget):
+            got = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+            with unittest.mock.patch.object(railways, "SLEEPER_THIN", False):
+                old = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        self.assertLessEqual(len(got[0]), budget)
+        steel, sleepers = per_track(got)
+        full_steel, full_sleepers = per_track(full)
+        self.assertEqual(steel, full_steel, "every track kept whole")
+        self.assertTrue(all(0 < n < m for n, m in zip(sleepers, full_sleepers)), "every track's sleepers, thinned")
+        self.assertGreaterEqual(min(sleepers), 0.5 * max(sleepers), "a step apart at most, none bare")
+        self.assertIn(0, per_track(old)[1], "(off: the last tracks bare)")
+
+    def test_a_tile_over_its_budget_merges_straight_rows_before_it_leaves_tracks_out(self):
+        """Norfolk's Lamberts Point (36.8755 N 76.3157 W): 16 km of track in a tile, ballast and rails alone over
+        TILE_VERTS_MAX, 9-25 % of two tiles' track still left out with the sleepers thinned. Kernel 780 merges the rows
+        of straight track first (ROW_THIN): every track stays, on the same lines; within the budget nothing changes."""
+        lines = [[(-50.0, 20.0 + 6.0 * k), (300.0, 20.0 + 6.0 * k)] for k in range(7)]
+        lines.append([(128.0 + 90.0 * math.cos(a), 90.0 + 90.0 * math.sin(a)) for a in np.linspace(0.3, 2.8, 60)])
+        f = features(lines, ["standard_gauge"] * 8, subtypes=["rail"] * 8)
+
+        def gentle(p):
+            p = np.asarray(p, float)
+            return 5.0 + 0.004 * p[:, 0]
+        full = railways.tile_mesh(FRAME, 0, 0, [f], gentle)
+        P, T, _uv, mats, M = full
+        M = np.asarray(M)
+        rails = len(np.unique(T[M != mats.index(railways.SLEEPER)]))
+        with unittest.mock.patch.object(railways, "TILE_VERTS_MAX", int(0.6 * rails)):
+            got = railways.tile_mesh(FRAME, 0, 0, [f], gentle)
+            with unittest.mock.patch.object(railways, "ROW_THIN", False):
+                old = railways.tile_mesh(FRAME, 0, 0, [f], gentle)
+        self.assertLessEqual(len(got[0]), int(0.6 * rails))
+
+        def steel(mesh):
+            return mesh[0][np.unique(mesh[1][np.asarray(mesh[4]) == mesh[3].index(railways.STEEL)])]
+
+        def tracks(mesh):
+            v = steel(mesh)
+            return [int(((np.abs(v[:, 1] - (20.0 + 6.0 * k)) < 1.0)).sum()) for k in range(7)]
+        self.assertTrue(all(n > 0 for n in tracks(got)), "every track stays")
+        self.assertIn(railways.SLEEPER, got[3])
+        self.assertLess(len(steel(got)), 0.5 * len(steel(full)))
+        self.assertLess(sum(tracks(old)) / max(sum(tracks(full)), 1), 0.9, "(off: tracks left out)")
+        # the straight lines' rail heads on the same height, wherever the rows are
+        a, b = steel(full), steel(got)
+        a, b = a[a[:, 1] < 65.0], b[b[:, 1] < 65.0]
+        self.assertAlmostEqual(float((b[:, 2] - 0.004 * b[:, 0]).max()), float((a[:, 2] - 0.004 * a[:, 0]).max()), delta=0.03)
+        # within the budget: the very same mesh
+        with unittest.mock.patch.object(railways, "ROW_THIN", False):
+            same = railways.tile_mesh(FRAME, 0, 0, [f], gentle)
+        np.testing.assert_array_equal(same[0], full[0])
+
     def test_roads_and_trams_are_not_tracks(self):
         f = features([[(0.0, 50.0), (200.0, 50.0)], [(0.0, 80.0), (200.0, 80.0)]], ["residential", "tram"],
                      subtypes=["road", "rail"])
@@ -500,7 +584,8 @@ class RailwayTest(unittest.TestCase):
     def test_level_crossing_cuts_the_track(self):
         f = features([[(0.0, 100.0), (250.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]], ["standard_gauge", "secondary"],
                      subtypes=["rail", "road"])
-        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        with unittest.mock.patch.object(railways, "RAIL_COLLIDE", True):
+            P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
         drawn = np.asarray(M) != mats.index(railways.COLLIDER)       # (the physics boxes run on across it: see below)
         x = P[np.unique(T[drawn])][:, 0]
         hw = roads.road_specs(f)[1].width / 2
@@ -1957,6 +2042,7 @@ class RoadFitTest(unittest.TestCase):
         n = railways.FIT_SMOOTH_N
         np.testing.assert_array_equal(a[150 + n:300 - n], b[n:150 - n])
 
+    @unittest.mock.patch.object(railways, "ROW_THIN", False)     # (the stage after the merged rows)
     def test_a_vertex_budget_retry_lays_no_deck_for_a_track_it_left_out(self):
         """Codex on fbd6197a: the decks came from the whole record while a vertex budget's retry left the lowest-ranked
         tracks out of the 3D mesh: panels on the road with the track gone either side. The decks are laid for the parts

@@ -14,7 +14,7 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyFrozenSet, PyList, PySlice, PyTuple},
 };
-use sections::Run;
+use sections::{thin_rows, Run};
 use std::collections::BTreeSet;
 type Obj<'p> = Bound<'p, PyAny>;
 type List<'p> = Bound<'p, PyList>;
@@ -220,6 +220,7 @@ struct Tile<'p> {
     clip: Bounds,
     concrete: i64,
     stone: bool,
+    thin: bool,         // (a tile over its budget: the straight rows of its ground track merged, sections::thin_rows)
 }
 impl<'p> Tile<'p> {
     fn obstacles(&mut self) -> PyResult<Obj<'p>> {
@@ -352,13 +353,34 @@ impl<'p> Tile<'p> {
         let tram = class == "tram";
         for (i, j) in runs(&cut) {
             let k = i..=j;
-            let run = Run {
+            let thinned;
+            let mut run = Run {
                 p: &p[k.clone()],
                 u: &u[k.clone()],
                 top: &top[k.clone()],
                 v: s[k.clone()].iter().map(|v| v / 3.).collect(),
             };
-            if kind == "ground" {
+            if kind == "ground" && self.thin {
+                let feet = [
+                    (&slopes[0].width[k.clone()], &slopes[0].z[k.clone()]),
+                    (&slopes[1].width[k.clone()], &slopes[1].z[k.clone()]),
+                ];
+                let r = thin_rows(run.p, run.u, run.top, &s[k.clone()], feet);
+                let at = |v: &[f64]| r.iter().map(|&i| v[i]).collect::<Vec<f64>>();
+                let pt = |v: &[Point]| r.iter().map(|&i| v[i]).collect::<Vec<Point>>();
+                thinned = (pt(run.p), pt(run.u), at(run.top));
+                let f = feet.map(|(w, z)| (at(w), at(z)));
+                run = Run { p: &thinned.0, u: &thinned.1, top: &thinned.2, v: at(&run.v) };
+                let stone = self.stone && w == 0;
+                let mut mesh = self.mesh.borrow_mut();
+                let mat = if stone { mesh.mat("bne_rail_ballast_stone") } else { ballast };
+                run.ballast(
+                    &mut mesh,
+                    [(&f[0].0, &f[0].1), (&f[1].0, &f[1].1)],
+                    mat,
+                    if stone { 0.8 } else { 3. },
+                );
+            } else if kind == "ground" {
                 let stone = self.stone && w == 0;
                 let mut mesh = self.mesh.borrow_mut();
                 let mat = if stone {
@@ -427,7 +449,10 @@ impl<'p> Tile<'p> {
                 }
             }
         }
-        if !tram {
+        // (the rails' physics boxes only with railways.RAIL_COLLIDE: collision_mesh drops them otherwise, and they
+        // counted against TILE_VERTS_MAX: a fifth of a yard's vertices, its shortest tracks left out for them,
+        // Roanoke's Shaffers Crossing yard 26-55 % of three tiles' track, 2026-12-22)
+        if !tram && self.rw.getattr("RAIL_COLLIDE")?.is_truthy()? {
             let mask: Vec<_> = inside.iter().zip(sw).map(|(i, s)| !i || s).collect();
             for (i, j) in runs(&mask) {
                 let k = i..=j;
@@ -486,6 +511,11 @@ fn rail_tile_mesh<'p>(
     let roads = py.import("roads")?;
     let fb = py.import("footbridges")?;
     let mut skip: BTreeSet<usize> = BTreeSet::new();
+    // (a tile over its budget, its sleepers counted, is drawn again with the straight rows of its tracks merged, and only
+    // then thins its sleepers and leaves tracks out: Norfolk's Lamberts Point, 16 km in a tile, ballast and rails alone
+    // over it. Within its budget a tile is drawn as before. railways.ROW_THIN)
+    let row_thin = rw.getattr("ROW_THIN").map(|v| v.is_truthy().unwrap_or(false)).unwrap_or(false);
+    let mut thin_all = false;
     let mut rec = records;
     loop {
         let bbox = roads.call_method1("tile_bbox", (&tx, &ty))?;
@@ -669,6 +699,7 @@ fn rail_tile_mesh<'p>(
             clip,
             concrete,
             stone: py.import("railxing")?.getattr("ENABLED")?.is_truthy()?,
+            thin: thin_all,
         };
         for (i, gone) in carried.into_iter().enumerate() {
             tile.draw(i, switch.get_item(i)?.extract()?, gone)?;
@@ -706,15 +737,45 @@ fn rail_tile_mesh<'p>(
             small.push((size, t));
         }
         small.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (_, entry) in small {
+        // (the sleepers past the room are thinned evenly over every track left, a sleeper every `step`: they were
+        // drawn whole in order until the room ran out, the rest of a yard's tracks bare from mid-run on; piers and the
+        // rest as before. BNE_RAIL_SLEEPER_THIN=off (railways.SLEEPER_THIN): as before)
+        let thin = rw
+            .getattr("SLEEPER_THIN")
+            .map(|v| v.is_truthy().unwrap_or(false))
+            .unwrap_or(false);
+        let mut sleepers_left = 0usize;
+        let mut kinds = Vec::with_capacity(small.len());
+        for (_, entry) in small.iter() {
+            let mi: i64 = entry.get_item(3)?.extract()?;
+            let sleeper = thin && mesh.borrow().is_sleeper(mi);
+            let n = entry.get_item(0)?.get_item(0)?.len()?;
+            if sleeper {
+                sleepers_left += n;
+            }
+            kinds.push((sleeper, n));
+        }
+        if row_thin && !thin_all && mesh.borrow().nv() + 8 * kinds.iter().map(|k| k.1).sum::<usize>() > budget {
+            thin_all = true;
+            continue;
+        }
+        for ((_, entry), (sleeper, len)) in small.into_iter().zip(kinds) {
             let room = budget.saturating_sub(mesh.borrow().nv()) / 8;
             if room == 0 {
                 break;
             }
             let (parts, hx, hy, mi): (Obj, f64, f64, i64) = entry.extract()?;
             let c = parts.get_item(0)?;
-            let n = c.len()?.min(room);
-            let sl = PySlice::new(py, 0, n as isize, 1);
+            let step = if sleeper && sleepers_left > room {
+                sleepers_left.div_ceil(room)
+            } else {
+                1
+            };
+            if sleeper {
+                sleepers_left -= len;
+            }
+            let n = if step > 1 { len.min(room * step) } else { len.min(room) };
+            let sl = PySlice::new(py, 0, n as isize, step as isize);
             mesh.call_method1(
                 "boxes",
                 (

@@ -202,3 +202,41 @@ impl Run<'_> {
         }
     }
 }
+/// The rows of a run of ground track to keep, its ends always (780): the rows between two kept ones lie on the straight
+/// line between them, the track's edges within THIN_TOL_M and the ballast's feet (sunk 0.4 m in the ground) within
+/// THIN_FOOT_M, at most THIN_SPAN_M apart. s: the arc of each row; feet: each side's (width, z).
+pub(super) fn thin_rows(p: &[Point], u: &[Point], top: &[f64], s: &[f64], feet: [(&[f64], &[f64]); 2]) -> Vec<usize> {
+    const THIN_TOL_M: f64 = 0.02;
+    const THIN_FOOT_M: f64 = 0.10;
+    const THIN_SPAN_M: f64 = 32.0;
+    let n = p.len();
+    if n < 3 {
+        return (0..n).collect();
+    }
+    let row = |i: usize| -> [f64; 9] {
+        let (a, b) = (p[i] + u[i] * 1.8, p[i] - u[i] * 1.8);
+        [a.0, a.1, b.0, b.1, top[i], feet[0].0[i], feet[0].1[i], feet[1].0[i], feet[1].1[i]]
+    };
+    let rows: Vec<[f64; 9]> = (0..n).map(row).collect();
+    let straight = |a: usize, e: usize| {
+        let l = (s[e] - s[a]).max(1e-9);
+        (a + 1..e).all(|i| {
+            let f = (s[i] - s[a]) / l;
+            (0..9).all(|k| {
+                let d = (rows[a][k] + (rows[e][k] - rows[a][k]) * f - rows[i][k]).abs();
+                d <= if k < 5 { THIN_TOL_M } else { THIN_FOOT_M }
+            })
+        })
+    };
+    let mut keep = vec![0];
+    let mut a = 0;
+    while a + 1 < n {
+        let mut e = a + 1;
+        while e + 1 < n && s[e + 1] - s[a] <= THIN_SPAN_M && straight(a, e + 1) {
+            e += 1;
+        }
+        keep.push(e);
+        a = e;
+    }
+    keep
+}
