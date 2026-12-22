@@ -952,6 +952,41 @@ NZ_ONE_STOREY = 0.75
 NZ_CORE_COVERAGE = 0.45     # (Wellington's suburbs cover 0.25-0.40 of a tile, its centre 0.4-0.7)
 HOME_CLASSES = {"", "residential", "house", "detached", "semidetached_house", "bungalow"}
 HOME_MAX_M2 = 400.0         # an unclassed footprint up to this may be a home (a house with its garage joined on)
+# Unclassed footprints outside towns (the BeamMP test of 2026-12-21 round Smith Mountain Lake, VA: Microsoft's ML
+# outlines with a height and nothing else). A house there is 150-450 m2 with its garage and porches under one roof; the
+# house rules stopped at 260 m2 (and an L-shaped outline's box fill), so a 295 m2 L and a 350 m2 ranch came out as flat
+# two-storey office blocks in brick and plaster. Such a footprint outside a town centre, low (its ML mean height at most
+# RURAL_HOUSE_MAX_H, before ML_MEAN_SHARE) and alone, is a house: pitched roof, house walls, porch, door.
+RURAL_HOUSE_M2 = (60.0, 450.0)
+RURAL_HOUSE_MAX_H = 8.0
+# ... and the small one with no height at all (the ML had none) beside them: a shed, a garage, a carport or a gazebo of
+# one storey (a 43 m2 one by a house at 37.1402,-79.7092 was a two-storey, 6.2 m house; it is an open shelter).
+OUTBUILDING_M2 = 70.0
+# A storey count from a height: rounded with this bias down (a fraction of a storey under 0.75 is not one more). A 4.7 m
+# single-storey fast-food restaurant (its ML height) came out two storeys of 2.35 m, a motel's look (Bojangles, Moneta).
+STOREY_ROUND = 0.25
+SHOP_STOREY_M = 4.0         # m a storey of a low shop counted from its height (a store, a restaurant: tall storeys) ...
+SHOP_STOREY_MAX_H = 12.0    # ... under this height
+STRIP_POIS = 3              # a shop holding this many places (bldpois) is a row of stores: shopfronts, not a big box
+# A mobile home (building=static_caravan; unclassed outside towns: a long narrow box, a single-wide's 4-5.5 m wide
+# and 12-26 m long, low): one storey on blocks under a shallow gable, vinyl siding (the user, 2026-12-21: "this is a
+# trailer house", drawn as a pitched-roof house).
+MOBILE_W_M = (3.0, 5.6)
+MOBILE_L_M = (11.0, 26.0)
+MOBILE_MAX_H = 5.0          # m: its ML mean height at most (before ML_MEAN_SHARE)
+MOBILE_WALL_M = 3.0         # m: its walls' top over the ground (0.6 m of blocks and skirting, 2.4 m of walls)
+MOBILE_PITCH = 12.0         # degrees
+# A pitched roof over an ML mean height too low for the region's pitch: walls of FIT_WALL_M (a church's CHURCH_WALL_M),
+# the roof shallower to fit, FIT_PITCH_MIN at least
+FIT_WALL_M = 2.7
+CHURCH_WALL_M = 5.0
+FIT_PITCH_MIN = 12.0
+FIT_PITCH_ROOFS = ("gabled", "hipped", "half-hipped", "pyramidal")
+# Flats, condominiums and hotels of a town or a resort (low tile coverage) up to TOWN_FLATS_FLOORS: the region's house
+# walls (siding in the US East), not a city's plaster sheet (the Bridgewater Pointe condominiums at Smith Mountain Lake
+# came out a dark city block with small windows, 2026-12-21).
+TOWN_FLATS_CLASSES = {"apartments", "residential", "hotel", "dormitory"}
+TOWN_FLATS_FLOORS = 8
 # most of its houses with pitched roofs have eaves of about 0.75-1 m
 NZ_EAVES = (0.9, 0.75, 1.0)     # Style.eaves
 # roofs, as measured (2026-11-27): 5,359 roofs' colours in nine towns (Wellington, Auckland, Hamilton, Tauranga,
@@ -1220,7 +1255,21 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # in a dense core small buildings are row houses even where the footprints leave gaps (Fells Point)
     row = cls in ROW_CLASSES or (not west_town and not part and not home and (
         (narrow and (neighbours >= 1 or dense)) or (dense and area < 260 and cls not in SHOP_CLASSES)))
-    shed = (cls in SHED_CLASSES and not garage) or (area < 40 and not row and not part)
+    # an unclassed footprint outside towns (RURAL_HOUSE_*, OUTBUILDING_M2, MOBILE_*): by its size and its ML height
+    h_raw = attrs.get("height")
+    h_raw = float(h_raw) if h_raw is not None and np.isfinite(h_raw) and h_raw > 0 else None
+    nf_raw = attrs.get("num_floors")
+    no_height = h_raw is None and not (nf_raw is not None and np.isfinite(nf_raw) and nf_raw > 0)
+    unclassed_out = cls in ("", "yes") and town and not (dense or centre or part or garage or church or terminal
+                                                          or row or home or west_town) \
+        and neighbours == 0 and attrs.get("_land") != "industrial"
+    mobile = not (part or garage) and cls == "static_caravan" or (
+        unclassed_out and MOBILE_W_M[0] <= 2 * hw <= MOBILE_W_M[1] and MOBILE_L_M[0] <= 2 * hl <= MOBILE_L_M[1]
+        and box_fill >= 0.85 and (h_raw is None or h_raw <= MOBILE_MAX_H))
+    outbuilding = unclassed_out and not mobile and area < OUTBUILDING_M2 and no_height
+    rural_house = unclassed_out and not (mobile or outbuilding) and RURAL_HOUSE_M2[0] <= area <= RURAL_HOUSE_M2[1] \
+        and (h_raw is None or h_raw <= RURAL_HOUSE_MAX_H)
+    shed = (cls in SHED_CLASSES and not garage) or (area < 40 and not row and not part) or outbuilding
     shop = cls in SHOP_CLASSES
     industrial = cls in INDUSTRIAL_CLASSES or (area > 2500 and cls in ("", "commercial"))
     # (on industrial land, industrial_rings: a refinery's or a port's control rooms and stores, not houses with porches
@@ -1372,7 +1421,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         elif west_town and not industrial and cls != "apartments":
             # Bishop's and Moab's photos (2026-10-14): one-storey shops with false fronts, ranch houses
             nf = 1 if seed < WEST_TOWN_ONE_STOREY else 2
-        elif cls in HOUSE_CLASSES or (area < 220 and not shop):
+        elif cls in HOUSE_CLASSES or (area < 220 and not shop) or rural_house:
             nf = 1 if seed < 0.3 else 2
         elif industrial:
             nf = 2 if area > 6000 else 1
@@ -1399,6 +1448,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     measured_rise = attrs.get("roof_rise")      # (France's BD TOPO: a measured roof rise; None elsewhere)
     measured_rise = float(measured_rise) if measured_rise is not None and np.isfinite(measured_rise) else None
     h_src = str(attrs.get("height_src") or "")
+    fit_pitch = None                            # (a shallower roof that fits an ML mean height: FIT_*)
     holed = bool(attrs.get("_holes"))           # (a block round a yard: tile_buildings' inner rings)
     if roof_given in ("gabled", "hipped", "flat", "pyramidal", "half-hipped", "mansard", "gambrel", "skillion"):
         roof = roof_given
@@ -1409,7 +1459,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     elif roof_given == "round":
         roof = "round"                              # (a barrel vault: hangars, halls; was drawn gabled)
     else:
-        detached_house = (cls in HOUSE_CLASSES or (area < 260 and not shop)) and not industrial and not row
+        detached_house = (cls in HOUSE_CLASSES or (area < 260 and not shop) or rural_house) and not industrial \
+            and not row
         if measured_rise is not None and not church:
             # France's measured roofs (bdtopo.py: IGN BD TOPO's roof rise, no shape): flat under RISE_FLAT_M, else a
             # pitched roof of the region's forms (Aix-en-Provence's old town, rises of 1.2-4.5 m: attached houses
@@ -1497,8 +1548,18 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             h = max(2.5, h - float(attrs["roof_height"]))
         elif roof != "flat" and h_src != "ign_bdtopo_eave":     # (BD TOPO's height without a rise: the eaves')
             # (an ML height is the mean over the footprint: the walls stop the roof's mean rise under it, not its whole)
-            h = max(2.5, h - roof_rise(roof, shw, style.pitch or PITCH.get(roof, PITCH["gabled"]))
-                    * (ROOF_MEAN_SHARE.get(roof, 0.5) if ml_mean else 1.0))
+            p_ = style.pitch or PITCH.get(roof, PITCH["gabled"])
+            share_ = ROOF_MEAN_SHARE.get(roof, 0.5) if ml_mean else 1.0
+            h_w = h - roof_rise(roof, shw, p_) * share_
+            wall_min = CHURCH_WALL_M if church else FIT_WALL_M
+            if ml_mean and h_w < wall_min and roof in FIT_PITCH_ROOFS and not skel and shw > 0.5:
+                # a mean height too low for the region's pitch over this span (a 25 m church's nave, 4.7 m on average,
+                # came out walls of 2.5 m under an 8 m gable): the walls their least, the roof the rest at its own
+                # pitch (FIT_PITCH_MIN at least: the mean height is a photo's guess)
+                rise_ = max(h - wall_min, 0.0) / share_
+                fit_pitch = min(p_, max(FIT_PITCH_MIN, math.degrees(dmath.atan2(rise_, shw))))
+                h_w = wall_min
+            h = max(2.5, h_w)
         elif roof == "flat" and h_src == "ign_bdtopo" and measured_rise is not None \
                 and measured_rise >= RISE_FLAT_M:
             # a measured rise the outline cannot carry as a pitched roof (flattened above), or a block's lift housing:
@@ -1506,7 +1567,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             h = max(2.5, h - measured_rise)
         if nf is None:
             # a church: one tall storey (Cluj's St. Michael's, 25 m, came out as three 8 m floors)
-            nf = 1 if church else max(1, int(round(h / floor_h)))
+            # (a low shop's storeys are tall ones: SHOP_STOREY_M)
+            fh_ = SHOP_STOREY_M if shop and floor_h == FLOOR_M and h < SHOP_STOREY_MAX_H else floor_h
+            nf = 1 if church else max(1, int(h / fh_ + STOREY_ROUND))
     nf = max(1, min(nf, 120))
     floor_h = h / nf
     # (a tower built before the curtain walls, by its year: tower_era; with a mapped material, that material)
@@ -1552,7 +1615,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             band = (BAND_OFFICE if seed < 0.5 else BAND_OFFICE2) if tall else BAND_PANEL
         else:
             u_brick = _hash01(seed, "brick")
-            detached = home or ((cls in HOUSE_CLASSES or (area < 260 and not shop)) and not row and neighbours == 0)
+            detached = home or rural_house or ((cls in HOUSE_CLASSES or (area < 260 and not shop)) and not row
+                                               and neighbours == 0)
             share = region_brick * (1.15 if row else 0.35 if detached else 1.0)
             if detached and not row and style.house_brick is not None:
                 share = style.house_brick
@@ -1576,8 +1640,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     house = (cls in HOUSE_CLASSES or (area < 260 and not shop and not industrial)) and not row and not shed \
         and not part \
         and neighbours == 0 and area < 300         # a long "residential" block is not a house (Fells Point)
-    house = house or (home and not shed)
-    if house and band is not BAND_BRICK and nf <= 3:
+    house = house or (home and not shed) or rural_house or mobile
+    # (a town's or a resort's flats: the region's house walls too, TOWN_FLATS_*)
+    town_flats = town and not (dense or centre or part or shop or industrial or garage or church or terminal) \
+        and cls in TOWN_FLATS_CLASSES and not house and nf <= TOWN_FLATS_FLOORS
+    if (house or town_flats) and band is not BAND_BRICK and (nf <= 3 or town_flats):
         # detached houses: siding in the East and South, stucco in the West; windows laid over the wall
         u = _hash01(seed, "wall")
         kind, acc = None, 0.0
@@ -1681,7 +1748,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     elif garage:
         facade, band, plain = FACADE_TINTS[3], BAND_PANEL, False
     windows = True
-    if not (shed or barn or row or house or terminal or garage or church) and nf <= 2 and roof == "flat" \
+    strip = shop and not industrial and int(attrs.get("_pois") or 0) >= STRIP_POIS     # (a row of stores: shopfronts)
+    if not (shed or barn or row or house or terminal or garage or church or strip) and nf <= 2 and roof == "flat" \
             and (area >= BIG_BOX_M2 or industrial) and not (low and cls in NZ_SCHOOL_CLASSES) \
             and cls not in HOUSE_CLASSES and cls != "apartments":
         kind = METALWALL if industrial else PANEL
@@ -1773,8 +1841,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             facade = f"{SIDING}|{int(_hash01(seed, 'sc') * (len(tints) - 2))}"
     # a front porch (the photos of Lancaster, Ocean City, Frederick, Moab: most houses have one): pitched-roof
     # houses, a regional share; doors() puts it on the front door's wall
-    porch = (house and neighbours == 0 and roof != "flat" and not barn and not shed and area < 300
-             and _hash01(seed, "porch") < style.porch)
+    porch = (house and neighbours == 0 and roof != "flat" and not barn and not shed and not mobile
+             and (area < 300 or rural_house) and _hash01(seed, "porch") < style.porch)
     if porch:   # pitched roofs draw the walls on the oriented box: an L-shaped house's door wall can be inside it
         _, _, hl, hw = oriented_box(ring)
         porch = area >= 0.9 * 4 * hl * hw
@@ -1787,6 +1855,19 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             hm = float("nan")
         h = hm if math.isfinite(hm) and 2.0 <= hm <= 30.0 else CANOPY_H.get(cls, 3.0)
         nf, floor_h = 1, h
+    mobile_pitch = None
+    if mobile and not (part or garage or cls in CANOPY_CLASSES):
+        # a mobile home (MOBILE_*): one low storey under a shallow gable along its length, vinyl siding, no porch
+        across, hi = ridge_frame(ring, "gabled", None, None)
+        shw = hl if across else hw
+        roof = "gabled" if 1.5 <= shw <= 14.0 else "flat"
+        hf, skel, porch = False, False, False
+        h, nf, floor_h = MOBILE_WALL_M, 1, MOBILE_WALL_M
+        if band is not BAND_BRICK and fm not in STONE_FACADES and fc is None:
+            n_ = min(len(WALL_TINTS[SIDING]) - BARN_REDS, US_WALL_TINTS.get(SIDING, len(WALL_TINTS[SIDING])))
+            wall = f"{SIDING}|{int(_hash01(seed, 'wc') * n_)}"
+            facade, plain = wall, False
+        mobile_pitch = MOBILE_PITCH if roof == "gabled" else None
     eave = None
     if style.eaves and (home or cls in HOUSE_CLASSES) and roof in EAVE_ROOFS and not (shed or barn or part) \
             and _hash01(seed, "eaves") < style.eaves[0]:
@@ -1808,6 +1889,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave)
     if skel:
         spec.pitch = skel_pitch
+    if mobile_pitch is not None:
+        spec.pitch = mobile_pitch
+    elif fit_pitch is not None and not skel and spec.roof in FIT_PITCH_ROOFS:
+        spec.pitch = fit_pitch
     return francehouses.adapt(spec, attrs, lat, lon)
 
 
@@ -4993,9 +5078,25 @@ def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
             spec.gring = gr
             items[k] = (spec, float(gr.min()), float(gr.max()))
     extra = _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop) if split else []
+    # a machine-learned one left out only for its pitched roof's box (drawn_ring) reaching the lanes: its roof over its
+    # own outline instead (heightfield_roof, else flat), cleared again (a church by a road at Rocky Mount, 2026-12-22: its
+    # 689 m2 outline clear of the road, its gable's box not)
+    retry = [k for j, k in enumerate(idx) if k in drop and boxed[j] and items[k][0].ml]
+    again = []
+    if retry:
+        for k in retry:
+            drop.discard(k)
+            spec = items[k][0]
+            if spec.roof in HF_FORMS and len(spec.ring) <= HF_MAX_VERTS and not spec.porch:
+                spec.hf = True
+            else:
+                spec.roof, spec.hf, spec.porch, spec.pitch = "flat", False, False, None
+            spec.steeple = False
+        again = _clear_roads([items[k] for k in retry], carriageways, frame, x0, y0, elev, count)
+        drop |= set(retry)
     if drop:
         items = [it for k, it in enumerate(items) if k not in drop]
-    return items + extra
+    return items + extra + again
 
 
 def _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop):
@@ -5566,7 +5667,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None, structures=None, lidar=None):
+                   colours=None, structures=None, lidar=None, pois=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -5585,7 +5686,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     the footprints kept off them (road_clearance; clear_stats its counts). years: osmyears.Fetch, OSM's construction
     years by way (a building's _year, its parts' too: era, tower_era). colours: osmcolours.Fetch, OSM's colours by way
     or relation, a building's or a part's facade_color / roof_color where Overture's is empty. lidar: bldlidar.Lazy,
-    the height of a footprint the map gives neither height nor floors (lidar_wants), from the US lidar where it has one."""
+    the height of a footprint the map gives neither height nor floors (lidar_wants), from the US lidar where it has one.
+    pois: bldpois.points' [(x, y, kind)] relative to (x0, y0): an unclassed footprint takes its places' class."""
     year_idx = years.years() if years is not None else None
     col_idx = osmcolours.Index(colours.colours()) if colours is not None else None
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
@@ -6042,7 +6144,18 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     if industrial:
         from polygon import Path
         land_paths = [Path(np.asarray(r, np.float64)) for r in industrial]
+    # (the places inside an unclassed footprint on the ground: its class, bldpois)
+    poi_cls = {}
+    if pois:
+        import bldpois
+        elig = [k_ for k_, (at, look, mh) in enumerate(zip(attrs, looks, mins))
+                if look is None and mh <= 0.5 and str(at.get("class") or "").lower() in ("", "yes")
+                and not (at.get("ship") or at.get("pier") or at.get("landmark"))]
+        got = bldpois.classes([np.asarray(rings[k_], np.float64)[:, :2] for k_ in elig], pois)
+        poi_cls = {elig[j]: v for j, v in got.items()}
     for k, (ring, at, sh, look, mh) in enumerate(zip(rings, attrs, shared, looks, mins)):
+        if k in poi_cls:
+            at = dict(at, **{"class": poi_cls[k][0]}, _pois=poi_cls[k][1])
         if roof_rgb is not None and np.isfinite(roof_rgb[k]).all() and not at.get("roof_color"):
             at = dict(at, _roof_photo=tuple(float(v) for v in roof_rgb[k]))
         i0, i1 = (ends[k - 1] if k else 0), ends[k]
@@ -6333,6 +6446,12 @@ STOOP_LANDING = 0.6         # m deep the landing at the door
 STOOP_W = 1.3               # m wide the steps
 DOOR_ROAD_M = 30.0          # a front door on the wall facing the nearest road within this
 DOOR_CLASSES_SKIP = SHED_CLASSES | INDUSTRIAL_CLASSES
+DOOR_HOUSE_ROAD_M = 70.0    # a house's front door on the wall facing its street within this (not a driveway or track)
+DOOR_HOUSE_MIN_COS = 0.35   # ... a wall facing it at least this squarely (the nearest wall by its middle was often a
+                            # side wall at a glancing angle)
+DRIVE_CLASSES = {"service"}  # a driveway (OSM's service=driveway: its class, not a track, a path or the sidewalk) ...
+DOOR_DRIVE_M = 25.0         # ... this near the front wall ...
+DOOR_DRIVE_F = 0.25         # ... puts the door this far along it from the driveway's end
 G_DOOR = "door"
 FAR_SEND_M = float(os.environ.get("BNE_BLDFAR_SEND_M", "1600"))    # far building tiles (render-only, the lite mesh)
                                                                     # sent within this (Euclidean: roads.tiles_near)
@@ -6385,7 +6504,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     tile chunk dicts, draped by roadmesh) from each detached house's front to the road's edge."""
     if not lines:
         return []
-    segs, smain, shalf, sminor = [], [], [], []
+    segs, smain, shalf, sminor, sdrive = [], [], [], [], []
     for ln in lines:
         pts, half = ln[0], ln[1]
         main = len(ln) > 3 and ln[3] and ln[2] in MAIN_STREET_CLASSES     # an urban main street
@@ -6395,6 +6514,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             smain.append(np.full(len(p) - 1, bool(main)))
             shalf.append(np.full(len(p) - 1, float(half)))
             sminor.append(np.full(len(p) - 1, len(ln) > 2 and ln[2] in BACK_ROAD_CLASSES))
+            sdrive.append(np.full(len(p) - 1, len(ln) > 2 and ln[2] in DRIVE_CLASSES))
     if not segs:
         return []
     S = np.concatenate(segs)                             # (n, 4) x0 y0 x1 y1
@@ -6404,6 +6524,10 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     L2 = np.maximum((D * D).sum(1), 1e-12)
     fast.require(240, "nearest_segments")
     A, D = np.ascontiguousarray(A), np.ascontiguousarray(D)
+    # (a house's street and its driveway apart: DOOR_HOUSE_*)
+    mj, mn = np.nonzero(~SMINOR)[0], np.nonzero(np.concatenate(sdrive))[0]
+    AJ, DJ, LJ = (np.ascontiguousarray(A[mj]), np.ascontiguousarray(D[mj]), L2[mj]) if len(mj) else (None,) * 3
+    AN, DN, LN = (np.ascontiguousarray(A[mn]), np.ascontiguousarray(D[mn]), L2[mn]) if len(mn) else (None,) * 3
     rows = []
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
     for spec, gmin, gmax in items:
@@ -6439,7 +6563,37 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
                 if float(dnp.dot(QK[i] - MID[i], out)) > 0:
                     street.append(i)
             spec.street = tuple(street) if street else None
-        for i in range(len(ring)):
+        # a house's front: the wall facing its street (not the driveway or a track beside it), squarely, out to
+        # DOOR_HOUSE_ROAD_M (a lake lot's house stands 40-60 m back; it had no door at all)
+        house_ = not (spec.shop or storefront or no_door) and spec.roof != "flat" and spec.floors <= 3
+        best, f_house = None, None
+        if house_ and AJ is not None:
+            KJ, DKJ, QKJ = fast._ef.nearest_segments(np.ascontiguousarray(MID, np.float64), AJ, DJ, LJ)
+            for i in range(len(ring)):
+                Le = float(math.hypot(*E[i]))
+                if Le < 2.5 or DKJ[i] > DOOR_HOUSE_ROAD_M:
+                    continue
+                out = np.array([E[i][1], -E[i][0]]) / Le
+                to = QKJ[i] - MID[i]
+                cos = float(dnp.dot(to, out)) / max(float(dnp.hypot(*to)), 1e-6)
+                if cos <= DOOR_HOUSE_MIN_COS:
+                    continue
+                rank = float(DKJ[i]) / cos
+                if best is None or rank < best[0]:
+                    k = int(mj[int(KJ[i])])
+                    best = (rank, ring[i], E[i] / Le, Le, out, i,
+                            bool(SMAIN[k]) and DKJ[i] < SHALF[k] + MAIN_STREET_SETBACK_M, k)
+            if best is not None:
+                _, a, d, Le, _o, _i, _m, _k = best
+                f_house = 0.5
+                if AN is not None and Le >= 7.0:
+                    # the door toward the end of the wall nearer the driveway (the owner, 2026-12-21)
+                    ends = np.ascontiguousarray(np.array([a + d * Le * DOOR_DRIVE_F, a + d * Le * (1 - DOOR_DRIVE_F)]),
+                                                np.float64)
+                    _kn, dn, _qn = fast._ef.nearest_segments(ends, AN, DN, LN)
+                    if min(float(dn[0]), float(dn[1])) <= DOOR_DRIVE_M and abs(float(dn[0]) - float(dn[1])) > 1.0:
+                        f_house = DOOR_DRIVE_F if dn[0] < dn[1] else 1.0 - DOOR_DRIVE_F
+        for i in range(len(ring) if best is None else 0):
             a = ring[i]
             e = E[i]
             Le = float(math.hypot(*e))
@@ -6482,6 +6636,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             continue
         narrow = Le < 9.0
         f = (0.22 if _hash01(spec.seed, "door") < 0.5 else 0.78) if narrow else 0.5
+        if f_house is not None:
+            f = f_house
         spec.door = (edge, Le * f)          # _walls leaves the ground floor's band plain there
         # brick row houses (an eastern city's): white marble steps up to the door
         if narrow and spec.band == BAND_BRICK and spec.roof == "flat" and _hash01(spec.seed, "stoop") < STOOP_SHARE:
@@ -7040,6 +7196,20 @@ def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items
     )
 
 
+def tile_pois(frame, md, keys, x0, y0, x1, y1):
+    """bldpois.points of the tile's map cells (keys): the places that say an unclassed building's class; [] where the
+    places cannot be had (an optional layer: the buildings are drawn without them, as before)."""
+    import bldpois
+    import mapdata
+    layers = []
+    for k in keys:
+        try:
+            layers.append(mapdata.places_of(md, k))
+        except Exception:
+            continue
+    return bldpois.points(frame, layers, x0, y0, x1, y1)
+
+
 def road_tile_items(
     frame, tx, ty, md, ground, decks=None, skip=frozenset(), cache_dir=None, urban_fn=None, widths=None,
     left_hand=False, clear_stats=None, custom=None
@@ -7133,6 +7303,7 @@ def road_tile_items(
                                           urban_fn=urban_fn, widths=widths, left_hand=left_hand),
         clear_stats=clear_stats,
         lidar=bldlidar.Lazy(frame, x0, y0, x1, y1, ground),
+        pois=tile_pois(frame, md, keys, x0, y0, x1, y1),
     )
     if custom is None:
         custom = tile_models(frame, tx, ty, cache_dir)
@@ -7690,7 +7861,8 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                            carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0,
                                                              x1 - x0, urban_fn=urban_fn, widths=widths,
                                                              left_hand=left_hand),
-                           lidar=bldlidar.Lazy(frame, x0, y0, x1, y1, ground))
+                           lidar=bldlidar.Lazy(frame, x0, y0, x1, y1, ground),
+                           pois=tile_pois(frame, md, keys, x0, y0, x1, y1))     # (the near tiles' classes: no pop)
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
                       built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own, dense=dense_squares(items))
