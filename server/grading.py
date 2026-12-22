@@ -410,17 +410,6 @@ COARSE_EASE_ON = os.environ.get("BNE_COARSE_EASE", "0") == "1"
 # Paris' Porte Maillot, Kingsport's US 11W and Lynn Garden Drive in tests/drivability.py). BNE_CROSS_SNAP=0: off.
 CROSS_SNAP_ON = os.environ.get("BNE_CROSS_SNAP", "1") == "1"
 CROSS_SNAP_MAX_M = float(os.environ.get("BNE_CROSS_SNAP_MAX", "0.5"))
-# ... and held level at that road's height across its carriageway and JUNCTION_HOLD_PAD_M (the vertices there), eased
-# back to its own profile past it (cosine, CROSS_HOLD_EASE_GRADE added grade, CROSS_HOLD_EASE_M to JUNCTION_TAPER_M,
-# never past its plan's end): the crossing pass meets the road's centre line only, and the street's own grade across a
-# level carriageway left a ledge at each edge (grade x half width: 3-5 cm at 0.8 % over 11.5 m, Richmond's Fan). Not a
-# street running along the road (CROSS_HOLD_MAX_COS), nor its ends' JUNCTION_END_M (the end hold's). BNE_CROSS_HOLD=0: off.
-CROSS_HOLD_ON = os.environ.get("BNE_CROSS_HOLD", "1") == "1"
-CROSS_HOLD_EASE_GRADE = 0.02
-CROSS_HOLD_EASE_M = 15.0
-CROSS_HOLD_MAX_COS = 0.85
-# ... and a street's end on a street of its own rank held the same way (BNE_CROSS_HOLD_EQUAL=0: off)
-CROSS_HOLD_EQUAL_ON = os.environ.get("BNE_CROSS_HOLD_EQUAL", "1") == "1"
 CROSS_SNAP_CLASSES = frozenset({"living_street", "residential", "unclassified", "service"})   # the streets eased
 COARSE_REACH_M = 20.0
 COARSE_MAX_STEP_M = 6.0
@@ -2251,8 +2240,6 @@ def snap_junctions(plans, specs):
             for j in np.flatnonzero(moved & ~street):       # (only the streets move: the others as they were)
                 js.z[js.off[j]:js.off[j + 1]] = z0[js.off[j]:js.off[j + 1]]
             changed |= moved & street
-            if CROSS_HOLD_ON:
-                changed |= _hold_crossings(js, rank, street)
     # (a road joining one that the hold changed meets it at its new height: snapped again)
     if _hold_junction_corridors(js, rank, changed):
         _hold_junction_corridors(js, rank, js.snap(rank))
@@ -2293,137 +2280,6 @@ class _Junctions:
         off = self.off
         for j in np.flatnonzero(self.touched):
             self.plans[j].z = self.z[off[j]:off[j + 1]].copy()
-
-
-def _seg_near(xy, qxy, qz):
-    """(distance, height, unit direction) of the nearest point of polyline qxy / qz (m, 2) to each point of xy (n, 2):
-    the first nearest segment, its height linear along it. Pure."""
-    a, d = qxy[:-1], np.diff(qxy, axis=0)
-    ll = np.maximum((d * d).sum(axis=1), 1e-12)
-    t = np.clip(((xy[:, None, :] - a[None]) * d[None]).sum(axis=2) / ll[None], 0.0, 1.0)
-    px = a[None, :, 0] + t * d[None, :, 0] - xy[:, None, 0]
-    py = a[None, :, 1] + t * d[None, :, 1] - xy[:, None, 1]
-    dist = dnp.hypot(px, py)
-    g = dist.argmin(axis=1)
-    r = np.arange(len(xy))
-    tg = t[r, g]
-    z = qz[g] + tg * (qz[g + 1] - qz[g])
-    u = d[g] / np.sqrt(ll[g])[:, None]
-    return dist[r, g], z, u
-
-
-def _hold_crossings(js, rank, street):
-    """A street (street: per plan) crossing a higher-ranked road away from its own ends, within CROSS_SNAP_MAX_M of its
-    height there (after the crossing pass), holds that road's height at its vertices across the road's carriageway
-    + JUNCTION_HOLD_PAD_M, eased back to its own profile either side (CROSS_HOLD_*). js: _Junctions (heights changed in
-    place); the plans changed (bool array)."""
-    off, xy, half = js.off, js.xy, js.half
-    out = np.zeros(len(off) - 1, bool)
-    boxes = js.boxes
-    order = np.flatnonzero(street)
-    for j in order:
-        o0, o1 = int(off[j]), int(off[j + 1])
-        if o1 - o0 < 4:
-            continue
-        p = xy[o0:o1]
-        s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))])
-        length = float(s[-1])
-        tj = np.gradient(p, axis=0)
-        tj /= np.maximum(dnp.hypot(tj[:, 0], tj[:, 1]), 1e-9)[:, None]
-        b = boxes[j]
-        ks = np.flatnonzero((rank > rank[j]) & (boxes[:, 0] <= b[2]) & (boxes[:, 2] >= b[0])
-                            & (boxes[:, 1] <= b[3]) & (boxes[:, 3] >= b[1]))
-        for k in ks:
-            q0, q1 = int(off[k]), int(off[k + 1])
-            if q1 - q0 < 2:
-                continue
-            z = js.z[o0:o1]
-            dist, zq, u = _seg_near(p, xy[q0:q1], js.z[q0:q1])
-            hold = half[k] + JUNCTION_HOLD_PAD_M
-            inner = (s > JUNCTION_END_M + hold) & (s < length - JUNCTION_END_M - hold)
-            cand = np.flatnonzero(inner & (dist <= half[k]))
-            if not len(cand):
-                continue
-            c = int(cand[dist[cand].argmin()])
-            if abs(float((tj[c] * u[c]).sum())) > CROSS_HOLD_MAX_COS or abs(z[c] - zq[c]) > CROSS_SNAP_MAX_M:
-                continue
-            a_, b_ = c, c
-            while a_ > 0 and dist[a_ - 1] <= hold:
-                a_ -= 1
-            while b_ < len(p) - 1 and dist[b_ + 1] <= hold:
-                b_ += 1
-            if s[b_] - s[a_] > 4.0 * hold or s[a_] < JUNCTION_END_M or s[b_] > length - JUNCTION_END_M:
-                continue    # (along it, or into the street's end)
-            new = _held_run(z, zq, s, a_, b_, (True, True))
-            if np.any(np.abs(new - z) >= PAD_MIN_DELTA_M):
-                js.z[o0:o1] = new
-                out[j] = True
-        # its ends on a street of its own rank, away from that one's ends (the end hold, _hold_junction_corridors,
-        # takes a higher road's only): the same hold from the end
-        if not CROSS_HOLD_EQUAL_ON:
-            continue
-        for e in (0, 1):
-            if js.abut[j, e]:
-                continue
-            i0 = 0 if e == 0 else len(p) - 1
-            x0, y0 = p[i0]
-            ks = np.flatnonzero(street & (rank == rank[j]) & (np.arange(len(rank)) != j)
-                                & (boxes[:, 0] <= x0) & (boxes[:, 2] >= x0) & (boxes[:, 1] <= y0) & (boxes[:, 3] >= y0))
-            best = None
-            for k in ks:
-                q0, q1 = int(off[k]), int(off[k + 1])
-                if q1 - q0 < 2:
-                    continue
-                qxy = xy[q0:q1]
-                if min(float(dnp.hypot(*(qxy[0] - p[i0]))), float(dnp.hypot(*(qxy[-1] - p[i0])))) \
-                        < JUNCTION_END_M + half[k]:
-                    continue    # (end to end: a continuation, or a corner of two ends)
-                d_, _z, _u = _seg_near(p[i0:i0 + 1], qxy, js.z[q0:q1])
-                if d_[0] <= half[k] + JUNCTION_REACH_M and (best is None or d_[0] < best[0]):
-                    best = (float(d_[0]), k)
-            if best is None:
-                continue
-            k = best[1]
-            q0, q1 = int(off[k]), int(off[k + 1])
-            z = js.z[o0:o1]
-            dist, zq, _u = _seg_near(p, xy[q0:q1], js.z[q0:q1])
-            if abs(z[i0] - zq[i0]) > CROSS_SNAP_MAX_M:
-                continue
-            hold = half[k] + JUNCTION_HOLD_PAD_M
-            a_ = b_ = i0
-            if e == 0:
-                while b_ < len(p) - 1 and dist[b_ + 1] <= hold:
-                    b_ += 1
-            else:
-                while a_ > 0 and dist[a_ - 1] <= hold:
-                    a_ -= 1
-            if s[b_] - s[a_] > 3.0 * hold or length < 3.0 * hold + JUNCTION_END_M:
-                continue
-            new = _held_run(z, zq, s, a_, b_, (e == 1, e == 0))
-            if np.any(np.abs(new - z) >= PAD_MIN_DELTA_M):
-                js.z[o0:o1] = new
-                out[j] = True
-    js.touched |= out
-    return out
-
-
-def _held_run(z, zq, s, a_, b_, sides):
-    """z (n,) with vertices a_..b_ at zq's heights, eased back to z past them (cosine, CROSS_HOLD_EASE_GRADE added
-    grade, CROSS_HOLD_EASE_M to JUNCTION_TAPER_M, never past the plan's end) on the sides asked (before a_, after b_).
-    Pure."""
-    n, length = len(z), float(s[-1])
-    new = z.copy()
-    new[a_:b_ + 1] = zq[a_:b_ + 1]
-    for e, side, on in ((a_, -1, sides[0]), (b_, 1, sides[1])):
-        d0 = float(zq[e] - z[e])
-        if not on or abs(d0) < 1e-4:
-            continue
-        le = float(np.clip(abs(d0) * math.pi / (2.0 * CROSS_HOLD_EASE_GRADE), CROSS_HOLD_EASE_M, JUNCTION_TAPER_M))
-        le = min(le, float(s[e] if side < 0 else length - s[e]))
-        idx = np.arange(e - 1, -1, -1) if side < 0 else np.arange(e + 1, n)
-        w = np.clip(np.abs(s[idx] - s[e]) / max(le, 1e-6), 0.0, 1.0)
-        new[idx] += d0 * 0.5 * (1.0 + dnp.cos(np.pi * w))
-    return new
 
 
 def _hold_junction_corridors(js, rank, changed):
