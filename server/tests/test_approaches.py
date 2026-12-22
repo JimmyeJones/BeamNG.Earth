@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -447,6 +448,38 @@ class JunctionRaiseFreewayLiftTest(unittest.TestCase):
         self.assertGreaterEqual(lift, grading.JUNCTION_MIN_LIFT)
         self.assertTrue(jr, "the case: the street's lift read as the freeway overpass's")
         self.assertGreater(junction, 2.0)
+
+
+class PortalEndTest(unittest.TestCase):
+    """A freeway's deck ending at its tunnel's portal is not raised by an inferred lift (_lift_approaches,
+    PORTAL_END_HELD: Fort Pitt), nor is it by _end_raised, what the dips under a deck are measured from; its other end,
+    and the end of a deck that goes into no tunnel, are."""
+
+    def raised(self, held, tunnel=True):
+        # (the motorway's deck x -60..4 over a street at x = -30, into its tunnel at x = 4; a service road joins there)
+        f = features([[(-400, 0), (4, 0)], [(4, 0), (400, 0)], [(4, 0), (12, -60), (12, -200)], [(-30, -300), (-30, 300)]],
+                     ["motorway", "motorway", "service", "residential"],
+                     flags=[(0, "is_bridge", 340 / 404, 1.0)] + ([(1, "is_tunnel", 0.0, 1.0)] if tunnel else []),
+                     ids=["deck", "bore", "join", "street"])
+        g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([4.0, -60.0]), np.zeros(2), 0.0)
+        with mock.patch.object(grading, "PORTAL_END_HELD", held):
+            service = float(np.asarray(g.apply(la[:1], lo[:1], flat_elev(la[:1], lo[:1])))[0]) - FLAT
+            pl = g.store.planners_of(la[:1], lo[:1])[0][0]
+            e = np.stack([np.asarray(v) for v in pl.frame.geodetic_to_enu(la, lo, 0.0)[:2]], 1)
+            return service, pl._end_raised(e[0]), pl._end_raised(e[1])
+
+    def test_a_freeway_deck_at_its_portal_counts_as_not_raised(self):
+        service, portal, other = self.raised(True)
+        self.assertLess(abs(service), 0.5, "the road joining at the portal is not raised")
+        self.assertEqual(portal, 0.0, "nor does the deck's end count as raised")
+        self.assertGreater(other, grading.JUNCTION_MIN_LIFT, "its other end as before")
+        service, portal, _other = self.raised(False)
+        self.assertGreater(service, grading.JUNCTION_MIN_LIFT, "(the case: raised without the rule)")
+        self.assertGreater(portal, grading.JUNCTION_MIN_LIFT)
+
+    def test_without_a_tunnel_it_is_raised(self):
+        self.assertGreater(self.raised(True, tunnel=False)[1], grading.JUNCTION_MIN_LIFT)
 
 
 class EmbankmentApproachTest(unittest.TestCase):

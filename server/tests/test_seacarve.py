@@ -1143,6 +1143,25 @@ class ReservoirTest(unittest.TestCase):
         self.assertLess(float(lv.max()), 101.2 - 0.5, "not raised")
         self.assertLess(float(np.abs(np.diff(lv)).max()), 0.25, "no step along it")
 
+    def test_arms_of_a_lake_its_tag_does_not_raise_stay_too(self):
+        # (its ele 0.4 m over its DEM: under ELE_UP_MIN_M, the lake stays at 100.0; its arm, 0.2 m under the tag, was
+        # raised to it all the same)
+        md = ReservoirMapData(ele='"ele":"100.4"', slips=False, arms=True)
+        plain = md.cell
+
+        def cell(key, layers=None, kind="demand"):      # (with the centres its level is taken round: _canon_p50)
+            c = plain(key, layers, kind)
+            w = c.layers["water"]
+            box = [np.asarray(w.parts(i)[0][0]) for i in range(len(w))]
+            w.attrs["cx"] = np.array([(b[:, 0].min() + b[:, 0].max()) / 2 for b in box])
+            w.attrs["cy"] = np.array([(b[:, 1].min() + b[:, 1].max()) / 2 for b in box])
+            return c
+        md.cell = cell
+        with mock.patch("roads.tag_level_ranges", lambda f, i: []):
+            sc = seacarve.SeaCarver(md, None, dem=ReservoirDem(True))
+            self.assertAlmostEqual(self.level(sc, 300, 300), 100.0, places=4)
+            np.testing.assert_allclose(self.surface(sc, np.arange(620.0, 4500.0, 40.0)), 100.2, atol=0.051)
+
     def test_its_covered_slips_stand_over_water(self):
         sc = self.carver()
         self.assertAlmostEqual(self.level(sc, 306, -10), 101.2, places=4, msg="the roof over a pier")
@@ -1189,6 +1208,95 @@ class LongLakeDem:
         t = (lon[inside] - LONG_LON) / LONG_W
         e[inside] = np.where(t < 1 / 3, 100.75, np.where(t < 2 / 3, 100.5, 100.35))
         return e
+
+
+@unittest.skipUnless(hasattr(seacarve, "LAKE_ELE_ON"), "LAKE_ELE")
+class UnreadCellTest(unittest.TestCase):
+    """A water cell round a tile that cannot be read makes the tile short (used, not kept, built again) only where the
+    tile's own water leads to it: there a raised lake it is an arm of may lie. Any other changes nothing in the tile."""
+
+    X, Y = 4600, 6300           # (the tile; water is given in its cells' fractions, x east, y south of its corner)
+
+    def build(self, rows, unread):
+        """((raster, complete, short), the process's faults said meanwhile) of the tile; rows [(x0, y0, x1, y1,
+        subtype, tags)], clipped to each cell as the map's are; unread: the cells (dx, dy) that fail."""
+        case = self
+
+        class MD:
+            release = "test"
+            asked = set()
+
+            def cell(self, key, layers=None, kind="demand"):
+                x, y = (key.x, key.y) if hasattr(key, "x") else key[1:]
+                dx, dy = x - case.X, y - case.Y
+                self.asked.add((dx, dy))
+                if (dx, dy) in unread:
+                    revisit.fault()     # (MapData._cell_collect's)
+                    raise OSError("offline")
+                out, ids = [], []
+                for n, (x0, y0, x1, y1, sub, tags) in enumerate(rows):
+                    a, b, c, d = max(x0, dx), max(y0, dy), min(x1, dx + 1), min(y1, dy + 1)
+                    if a >= c or b >= d:
+                        continue
+                    px = seacarve.CELL_PX
+                    la, lo = seacarve._lonlat(np.array([a, c]) * px + case.X * px, np.array([b, d]) * px + case.Y * px)
+                    out.append((3, _rect(la[1], lo[0], la[0] - la[1], lo[1] - lo[0]), {"subtype": sub, "tags": tags}))
+                    ids.append(f"w{n}")
+                got = {k: Feats(out, ids) if k == "water" else Feats([], []) for k in layers or ("water",)}
+                for f in got.values():
+                    f.attrs.setdefault("subtype", np.zeros(0, object))
+                return types.SimpleNamespace(layers=got)
+
+        def sample(la, lo, zoom, progress=None):        # (100 m on the water, 105 on land)
+            mx, my = (np.asarray(v) / seacarve.CELL_PX - o for v, o in zip(seacarve._merc(la, lo), (case.X, case.Y)))
+            wet = np.zeros(np.shape(mx), bool)
+            for x0, y0, x1, y1, _s, _t in rows:
+                wet |= (mx >= x0) & (mx <= x1) & (my >= y0) & (my <= y1)
+            return np.where(wet, 100.0, 105.0)
+        self.md = MD()
+        self.md.asked = set()
+        with mock.patch("roads.tag_level_ranges", lambda f, i: []):
+            sc = seacarve.SeaCarver(self.md, None, dem=types.SimpleNamespace(sample=sample))
+            o0 = revisit._orphans[0]
+            return sc._load(self.X, self.Y), revisit._orphans[0] - o0
+
+    POND = (0.4, 0.4, 0.6, 0.6, "pond", "{}")
+    RIVER = (0.3, 0.48, 3.0, 0.52, "river", "{}")       # (east out of the tile, through (1, 0) and (2, 0))
+    LAKE = (-1.5, 0.2, -1.2, 0.8, "reservoir", '{"ele":"101"}')
+
+    def test_a_cell_its_water_does_not_reach_changes_nothing(self):
+        for rows in ([self.POND], [self.POND, self.LAKE], [self.RIVER],
+                     [self.POND, (1.2, 0.1, 2.5, 0.2, "river", "{}")]):     # (a river of the next cell's, not the tile's)
+            for unread in ({(-2, 0)}, {(2, 2), (0, -2)}) + (({(2, 0)},) if self.RIVER not in rows else ()):
+                with self.subTest(rows=rows, unread=unread):
+                    (r, complete, short), orphans = self.build(rows, unread)
+                    whole = self.build(rows, set())[0][0]
+                    self.assertTrue(self.md.asked)
+                    self.assertFalse(short)
+                    self.assertTrue(complete)
+                    self.assertEqual(orphans, 0, "nor is any other build running")
+                    self.assertEqual(np.asarray(r[1]).tobytes(),
+                                     np.asarray(whole[1]).tobytes())
+
+    def test_a_cell_its_water_leads_to_makes_it_short(self):
+        (_r, complete, short), _o = self.build([self.RIVER], {(2, 0)})
+        self.assertTrue(short)
+        self.assertFalse(complete)
+        self.assertTrue(self.build([self.POND], {(1, 0)})[0][2], "a cell of its own raster: always")
+
+    def test_a_neighbours_water_is_not_followed_from_here(self):
+        # (a lake 1 m under its tag; the next cell's river, on it, runs out of reach to a cell that cannot be read: the
+        # tile holds none of that river)
+        lake = (1.2, 0.3, 1.4, 0.7, "reservoir", '{"ele":"101"}')
+        river = (1.4, 0.48, 6.0, 0.52, "river", "{}")
+        (_r, complete, short), _o = self.build([self.POND, lake, river], {(4, 0)})
+        self.assertNotIn((4, 0), self.md.asked)
+        self.assertTrue(complete and not short)
+        (_r, complete, short), _o = self.build([(0.4, 0.48, 1.2, 0.52, "river", "{}"), lake, river], {(4, 0)})
+        self.assertTrue(complete and not short, "its own river ends at the lake: the one beyond it is another body")
+        (_r, complete, short), _o = self.build([lake, (0.4, 0.48, 1.2, 0.52, "river", "{}"),
+                                                (0.4, 0.6, 6.0, 0.72, "river", "{}")], {(4, 0)})
+        self.assertTrue(short, "its own water leads there")
 
 
 @unittest.skipUnless(hasattr(seacarve, "LAKE_ELE_ON"), "LAKE_ELE")

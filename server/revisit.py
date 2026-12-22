@@ -207,6 +207,23 @@ def record(b):
     return int(b.n + (_orphans[0] - b.orphans0)), int(b.lidar), b.until
 
 
+def unsaid(fn):
+    """(fn(), whole): fn, a guess whose answer is used only when it read everything it asked for (whole), with its
+    faults said to nobody: not to this thread's scopes nor its counts. For a look ahead that saves work: short of
+    something, the caller goes the ordinary way, which reads (and faults) for itself. A raise is the caller's to
+    handle (its faults unsaid too)."""
+    st = _stack()
+    saved, n, lidar = st[:], thread_faults(), thread_lidar_faults()
+    del st[:]
+    b = begin()
+    try:
+        got = fn()
+        return got, not (b.n or b.lidar) and b.until is None
+    finally:
+        st[:] = saved
+        _tl.n, _tl.lidar = n, lidar
+
+
 class Stamped(tuple):
     """A tuple result with its fault record (stamp): .revisit_faults pickles with it (a pool process's result)."""
 

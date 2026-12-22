@@ -6356,6 +6356,9 @@ class _Planner:
         if got is None:
             return 0.0
         lift, others, approaches = got[:3]
+        if PORTAL_END_HELD and not got[3] and not (len(got) > 4 and got[4] is not None) \
+                and not (len(got) > 6 and got[5]) and self._freeway_portal(xy):
+            return 0.0                  # (a freeway's deck at its tunnel's portal: _lift_approaches raises no road there)
         best = 0.0
         for line, half in approaches:
             at_end = bool(dnp.hypot(*(line[-1] - xy)) <= dnp.hypot(*(line[0] - xy)))
