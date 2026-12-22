@@ -516,6 +516,50 @@ class DeckTaperScenarios(unittest.TestCase):
         b = {"m": "x", "w": 3.0, "tl": 10.0, "p": 20, "n": pts.tolist()}       # (and a plain chunk beside it)
         self.assertEqual(len(roadmesh.ribbons([c, b])), 2)
 
+
+class RampBesideScenarios(unittest.TestCase):
+    """A ramp's deck starts beside its road, in the strip the road leaves of the wide deck before the split
+    (Norfolk's I-264: the wide deck's right lanes ended over the drop)."""
+
+    def _split(self, bridged=(0, 1, 2)):
+        f = chain([22.0, 14.0], classes=["motorway", "motorway"], bridged=bridged,
+                  extra=[([(0, 0), (100, -12), (300, -60)], "motorway")])
+        f.rules["oneway"] = rules([(k, 1.0) for k in range(3)], "float")
+        f.rules["subclass"] = rules([(2, "link")], "str")
+        return f
+
+    def test_the_wide_decks_edges_go_on(self):
+        f = self._split()
+        bs, ls = roads.bridge_specs(f), roads.lane_shifts(f)
+        self.assertTrue(ls[0] and ls[2], "the wide deck and the ramp both moved")
+        self.assertFalse(ls[1], "the road keeps its line")
+        # (all run along +x: + left of each is +y)
+        w, m, r = (bs[k].width / 2 for k in range(3))
+        self.assertAlmostEqual(ls[0][0][2] + w, m, delta=0.02, msg="the road's edge the wide deck's")
+        self.assertAlmostEqual(ls[2][0][2] - r, ls[0][0][2] - w, delta=0.02, msg="the ramp's edge the wide deck's")
+
+    def test_a_moved_deck_reaches_over_the_wedge_at_its_joint(self):
+        sp = roads.Spec(width=20.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        t = np.radians(3.0)
+        a = np.array([[-50.0, 0.0, 9.0], [0.0, 0.0, 9.0]])
+        b = np.array([[0.0, 0.0, 9.0], [50 * np.cos(t), -50 * np.sin(t), 9.0]])
+        decks = [("a", sp, a, None), ("b", sp, b, None)]
+        off = np.array([np.sin(t), np.cos(t), 0.0]) * -4.0
+        got = roads._seam_laps(decks, {0: a, 1: b + off})
+        np.testing.assert_array_equal(got[0], a, "an end on its joint stays")
+        lap = float(np.hypot(*(got[1][0] - (b + off)[0])[:2]))
+        self.assertGreater(lap, 14.0 * np.sin(t), "over the whole wedge")
+        self.assertLess(lap, 1.5)
+        np.testing.assert_array_equal(got[1][1], (b + off)[1])
+        up = b + [0.0, 0.0, 6.0]
+        np.testing.assert_array_equal(roads._seam_laps([decks[0], ("b", sp, up, None)], {0: a, 1: up + off})[1],
+                                      up + off, "a deck on another level is no joint")
+
+    def test_a_ramp_on_the_ground_keeps_its_line(self):
+        self.assertFalse(roads.lane_shifts(self._split(bridged=(0, 1)))[2])
+        self.assertFalse(roads.lane_shifts(self._split(bridged=(1, 2)))[2], "nor from a wide road on the ground")
+
+
 class HiddenUnderCapTest(unittest.TestCase):
     """A deck hidden under a deck of a higher level stays a clearance under it after the lidar moved the upper one:
     the Tobin Bridge's upper deck, solved 11.9 m over the lower, was measured 8 m lower and stood 3.9 m over it."""

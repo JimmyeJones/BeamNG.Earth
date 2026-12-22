@@ -3746,6 +3746,9 @@ def _lane_shifts_made(feats, urban_fn, widths, left_hand):
             got = {}
             for r in rows:
                 got.setdefault(int(r[0]), []).append((float(r[1]), float(r[2]), float(r[3]), float(r[4])))
+            if RAMP_BESIDE_ON:
+                for i, t in _ramps_beside(feats, attrs, got).items():
+                    got.setdefault(i, []).extend(t)
             for i, t in got.items():
                 out[i] = tuple(t)
             for i in got:                       # (a placed end: its placement says where its lanes are there)
@@ -3757,6 +3760,82 @@ def _lane_shifts_made(feats, urban_fn, widths, left_hand):
         for i in range(n):
             if lanesections.profile(feats, i):
                 out[i] = ()                 # (a lane section's placement is in its line already: lanesections.split)
+    return out
+
+
+# A ramp's deck beside its road at a merge or split. The map draws the ramp from the middle of the road's line, and the
+# kernel's rule moves only the wide road there (toward the ramp, so its lanes go on in the road's): I-264's 22 m deck in
+# Norfolk went on as 14 m on its left and nothing on its right, the 13 m ramp drawn over the 14 m road, and the right
+# lanes drove off the end of it, 7.4 m down (36.84448, -76.27747); 21.6 m on I-95 in Richmond (37.53394, -77.42996).
+# So the ramp starts in the strip the road leaves of the wide one, its outer edge the wide one's, and is on its own line
+# again where that has moved as far aside. Only from a deck and for a ramp still on its own there: the graded ground
+# keeps the map's line.
+# BNE_RAMP_BESIDE=off: as before.
+RAMP_BESIDE_ON = os.environ.get("BNE_RAMP_BESIDE", "on") != "off"
+
+
+def _ramps_beside(feats, attrs, got):
+    """{ramp's row: [(lon, lat, shift m, + left of its geometry, length m)]} at the merges and splits where the kernel
+    moved the wide road (got: its rows; attrs: its input) toward its ramps (RAMP_BESIDE_ON)."""
+    index, keys = _end_index(feats)
+    cos_ = dmath.cos(math.radians(40.0))
+
+    def line(i, e):
+        """Road i's line in metres from its end e, its arcs, its direction there (over ~15 m)."""
+        ll = np.asarray(feats.lonlat[feats.coord_off[feats.ring_off[feats.part_off[i]]]:
+                                     feats.coord_off[feats.ring_off[feats.part_off[i + 1]]]], np.float64)
+        ll = ll[::-1] if e else ll
+        q = (ll - ll[0]) * (111320.0 * dmath.cos(math.radians(float(ll[0, 1]))), 110540.0)
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(q, axis=0).T))]
+        v = np.array([dnp.interp(min(15.0, s[-1]), s, q[:, k]) for k in (0, 1)])
+        return q, s, v / max(float(dnp.hypot(*v)), 1e-9), ll[0]
+
+    out = {}
+    for i in sorted(got):
+        for lon, lat, shift, _span in got[i]:
+            k = _end_key(lon, lat)
+            if keys[i] is None or attrs[i, 2] > 0.5 or keys[i][0] == keys[i][1] or k not in keys[i]:
+                continue
+            e = keys[i].index(k)
+            on = [(j, f) for j, f in index[k] if j != i and attrs[j, 0] != 0.0]
+            mains = [j for j, _ in on if attrs[j, 2] < 0.5]
+            ramps = [(j, f) for j, f in on if attrs[j, 2] > 0.5]
+            if len(mains) != 1 or not ramps or len(on) + 1 != len(index[k]):
+                continue
+            strip = float(attrs[i, 1] - attrs[mains[0], 1])
+            if not _deck_end(feats, i, e):
+                continue                    # (graded ground is not moved with its paint)
+            if strip < SHIFT_MIN_M or abs(abs(shift) - strip / 2.0) > 0.01:
+                continue                    # (moved for another reason)
+            _q, _s, d, _p = line(i, e)
+            # (across the wide road, + toward its ramps: left of its geometry is left of d at its start, right at its end)
+            n = np.array([-d[1], d[0]]) * (1.0 if e == 0 else -1.0) * math.copysign(1.0, shift)
+            outer = abs(shift) + float(attrs[i, 1]) / 2.0
+            lay = []
+            for j, f in ramps:
+                q, s, dj, p = line(j, f)
+                if float(dj[0] * d[0] + dj[1] * d[1]) > -cos_:
+                    lay = []
+                    break                   # (a road meeting at an angle: a junction)
+                side = q[:, 0] * n[0] + q[:, 1] * n[1]
+                lay.append((float(dnp.interp(min(60.0, s[-1]), s, side)), j, f, q, s, dj, side, p))
+            lay.sort(key=lambda r: (r[0], r[1]))        # (nearest the road first)
+            total, before = sum(float(attrs[r[1], 1]) for r in lay), 0.0
+            for _far, j, f, q, s, dj, side, p in lay:
+                w = float(attrs[j, 1])
+                frac = before / (total - w) if total - w > 1e-6 else 1.0
+                before += w
+                c = outer - w / 2.0 - max(strip - w, 0.0) * (1.0 - frac)
+                past = np.flatnonzero(side >= c)
+                if c < SHIFT_MIN_M or not len(past):
+                    continue                # (its line never moves that far aside)
+                span = min(max(float(s[past[0]]), SHIFT_M[0]), SHIFT_M[1])
+                deck = max((float(b0 if f == 0 else 1.0 - a0) for a0, b0, kind in level_ranges(feats, j)
+                            if kind == "bridge" and (a0 <= 1e-3 if f == 0 else b0 >= 1 - 1e-3)), default=0.0)
+                if span > SHIFT_SHARE * float(s[-1]) or span > deck * float(s[-1]):
+                    continue
+                left = (dj[0] * n[1] - dj[1] * n[0]) * (1.0 if f == 0 else -1.0)      # (its geometry's left against n)
+                out.setdefault(j, []).append((float(p[0]), float(p[1]), c * math.copysign(1.0, float(left)), span))
     return out
 
 
@@ -16576,6 +16655,49 @@ def deck_shift_fn(frame, cells, urban_fn=None, widths=None, left_hand=False):
     return shift_of
 
 
+# A deck moved aside at a joint is no part of the joint's pad (deck_pads joins ends by where they lie), and two slabs
+# each cut square to its own line left a wedge open on the outside of the bend between them: 0.1-0.2 m wide across the
+# lanes of I-264 in Norfolk, 7.3 m deep (36.84458, -76.27747). So such an end reaches as far past the joint as the
+# wedge is wide at its edge. BNE_SEAM_LAP=off: as before.
+SEAM_LAP_ON = os.environ.get("BNE_SEAM_LAP", "on") != "off"
+SEAM_LAP_M = (0.1, 1.5)     # m past the joint at the least (the slabs' rounding) and most
+SEAM_SHIFT_M = 0.1          # m: an end moved aside less than this is on its joint
+
+
+def _seam_laps(decks, shifted):
+    """shifted ({i: deck i's line where lane_shifts moved it}) with each end moved aside at a joint another deck goes on
+    from drawn on past it (SEAM_LAP_M). decks: build_tile's [(fid, spec, pts, lon)]. Pure."""
+    ends = []                   # (deck, end, its place on the map, its height, its direction out)
+    for i, (_fid, _spec, pts, _lon) in enumerate(decks):
+        p = np.asarray(pts, np.float64)
+        if len(p) < 2:
+            continue
+        for e in (0, -1):
+            v = p[e, :2] - p[1 if e == 0 else -2, :2]
+            n = float(dnp.hypot(*v))
+            if n > 1e-6:
+                ends.append((i, e, p[e, :2], float(p[e, 2]), v / n))
+    out = dict(shifted)
+    cos_ = dmath.cos(math.radians(TAPER_MAX_TURN))
+    for i, e, q, z, v in ends:
+        aside = float(dnp.hypot(*(np.asarray(shifted[i], np.float64)[e, :2] - q)))
+        if aside < SEAM_SHIFT_M:
+            continue
+        sin_ = [abs(float(v[0] * v2[1] - v[1] * v2[0])) for j, _e, q2, z2, v2 in ends
+                if j != i and dnp.hypot(*(q - q2)) < DECK_JOIN_M and abs(z - z2) <= PAD_JOIN_Z_M
+                and float(v[0] * v2[0] + v[1] * v2[1]) <= -cos_]
+        if not sin_:
+            continue
+        lap = min((aside + float(decks[i][1].width) / 2.0) * max(sin_) + SEAM_LAP_M[0], SEAM_LAP_M[1])
+        line = np.array(out[i], np.float64)
+        w = line[e, :2] - line[1 if e == 0 else -2, :2]
+        n = float(dnp.hypot(*w))
+        if n > 1e-6:
+            line[e, :2] += w / n * lap
+            out[i] = line
+    return out
+
+
 def shifted_parts(parts, shift_of):
     """bridges.parts' (fid, spec, xy, z, lon) with each xy shifted by shift_of (deck_shift_fn)."""
     out = []
@@ -17610,6 +17732,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     for i, (fid, spec, pts, lon) in enumerate(decks):
         sh = shift_of(fid, pts) if shift_of else None
         shifted[i] = offset_polyline(pts, sh) if sh is not None else pts
+    if SEAM_LAP_ON:
+        shifted = _seam_laps(decks, shifted)
     sheet = _sheet_finish(sheet_recs, decks, shifted, width_of) if sheet_recs else {}
     # (BNE_ROADSHAPE=profile, P3e: the parts of an exit union, through or branch, drawn on their lines' own vertices,
     # never simplified: SIMPLIFY_Z_M let a through deck's rows leave its line by up to 5 cm, which the branch's surface
