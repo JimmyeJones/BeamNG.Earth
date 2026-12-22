@@ -29,13 +29,15 @@ def main():
     ap.add_argument("--cache-dir", default=os.path.expanduser("~/.cache/beamng-earth"))
     ap.add_argument("--out", default=None, help="write the full stats here too")
     ap.add_argument("--top", type=int, default=35)
+    ap.add_argument("--online", action="store_true", help="download what the cache lacks (the first run's times "
+                    "include the downloads)")
     ap.add_argument("--no-profile", action="store_true", help="times only (cProfile's overhead off)")
     ap.add_argument("--dump", default=None, help="save the raw profile here (pstats, e.g. for print_callers)")
     a = ap.parse_args()
     lat, lon = (float(v) for v in a.at.split(","))
 
     import blockworker
-    blockworker.init(a.cache_dir, True, True, True, True, True, queue.Queue(), 30, blockworker.AIRPORTS_POINTER, True)
+    blockworker.init(a.cache_dir, not a.online, True, True, True, True, queue.Queue(), 30, blockworker.AIRPORTS_POINTER, True)
     import earthd
     import geodesy
     import dem as demmod
@@ -71,7 +73,7 @@ def main():
         timed(f"far_buildings({tx},0)", blockworker.far_buildings_tile, 1, lat, lon, zoom, tx, 0, out_dir, "/temp/x")
     # terrain blocks (the 512 block's 128 m grid)
     frame = geodesy.EnuFrame(lat, lon)
-    q = earthd.survey_q(frame, blockworker._s.dem, 1024)
+    q = earthd.survey_q(frame, blockworker._s.dem, 1024) if a.blocks else None
     for k in range(a.blocks):
         cx = 128.0 * k
         timed(f"block({cx},0)", blockworker.build, 1, lat, lon, zoom, q, cx, 0.0, 512, out_dir, f"hm_{k}.png",
