@@ -537,7 +537,8 @@ class SlopeDressing(unittest.TestCase):
         import roads
         self.roads = roads
         self.frame = geodesy.EnuFrame(46.5, 10.45)
-        self.spec = roads.Spec(7.0, "paved", False, "secondary", False, 0.0)
+        self.spec = types.SimpleNamespace(kind="paved", width=7.0, mountain=False, cls="secondary", oneway=False,
+                                          urban=False, walk=0.0, street=None, median=False)
         xs = np.arange(-400.0, 400.01, 25.0)
         # (a gentle bend: stations along the part, not along x)
         self.pts = np.column_stack((xs, 0.002 * xs ** 2 / 10.0, np.zeros(len(xs))))
@@ -579,7 +580,8 @@ class SlopeDressing(unittest.TestCase):
         self.assertEqual(sorted(map(tuple, again)), sorted(map(tuple, whole)))
 
     def test_urban_and_flat_get_none(self):
-        urb = self.spec._replace(urban=True)
+        import types
+        urb = types.SimpleNamespace(**{**vars(self.spec), "urban": True})
         self.assertEqual(self.rocks((-512.0, -512.0, 512.0, 512.0), [("u", urb, self.pts, 0.0)]), [])
         flat = self.roads.slope_rocks(self.frame, [("r1", self.spec, self.pts, 0.0)],
                                       lambda la, lo: np.zeros(len(np.atleast_1d(la))), (-512.0, -512.0, 512.0, 512.0))

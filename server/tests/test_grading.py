@@ -157,7 +157,8 @@ def plan_line(x0, x1, y, kind="paved", cls="residential", w=6.0):
     z = grading.smooth_profile(slope_ground(xy[:, 0], xy[:, 1]), (x1 - x0) / 199, grading.SIGMA_M)
     keep = np.r_[np.arange(0, 199, 8), 199]
     spec = roads.Spec(w, kind, False, cls)
-    return grading.Plan(xy[keep], z[keep], grading.flat_half(spec)), spec
+    width = roads.carriageway(cls, kind, True) if kind in roads.BUILT else w
+    return grading.Plan(xy[keep], z[keep], width / 2 + grading.shoulder(spec)), spec
 
 
 class DrawnCoreTest(unittest.TestCase):
@@ -220,6 +221,56 @@ class DrawnCoreTest(unittest.TestCase):
                                                lambda f: (specs, [()]) if f is a else (wide, [()])):
                 got = g._cores(f, specs)[0][0]
             self.assertAlmostEqual(got[0], grading.flat_half(wide[0]))
+
+    @staticmethod
+    def fitted(y, z, half, rid, fit=None):
+        x = np.arange(0., 201., 4.)
+        p = grading.Plan(np.c_[x, np.full(len(x), y)], np.full(len(x), z) if np.isscalar(z) else z(x), half,
+                         road_half=half - 1.)
+        p.rid, p.rank, p.fit = rid, 100, fit
+        return p
+
+    def laid_out(self, *others, z=0., abut=(False, False)):
+        """(half of the ground, half of the carriageway) by segment of a ramp planned 16 m wide and drawn 8.3 m."""
+        p = self.fitted(0., z, 8., 1, (5.15, 4.15, None))
+        p.abut = abut
+        plans = [p, *others]
+        pack = grading.fit_cores(plans)
+        m = np.asarray(pack.of) == 0
+        return np.asarray(pack.h)[m], np.asarray(pack.rh)[m]
+
+    def test_the_ground_is_laid_out_as_wide_as_the_road_is_drawn(self):
+        h, rh = self.laid_out()
+        np.testing.assert_allclose(h, 5.15)
+        np.testing.assert_allclose(rh, 4.15)
+
+    def test_the_planned_ground_stays_where_another_road_leaves_no_room_for_a_slope(self):
+        h, rh = self.laid_out(self.fitted(11., 4., 8., 2))
+        np.testing.assert_allclose(h, 8., err_msg="4 m higher, 11 m off")
+        np.testing.assert_allclose(rh, 7.)
+        self.assertAlmostEqual(float(self.laid_out(self.fitted(11., 0., 8., 2))[0].max()), 5.15, msg="at its level")
+        self.assertAlmostEqual(float(self.laid_out(self.fitted(30., 4., 8., 2))[0].max()), 5.15, msg="far off")
+
+    def test_the_next_piece_of_a_road_up_a_hill_is_no_other_level(self):
+        q = self.fitted(0., lambda x: .08 * (x + 200.), 8., 2)
+        q.xy = q.xy + [200., 0.]
+        self.assertAlmostEqual(float(self.laid_out(q, z=lambda x: .08 * x)[0].max()), 5.15)
+
+    def test_a_bridge_end_keeps_its_fill(self):
+        h, _rh = self.laid_out(abut=(True, False))
+        self.assertAlmostEqual(float(h[0]), 8.)
+        self.assertAlmostEqual(float(h[-1]), 5.15)
+
+    def test_the_drawn_road_is_kept_with_the_plans(self):
+        import plancache
+        ps = [("a", self.fitted(0., 0., 8., 1, (5.15, 4.15, np.array([[0., 0., 1.5]])))),
+              ("b", self.fitted(9., 0., 8., 2, (6., 5., None))), ("c", self.fitted(20., 0., 8., 3))]
+        arrays = {}
+        plancache._pack_plans(arrays, ps)
+        got = plancache._plans_from(plancache._plans_meta(ps), type("F", (dict,), {"files": list(arrays)})(arrays))
+        self.assertEqual(got[0][1].fit[:2], (5.15, 4.15))
+        np.testing.assert_array_equal(got[0][1].fit[2], [[0., 0., 1.5]])
+        self.assertEqual([p.fit for _f, p in got[1:]], [(6., 5., None), None])
 
 
 class GradePointsTest(unittest.TestCase):

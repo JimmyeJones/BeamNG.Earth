@@ -2123,8 +2123,8 @@ class RetainingWallTest(unittest.TestCase):
         """The grading's cut: flat to the core's edge, then 3 m up within a metre: a wall. A natural bank 3 m high over
         3 m (US-163 in Utah, a low eroded bank, 2026-10-29): the terrain draws it, no wall."""
         import grading
-        edge = grading.flat_half(roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]) \
-            + grading.WALL_FLAT_M
+        rh = roads.carriageway("primary", "paved", True, None, False) / 2
+        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
         step = self._walls(lambda n: np.clip((n - edge) / 0.8, 0.0, 1.0) * 3.0)
         self.assertTrue(step, "a cutting's step: a wall")
         bank = self._walls(lambda n: np.clip((n - edge + 1.0) / 3.0, 0.0, 1.0) * 3.0)
@@ -2135,8 +2135,8 @@ class RetainingWallTest(unittest.TestCase):
         (back_top over top), and no trench between: its top reaches past the grading's flat strip (the user,
         2026-10-31: "they float in front of the terrain")."""
         import grading
-        edge = grading.flat_half(roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]) \
-            + grading.WALL_FLAT_M
+        rh = roads.carriageway("primary", "paved", True, None, False) / 2
+        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
         walls = self._walls(lambda n: np.clip((n - edge) / 0.8, 0.0, 1.0) * 6.0 + np.clip(n - edge - 0.8, 0.0, None))   # (deeper than the cap)
         self.assertTrue(walls)
         w = max(walls, key=lambda w: len(w["base"]))
@@ -2150,8 +2150,8 @@ class RetainingWallTest(unittest.TestCase):
         and no further (the Bruce Highway's wall rose through the deck, 2026-10-21), and none under a low deck. With
         BNE_WALL_UNDER_DECK=off: none under the deck, as before."""
         import grading
-        edge = grading.flat_half(roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]) \
-            + grading.WALL_FLAT_M
+        rh = roads.carriageway("primary", "paved", True, None, False) / 2
+        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
         spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
         pts = np.c_[np.arange(0.0, 201.0, 5.0), np.zeros(41), np.full(41, 10.0)]
 
@@ -2183,8 +2183,8 @@ class RetainingWallTest(unittest.TestCase):
         """Assaku's Jarve tee is a minor road: its cutting is walled in stone, but under the deck the wall is the
         abutment's, concrete (the reference photo: sloped concrete walls under the deck)."""
         import grading
-        edge = grading.flat_half(roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["tertiary"]), None)[0]) \
-            + grading.WALL_FLAT_M
+        rh = roads.carriageway("tertiary", "paved", True, None, False) / 2
+        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "tertiary")) + grading.WALL_FLAT_M
         spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["tertiary"]), None)[0]
         pts = np.c_[np.arange(0.0, 201.0, 5.0), np.zeros(41), np.full(41, 10.0)]
 
