@@ -27,6 +27,41 @@ class TerrariumDecodeTest(unittest.TestCase):
             demmod.decode_terrarium(data[:-1], 1)
 
 
+class Nad83PointsTest(unittest.TestCase):
+    """dem.nad83_points: Mapterhorn's North American lidar carries NAD83 coordinates as WGS84 ones. Measured
+    2026-12-21 against USGS EPQS on five sloped Virginia sites, the heights read at a point moved
+    +0.29 m east and -0.89 m north matched (the slope regression's shift)."""
+
+    def offset_m(self, lat, lon):
+        la, lo = demmod.nad83_points(np.array([lat]), np.array([lon]))
+        return ((lo[0] - lon) * 111320.0 * np.cos(np.radians(lat)), (la[0] - lat) * 110574.0)
+
+    def test_virginia_matches_the_measured_shift(self):
+        de, dn = self.offset_m(37.56, -79.40)
+        self.assertAlmostEqual(de, 0.29, delta=0.1)
+        self.assertAlmostEqual(dn, -0.89, delta=0.1)
+
+    def test_west_coast_is_larger_eastward(self):
+        de, dn = self.offset_m(34.12, -118.30)
+        self.assertTrue(1.0 < de < 1.4 and -0.7 < dn < -0.3, (de, dn))
+
+    def test_outside_north_america_unchanged(self):
+        lat = np.array([48.85, -33.9, 21.3, 51.5, 64.18])     # Paris, Sydney, Honolulu (PA11), London, Nuuk
+        lon = np.array([2.35, 151.2, -157.85, -0.12, -51.7])
+        la, lo = demmod.nad83_points(lat, lon)
+        np.testing.assert_array_equal(la, lat)
+        np.testing.assert_array_equal(lo, lon)
+
+    def test_off_switch_and_inputs_untouched(self):
+        lat, lon = np.array([37.5, 10.0]), np.array([-77.4, 10.0])
+        la, lo = demmod.nad83_points(lat, lon)
+        self.assertEqual((lat[0], lon[0]), (37.5, -77.4))
+        self.assertNotEqual(la[0], 37.5)
+        with mock.patch.object(demmod, "NAD83", False):
+            la, lo = demmod.nad83_points(lat, lon)
+        np.testing.assert_array_equal(la, lat)
+
+
 class FlakyDem(demmod.Dem):
     """No network: the first load of every tile fails, later loads succeed."""
 
