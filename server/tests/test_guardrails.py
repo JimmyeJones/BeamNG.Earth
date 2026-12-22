@@ -575,6 +575,23 @@ class GuardrailForestTest(unittest.TestCase):
             self.assertGreater(row[2], 4.0)
             self.assertLess(row[2], 8.0)
 
+    def test_a_side_rail_on_a_bends_outer_side_goes_to_the_edge(self):
+        """An I-581 ramp in Roanoke: a side rail mapped 2.8 m out on an 8.3 m ramp, beside a bend's outer side, lay past
+        one segment's end and before the next one's start, followed no road and stood 1.3 m in the lane."""
+        corner = np.array([50.0, 0.0])
+        turn = np.array([np.cos(np.radians(20.0)), np.sin(np.radians(20.0))])
+        roads_ = [self.road([[0.0, 0.0], list(corner), list(corner + 50.0 * turn)], width=8.3)]
+        out = np.array([np.cos(np.radians(-80.0)), np.sin(np.radians(-80.0))])   # (the corner's outer bisector)
+        along = np.array([np.cos(np.radians(10.0)), np.sin(np.radians(10.0))])
+        mid = corner + 2.8 * out
+        rows = self._on_road("guard_rail", [list(mid - 1.4 * along), list(mid + 1.4 * along)], roads_)
+        self.assertTrue(rows)
+        for row in rows:
+            q = np.array([row[1], row[2]])
+            d1 = abs(q[1]) if q[0] <= 50.0 else np.inf
+            d2 = abs(float((q - corner) @ np.array([-turn[1], turn[0]])))
+            self.assertGreater(min(d1, d2, float(np.hypot(*(q - corner)))), 4.15 - 0.1)
+
     def test_a_side_rail_goes_to_the_edge_of_the_widest_piece_on_its_line(self):
         """Richmond (lanes widening): a road drawn 14 m and, on the same line, 18 m (a wider piece of it). A side rail
         mapped 7.2 m out stood past the 14 m edge and 1.8 m inside the 18 m surface; it goes to the 18 m edge."""
