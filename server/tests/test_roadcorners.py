@@ -396,5 +396,24 @@ def junctions_pave():
     return junctions.PAVE_RADIUS
 
 
+
+class CornerSpokesTest(unittest.TestCase):
+    def test_every_point_of_a_fill_is_near_a_spoke(self):
+        """The corners' asphalt in the furniture clearance (roads.build_tile, the playtest of 2026-12-21: signal booms
+        and utility poles on a rural junction's rounded corner): a fan of spokes from the square corner to the arc,
+        every point of the fill within SPOKE_HALF_M of one, a point outside the fill clear of them."""
+        import furniture
+        r = 12.0
+        t = np.linspace(0.0, np.pi / 2, 20)
+        arc = np.c_[r - r * np.cos(t), r - r * np.sin(t)]          # (from (0, r) round to (r, 0), centre (r, r))
+        fill = np.vstack([[0.0, 0.0], arc])
+        spokes = roadcorners.corner_spokes([fill])
+        self.assertEqual(len(spokes), len(arc))
+        cl = furniture.RoadClearance(spokes)
+        for q in ([1.0, 1.0], [2.0, 0.5], [3.0, 2.5], [0.5, 3.0]):
+            self.assertFalse(cl.clear(["pole", q[0], q[1], 0.0, 0.0, 1.0, 9.0, 0.0], 0.0), q)
+        self.assertTrue(cl.clear(["pole", 9.0, 9.0, 0.0, 0.0, 1.0, 9.0, 0.0], 0.0))
+        self.assertEqual(roadcorners.corner_spokes([fill[:2]]), [])
+
 if __name__ == "__main__":
     unittest.main()

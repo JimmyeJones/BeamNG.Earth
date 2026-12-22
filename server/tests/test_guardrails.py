@@ -546,6 +546,18 @@ class GuardrailForestTest(unittest.TestCase):
                 for row in beside:
                     self.assertAlmostEqual(row[2], 8.0, delta=0.05)
 
+    def test_a_ramps_side_rail_inside_the_motorway_beside_it_is_dropped(self):
+        """HRBT in Norfolk (the playtest of 2026-12-21, "guardrails in the road"): a rail mapped 6.2 m off an 8.3 m
+        ramp's line, past its edge, so it stayed, but 2.2 m off the 14 m motorway's line beside the ramp, in its lanes
+        (_across_road tests only the roads a module crosses). Dropped now; without the motorway it stands."""
+        ramp = self.road([[0.0, 0.0], [100.0, 0.0]], width=8.3)
+        motorway = self.road([[0.0, -4.0], [100.0, -5.0]], width=14.0)
+        self.assertFalse(self._on_road("guard_rail", [[10.0, -6.2], [90.0, -6.2]], [ramp, motorway]))
+        alone = self._on_road("guard_rail", [[10.0, -6.2], [90.0, -6.2]], [ramp])
+        self.assertTrue(alone)
+        for row in alone:
+            self.assertAlmostEqual(row[2], -6.2, delta=0.05)
+
     def test_a_median_barrier_on_a_lane_goes_to_the_gap_between_the_carriageways(self):
         """GitHub #1025 (the S7 at Gdansk): a jersey barrier mapped on the median line, the drawn carriageways reaching
         over it, stood 1.2-1.6 m into a lane. It goes to the middle of the gap between their edges; one already in

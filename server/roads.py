@@ -2961,7 +2961,8 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
         extra = (widths is not None, bool(left_hand)) + ((MEASURED_SPECS,) if widths is not None else ()) + (
             (franceroads.VERSION,) if franceroads.ON else ()) + (
             ()) + ((europewalks.VERSION,) if europewalks.enabled() else ()) + (
-            (germanroads.VERSION,) if germanroads.ON else ()) + roadsurf.layer_tags(feats)
+            (germanroads.VERSION,) if germanroads.ON else ()) + roadsurf.layer_tags(feats) + (
+            (("service_streets", 1),) if SERVICE_STREETS_ON else ())     # (_named_service_streets)
         cid = _fact_cell(feats.__dict__)
         # (the land cover's too, by this process's urban_fn: its own Surface, the same all along; a city layer's
         # specs with its parking widths were ~0.37 s of each of its road tiles after every reload, 2026-11-02)
@@ -4088,6 +4089,7 @@ def _road_specs(feats, urban_fn, left_hand, towns=None):
     out = _specs_of(d, inp, _marking_states(feats))
     if towns is not None:
         towns[:] = d["towns"].tolist()
+    out = _named_service_streets(feats, out)
     import germanroads          # (Germany's surveyed widths, lanes and surfaces where the map has none)
     de = germanroads.adjust_specs(feats, out)
     surveyed = {i for i, (x, y) in enumerate(zip(out, de)) if x is not None and y is not None and x.width != y.width}
@@ -4095,6 +4097,45 @@ def _road_specs(feats, urban_fn, left_hand, towns=None):
     if european:
         out = _eu_street_pass(feats, out, d["frontage"], surveyed, urban_fn)
     return out
+
+
+# A named service way is a street (Middle School Road in Rocky Mount, VA: OSM highway=service with a name, a TIGER
+# local road, two lanes on the aerial, drawn 4 m wide "about one car wide", the playtest of 2026-12-21): a paved
+# two-way one with no mapped width or lane count takes the residential street's default width for its place
+# (default_width: WIDTH_TABLE's) instead of STYLE's 4 m. Alleys, parking aisles, drive-throughs and the like keep
+# theirs. BNE_SERVICE_STREETS=off: as before.
+SERVICE_STREETS_ON = os.environ.get("BNE_SERVICE_STREETS", "on").lower() not in ("off", "0", "false")
+SERVICE_STREET_SKIP = {"alley", "parking_aisle", "parking", "drive-through", "drive_through", "emergency_access",
+                       "fire_lane", "bus", "slipway"}
+
+
+def _named_service_streets(feats, out):
+    """out (a list of Spec / None, one per feature: _road_specs') with SERVICE_STREETS_ON's widening of the named
+    service streets (a new list where one changed)."""
+    if not SERVICE_STREETS_ON or not len(feats):
+        return out
+    names = feats.attrs.get("name")
+    if names is None:
+        return out
+    sub = feats.attrs.get("subclass")
+    got = None
+    for j, sp in enumerate(out):
+        if sp is None or sp.cls != "service" or sp.oneway or sp.kind not in BUILT or sp.lanes or sp.link:
+            continue
+        nm = names[j]
+        if nm is None or not str(nm).strip() or str(nm).strip().lower() in ("nan", "none"):
+            continue
+        sc = _rule_value(feats.rules.get("subclass"), j) if sub is None else sub[j]
+        if sc is not None and str(sc).strip().lower() in SERVICE_STREET_SKIP:
+            continue
+        if mapped_rule_width(feats, j) is not None or mapped_osm_width(feats, j, *OSM_WIDTH_M) is not None:
+            continue
+        w = default_width("residential", sp.kind, sp.urban, False, "US" if sp.state else "other")
+        if w > sp.width:
+            if got is None:
+                got = list(out)
+            got[j] = sp._replace(width=float(w))
+    return out if got is None else got
 
 
 def _eu_street_pass(feats, out, fr, surveyed, urban_fn):
@@ -17009,9 +17050,14 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # meshes (else painted into the ground: surface.py), the gravel edge decal along each arc and a curved edge line
     # where both roads have them; corner_cuts end those road sides' straight edge lines and decals at the tangents
     import roadcorners
+    # (their asphalt kept clear of furniture: roadcorners.corner_spokes), the curb returns' too: the asphalt between
+    # the arc and the old square corner (surface.curb_corners paints it), where a signal boom stood 1 m off the
+    # straight edge (37.0125,-79.8689, the playtest of 2026-12-21)
+    corner_fills = [p for c in corners for p in roadcorners.polygons(c)]
     corner_chunks, corner_cuts = roadcorners.tile(
         roads, box, not ROADS_IN_GROUND, line_country, left_hand,
-        rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact)
+        rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact,
+        fills_out=corner_fills)
     chunks.extend(corner_chunks)
     import rampmerges, roadmarkings
     merge_layouts = rampmerges.ground(frame, cells, urban_fn, widths, left_hand)
@@ -17343,7 +17389,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     clearance = None
     if clearance_out is not None or (props is not None and walks is not None):
         import furniture
-        clearance = furniture.RoadClearance(traffic_lines, traffic_decks, bounds=own_box)
+        # (the curbless corners' asphalt too: signals, poles and lamps stood on it, roadcorners.corner_spokes)
+        clearance = furniture.RoadClearance(traffic_lines + roadcorners.corner_spokes(corner_fills), traffic_decks,
+                                            bounds=own_box)
         if clearance_out is not None:
             clearance_out.append(clearance)
     sign_decks = [(np.asarray(ch["n"], np.float64), ch["w"] / 2) for ch in chunks if ch.get("deck")] if props is not None else ()

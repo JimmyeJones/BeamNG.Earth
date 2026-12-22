@@ -2612,5 +2612,26 @@ class MergedSurfaceTest(unittest.TestCase):
         self.assertEqual(str(f.attrs["osm_surface"][0]), "grass", "the layer's own column unchanged")
 
 
+
+class NamedServiceStreetTest(unittest.TestCase):
+    def test_a_named_service_way_is_a_street(self):
+        """Middle School Road in Rocky Mount, VA (the playtest of 2026-12-21: "wrong size road"): OSM highway=service
+        with a name, two lanes on the aerial, was drawn 4 m wide. A named paved two-way service way takes a residential
+        street's default width; an unnamed one, a named alley or parking aisle, a mapped width keep theirs."""
+        lines = [[(0.0, 100.0 * k), (200.0, 100.0 * k)] for k in range(5)]
+        f = features(lines, ["service"] * 5, subclasses=[(2, "alley"), (3, "parking_aisle")], widths=[(4, 3.5)])
+        f.attrs["name"] = np.array(["Middle School Road", "", "Back Alley", "Lot Lane", "Mapped Lane"])
+        got = roads.road_specs(f, None)
+        street = roads.default_width("residential", "paved", False, False, "US" if got[0].state else "other")
+        self.assertGreater(street, roads.STYLE["service"][0])
+        self.assertAlmostEqual(got[0].width, street)
+        for j in (1, 2, 3):
+            self.assertAlmostEqual(got[j].width, roads.STYLE["service"][0], msg=j)
+        self.assertAlmostEqual(got[4].width, 3.5)
+        with unittest.mock.patch.object(roads, "SERVICE_STREETS_ON", False):
+            self.assertAlmostEqual(roads._named_service_streets(f, got[:1] + [None] * 4)[0].width, street)
+            off = roads._named_service_streets(f, [got[0]._replace(width=4.0)] + [None] * 4)
+            self.assertAlmostEqual(off[0].width, 4.0)
+
 if __name__ == "__main__":
     unittest.main()

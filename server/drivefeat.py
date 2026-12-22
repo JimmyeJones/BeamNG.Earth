@@ -2,7 +2,7 @@
 they would improve the generator"): the switches and the shared rules of the mapped traffic calming, unpaved road
 grades and fords, road barriers and gates, road ends (turning circles, mini roundabouts, passing places), mapped stop
 / give-way / zebra markings, railway signals / points / buffer stops and the street lamps' mapped colour, count and
-mount. Each one off by default; on, it is a BNE_* build switch (revisit.keyed_env: the plans', facts' and tiles' keys),
+mount. Each one off by default (BNE_ROAD_ENDS on: the cul-de-sacs, 2026-12-22); on, it is a BNE_* build switch (revisit.keyed_env: the plans', facts' and tiles' keys),
 and the ones that read the "drive" shards (drivetags.py) put that build in MapData.versions().
 
 Sources: Overture's infrastructure layer (barriers, gates, bollards, cattle grids, height restrictors, highway=stop /
@@ -16,6 +16,8 @@ Switches (environment, read at import):
   BNE_UNPAVED=on         tracktype / smoothness choose an unpaved road's look and roughness; fords dip to water
   BNE_ROAD_BARRIERS=on   gates, lift gates, bollards, cattle grids, height restrictors where mapped on roads
   BNE_ROAD_ENDS=on       turning circles / loops as paved bulbs, mini roundabouts painted, passing places widened
+                         (ON by default since 2026-12-22: the user's cul-de-sacs, every dead end mapped with a
+                         turning_circle node near Smith Mountain Lake was drawn as a plain road end; =off: none)
   BNE_NODE_MARKINGS=on   stop lines, give-way lines and zebras at the mapped nodes, every country
   BNE_RAIL_PROPS=on      railway signals, points and buffer stops where mapped
   BNE_LAMP_TAGS=on       the mapped street lamps' light:colour / light:count / lamp_mount
@@ -27,7 +29,7 @@ _ON = ("on", "1", "true", "yes")
 CALMING = os.environ.get("BNE_CALMING", "off").strip().lower() in _ON
 UNPAVED = os.environ.get("BNE_UNPAVED", "off").strip().lower() in _ON
 BARRIERS = os.environ.get("BNE_ROAD_BARRIERS", "off").strip().lower() in _ON
-ENDS = os.environ.get("BNE_ROAD_ENDS", "off").strip().lower() in _ON
+ENDS = os.environ.get("BNE_ROAD_ENDS", "on").strip().lower() in _ON
 MARKINGS = os.environ.get("BNE_NODE_MARKINGS", "off").strip().lower() in _ON
 RAIL_PROPS = os.environ.get("BNE_RAIL_PROPS", "off").strip().lower() in _ON
 LAMP_TAGS = os.environ.get("BNE_LAMP_TAGS", "off").strip().lower() in _ON

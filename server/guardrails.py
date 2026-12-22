@@ -633,6 +633,32 @@ def _across_road(a, b, rsegs):
     return bool(np.any(d < sh[None] + RAIL_CLEAR_M))
 
 
+# A side rail that follows one carriageway but stands inside another one beside it (a ramp's rail on the motorway it
+# leaves: mapped 2 m off the ramp's edge, inside the 14 m motorway's lanes, HRBT in Norfolk, the playtest of
+# 2026-12-21): dropped. _across_road tests only the roads a module crosses, never a parallel one.
+INSIDE_OTHER_M = 0.3            # m inside the other carriageway's edge a sample point may reach
+
+
+def _inside_other(a, b, rsegs, road):
+    """Whether the module (a, b), following road (_along_road's, not a median), has a sample point more than
+    INSIDE_OTHER_M inside a ground carriageway that is not on road's own line (its other pieces, lane-section copies)."""
+    if rsegs is None or road is None:
+        return False
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    pts = a + np.linspace(0.0, 1.0, CROSS_SAMPLES)[:, None] * (b - a)
+    sa, su, sl, sh = rsegs["a"], rsegs["unit"], rsegs["len"], rsegs["half"]
+    w = sa - road["origin"]
+    own = np.abs(w[:, 0] * road["unit"][1] - w[:, 1] * road["unit"][0]) < SAME_LINE_M
+    own &= np.abs(dnp.matmul(su, road["unit"])) >= PARAPET_PARALLEL_DOT
+    if own.all():
+        return False
+    sa, su, sl, sh = sa[~own], su[~own], sl[~own], sh[~own]
+    v = pts[:, None, :] - sa[None]
+    along = np.clip(np.sum(v * su[None], axis=2), 0.0, sl[None])
+    d = dnp.hypot(*(v - along[..., None] * su[None]).transpose(2, 0, 1))
+    return bool(np.any(d < sh[None] - INSIDE_OTHER_M))
+
+
 def _along_road(a, b, rsegs):
     """The ground carriageway a module runs along, or None.
 
@@ -1143,6 +1169,8 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                                 mode = "join"
                     if mode == "ground":
                         source_a, source_b = _shift_to_edge(source_a, source_b, road)
+                        if road is not None and not road["median"] and _inside_other(source_a, source_b, rsegs, road):
+                            continue                           # in another carriageway's lanes beside its own
                     elif mode == "median":                 # (off either deck's lanes, #1025)
                         source_a, source_b = _to_gap(source_a, source_b, rel["gap"], rel["slat"], rel["origin"],
                                                      rel["unit"])

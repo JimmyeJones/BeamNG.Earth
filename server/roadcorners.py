@@ -154,6 +154,27 @@ def polygons(c, grow=0.0):
     return out
 
 
+# A corner's fill is asphalt (painted into the ground or a mesh) though no centreline runs over it: the furniture's road
+# clearance (furniture.RoadClearance) takes it as a fan of SPOKE_HALF_M wide lines from its square corner to each arc
+# point (arc steps <= ~1 m: every point of the fill within ~0.5 m of a spoke). Without it the traffic signals' booms,
+# guessed utility poles and street lamps stood on the corner asphalt of rural junctions (the playtest of 2026-12-21:
+# 37.0125,-79.8689, 37.1653,-79.6366 and the bare pole at 37.1483,-79.5924).
+SPOKE_HALF_M = 0.5
+
+
+def corner_spokes(fills):
+    """[(half width, points (2, 2))] of fill polygons fills (corners' polygons(): square corner, then the arc): the
+    furniture clearance's lines over them (SPOKE_HALF_M)."""
+    out = []
+    for f in fills:
+        f = np.asarray(f, np.float64)
+        if len(f) < 3:
+            continue
+        for q in f[1:, :2]:
+            out.append((SPOKE_HALF_M, np.array([f[0, :2], q])))
+    return out
+
+
 def ring_ids(feats):
     """{fid} of a road Features' mapped roundabout rings (roads.is_ring)."""
     import roads
@@ -405,12 +426,14 @@ def _cut_decal(piece, blockers):
     return roads.cut_outside(piece, blockers, 0.5)
 
 
-def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_decal=(), exact=None):
+def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_decal=(), exact=None, fills_out=None):
     """(chunks, cuts) of a road tile: the corners' fill polygons (draw_pavement: the roads are meshes, not painted into
     the ground; each corner by the tile its arc's middle is in, exact (x0, y0, x1, y1)), the gravel edge decal along each
     arc and, where both roads have edge lines, the curved edge line, clipped to box; cuts {(fid, side): [(node xy, u,
     t)]}: the straight edge lines and decals of those road sides end at the tangents (junctions.apply_cuts). rows: the
-    tile's roads [(fid, spec, pts (k, 3), lon)]; no_decal: fids whose edges have no gravel decal (parking aisles)."""
+    tile's roads [(fid, spec, pts (k, 3), lon)]; no_decal: fids whose edges have no gravel decal (parking aisles).
+    fills_out: a list that gets every corner's fill polygons near box ((m, 2 or 3): the square corner first, then its
+    arc), drawn here or painted into the ground alike (roads.build_tile's furniture clearance: corner_spokes)."""
     import roads
     import markings
     chunks, cuts = [], {}
@@ -430,6 +453,8 @@ def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_d
         allp = np.vstack([arc] + polys)
         if allp[:, 0].max() < x0 or allp[:, 0].min() > x1 or allp[:, 1].max() < y0 or allp[:, 1].min() > y1:
             continue
+        if fills_out is not None:
+            fills_out.extend(polys)
         specs = [by_id[fid] for fid, _ in sides]
         mid = arc[len(arc) // 2]
         if draw_pavement and ex0 <= mid[0] < ex1 and ey0 <= mid[1] < ey1:
