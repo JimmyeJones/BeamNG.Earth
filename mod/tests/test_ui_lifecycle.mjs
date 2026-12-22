@@ -416,4 +416,51 @@ if (run(15)) {
   }
 }
 
+// 16. the game refuses a list of routes: it keeps the last list it took (runtimeRouteRegistry.lua), so the UI must have
+// exactly those pages too, or the map key navigates to a "not found" page
+if (run(16)) {
+  const router = (accepts, before = []) => {
+    const state = { game: before, ui: [] }
+    const w = world({ replies: {
+      "ui_router_routeManager.registerModRoutes": (_s, r) => {
+        const taken = accepts(names(r))
+        if (taken) state.game = names(r)
+        return wait(5).then(() => taken ? { success: true } : { success: false, errors: ["refused"] })
+      },
+      "ui_router_routeManager.unregisterModRoutes": () => { state.game = []; return ok({ success: true }) },
+    } })
+    window.bngRoutes.add = entries => { state.ui = names(entries[0].routes) }
+    window.bngRoutes.remove = () => { state.ui = [] }
+    return Object.assign(state, { w })
+  }
+  const load = async () => {
+    const ui = await evaluatedCopy()
+    const log = await logged(async () => { assert.equal((await timed(ui.onLoad())).error, null); await wait(30) })
+    assert.ok(log.error.some(l => /routes not registered/.test(l)), "named in the log")
+    return ui
+  }
+  // a later page refused: the earlier ones stay on both sides
+  let s = router(list => !list.includes("beamngEarthSettings"))
+  let ui = await load()
+  assert.deepEqual(s.game, ["beamngEarthMap", "beamngEarthWelcome"])
+  assert.deepEqual(s.ui, s.game, "the UI has the pages the game has")
+  await ui.onUnload()
+  assert.deepEqual([s.ui, s.game], [[], []])
+  // the first one refused, while the game still has the replaced copy's routes: none on either side
+  s = router(() => false, [...PAGES])
+  await load()
+  assert.deepEqual([s.ui, s.game], [[], []], "nothing left the UI does not have")
+  // the UI refuses a page: it is not sent to the game, the others are
+  s = router(() => true)
+  window.bngRoutes.add = entries => {
+    s.ui = []
+    if (names(entries[0].routes).includes("beamngEarthSettings")) throw new Error("bad route")
+    s.ui = names(entries[0].routes)
+  }
+  ui = await evaluatedCopy()
+  await logged(async () => { await ui.onLoad(); await wait(30) })
+  assert.deepEqual(s.ui, PAGES.filter(n => n !== "beamngEarthSettings"))
+  assert.deepEqual(s.game, s.ui, "a page the UI refused is not registered with the game")
+}
+
 console.log("test_ui_lifecycle: ok")

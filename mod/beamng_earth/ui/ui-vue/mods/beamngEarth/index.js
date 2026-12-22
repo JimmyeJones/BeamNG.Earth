@@ -247,7 +247,25 @@ async function registerPages(run, translate = (_key, fallback) => fallback) {
   check(run)
   if (!window.bngRoutes || !lua.extensions.ui_router_routeManager) return
   const routes = []
+  let taken = []          // the last list the game accepted: a refused one leaves it as it was
   let refused = false
+  const showInUi = list => window.bngRoutes.add([{ path: MAP_SOURCE, routes: list }])
+  // Every answer, also a late one to a call sent twice. After a refusal the UI has exactly the game's pages: a route only
+  // the game knows would open a "not found" page.
+  function answer(list, result) {
+    if (!run.active) return
+    if (!result || result.success) taken = list
+    else if (!refused) {
+      refused = true
+      console.error("BeamNG.Earth: page routes not registered", result.errors)
+    }
+    if (!refused) return
+    routes.splice(0, routes.length, ...taken)
+    if (taken.length) return showInUi(taken)
+    window.bngRoutes.remove([MAP_SOURCE])
+    // (the game may still have the routes of the copy this one replaces)
+    return lua.extensions.ui_router_routeManager.unregisterModRoutes(MAP_SOURCE, { fallbackRoute: "play" })
+  }
   for (const page of PAGES) {
     try {
       const component = (await step(run, page.file, page.load)).default
@@ -257,14 +275,16 @@ async function registerPages(run, translate = (_key, fallback) => fallback) {
         // ("—": the language files are not read yet)
         meta: { luaRoute: { title: title && title !== "—" ? title : page.title[1], backTarget: page.backTarget } } })
       // both sides replace what this source had: the list so far, the Vue side first
-      window.bngRoutes.add([{ path: MAP_SOURCE, routes: [...routes] }])
-      ask(run, `the routes up to ${page.name}`, () =>
-        lua.extensions.ui_router_routeManager.registerModRoutes(MAP_SOURCE, toLuaRoutes(routes))
-      ).then(result => {
-        if (!run.active || refused || !result || result.success) return
-        refused = true
-        window.bngRoutes.remove([MAP_SOURCE])
-        console.error("BeamNG.Earth: page routes not registered", result.errors)
+      try { showInUi([...routes]) } catch (e) {
+        // a page the UI does not take is not the game's either; the others back (add() drops them before it fails)
+        routes.pop()
+        showInUi([...routes])
+        throw e
+      }
+      ask(run, `the routes up to ${page.name}`, () => {
+        const list = [...routes]
+        return Promise.resolve(lua.extensions.ui_router_routeManager.registerModRoutes(MAP_SOURCE, toLuaRoutes(list)))
+          .then(result => answer(list, result))
       })
     } catch (e) {
       if (!run.active) throw e
