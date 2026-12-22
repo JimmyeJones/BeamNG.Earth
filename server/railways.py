@@ -628,29 +628,43 @@ def _coarse_here(frame, box):
 
 
 SEG_HITS_PAIRS = 1 << 18    # segment pairs _seg_hits tests at once (its arrays stay a few MB whatever the lines)
+SEG_HITS_PAD_M = 1.0        # m: a segment farther than this outside the other line's box is not tested (cannot cross it)
 
 
 def _seg_hits(a, b):
     """Arc positions along polyline a where it crosses polyline b (proper segment intersections). Every segment of b
     at once per run of a's segments, the hits in the order the loop over both gave them (a's segment, then b's), the
-    same products per pair. Pure."""
+    same products per pair. Only the segments within SEG_HITS_PAD_M of the other line's box are tested (a road against
+    a long viaduct: a few of its hundreds of segments; 139k calls in one Manhattan road tile, 2026-12-22). Pure."""
     n, m = len(a) - 1, len(b) - 1
     if n < 1 or m < 1:
         return []
     out = []
     sa = _arc(a)
-    q, t = b[:-1], b[1:] - b[:-1]
-    rows = max(1, SEG_HITS_PAIRS // m)
+    pad = SEG_HITS_PAD_M
+    alo, ahi = np.minimum(a[:-1, :2], a[1:, :2]), np.maximum(a[:-1, :2], a[1:, :2])
+    blo, bhi = np.minimum(b[:-1, :2], b[1:, :2]), np.maximum(b[:-1, :2], b[1:, :2])
+    ka = np.flatnonzero((alo[:, 0] <= bhi[:, 0].max() + pad) & (ahi[:, 0] >= blo[:, 0].min() - pad)
+                        & (alo[:, 1] <= bhi[:, 1].max() + pad) & (ahi[:, 1] >= blo[:, 1].min() - pad))
+    if not len(ka):
+        return out
+    kb = np.flatnonzero((blo[:, 0] <= ahi[ka, 0].max() + pad) & (bhi[:, 0] >= alo[ka, 0].min() - pad)
+                        & (blo[:, 1] <= ahi[ka, 1].max() + pad) & (bhi[:, 1] >= alo[ka, 1].min() - pad))
+    if not len(kb):
+        return out
+    q, t = b[kb], b[kb + 1] - b[kb]
+    rows = max(1, SEG_HITS_PAIRS // len(kb))
     with np.errstate(divide="ignore", invalid="ignore"):
-        for i0 in range(0, n, rows):
-            i1 = min(i0 + rows, n)
-            p, r = a[i0:i1], a[i0 + 1:i1 + 1] - a[i0:i1]
+        for i0 in range(0, len(ka), rows):
+            ii = ka[i0:i0 + rows]
+            p, r = a[ii], a[ii + 1] - a[ii]
             den = r[:, None, 0] * t[None, :, 1] - r[:, None, 1] * t[None, :, 0]
             d0, d1 = q[None, :, 0] - p[:, None, 0], q[None, :, 1] - p[:, None, 1]
             u = (d0 * t[None, :, 1] - d1 * t[None, :, 0]) / den
             v = (d0 * r[:, None, 1] - d1 * r[:, None, 0]) / den
             i, j = np.nonzero((np.abs(den) >= 1e-12) & (u >= 0.0) & (u <= 1.0) & (v >= 0.0) & (v <= 1.0))
-            out.extend(float(x) for x in sa[i0 + i] + u[i, j] * (sa[i0 + i + 1] - sa[i0 + i]))
+            g = ii[i]
+            out.extend(float(x) for x in sa[g] + u[i, j] * (sa[g + 1] - sa[g]))
     return out
 
 
