@@ -4623,6 +4623,7 @@ class Server:
                 if getattr(self, "plan_store", None) is None:
                     self.plan_store = gradingmod.PlanStore(
                         self.mapdata, self._plan_elev, self.road_widths)
+                    self.plan_store.surface = self.surface
                     if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
                         self.plan_store.delegate = self.plan_elsewhere
                 # (plan_elsewhere: an anchor for the worker's store settings)

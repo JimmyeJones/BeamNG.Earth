@@ -252,7 +252,8 @@ class DualCarriagewayTest(unittest.TestCase):
         far = self.feats([[(0, 0), (300, 0)], [(300, 30), (0, 30)]], ["Graben", "Graben"], ["trunk", "trunk"])
         sp = roads.road_specs(near)
         for s_ in sp:
-            self.assertAlmostEqual(s_.width, 9.6 - roads.DUAL_MIN_MEDIAN_M, delta=0.15)
+            self.assertLessEqual(s_.width, 9.6 - roads.DUAL_MIN_MEDIAN_M + 0.01)
+            self.assertGreaterEqual(s_.width, 2 * roads.LANE_W["trunk"] - 0.01)     # (its strips given up, not its lanes)
         w = roads.carriageway("trunk", "paved", False, None, True)
         self.assertTrue(all(abs(s_.width - w) < 1e-9 for s_ in roads.road_specs(far)))
 
@@ -2122,8 +2123,8 @@ class RetainingWallTest(unittest.TestCase):
         """The grading's cut: flat to the core's edge, then 3 m up within a metre: a wall. A natural bank 3 m high over
         3 m (US-163 in Utah, a low eroded bank, 2026-10-29): the terrain draws it, no wall."""
         import grading
-        rh = roads.carriageway("primary", "paved", True, None, False) / 2
-        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
+        edge = grading.flat_half(roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]) \
+            + grading.WALL_FLAT_M
         step = self._walls(lambda n: np.clip((n - edge) / 0.8, 0.0, 1.0) * 3.0)
         self.assertTrue(step, "a cutting's step: a wall")
         bank = self._walls(lambda n: np.clip((n - edge + 1.0) / 3.0, 0.0, 1.0) * 3.0)
@@ -2134,8 +2135,8 @@ class RetainingWallTest(unittest.TestCase):
         (back_top over top), and no trench between: its top reaches past the grading's flat strip (the user,
         2026-10-31: "they float in front of the terrain")."""
         import grading
-        rh = roads.carriageway("primary", "paved", True, None, False) / 2
-        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
+        edge = grading.flat_half(roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]) \
+            + grading.WALL_FLAT_M
         walls = self._walls(lambda n: np.clip((n - edge) / 0.8, 0.0, 1.0) * 6.0 + np.clip(n - edge - 0.8, 0.0, None))   # (deeper than the cap)
         self.assertTrue(walls)
         w = max(walls, key=lambda w: len(w["base"]))
@@ -2149,8 +2150,8 @@ class RetainingWallTest(unittest.TestCase):
         and no further (the Bruce Highway's wall rose through the deck, 2026-10-21), and none under a low deck. With
         BNE_WALL_UNDER_DECK=off: none under the deck, as before."""
         import grading
-        rh = roads.carriageway("primary", "paved", True, None, False) / 2
-        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
+        edge = grading.flat_half(roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]) \
+            + grading.WALL_FLAT_M
         spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
         pts = np.c_[np.arange(0.0, 201.0, 5.0), np.zeros(41), np.full(41, 10.0)]
 
@@ -2182,8 +2183,8 @@ class RetainingWallTest(unittest.TestCase):
         """Assaku's Jarve tee is a minor road: its cutting is walled in stone, but under the deck the wall is the
         abutment's, concrete (the reference photo: sloped concrete walls under the deck)."""
         import grading
-        rh = roads.carriageway("tertiary", "paved", True, None, False) / 2
-        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "tertiary")) + grading.WALL_FLAT_M
+        edge = grading.flat_half(roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["tertiary"]), None)[0]) \
+            + grading.WALL_FLAT_M
         spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["tertiary"]), None)[0]
         pts = np.c_[np.arange(0.0, 201.0, 5.0), np.zeros(41), np.full(41, 10.0)]
 
@@ -2829,6 +2830,59 @@ class NamedMotorwayOverlapTest(unittest.TestCase):
         self.assertGreaterEqual(min(s.width for s in got), roads._mw_floor(2) - 1e-9, "its lanes")
         self.assertAlmostEqual(self.pair(2.0)[0].width, wide, msg="stacked: not beside it")
         self.assertAlmostEqual(self.pair(10.2, levels=[(1, 1.0)])[0].width, wide, msg="at another level")
+
+
+class DividedRoadTest(unittest.TestCase):
+    """US-220 south of Roanoke (37.1852,-79.9362): two lanes a side, the map's lines 8-10.6 m apart, a grass median ~1.6 m
+    wide on the aerials. Each side's lanes and two paved strips (9.6 m) left 0-0.6 m of it."""
+
+    def pair(self, gap, cls="trunk", lanes=("2", "2"), widths=(), names=("Franklin Road",) * 2):
+        f = features([[(0.0, 0.0), (400.0, 0.0)], [(400.0, gap), (0.0, gap)]], [cls, cls], widths=widths)
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array(lanes, dtype=object)
+        f.attrs["name"] = np.array(names)
+        return roads.road_specs(f)
+
+    def test_the_strips_go_before_the_median_and_the_lanes_last(self):
+        lanes = 2 * roads.LANE_W["trunk"]
+        full = self.pair(20.0)[0]
+        self.assertAlmostEqual(full.width, lanes + 2 * roads.EDGE_STRIP_M, msg="room for all of it")
+        for gap in (8.3, 9.0, 10.2, 11.0):
+            got = self.pair(gap)
+            for sp in got:
+                self.assertGreaterEqual(sp.width, lanes - 1e-6, f"{gap} m: its lanes")
+                drive, n = roads.lane_layout(sp)
+                self.assertAlmostEqual(drive / n, roads.LANE_W["trunk"], places=6, msg=f"{gap} m: a lane's width")
+            left = gap - (got[0].width + got[1].width) / 2
+            self.assertGreaterEqual(left, min(roads.DIVIDED_MEDIAN_M, gap - lanes) - 1e-2, f"{gap} m: the median")
+            self.assertLess(got[0].width, full.width, gap)
+
+    def test_lines_too_near_for_the_lanes_never_overlap(self):
+        got = self.pair(7.0, lanes=("3", "2"))
+        self.assertLessEqual((got[0].width + got[1].width) / 2, 7.0 - roads.DUAL_MIN_MEDIAN_M + 1e-6)
+        self.assertGreater(got[0].width, got[1].width, "shared by their lanes")
+
+    def test_what_is_left_alone(self):
+        self.assertAlmostEqual(self.pair(10.0, widths=[(0, 9.0)])[0].width, 9.0, msg="a mapped width")
+        other = self.pair(10.0, names=("Franklin Road", "Access Road"))
+        self.assertAlmostEqual(other[0].width, self.pair(20.0)[0].width, msg="another road beside it")
+
+    def test_each_cells_copy_decides_alike(self):
+        """The kernel pairs a road with what its own cell holds: 9.2 m and 9.6 m (no median) in two cells."""
+        import mapcells
+        k = mapcells.cell_of(LAT, LON)
+        e0 = (mapcells._lon_of(k.x + 1, 1 << k.z) - LON) * M_LON
+        lines = [[(e0 - 200.0, 100.0), (e0 + 200.0, 100.0)], [(e0 + 200.0, 109.4), (e0 + 20.0, 109.4)],
+                 [(e0 + 20.0, 109.4), (e0 - 200.0, 110.4)]]
+        west, east, _ = CellContextTest.split(self, lines, ["trunk"] * 3, [], [0, 2], [0, 1], tag="divided")
+        for f, lanes in ((west, ["2", "2"]), (east, [None, None])):
+            f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+            f.attrs["osm_lanes"] = np.array(lanes, dtype=object)
+            f.attrs["name"] = np.array(["Franklin Road"] * 2)
+        a, b = roads.road_specs(west)[0], roads.road_specs(east)[0]
+        self.assertAlmostEqual(a.width, b.width, msg="its width")
+        self.assertAlmostEqual(a.median, b.median, msg="its median")
+        self.assertLess(a.width, self.pair(20.0)[0].width)
 
 
 class UrbanPerWayTest(unittest.TestCase):

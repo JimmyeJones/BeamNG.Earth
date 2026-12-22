@@ -1077,7 +1077,7 @@ class Plan:
     """One road's grading: vertices (n, 2) in the frame's ENU metres, their target heights, core half width; abut: does
     it lead onto a bridge at its (first, last) vertex (grade_points)."""
     __slots__ = ("xy", "z", "half", "bbox", "abut", "cut", "road_half", "rid", "rank", "max_wall", "bank", "steep",
-                 "widen", "open_tunnel", "surface_width", "mouth")
+                 "widen", "open_tunnel", "surface_width", "mouth", "fit")
 
     def __init__(self, xy, z, half, abut=(False, False), cut=None, road_half=None):
         self.xy, self.z, self.half, self.abut = xy, z, float(half), (bool(abut[0]), bool(abut[1]))
@@ -1096,6 +1096,9 @@ class Plan:
         # (merge_plan_set: planset trim_core; _plan_flags' PLAN_MOUTH_A / B, gradebins MOUTH_MET)
         self.mouth = (False, False)
         self.widen = None               # (n,) m its core and carriageway are wider each side there (hairpin_cores) or None
+        # its road as drawn: (half its flat ground, half its carriageway, the drawn tapers' points (k, 3): x, y, m wider
+        # each side there, or None), laid out once the plan set is made (fit_cores), or None: as planned
+        self.fit = None
         pad = half + T_MAX
         self.bbox = (xy[:, 0].min() - pad, xy[:, 1].min() - pad, xy[:, 0].max() + pad, xy[:, 1].max() + pad)
 
@@ -1941,6 +1944,7 @@ def _replan(p, xy, z, abut=None, cut=False):
     q.open_tunnel = bool(getattr(p, "open_tunnel", False))
     q.surface_width = getattr(p, "surface_width", False)
     q.mouth = getattr(p, "mouth", (False, False))
+    q.fit = getattr(p, "fit", None)
     set_widen(q, getattr(p, "widen", None))
     return q
 
@@ -2823,6 +2827,11 @@ def hairpin_cores(plans, specs, frame):
     return n
 
 
+def _all_town(lat, lon):
+    """road_specs' urban_fn with town everywhere (_Planner._cores: the town test's other answer)."""
+    return np.ones(np.shape(lat), bool)
+
+
 def set_widen(p, widen):
     """Plan p's widen (hairpin_cores; None: none), its box grown to reach as far."""
     p.widen = widen
@@ -2852,6 +2861,176 @@ def shoulder(spec):
                                                                           or roadsmod._arterial(spec))):
         return spec.walk + SIDEWALK_MARGIN_M
     return SHOULDER_M
+
+
+def flat_half(spec):
+    """Half the flat ground across a road drawn with spec (roads.Spec): its carriageway and its shoulder, and no more
+    (the drivers of what stands beside it ask it too: roads.slope_rocks, roads.retaining_walls). A town street's sidewalk
+    keeps the flat ground it had while the core was a guess at the widest the class can be."""
+    base = shoulder(spec._replace(urban=False)) if spec.urban else shoulder(spec)
+    half = spec.width / 2 + base
+    if spec.urban and spec.kind in roadsmod.BUILT and not spec.mountain and spec.street is None:
+        guess = roadsmod.carriageway(spec.cls, spec.kind, True, None, spec.oneway)
+        if spec.median:
+            guess = roadsmod.dual_cap(spec.median, guess)
+        half = max(half, min(guess / 2 + base, spec.width / 2 + shoulder(spec)))
+    return half
+
+
+def _smooth01(t):
+    t = np.clip(t, 0., 1.)
+    return t * t * (3. - 2. * t)
+
+
+FIT_ON = os.environ.get("BNE_FIT_CORES", "on") != "off"
+FIT_MIN_M = 0.02            # m: a drawn core this near the planned one is the same
+FIT_DZ_M = (0.1, 0.4)       # m of height between two roads side by side from / to which the planned core is kept there
+FIT_GAP_M = 4.0             # m between two planned cores over which that fades out
+FIT_ABUT_M = (10.0, 25.0)   # m along a road from a bridge's end up to / from which its planned core stays / its drawn one is
+FIT_RUN = 2.0               # m of room a metre of height between two roads needs (their ground's slope, 1 in 2)
+FIT_KEEP_K = 1.3            # (nearly the planned core is the planned core: no sliver taken off it)
+FIT_STEP_M = 3.0            # m between the points a neighbour's line is read at
+
+
+def fit_cores(plans):
+    """Lays each road's flat ground out as wide as the road is drawn (Plan.fit), on its finished plan (in place). A
+    road's heights, its junctions and its clearances are planned with the widest carriageway its class can have; as the
+    width of the ground too, that flattened a slip road's surroundings 14 m wide under an 8 m road. Where another road
+    lies beside it at another height (FIT_DZ_M, their planned cores within FIT_GAP_M) on a cutting's walls
+    and at a bridge's end the planned core stays: the ground between the two is shared out by it, and narrowed it stepped along their edges.
+    A plan's points read only the roads within reach of it (_keys), so every caller lays out the same ground.
+    Returns the plans' PlanPack."""
+    todo, halves = [], {}
+    for i, p in enumerate(plans):
+        fit = getattr(p, "fit", None)
+        if fit is None or len(p.xy) < 2:
+            continue
+        xy = np.asarray(p.xy, np.float64)[:, :2]
+        full = np.full(len(xy), float(fit[0]))
+        if fit[2] is not None:      # (the drawn tapers: at the nearest of the road's points they were read at)
+            t = np.asarray(fit[2], np.float64)
+            full += t[np.argmin(((xy[:, None] - t[None, :, :2]) ** 2).sum(2), axis=1), 2]
+        old = float(p.half) + (0. if p.widen is None else np.asarray(p.widen, np.float64))
+        if float(np.max(np.abs(full - old))) > FIT_MIN_M:
+            todo.append((i, xy, full, old + np.zeros(len(xy))))
+    if not todo:
+        return PlanPack(plans)
+    keep = _fit_beside(plans, todo)
+    o = 0
+    for i, xy, full, old in todo:
+        p = plans[i]
+        k = keep[o:o + len(xy)]
+        o += len(xy)
+        if p.cut is not None:
+            walled = np.isfinite(np.asarray(p.cut)[:, (0, 3)]).any(axis=1)
+            k = np.maximum(k, np.maximum(np.r_[walled, False], np.r_[False, walled]))
+        if p.abut[0] or p.abut[1]:      # (the fill a bridge's end stands on)
+            s = np.r_[0., np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+            for at, d in zip(p.abut, (s, s[-1] - s)):
+                if at:
+                    k = np.maximum(k, 1. - _smooth01((d - FIT_ABUT_M[0]) / (FIT_ABUT_M[1] - FIT_ABUT_M[0])))
+        half = full + (old - full) * k
+        base = float(half.min())
+        q = _replan(p, p.xy, p.z, cut=True)
+        q.half = base
+        q.road_half = min(float(p.road_half), base)
+        q.fit = None
+        set_widen(q, half - base if float(half.max()) - base > FIT_MIN_M else None)
+        plans[i] = q
+        halves[i] = (float(p.half), float(p.road_half), float(p.fit[0]), min(float(p.fit[1]), float(p.fit[0])))
+    # (the carriageway that holds its ground against another road's, by segment: the planned one where the planned core
+    # is kept, the drawn one where the drawn is laid out; Plan.widen widens both by the same)
+    pack = PlanPack(plans)
+    rh = np.array(pack.rh, np.float64)
+    of, h = np.asarray(pack.of), np.asarray(pack.h, np.float64)
+    order = np.argsort(of, kind="stable")
+    at = np.searchsorted(of[order], [(i, i + 1) for i in halves])
+    for (h0, r0, h1, r1), (a, b) in zip(halves.values(), at):
+        k = order[a:b]
+        t = np.clip((h[k] - h1) / (h0 - h1), 0., 1.) if abs(h0 - h1) > 1e-6 else np.zeros(len(k))
+        rh[k] = np.minimum(r1 + (r0 - r1) * t + np.maximum(h[k] - max(h0, h1), 0.), h[k])
+    pack.rh = rh
+    return pack
+
+
+def _fit_beside(plans, todo):
+    """How far the planned core is kept at each vertex of fit_cores' todo ((n,) 0..1, one road after another): 1 where
+    the nearest point of another road within reach lies at another height than this road has beside that point (its own
+    height at the vertex would tell the road's next piece up a hill for another level), or, for a core drawn wider than
+    planned, wherever another road is: it takes no ground from any."""
+    n = np.array([len(t[1]) for t in todo])
+    out = np.zeros(int(n.sum()))
+    act = np.concatenate([np.abs(t[2] - t[3]) > FIT_MIN_M for t in todo])
+    at = np.flatnonzero(act)
+    vxy = np.concatenate([t[1] for t in todo])[act]
+    vz = np.concatenate([np.asarray(plans[t[0]].z, np.float64) for t in todo])[act]
+    vh = np.concatenate([np.maximum(t[2], t[3]) for t in todo])[act]
+    vn = np.concatenate([np.minimum(t[2], t[3]) for t in todo])[act]
+    vw = np.concatenate([t[2] > t[3] for t in todo])[act]
+    vr = np.repeat([int(plans[t[0]].rid) for t in todo], n)[act]
+    vp = np.repeat(np.arange(len(todo)), n)[act]
+    lines = [(j, p) for j, p in enumerate(plans) if len(p.xy) >= 2]
+    a = np.concatenate([np.asarray(p.xy, np.float64)[:-1, :2] for _j, p in lines])
+    b = np.concatenate([np.asarray(p.xy, np.float64)[1:, :2] for _j, p in lines])
+    za = np.concatenate([np.asarray(p.z, np.float64)[:-1] for _j, p in lines])
+    zb = np.concatenate([np.asarray(p.z, np.float64)[1:] for _j, p in lines])
+    m = np.array([len(p.xy) - 1 for _j, p in lines])
+    h = np.repeat([float(p.half) + (0. if p.widen is None else float(np.max(p.widen))) for _j, p in lines], m)
+    drawn = np.repeat([float(p.half) if getattr(p, "fit", None) is None else min(float(p.half), float(p.fit[0]))
+                       for _j, p in lines], m)
+    r = np.repeat([int(p.rid) if p.rid >= 0 else -1 - j for j, p in lines], m)     # (a tunnel's mouth: no road's id)
+    reach = float(vh.max()) + float(h.max()) + FIT_GAP_M
+    lo, hi = vxy.min(0) - reach, vxy.max(0) + reach
+    near = ~((np.maximum(a, b) < lo).any(1) | (np.minimum(a, b) > hi).any(1))
+    a, b, za, zb, h, r, drawn = (v[near] for v in (a, b, za, zb, h, r, drawn))
+    if not len(a):
+        return out
+    # (each segment as points at most FIT_STEP_M apart, its two ends among them)
+    k = np.maximum(np.ceil(dnp.hypot(*(b - a).T) / FIT_STEP_M).astype(np.int64), 1) + 1
+    seg = np.repeat(np.arange(len(a)), k)
+    t = (np.arange(len(seg)) - np.repeat(np.cumsum(k) - k, k)) / (np.repeat(k, k) - 1)
+    pts = a[seg] + (b - a)[seg] * t[:, None]
+    zs, hs, rs = za[seg] + (zb - za)[seg] * t, h[seg], r[seg]
+    vc = ((vxy - lo) // reach).astype(np.int64)
+    pc = ((pts - lo) // reach).astype(np.int64)
+    w = int(max(pc[:, 1].max(), vc[:, 1].max())) + 3
+    key = (pc[:, 0] + 1) * w + pc[:, 1] + 1
+    order = np.argsort(key, kind="stable")
+    key = key[order]
+    vi, pi, di = [], [], []
+    for dx in (0, 1, 2):            # (a row of three cells at a time: consecutive keys)
+        c = (vc[:, 0] + dx) * w + vc[:, 1] + 1
+        i0, i1 = np.searchsorted(key, c - 1), np.searchsorted(key, c + 1, side="right")
+        cnt = i1 - i0
+        v = np.repeat(np.arange(len(vxy)), cnt)
+        q = order[np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt) + np.repeat(i0, cnt)]
+        d2 = ((pts[q] - vxy[v]) ** 2).sum(1)
+        ok = (d2 < (vh[v] + hs[q] + FIT_GAP_M) ** 2) & (rs[q] != vr[v])
+        vi.append(v[ok])
+        pi.append(q[ok])
+        di.append(np.sqrt(d2[ok]))
+    v, q, d = np.concatenate(vi), np.concatenate(pi), np.concatenate(di)
+    if not len(v):
+        return out
+    # this road's height beside each point: at the vertex of the road nearest to it
+    o = np.lexsort((v, d, q, vp[v]))
+    pv, pq = vp[v][o], q[o]
+    first = np.r_[True, (pv[1:] != pv[:-1]) | (pq[1:] != pq[:-1])]
+    own = np.empty(len(v))
+    own[o] = vz[v[o][first]][np.cumsum(first) - 1]
+    # each other road's point nearest to the vertex
+    o = np.lexsort((q, d, rs[q], v))
+    v, q, d, own = v[o], q[o], d[o], own[o]
+    first = np.r_[True, (v[1:] != v[:-1]) | (rs[q][1:] != rs[q][:-1])]
+    v, q, d, own = v[first], q[first], d[first], own[first]
+    dz = np.abs(zs[q] - own)
+    f = _smooth01((dz - FIT_DZ_M[0]) / (FIT_DZ_M[1] - FIT_DZ_M[0]))
+    # (none where the roads as drawn leave room between them for the slope from the one to the other)
+    f *= _smooth01((FIT_RUN * dz + 2. - (d - vn[v] - drawn[seg[q]])) / 2.)
+    f[vw[v]] = 1.
+    f *= _smooth01((vh[v] + hs[q] + FIT_GAP_M - d) / FIT_GAP_M)
+    np.maximum.at(out, at[v], np.minimum(FIT_KEEP_K * f, 1.))
+    return out
 
 
 def _twin_trimmed(secs):
@@ -3314,6 +3493,10 @@ class _Planner:
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
         # one solve's approach into the next as its ground: Dartford's south portal 0.22 m lower each solve, t1k)
         nt = [(f, p) for f, p in plans if TUNNEL_TAG not in f]
+        fits = {f: p.fit for f, p in base if getattr(p, "fit", None) is not None}
+        for f, p in nt:             # (the plans made again above)
+            if p.fit is None:
+                p.fit = fits.get(f)
         same = len(nt) == len(base) and all(a[0] == b[0] and a[1] is b[1] for a, b in zip(nt, base))
         return plans, keeps, covers, opens, (None if same else list(base))
 
@@ -3499,6 +3682,90 @@ class _Planner:
             return stage
         return [(fid, p) for fid, p in got if TUNNEL_TAG not in fid]
 
+    def _town_specs(self, feats):
+        """(road_specs, road_tapers) of a roads layer as the road tiles draw it, with the land cover's town test
+        (surface.Surface.urban, PlanStore.surface; its cells fetched first), or None without one or where some of it
+        could not be read (the reader short: the plans made again)."""
+        surf = getattr(self.store, "surface", None)
+        if surf is None:
+            return None
+        import mapcells
+        import revisit
+        import surface as surfacemod
+        ll = np.asarray(feats.lonlat, np.float64)
+        try:
+            for k in mapcells.cells_for_points(*surfacemod.warp(ll[:, 1], ll[:, 0])):
+                if not self.md.has(k, "landcover"):
+                    self.md.cell(k, layers=("landcover",), kind="demand")
+        except Exception as e:          # (offline: the widest its class can be, below)
+            _caught(e)
+            log.debug("grading: land cover: %s: %s", type(e).__name__, e)
+            revisit.fault()
+            return None
+        f0 = revisit.thread_faults()
+        out = (roadsmod.road_specs(feats, surf.urban, self.widths), roadsmod.road_tapers(feats, surf.urban, self.widths))
+        return None if revisit.thread_faults() != f0 else out
+
+    def _cores(self, feats, specs):
+        """Per feature of a cell's roads: ((half of the flat ground, half of the carriageway) m, [(width, tapers)]) of the
+        road as the road tiles draw it, None for none. The widest of its copies in every cell it spans: the town test
+        pools a way's pieces by cell, so two cells can draw one road 7.2 and 9.5 m wide, and the ground must be the same
+        whichever cell plans it. Where the town test cannot be asked: the wider of its two answers."""
+        copies, seen = {}, {}       # feature: [(spec, tapers) of each copy] or None; layer: its _town_specs
+        for i, sp in enumerate(specs):
+            if sp is None or sp.cls in UNGRADED:
+                continue
+            fid = str(feats.ids[i])
+            ctx = roadsmod._context_layers(feats, i, 0.0)
+            rows = []
+            for f, k in (roadsmod._ctx_copies(ctx, fid) if ctx else ()):
+                if id(f) not in seen:
+                    seen[id(f)] = self._town_specs(f)
+                got = seen[id(f)]
+                if got is None:
+                    rows = None
+                    break
+                if got[0][k] is not None:
+                    rows.append((got[0][k], got[1][k]))
+            copies[i] = rows or None
+        out = [None] * len(specs)
+        town = None
+        for i, rows in copies.items():
+            if rows is None:
+                if town is None:
+                    town = (roadsmod.road_specs(feats, _all_town, self.widths),
+                            roadsmod.road_tapers(feats, _all_town, self.widths),
+                            roadsmod.road_tapers(feats, None, self.widths))
+                rows = [(specs[i], town[2][i])] + ([(town[0][i], town[1][i])] if town[0][i] is not None else [])
+            # (the carriageway that holds its ground against another road's is the driving width: a town street's parking
+            # lanes give way to the road beside them)
+            out[i] = ((max(flat_half(sp) for sp, _t in rows), min(specs[i].width, max(sp.width for sp, _t in rows)) / 2),
+                      [(sp.width, t) for sp, t in rows if t and not sp.mountain])     # (a pass road's: hairpin_cores)
+        return out
+
+    def _set_fits(self, feats, plans):
+        """Plan.fit of a cell's road plans [(fid, Plan)]: their roads as drawn (_cores, their tapers read at the plan's
+        points)."""
+        if not FIT_ON or not plans:
+            return
+        cores = self._cores(feats, roadsmod.road_specs(feats, None, self.widths))
+        for fid, p in plans:
+            i = feats.index(fid)
+            if i < 0 or cores[i] is None or p.steep or p.surface_width:
+                continue
+            (half, road_half), tapers = cores[i]
+            pts = None
+            if tapers:
+                la, lo, _ = self.frame.enu_to_geodetic(p.xy[:, 0], p.xy[:, 1], 0.)
+                ex = np.zeros(len(p.xy))
+                for w, tp in tapers:
+                    ws = roadsmod.taper_widths(w, tp, lo, la)
+                    if ws is not None:
+                        ex = np.maximum(ex, (np.asarray(ws, np.float64) - w) / 2.)
+                if float(ex.max()) > FIT_MIN_M:
+                    pts = np.c_[np.asarray(p.xy, np.float64)[:, :2], ex]
+            p.fit = (float(half), float(road_half), pts)
+
     def _make_cell_roads(self, key):
         """(feats, plans, keeps) of cell key: its roads (the map's), the plans of its roads on the ground (and its
         railways' beds) within its own box and its ungraded roads' strips, or None when its roads could not be fetched.
@@ -3522,7 +3789,7 @@ class _Planner:
             return None
         plans = []
         if feats is not None and len(feats):
-            specs = roadsmod.road_specs(feats, None, self.widths)
+            specs = roadsmod.planning_specs(feats, self.widths)
             placement = roadsmod.placement_context([feats], None, self.widths)     # (as the road tiles draw them)
             parts, ids, clipped, rings, pids = [], [], [], [], []
             rough = [] if drivefeat.UNPAVED else None       # (BNE_UNPAVED: each part's mapped grade, rough_gain)
@@ -3834,6 +4101,7 @@ class _Planner:
                 for fid, p in plans:
                     kept.extend((fid, q) for q in trim_plan(p, own if quad is None else quad))
                 plans = kept
+            self._set_fits(feats, plans)
         else:
             keeps = []
         return feats, plans, keeps
@@ -3855,7 +4123,7 @@ class _Planner:
             feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
         if feats is not None and len(feats):
             if specs is None:
-                specs = roadsmod.road_specs(feats, None, self.widths)
+                specs = roadsmod.planning_specs(feats, self.widths)
             placement = roadsmod.placement_context([feats], None, self.widths)     # (as _make_cell's parts)
             rows = []
             for i in range(len(feats)):
@@ -8648,7 +8916,12 @@ class _Planner:
         plans = [got[k] for k in sorted(got)]
         # (the pieces of one road a cell edge cut apart meet at one height too, WELD_ON; a side road starts at the
         # main's painted edge, not in its middle, TRIM_SIDE_MOUTHS_ON)
-        out = (plans, merge_plan_set(plans))
+        pack = merge_plan_set(plans)
+        # (the drawn width last, on the finished plans; a tunnel's portal reads the cells next to it alone, too few to
+        # say what lies beside a road: roads_only as planned)
+        if FIT_ON and not roads_only and any(getattr(p, "fit", None) is not None for p in plans):
+            pack = fit_cores(plans)
+        out = (plans, pack)
         with self.lock:
             stages = self.__dict__.get("_road_stages", {})
             # (not while a cell's fetch failed: it is asked again; the roads' plans alone: a cell's road stage is its
@@ -9252,6 +9525,10 @@ def mapped_plan(p, fn):
     q.open_tunnel = getattr(p, "open_tunnel", False)
     q.surface_width = getattr(p, "surface_width", False)
     q.mouth = getattr(p, "mouth", (False, False))
+    fit = getattr(p, "fit", None)
+    if fit is not None and fit[2] is not None:
+        fit = (*fit[:2], np.c_[fn(fit[2][:, :2]), fit[2][:, 2]])
+    q.fit = fit
     set_widen(q, getattr(p, "widen", None))
     return q
 
@@ -9270,6 +9547,7 @@ class PlanStore:
         self.tunnel_raw = None
         self.dem = None
         self.shared = None
+        self.surface = None     # the process's surface.Surface: the roads' widths as the tiles draw them (_town_specs)
         # delegate(cell key): has another process plan the cell (its plans come through shared), returning when it has
         # or could not; None: every cell is planned where it is asked for. The server's own process sets it
         # (earthd.Server.plan_elsewhere): a first visit's far tiles, lakes and tunnels asked it for ~20 cells' plans,
@@ -9621,6 +9899,7 @@ def trim_plan(p, box):
             q.surface_width = getattr(p, "surface_width", False)
             m = getattr(p, "mouth", (False, False))
             q.mouth = (m[0] and i == 0 and t0 == 0.0, m[1] and j == n - 1 and t1 == 1.0)
+            q.fit = getattr(p, "fit", None)
             set_widen(q, pw)
             out.append(q)
         i = j + 1

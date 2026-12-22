@@ -157,8 +157,69 @@ def plan_line(x0, x1, y, kind="paved", cls="residential", w=6.0):
     z = grading.smooth_profile(slope_ground(xy[:, 0], xy[:, 1]), (x1 - x0) / 199, grading.SIGMA_M)
     keep = np.r_[np.arange(0, 199, 8), 199]
     spec = roads.Spec(w, kind, False, cls)
-    width = roads.carriageway(cls, kind, True) if kind in roads.BUILT else w
-    return grading.Plan(xy[keep], z[keep], width / 2 + grading.shoulder(spec)), spec
+    return grading.Plan(xy[keep], z[keep], grading.flat_half(spec)), spec
+
+
+class DrawnCoreTest(unittest.TestCase):
+    """The ground is flat across the road as it is drawn and its shoulder, no wider: the ramps of the Springfield
+    interchange (38.7900,-77.1800), drawn 8.3 m wide, lay on 16 m of flat ground (their class's 14 m, a carriageway's)."""
+
+    def planner(self, feats, urban=None):
+        class Md:
+            def cell(self, key, layers=(), kind=None):
+                return types.SimpleNamespace(layers={"roads": feats})
+
+            def has(self, key, layer):
+                return True
+        store = types.SimpleNamespace(surface=None if urban is None else types.SimpleNamespace(urban=urban))
+        return grading._Planner(FRAME, Md(), lambda la, lo: np.zeros(np.shape(la)), store=store)
+
+    def cores(self, feats, urban=None):
+        return self.planner(feats, urban)._cores(feats, roads.road_specs(feats))
+
+    def ramp(self, lanes="1"):
+        f = features([[(0.0, 0.0), (300.0, 0.0)]], ["motorway"])
+        f.rules["subclass"] = rules([(0, "link")])
+        f.rules["oneway"] = rules([(0, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array([lanes], dtype=object)
+        return f
+
+    def test_a_ramp_is_graded_as_wide_as_it_is_drawn(self):
+        for lanes in ("1", "2"):
+            f = self.ramp(lanes)
+            sp = roads.road_specs(f)[0]
+            self.assertTrue(sp.link)
+            self.assertAlmostEqual(sp.width, roads.LINK_M[int(lanes)])
+            for urban in (None, lambda la, lo: np.ones(np.shape(la), bool)):
+                (half, road_half), _t = self.cores(f, urban)[0]
+                self.assertAlmostEqual(road_half, sp.width / 2)
+                self.assertAlmostEqual(half, sp.width / 2 + grading.SHOULDER_M)
+
+    def test_the_town_test_decides_as_for_the_drawn_road(self):
+        f = features([[(0.0, 0.0), (300.0, 0.0)]], ["residential"])
+        town = lambda la, lo: np.ones(np.shape(la), bool)       # noqa: E731
+        country = lambda la, lo: np.zeros(np.shape(la), bool)   # noqa: E731
+        t, c = roads.road_specs(f, town)[0], roads.road_specs(f, country)[0]
+        self.assertGreater(t.width, c.width + 1.0)
+        self.assertAlmostEqual(self.cores(f, country)[0][0][0], c.width / 2 + grading.RURAL_MINOR_SHOULDER_M)
+        self.assertGreaterEqual(self.cores(f, town)[0][0][0], t.width / 2 + grading.RURAL_MINOR_SHOULDER_M)
+        self.assertAlmostEqual(self.cores(f, town)[0][0][1], c.width / 2, msg="its parking lanes hold no ground")
+        self.assertGreaterEqual(self.cores(f, None)[0][0][0], t.width / 2, "not known: it covers either")
+
+    def test_a_copy_in_each_cell_gives_one_core(self):
+        """The town test pools a way's pieces by cell: a road drawn as a street in one cell and a country road in the
+        next has the wider's ground whichever cell plans it."""
+        a, b = (features([[(0.0, 0.0), (300.0, 0.0)]], ["residential"]) for _ in range(2))
+        specs = roads.road_specs(a)
+        town = lambda la, lo: np.ones(np.shape(la), bool)       # noqa: E731
+        wide = roads.road_specs(b, town)
+        for f in (a, b):
+            g = self.planner(f)
+            with unittest.mock.patch.object(roads, "_context_layers", lambda feats, i, r: [a, b]), \
+                    unittest.mock.patch.object(g, "_town_specs",
+                                               lambda f: (specs, [()]) if f is a else (wide, [()])):
+                got = g._cores(f, specs)[0][0]
+            self.assertAlmostEqual(got[0], grading.flat_half(wide[0]))
 
 
 class GradePointsTest(unittest.TestCase):
