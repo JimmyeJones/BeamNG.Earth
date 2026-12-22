@@ -917,7 +917,7 @@ class Vegetation:
                 _mask_polys(lu, paved, chm, 0.0, select=lu.attrs["subtype"].astype(str) == "pedestrian")
             if inf is not None and len(inf) and inf.attrs.get("class") is not None:
                 _mask_polys(inf, paved, chm, 0.0,
-                            select=np.isin(inf.attrs["class"].astype(str), ("parking", "bus_station")))   # (a bus station's yard: no bushes)
+                            select=np.isin(inf.attrs["class"].astype(str), ("parking", "bus_station", "apron")))   # (a bus station's yard, an apron: no bushes)
             if lu is not None and len(lu) and lu.attrs.get("class") is not None:
                 lclass = lu.attrs["class"].astype(str)
                 _mask_polys(lu, orchard, chm, 0.0, select=lclass == "orchard")

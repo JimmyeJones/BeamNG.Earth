@@ -1145,6 +1145,14 @@ PLAZA_CLASSES = {"pedestrian", "plaza"}
 # stone, as West Coast USA's yard (the gravel layer), 2026-10-26
 YARD_CLASSES = {"substation"}
 HELIPAD_CLASSES = {"helipad"}
+# An airfield's pavement (OSM aeroway=apron polygons, aeroway=taxiway and runway lines: Overture infrastructure classes
+# apron, taxiway, runway): asphalt like a lot (the BeamMP test 2026-12-21: W91's 21 taxiways and 5 aprons were drawn
+# as grass, only its OurAirports runway paved). An apron or a taxiway is paved unless its surface says otherwise (most
+# untagged ones are); a runway line only when its surface says paved (the paved runways are OurAirports' pads already,
+# airportgrade.runway_pads; a grass strip stays grass). A line is buffered to half its width= tag, else the default.
+AIRFIELD_AREA_CLASSES = {"apron"}
+AIRFIELD_LINE_WIDTH_M = {"taxiway": 7.5, "runway": 18.0}     # (FAA design group I: 25 ft taxiways, 60 ft runways)
+AIRFIELD_PAVED = {"paved", "asphalt", "concrete", "concrete:plates", "concrete:lanes", "chipseal", "bitumen", "tarmac"}
 # Crop rows (Overture land_use class farmland). The physics is one dirt polygon — a striped 2 m grid would rumble —
 # and the photo draws the furrows (photo_fields), under the lots and the carriageways.
 FARM_CLASSES = {"farmland"}
@@ -1188,6 +1196,7 @@ def paint_lots(idx, lat, lon, feats_list, us_looks=None):
     idx = paint_plazas(idx, lat, lon, feats_list, us_looks)
     idx = _paint(idx, lat, lon, feats_list, _yards, LOOSE)
     idx = _paint(idx, lat, lon, feats_list, _helipads, ASPHALT)
+    idx = paint_pads(idx, lat, lon, airfield_pads(feats_list))
     return _paint(idx, lat, lon, feats_list, _parking, ASPHALT)
 
 
@@ -1390,9 +1399,102 @@ def pads_mask(frame, x0, y0, size, px, pads):
     return None if a is None else np.round(a * 255.0).astype(np.uint8)
 
 
-def lot_pads(feats_list):
-    """Parking-lot outer rings as (lat, lon) pads for the photo painters (class parking, not grass or gravel)."""
+def _feature_tags(feats, i):
+    import json
+    raw = feats.attrs.get("tags")
+    if raw is None:
+        return {}
+    try:
+        t = json.loads(str(raw[i]) or "{}")
+    except ValueError:
+        return {}
+    return t if isinstance(t, dict) else {}
+
+
+def _width_m(v, default):
+    try:
+        w = float(str(v).lower().replace("m", "").strip())
+    except ValueError:
+        return default
+    return w if 2.0 <= w <= 120.0 else default
+
+
+_AIRFIELD_MEMO = {}
+
+
+def airfield_pads(feats_list):
+    """[(lat (k,), lon (k,))] of the airfields' pavement in feats_list (AIRFIELD_*: the aprons' outer rings, the
+    taxiways and the paved runway lines buffered to their width). Memoized per Features (cells are immutable)."""
+    out = []
+    for feats in feats_list or ():
+        if feats is None or len(feats) == 0 or feats.attrs.get("class") is None:
+            continue
+        key = id(feats)
+        got = _AIRFIELD_MEMO.get(key)
+        if got is None or got[0] is not feats:
+            got = (feats, _airfield_pads_of(feats))
+            _AIRFIELD_MEMO[key] = got
+            while len(_AIRFIELD_MEMO) > 512:
+                _AIRFIELD_MEMO.pop(next(iter(_AIRFIELD_MEMO)))
+        out.extend(got[1])
+    return out
+
+
+def _airfield_pads_of(feats):
+    import parking
+    cls = feats.attrs["class"].astype(str)
+    want = np.flatnonzero(np.isin(cls, list(AIRFIELD_AREA_CLASSES | set(AIRFIELD_LINE_WIDTH_M))))
+    if not len(want):
+        return []
+    surf = feats.attrs.get("surface")
     pads = []
+    for i in want:
+        tags = _feature_tags(feats, i)
+        s_ = str((surf[i] if surf is not None else "") or tags.get("surface") or "").strip().lower()
+        if s_ in ("nan", "none"):
+            s_ = ""
+        c = cls[i]
+        if c == "runway" and s_ not in AIRFIELD_PAVED:
+            continue
+        if s_ in parking.LOT_UNPAVED or (s_ and s_ not in AIRFIELD_PAVED and c != "apron"):
+            continue
+        if c in AIRFIELD_AREA_CLASSES:
+            if int(feats.kind[i]) != mapgeom.POLYGON:
+                continue
+            for part in feats.parts(i):
+                if part and len(part[0]) >= 3:
+                    ring = np.asarray(part[0], np.float64)
+                    pads.append((ring[:, 1].copy(), ring[:, 0].copy()))
+            continue
+        if int(feats.kind[i]) != mapgeom.LINE:
+            continue
+        half = 0.5 * _width_m(tags.get("width"), AIRFIELD_LINE_WIDTH_M[c])
+        for part in feats.parts(i):
+            for ln in part:
+                ln = np.asarray(ln, np.float64)
+                if len(ln) < 2:
+                    continue
+                la0 = float(ln[:, 1].mean())
+                kx = 111320.0 * dmath.cos(math.radians(la0))
+                lo0 = float(ln[:, 0].mean())
+                xy = np.column_stack(((ln[:, 0] - lo0) * kx, (ln[:, 1] - la0) * 110574.0))
+                d = np.diff(xy, axis=0)
+                L = dnp.hypot(d[:, 0], d[:, 1])
+                for (a, b), l_ in zip(zip(xy[:-1], xy[1:]), L):
+                    if l_ < 0.05:
+                        continue
+                    u = (b - a) / l_
+                    n = np.array([-u[1], u[0]]) * half
+                    a2, b2 = a - u * half * 0.5, b + u * half * 0.5     # (a little past each node: joints closed)
+                    q = np.array([a2 + n, b2 + n, b2 - n, a2 - n])
+                    pads.append((la0 + q[:, 1] / 110574.0, lo0 + q[:, 0] / kx))
+    return pads
+
+
+def lot_pads(feats_list):
+    """Parking-lot outer rings as (lat, lon) pads for the photo painters (class parking, not grass or gravel), and the
+    airfields' pavement (airfield_pads)."""
+    pads = list(airfield_pads(feats_list))
     for feats in feats_list:
         if feats is None or len(feats) == 0:
             continue
