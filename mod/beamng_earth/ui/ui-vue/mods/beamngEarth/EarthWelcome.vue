@@ -21,6 +21,7 @@
       <div v-if="welcomeTitle" class="server" :class="{ ok: connected, bad: connected === false }">
         <span class="dot"></span>
         <span v-if="connected">{{ t('welcome.worldServerConnectedTheWorld') }}</span>
+        <span v-else-if="connected === false && serverProblem">{{ serverProblem }}</span>
         <span v-else-if="connected === false">{{ t('welcome.worldServerNotRunningStart') }} <b>{{ t('welcome.runServer') }}</b> {{ t('welcome.windowsOr') }} <b>{{ t('welcome.runServerSh') }}</b> {{ t('welcome.linuxFromTheBeamNGEarth') }}</span>
         <span v-else>{{ t('welcome.checkingTheWorldServer') }}</span>
       </div>
@@ -84,6 +85,7 @@ import { openLink } from "./earthSettingsStore.js"
 const DOC_URL = "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/TELEMETRY.md"
 const rootEl = ref(null)
 const connected = ref(null)
+const serverProblem = ref("")     // (a server runs, but this game cannot use it: net.lua problem())
 const privacy = reactive({ needed: false, telemetry: false, perf: false, net: false })
 const privacyLoaded = ref(false)
 const disclosureReady = ref(false)
@@ -157,6 +159,7 @@ function poll() {
     if (closed || request !== mapRequest || Date.now() >= mapDeadline) return
     mapDeadline = 0
     connected.value = s ? !!s.connected : false
+    serverProblem.value = (s && s.serverProblem) || ""
   })
 }
 

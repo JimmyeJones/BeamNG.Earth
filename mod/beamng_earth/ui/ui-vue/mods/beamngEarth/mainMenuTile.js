@@ -21,7 +21,8 @@ const HIDDEN_ATTR = "data-beamng-earth-hidden"
 // the Lua the click runs: the level list's own start, at the "Where you left off" spawn point
 export const START_LUA = `freeroam_freeroam.startFreeroamByName(${JSON.stringify(LEVEL)}, ${JSON.stringify(SPAWN)})`
 // the companion server, as net.lua sees it (its port, and whose server it is, are found there; an attempt of net's own
-// is asked for when there is no connection, never a wait in the game's frame): 'up', 'down' or 'checking'
+// is asked for when there is no connection, never a wait in the game's frame): 'up', 'down', 'checking', or why a running
+// one is no use: 'stuck', 'moved' (the app's, for another user folder), 'other' (another game's)
 export const SERVER_LUA = "(function() local ok, v = pcall(function() return require('beamngEarth/net').menuStatus() end) " +
   "return ok and v or 'down' end)()"
 const SERVER_AGAIN_MS = 1000
@@ -36,7 +37,7 @@ let stopWatch = null
 let generation = 0       // bumped by stopTile and each menu read: a late reply of an older one does nothing
 let observer = null
 let tile = null
-let serverUp = null
+let serverUp = null, serverWhy = "down"
 const english = (_key, fallback) => fallback
 let translate = english
 
@@ -54,6 +55,7 @@ function checkServer() {
         return
       }
       serverUp = up === "up"
+      serverWhy = up
       paintServer()
     })
   } catch (e) { /* no answer: no note */ }
@@ -77,7 +79,9 @@ function paintServer() {
       "background:rgba(0,0,0,.65);color:#ffb08a;font-size:.55em;font-style:italic;white-space:nowrap"
     ;(tile.querySelector(".label-container") || tile).append(note)
   }
-  const label = translate("menu.serverDown", "Server not running")
+  const label = serverWhy === "stuck" ? translate("menu.serverStuck", "Server is stuck")
+    : serverWhy === "moved" || serverWhy === "other" ? translate("menu.serverOther", "Server runs for another game folder")
+      : translate("menu.serverDown", "Server not running")
   if (note.textContent !== label) note.textContent = label
 }
 

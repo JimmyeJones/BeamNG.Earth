@@ -1460,6 +1460,21 @@ class _SentLog(deque):
         super().append(key)
 
 
+def _game_user_dir(user_dir, game_path):
+    """(the game's user folder, is it user_dir?); (None, False) for a path we cannot see: Proton's
+    C:/users/steamuser/..., a Flatpak sandbox's home: not ours to judge."""
+    if not isinstance(game_path, str) or not game_path.strip():
+        return None, False
+    game = os.path.normpath(game_path.strip())
+    if not os.path.isdir(game):
+        return None, False
+    try:
+        apppaths, _ = _app_modules()
+        return game, apppaths.same_dir(game, user_dir)
+    except Exception:           # (no apppaths: compared as text)
+        return game, os.path.normcase(game) == os.path.normcase(os.path.normpath(user_dir))
+
+
 class Server:
     FAR_LEASE_ABI = farowner.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
@@ -2214,27 +2229,59 @@ class Server:
         """The game's own user folder (hello.userPath) against the one this server writes into: a game whose user
         folder is elsewhere (moved in BeamNG's launcher, its own -userpath, a folder name the launcher misread) never
         finds our tiles: the car on a flat plane, "loading terrain" for good (GitHub #770). Told to the player, and
-        saved for the launcher's next start (apppaths.set_user_dir)."""
-        if not isinstance(game_path, str) or not game_path.strip():
+        saved for the launcher's next start (apppaths.set_user_dir). A mod that asks who we are first never says this
+        hello to another folder's server: it says its folder in the question (other_game)."""
+        game, same = _game_user_dir(self.user_dir, game_path)
+        if same:
+            Server.own_game_here(self)
+        elif game:
+            Server.save_game_dir(self, game)
+            conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir})
+
+    def own_game_here(self):
+        """A game of our own folder: the folder is right, whatever another game said before it came."""
+        self.own_game = True
+        saved = self.__dict__.pop("dir_saved", None)
+        if saved is None:
             return
-        game = os.path.normpath(game_path.strip())
-        if not os.path.isdir(game):     # (a path we cannot see: Proton's C:/users/steamuser/..., a Flatpak sandbox's
-            return                      # home: not ours to judge)
         try:
             apppaths, _ = _app_modules()
-            same = apppaths.same_dir(game, self.user_dir)
-        except Exception:           # (no apppaths: compared as text)
-            apppaths, same = None, os.path.normcase(game) == os.path.normcase(os.path.normpath(self.user_dir))
-        if same:
-            return
+            if apppaths.app_settings().get("gameUserDir") == saved[1]:
+                apppaths.set_user_dir(saved[0])
+                log.info("the saved user folder is %s again: a game of this server's folder is here", saved[0])
+        except Exception as e:
+            log.warning("could not save the game's user folder: %s", e)
+
+    def save_game_dir(self, game):
+        """game (another folder than ours) saved for the next start; False when that game is a second one beside our
+        own: a game of our folder was here in this run, or a server of its own runs for it."""
+        if self.__dict__.get("own_game") or serverport.held(serverport.folder(game)):
+            log.info("a game of another user folder (%s) came to this server, which works for %s", game, self.user_dir)
+            return False
         log.error("the game's user folder is %s, but this server writes into %s: the game cannot find the world's "
                   "files (GitHub #770); the next start uses the game's folder", game, self.user_dir)
-        if apppaths is not None:
-            try:
+        try:
+            apppaths, _ = _app_modules()
+            before = apppaths.app_settings().get("gameUserDir")
+            if before != game:
                 apppaths.set_user_dir(game)
-            except OSError as e:
-                log.warning("could not save the game's user folder: %s", e)
-        conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir})
+                self.__dict__.setdefault("dir_saved", (before, game))
+                self.dir_saved = (self.dir_saved[0], game)
+        except Exception as e:
+            log.warning("could not save the game's user folder: %s", e)
+        return True
+
+    def other_game(self, game_path):
+        """The answer to a game that found us but not our id in its folder ('server_who' with its userPath): "same" our
+        folder, "moved" another one, saved for the next start (check_user_dir), "other" a second game's, "unknown" a
+        path we cannot see. Off the loop: it may ask a server."""
+        game, same = _game_user_dir(self.user_dir, game_path)
+        if same or not game:
+            return "same" if same else "unknown"
+        theirs = serverport.read(serverport.folder(game))
+        if theirs and serverport.ask(theirs[0], timeout=2.0) == ("new", theirs[1]):     # (a drive without locks)
+            return "other"
+        return "moved" if Server.save_game_dir(self, game) else "other"
 
     def claim_sessions(self, conn, sessions):
         """hello / pose `sessions` of a connection: the session folders whose files the game's objects
@@ -10999,6 +11046,8 @@ class Connection:
             sid = getattr(self.s, "server_id", None)
             if sid:
                 here["id"] = sid
+            if msg.get("userPath"):
+                here["folder"] = await asyncio.to_thread(self.s.other_game, msg["userPath"])
             self.writer.write(protocol.encode(here))
             await self.writer.drain()
 

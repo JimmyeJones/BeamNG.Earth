@@ -289,7 +289,8 @@ class AgreementTableTest(unittest.TestCase):
         # (net.lua's own question before the hello, written as text: test_serverport runs it)
         net = (Path(__file__).resolve().parents[2] / "mod/beamng_earth/lua/ge/extensions/beamngEarth/net.lua")
         self.assertIn("""'{"type":"server_who"}'""", net.read_text(encoding="utf-8"))
-        self.assertEqual(MOD_TO_SERVER["server_who"], {})
+        self.assertIn("jsonEncode({ type = 'server_who', userPath = path })", net.read_text(encoding="utf-8"))
+        self.assertEqual(set(MOD_TO_SERVER["server_who"]), {"userPath"})
         expected = set(MOD_TO_SERVER) - {"server_who"}
         if not RADIO_LUA:
             server = Path(earthd.__file__).read_text(encoding="utf-8")

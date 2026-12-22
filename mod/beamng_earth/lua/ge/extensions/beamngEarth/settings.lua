@@ -1380,6 +1380,8 @@ function M.uiMapState()
   if not ok then ps = { places = {}, recent = {} } end
   return {
     connected = net.isConnected(), connection = net.state(),
+    -- (a server runs but is no use to this game: the banner's words, for the welcome page)
+    serverProblem = net.problem() and core and core.banner and core.banner().text or nil,
     mapPort = net.isConnected() and st and st.mapPort or nil,
     player = (pl and pl.lat) and { lat = pl.lat, lon = pl.lon, heading = playerHeading(), speed = pl.speed } or nil,
     others = otherPlayers(),

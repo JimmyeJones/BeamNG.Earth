@@ -67,7 +67,8 @@ file is the contract between the companion server (`server/`) and the mod
 - TCP on **127.0.0.1:47613**. The server listens and the mod connects (luasocket, `settimeout(0)`,
   non-blocking, reconnect every 2 s). When that port cannot be had: any free one, named with the server's id in
   `/temp/beamngEarth/server.json`; the mod asks `server_who` before its hello and takes only the server whose id is in
-  that file (`server/serverport.py`, `net.lua`).
+  that file (`server/serverport.py`, `net.lua`). Another folder's server is told the game's `userPath` in a second
+  `server_who` and answers `folder` (`Server.other_game`); it never gets the hello.
 - Frame = 4-byte little-endian uint32 length + UTF-8 JSON payload. (Binary frames are reserved for later.)
 - The mod parses lengths with `ffi.new('uint32_t[1]')` + `ffi.copy`, or plain `string.byte` math.
   **`ffi.cast` is a stub under BeamNG's sandbox. Don't use it.**

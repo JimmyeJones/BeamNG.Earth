@@ -1,12 +1,14 @@
 """serverport.py: the server's port when the usual one cannot be had, the file the game finds it by, and who is asked
 before anyone is trusted; net.lua itself (lupa) over real sockets against it."""
 import asyncio
+import functools
 import inspect
 import json
 import logging
 import os
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -65,9 +67,13 @@ class Fake:
 
     def __init__(self, lp, user_dir, old=False):
         self.lp, self.root, self.old = lp, serverport.folder(user_dir), old
+        self.user_dir = user_dir
         self.server_id, self.games, self.srv = None, [], None
         self.sid = "20261222-120000-" + os.urandom(2).hex()
         os.makedirs(os.path.join(self.root, self.sid), exist_ok=True)
+
+    def other_game(self, path):
+        return earthd.Server.other_game(self, path)
 
     async def handle(self, reader, writer):
         conn = types.SimpleNamespace(s=self, reader=reader, writer=writer)
@@ -78,6 +84,7 @@ class Fake:
                     return
                 if msg["type"] == "hello":
                     self.games.append(msg)
+                    earthd.Server.check_user_dir(self, types.SimpleNamespace(send=self.games.append), msg.get("userPath"))
                     m = {"type": "hello", "protocol": 4, "sessionId": self.sid}
                     if self.server_id:
                         m["serverId"] = self.server_id
@@ -170,6 +177,7 @@ class ListenTest(Base):
                 return types.SimpleNamespace(port=50001, close=lambda: None)
             _srv, sid = self.lp.run(serverport.listen(start, self.usual, serverport.folder(self.a), lambda s: s.port, LOG))
             self.assertEqual((tried, serverport.read(serverport.folder(self.a))), ([self.usual, 0], (50001, sid)))
+            serverport.withdraw(serverport.folder(self.a), sid)
 
     def test_two_folders_two_servers(self):
         fa, fb = Fake(self.lp, self.a).start(), Fake(self.lp, self.b).start()
@@ -221,6 +229,79 @@ class ListenTest(Base):
             f.lp, f.root, f.old = self.lp, serverport.folder(self.b), False
             f.start()
 
+    def test_two_starts_at_once(self):
+        """One server a folder whatever the gap, with the usual port free and with it reserved (WSL2)."""
+        for reserved in (False, True):
+            for gap in (0, 0.02, 0.1, 0.3):
+                with self.subTest(reserved=reserved, gap=gap), mock.patch.object(serverport, "TAKE_S", 0.5), \
+                        tempfile.TemporaryDirectory(dir=os.path.dirname(self.a)) as d:
+                    fakes = [Fake(self.lp, d), Fake(self.lp, d)]
+
+                    async def one(f, wait):
+                        async def begin(p):
+                            if reserved and p == serverport.USUAL:
+                                raise OSError(10013, "reserved")
+                            return await protocol.start_server(f.handle, "127.0.0.1", p, rust=False)
+                        await asyncio.sleep(wait)
+                        try:
+                            f.srv, f.server_id = await serverport.listen(begin, serverport.USUAL, f.root,
+                                                                         protocol.listen_port, LOG)
+                        except serverport.PortError as e:
+                            return str(e)
+
+                    async def both():
+                        return await asyncio.gather(one(fakes[0], 0), one(fakes[1], gap))
+                    said = self.lp.run(both())
+                    up = [f for f in fakes if f.srv]
+                    self.assertEqual(len(up), 1, said)
+                    self.assertIn("already running for this game folder", next(x for x in said if x))
+                    self.assertEqual(serverport.read(up[0].root), (protocol.listen_port(up[0].srv), up[0].server_id))
+                    up[0].stop()
+
+    def other_process(self, root, more=""):
+        """Another process that holds root's lock, started and ready."""
+        code = (f"import sys, time; sys.path.insert(0, {str(ROOT / 'server')!r}); import serverport as sp\n"
+                f"assert sp.hold({root!r}, 'a' * 32)\n{more}\nprint('ready', flush=True); time.sleep(60)")
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertEqual(p.stdout.readline().strip(), "ready")
+        return p
+
+    def test_a_crash_leaves_no_lock(self):
+        root = serverport.folder(self.a)
+        p = self.other_process(root, f"sp.publish({root!r}, 50001, 'a' * 32)")
+        self.assertTrue(serverport.held(root))
+        p.kill()                        # (nothing of its own clean-up runs)
+        p.wait()
+        self.assertTrue(os.path.exists(os.path.join(root, serverport.LOCK)))
+        t = time.monotonic()
+        f = Fake(self.lp, self.a).start()
+        self.assertLess(time.monotonic() - t, 3)
+        self.assertEqual(serverport.read(root), (f.port, f.server_id))
+
+    def test_a_stuck_server_is_said_and_left_alone(self):
+        root = serverport.folder(self.a)
+        p = self.other_process(root, "import socket; s = socket.create_server(('127.0.0.1', 0))\n"
+                               f"sp.publish({root!r}, s.getsockname()[1], 'a' * 32)")
+        port = serverport.read(root)[0]
+        quick = functools.partial(serverport.ask, timeout=0.3, hello_after=0.1)
+        with mock.patch.object(serverport, "STUCK_S", 0.5), mock.patch.object(serverport, "TAKE_S", 0.2):
+            self.assertEqual(serverport.blocker(root, quick), ("stuck", port))
+            with self.assertRaisesRegex(serverport.PortError, "is stuck"):
+                self.lp.run(serverport.listen(None, self.usual, root, None, LOG, quick))
+        self.assertIsNone(p.poll(), "it still runs")
+        self.assertEqual(serverport.read(root), (port, "a" * 32), "its file stays")
+        self.assertIsNone(serverport.blocker(serverport.folder(self.b), quick), "another folder starts")
+
+    def test_a_folder_without_locks(self):
+        with mock.patch.object(serverport, "_lock", lambda f: None):
+            f = Fake(self.lp, self.a).start()
+            with self.assertRaisesRegex(serverport.PortError, "already running"):
+                Fake(self.lp, self.a).start()
+            f.stop()
+
     def test_files_that_say_nothing(self):
         root = serverport.folder(self.a)
         os.makedirs(root)
@@ -267,12 +348,12 @@ class LauncherTest(Base):
 
     def test_only_this_folders_server_stops_a_start(self):
         f = Fake(self.lp, self.a).start()
-        self.assertEqual(launcher.server_running_here(self.a, self.usual), self.usual)
-        self.assertIsNone(launcher.server_running_here(self.b, self.usual), "another folder's server")
+        self.assertEqual(launcher.server_in_the_way(self.a, self.usual), ("running", self.usual))
+        self.assertIsNone(launcher.server_in_the_way(self.b, self.usual), "another folder's server")
         self.assertEqual(f.port, self.usual)
         port = free_port()
         with socket.create_server(("127.0.0.1", port)):
-            self.assertEqual(launcher.server_running_here(self.b, port), port, "a port by hand: anything on it")
+            self.assertEqual(launcher.server_in_the_way(self.b, port), ("running", port), "a port by hand: anything on it")
 
     def test_ready_on_whichever_port_it_took(self):
         proc = types.SimpleNamespace(poll=lambda: None)
@@ -315,8 +396,10 @@ class Game:
         g.jsonDecode = lambda s, *_: table(json.loads(s))
         g.py_encode = lambda t: json.dumps(dict(t))
         g.py_tcp, g.py_args = Sock, lua.table_from(list(args))
+        g.py_user = self.user = user_dir + os.sep
         lua.execute("""
           jsonEncode = function(t) return py_encode(t) end
+          FS = { getUserPath = function() return py_user end }
           Engine = { getStartingArgs = function() return py_args end }
           package.loaded.socket = { tcp = function()
             local s, c = py_tcp(), {}
@@ -340,7 +423,8 @@ class Game:
             for m in self.net.update(now - last).values():
                 self.events.append(m["type"])
                 if m["type"] == "_connected":
-                    self.net.send(self.lua.table_from({"type": "hello", "protocol": 4, "game": "real"}))
+                    self.net.send(self.lua.table_from({"type": "hello", "protocol": 4, "game": "real",
+                                                                 "userPath": self.user}))
             last = now
             if stop(self):
                 return True
@@ -429,6 +513,62 @@ class GameTest(Base):
         g = self.game(self.b)
         self.assertFalse(g.until(5))
         self.assertEqual((fa.games, g.events), ([], []))
+
+    def saving(self):
+        """app.json in a folder of its own, and the folder saved in it (apppaths)."""
+        import apppaths
+        for d in (self.a, self.b):
+            os.makedirs(os.path.join(d, "mods"), exist_ok=True)
+        p = mock.patch.object(apppaths, "data_dir", return_value=os.path.join(os.path.dirname(self.a), "data"))
+        p.start()
+        self.addCleanup(p.stop)
+        return apppaths.saved_user_dir
+
+    def test_the_game_s_folder_was_moved(self):
+        """GitHub #770: the app serves a, the game reads b: noticed, saved, said; the next start is found."""
+        saved = self.saving()
+        fa = Fake(self.lp, self.a).start()
+        g = self.game(self.b)
+        self.assertTrue(g.until(20, lambda g: "user_dir_mismatch" in g.events))
+        self.assertEqual(saved(), os.path.normpath(self.b))
+        self.assertEqual(g.net.problem(), "moved")
+        self.assertEqual((fa.games, g.net.isConnected()), ([], False), "and it is no game of that server")
+        fa.stop()
+        fb = Fake(self.lp, saved()).start()     # (the app started again: launcher.user_folder)
+        self.assertTrue(g.until(15))
+        self.assertEqual((int(g.net.PORT), g.net.problem()), (fb.port, None))
+
+    def test_a_second_game_changes_nothing(self):
+        saved = self.saving()
+        fa = Fake(self.lp, self.a).start()
+        ga = self.game(self.a)
+        self.assertTrue(ga.until(5))
+        self.real(fa)
+        gb = self.game(self.b)                  # (before its own server)
+        self.assertFalse(gb.until(11))
+        self.assertEqual((saved(), gb.events, gb.net.problem()), (None, [], "other"))
+        fb = Fake(self.lp, self.b).start()
+        self.assertTrue(gb.until(8))
+        self.assertEqual((int(gb.net.PORT), self.real(fb), saved()), (fb.port, 1, None))
+
+    def test_who_is_a_second_game(self):
+        saved = self.saving()
+        fa, fb = Fake(self.lp, self.a).start(), Fake(self.lp, self.b).start()
+        self.assertEqual(fa.other_game(self.b), "other", "its own server runs")
+        with mock.patch.object(serverport, "held", lambda root: False):
+            self.assertEqual(fa.other_game(self.b), "other", "... seen on a drive without locks too")
+        earthd.Server.check_user_dir(fa, types.SimpleNamespace(send=fa.games.append), self.b)     # (an older mod's hello)
+        self.assertEqual((saved(), fa.games[-1]["type"]), (None, "user_dir_mismatch"), "told, not saved")
+        fb.stop()
+        self.assertEqual((fa.other_game(self.a), fa.other_game("C:/users/steamuser/x"), fa.other_game(7)),
+                         ("same", "unknown", "unknown"))
+        self.assertIsNone(saved())
+        import apppaths
+        apppaths.set_user_dir(self.a)
+        self.assertEqual((fa.other_game(self.b), saved()), ("moved", os.path.normpath(self.b)))
+        earthd.Server.check_user_dir(fa, None, self.a)
+        self.assertEqual(saved(), os.path.normpath(self.a), "our own game came: the folder it had is back")
+        self.assertEqual((fa.other_game(self.b), saved()), ("other", os.path.normpath(self.a)))
 
     def test_a_restart_on_another_port(self):
         f = Fake(self.lp, self.a).start()

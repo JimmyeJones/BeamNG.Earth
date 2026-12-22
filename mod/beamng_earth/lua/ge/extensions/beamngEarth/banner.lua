@@ -8,6 +8,8 @@
 --   starting   no connection yet, for the first STARTING_S after the mod loaded (or connected,
 --              waiting for the server's hello)
 --   noserver   never connected since the mod loaded: the command that starts the server
+--   moved, other, stuck   no connection though a server runs (net.lua problem()): the app's, for another user folder;
+--              another game's; ours, which does not answer
 --   lost       the connection dropped: reconnecting, with the attempt number
 --   offline    the server runs without internet ("Offline - using cached data", server netfetch)
 --   degraded   the server's "Degraded: ..." note (hosts unreachable, tiles without imagery)
@@ -126,10 +128,17 @@ local function edgeLine(mode, why, fallback)
   return i18n.t(key, nil, string.format(fallback, why))
 end
 
+local PROBLEM = {
+  moved = function() return i18n.t('hud.banner.serverOtherFolder', nil, 'BeamNG.Earth is running on this PC, but for another BeamNG user folder than this game uses. Close the game and BeamNG.Earth, then start BeamNG.Earth again.') end,
+  other = function() return 'BeamNG.Earth: ' .. i18n.t('menu.serverOther', nil, 'Server runs for another game folder') end,
+  stuck = function() return i18n.t('hud.banner.serverStuck', nil, "An old BeamNG.Earth server on this PC is stuck: it runs but does not answer. End 'BeamNG.Earth' in the Task Manager, then start BeamNG.Earth again.") end,
+}
+
 -- The state for a set of inputs (pure):
 --   info.net         'connected' | 'connecting' | 'disconnected'
 --   info.session     the server's hello arrived (a session id)
 --   info.everConnected, info.attempts (net.lua)
+--   info.problem     nil | 'moved' | 'other' | 'stuck' (net.lua)
 --   info.note, info.noteDetail  (noteOf of the server's last status)
 --   info.downloadNet nil | the raw download counters from load_progress
 --   info.download    nil | an already formatted download line, if supplied
@@ -144,6 +153,8 @@ function M.compute(info, t)
   local id, level, text
   if info.restart then          -- the settings page's "Restart world server" (srvrestart.lua): said, not "lost"
     id, level, text = 'restart', info.restartLevel or 'info', info.restart
+  elseif info.net ~= 'connected' and PROBLEM[info.problem] then      -- (a server runs: never "not running")
+    id, level, text = info.problem, 'error', PROBLEM[info.problem]()
   elseif info.net ~= 'connected' then
     if not info.everConnected then
       if (t or 0) < M.STARTING_S then
@@ -208,7 +219,7 @@ function M.compute(info, t)
   return id, level, text
 end
 
-local KEYS = { 'net', 'session', 'everConnected', 'attempts', 'note', 'noteDetail', 'edge', 'stuck', 'building', 'dropHold',
+local KEYS = { 'net', 'problem', 'session', 'everConnected', 'attempts', 'note', 'noteDetail', 'edge', 'stuck', 'building', 'dropHold',
   'deck', 'restart', 'restartLevel', 'port', 'download' }
 
 -- Did any input change since the text was built? (Compared field by field: nothing allocated.)
@@ -234,7 +245,7 @@ function M.update(dt, info)
   if not changed(info, active, rate, source, limited) then return cur end
   local id, level, text = M.compute(info, clock)
   if id == 'ok' then
-    if lastProblem == 'lost' or lastProblem == 'noserver' then
+    if lastProblem == 'lost' or lastProblem == 'noserver' or PROBLEM[lastProblem] then
       recoveredUntil = clock + M.RECOVERED_S
     end
     lastProblem = nil

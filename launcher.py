@@ -1217,14 +1217,15 @@ def server_port_busy(port=SERVER_PORT):
         return False
 
 
-def server_running_here(served, port):
-    """The port of a world server that already runs for the folder served (left over from an earlier start, or another
-    window's), or None. Another game folder's server, or another program on the usual port, is no reason not to start:
-    the server takes a free port then and tells the game (serverport.py). A port given with --port: anything on it."""
+def server_in_the_way(served, port):
+    """What stops a new world server for the folder served: ("running", port) (left over from an earlier start, or another
+    window's), ("stuck", port or None) (it runs but answers nobody), or None. Another game folder's server, or another
+    program on the usual port, is no reason not to start: the server takes a free port then and tells the game
+    (serverport.py). A port given with --port: anything on it."""
     if port != SERVER_PORT:
-        return port if server_port_busy(port) else None
+        return ("running", port) if server_port_busy(port) else None
     import serverport       # (server/ is on the path: server_profile)
-    return serverport.running_here(serverport.folder(served))
+    return serverport.blocker(serverport.folder(served))
 
 
 def _startup_tail(log_path):
@@ -3793,9 +3794,12 @@ def run(args):
             extra = ["--cache-dir", cache] + extra
             cache_given = cache
             row(t("launcher.label.downloadCache"), cache)
-    busy = server_running_here(served.profile, port)
+    busy = server_in_the_way(served.profile, port)
+    if busy and busy[0] == "stuck":         # (never ended by us: it may be saving, or not ours to judge)
+        problem(t("launcher.server.stuck"))
+        sys.exit(1)
     if busy:
-        problem(f"another BeamNG.Earth world server is already running (port {busy} is in use), maybe "
+        problem(f"another BeamNG.Earth world server is already running (port {busy[1]} is in use), maybe "
                 "left over from an earlier start.",
                 "Close its window (or end 'BeamNG.Earth' in the task manager), then start again.")
         sys.exit(1)

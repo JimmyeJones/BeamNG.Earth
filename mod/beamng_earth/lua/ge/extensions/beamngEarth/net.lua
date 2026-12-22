@@ -17,6 +17,9 @@ local M = {}
 -- Whatever answers there is asked who it is before anything else is said (checkServer): only the server whose id is in
 -- our file is ours, so another game folder's server on the usual port, or a program that got a dead server's port, is
 -- left alone. (One that says no id could not write its file: taken on the usual port only.)
+-- One of another folder may still be our app's, started for the wrong folder (the game's user folder was moved, GitHub
+-- #770): one that keeps answering is told our folder, in the question only, and says what it makes of it (askFolder).
+-- M.problem() says it to the player, and that a server of ours runs but does not answer.
 -- A server older than that question is known by its answer to a bare hello, on the usual port only.
 local USUAL_PORT = 47613
 M.HOST, M.PORT = '127.0.0.1', USUAL_PORT
@@ -42,6 +45,8 @@ local wait = RECONNECT_S
 local CONNECT_TIMEOUT_S = 2.0
 -- no answer to 'server_who' this long: a bare hello (an older server?); no answer to that either: not ours
 local HELLO_AFTER_S, CHECK_S = 1.0, 4.0
+local TELL_S = 6.0           -- another folder's server seen this long, ours not: told our folder (ours may still start)
+local STUCK_N = 2            -- our file's port taken but silent (CHECK_S) this many times in a row: stuck
 local CHECK_DT_MAX = 0.25    -- (a long frame, a level loading, is not a silent server)
 local RECV_CHUNK = 65536
 local MAX_RECV_PER_FRAME = 64 -- chunks; 4 MiB per frame is plenty for JSON control traffic
@@ -61,6 +66,12 @@ local tryUsual = false       -- the file's port did not answer as ours: the usua
 local fileId = nil           -- the id in the file at the last attempt
 local known = false          -- the server on M.PORT just answered a bare hello: connect again, without asking
 local saidHello = false      -- (this check's bare hello went out)
+local clock = 0              -- s of update
+local filePort = nil         -- the port in the file at the last attempt
+local answered, asked = false, false     -- (this check: anything of ours was said back; our folder was told)
+local silent = 0             -- checks in a row without an answer on our file's port
+local foreign = {}           -- the other folder's server seen: id, since (clock), verdict (its 'folder')
+local trouble = {}           -- by port: 'stuck', 'moved' or 'other', what the last attempt there found
 local poked = nil            -- (menuStatus: attempts when it asked for one)
 local timer = RECONNECT_S    -- first attempt happens on the first update
 local rx = framing.newReassembler()
@@ -159,13 +170,15 @@ end
 local function choosePort()
   if pinned then return end
   local port, id = portFile()
-  if id ~= fileId then fileId, tryUsual = id, false end
+  if id ~= fileId then fileId, tryUsual, silent, trouble = id, false, 0, {} end
+  filePort = port
   M.PORT = (port and not tryUsual) and port or USUAL_PORT
 end
 
 -- An attempt that did not end at our server.
-local function missed(err)
+local function missed(err, what)
   known = false
+  trouble[M.PORT] = what
   tryUsual = not tryUsual
   closeSocket(err)
 end
@@ -182,6 +195,7 @@ local function connected()
   M.lastError = nil
   attempts, everConnected, wait = 0, true, RECONNECT_S
   tryUsual, known = false, false
+  silent, foreign, trouble = 0, {}, {}
   connectedEvent()
 end
 
@@ -191,7 +205,7 @@ local function opened()
   if known or not M.CHECK then connected(); return end
   -- (Windows: getpeername can succeed before the connection is up, the send then fails: still connecting)
   if not sock:send(framing.encode('{"type":"server_who"}')) then return end
-  state, timer, saidHello = 'checking', 0, false
+  state, timer, saidHello, answered, asked = 'checking', 0, false, false, false
 end
 
 -- One answer while checking: true ours, false not ours, 'again' ours, on a new connection (its bare hello already
@@ -210,6 +224,32 @@ local function judge(msg)
   return saidHello and 'again' or true
 end
 
+-- The game's own user folder, as core.lua's hello says it.
+local function userPath()
+  local ok, p = pcall(function() return FS:getUserPath() end)
+  return ok and type(p) == 'string' and p ~= '' and p or nil
+end
+
+-- Another folder's server answered. Told our folder when it has been the only one for TELL_S: true, its answer is
+-- waited for. It keeps its own id: nothing it says makes it ours.
+local function askFolder(msg)
+  if type(msg.id) ~= 'string' or msg.type ~= 'server_here' then return false end
+  if foreign.id ~= msg.id then foreign = { id = msg.id, since = clock } end
+  if asked then
+    if msg.folder == 'same' then foreign = {}; return false end   -- (our file is being written, or was emptied away)
+    foreign.verdict = msg.folder == 'moved' and 'moved' or 'other'
+    if foreign.verdict == 'moved' then
+      events[#events + 1] = { type = 'user_dir_mismatch', game = userPath(), server = "another game folder" }
+    end
+    return false
+  end
+  if foreign.verdict or silent > 0 or clock - foreign.since < TELL_S then return false end
+  local path = userPath()
+  if not path or not sock:send(framing.encode(jsonEncode({ type = 'server_who', userPath = path }))) then return false end
+  asked, timer = true, 0
+  return true
+end
+
 local function checkServer(dt)
   local data, err, partial = sock:receive(RECV_CHUNK)
   rx:feed(data or partial)
@@ -219,20 +259,30 @@ local function checkServer(dt)
     local okD, msg = pcall(jsonDecode, payload, 'beamngEarth/net')
     if not okD or type(msg) ~= 'table' then missed('not a BeamNG.Earth server on port ' .. tostring(M.PORT)); return end
     local v = judge(msg)
+    if v ~= nil then answered = true end
+    if v == false and askFolder(msg) then return end
     if v == true then connected(); return end    -- (what came behind it stays in rx for receive)
     if v == 'again' then
       closeSocket(nil)
       known, timer = true, math.huge
       return
     end
-    if v == false then missed("another game folder's BeamNG.Earth server on port " .. tostring(M.PORT)); return end
+    if v == false then 
+      if M.PORT == filePort then silent = 0 end
+      missed("another game folder's BeamNG.Earth server on port " .. tostring(M.PORT),
+        foreign.id and (foreign.verdict or 'other') or nil)
+      return
+    end
   end
   if rx.err or (err and err ~= 'timeout') then
     missed('not a BeamNG.Earth server on port ' .. tostring(M.PORT) .. ' (' .. tostring(rx.err or err) .. ')')
     return
   end
   timer = timer + math.min(dt, CHECK_DT_MAX)
-  if timer >= CHECK_S then missed('no BeamNG.Earth server answers on port ' .. tostring(M.PORT))
+  if timer >= CHECK_S then
+    local ours = not pinned and M.PORT == filePort and not answered
+    if ours then silent = silent + 1 end
+    missed('no BeamNG.Earth server answers on port ' .. tostring(M.PORT), ours and silent >= STUCK_N and 'stuck' or nil)
   elseif timer >= HELLO_AFTER_S and not saidHello then
     saidHello = true
     local ok, e = sock:send(framing.encode('{"type":"hello","protocol":4}'))
@@ -267,7 +317,10 @@ local function pollConnect(dt)
     if state ~= 'connecting' then return end
   end
   timer = timer + dt
-  if timer >= CONNECT_TIMEOUT_S then missed('connect timeout / refused') end
+  if timer >= CONNECT_TIMEOUT_S then
+    if M.PORT == filePort then silent = 0 end
+    missed('connect timeout / refused')
+  end
 end
 
 local function flush()
@@ -350,6 +403,7 @@ function M.decodeBacklog() return rawT - rawH + 1, rawBytes end
 -- Call once per frame. Returns an array of messages (may be empty). unlimited: decode everything received.
 function M.update(dt, unlimited)
   sendBytes, sendCalls = M.SEND_BYTES_PER_FRAME, M.SEND_CALLS_PER_FRAME
+  clock = clock + dt
   if state == 'disconnected' then
     timer = timer + dt
     if timer >= (idle and wait or RECONNECT_S) then
@@ -433,12 +487,20 @@ function M.profileState()
 end
 
 function M.state() return state == 'checking' and 'connecting' or state end
--- The main menu's tile: 'up', 'down' or 'checking' (an attempt under way: ask again in a moment). A server not
+-- Why there is no connection though a server runs: 'stuck' (ours, it does not answer), 'moved' (our app's, for another
+-- user folder; its next start uses this game's), 'other' (another game's), or nil.
+function M.problem()
+  if state == 'connected' then return nil end
+  local usual, file = trouble[USUAL_PORT], filePort and trouble[filePort]
+  if usual == 'stuck' or file == 'stuck' then return 'stuck' end
+  return usual or file or nil
+end
+-- The main menu's tile: 'up', 'down', a problem() or 'checking' (an attempt under way: ask again in a moment). A server not
 -- connected is tried at once, not at the backed-off time; never a wait here.
 function M.menuStatus()
   if state == 'connected' then poked = nil; return 'up' end
   if state ~= 'disconnected' or known then return 'checking' end
-  if poked and attempts > poked then poked = nil; return 'down' end
+  if poked and attempts > poked then poked = nil; return M.problem() or 'down' end
   if not poked then poked, timer = attempts, math.huge end
   return 'checking'
 end
@@ -451,6 +513,7 @@ function M.close()
   events = {}
   timer = RECONNECT_S
   tryUsual, known = false, false
+  silent, foreign, trouble = 0, {}, {}
 end
 
 return M

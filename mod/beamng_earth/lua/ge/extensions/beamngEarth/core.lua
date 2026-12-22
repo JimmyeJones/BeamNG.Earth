@@ -1459,6 +1459,7 @@ local function onMessage(msg)
     end
   end
   if t == '_connected' then
+    st.userDirMismatch = nil    -- (net.lua's, said before this connection: another server's)
     if not net.isCurrent(msg) then return end -- a queued event of an already-replaced transport cannot start a snapshot
     M._forgetCheckedOffer()
     -- A restarted server keeps the session folders our terrain, roads and far tiles still use.
@@ -2797,7 +2798,7 @@ end
 local function updateBanner(dt)
   local i = bannerInfo
   i.net, i.session, i.port = net.state(), st.sessionId ~= nil, net.PORT
-  i.everConnected, i.attempts = net.everConnected(), net.attempts()
+  i.everConnected, i.attempts, i.problem = net.everConnected(), net.attempts(), net.problem()
   i.note, i.noteDetail = st.serverNote, st.serverNoteDetail
   -- (a world server restart under way: its line in place of the lost connection's, srvrestart.lua)
   if M._restart.phase then i.restart, i.restartLevel = M.restartBanner() else i.restart, i.restartLevel = nil, nil end
