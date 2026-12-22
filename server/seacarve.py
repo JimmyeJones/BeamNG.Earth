@@ -1409,12 +1409,12 @@ class SeaCarver:
         water = river | untagged
         if not water.any():
             return [], None
-        near = self._tagged_near(x, y)
+        near = self._tagged_near(x, y, water)
         if not near:
             return [], None
         out, allw = [], np.zeros((n, n), bool)
         for gid, up, tags, cxy in near:
-            got = self._arm_field(gid, up, ox, oy, n)
+            got = self._arm_field(gid, up, ox, oy, water)
             if got is None:             # (a read short: none, the raster built short and not kept)
                 continue
             field, foot = got
@@ -1458,15 +1458,22 @@ class SeaCarver:
                     allw |= aa
         return out, (allw if allw.any() else None)
 
-    def _tagged_near(self, x, y):
+    def _tagged_near(self, x, y, water):
         """[(gid, up, its tags, its bbox centre or None)] of the lakes with an ele tag (their normal level up, LEVEL_Q)
-        in the cells within ARM_FIND_CELLS of cell (x, y), sorted; None when a read was short."""
+        in the cells within ARM_FIND_CELLS of cell (x, y), sorted; None when a read was short. A cell past the 3 x 3 of
+        the raster that could not be read counts only where the raster's own arm water (the pixels water) leads to it
+        (_arm_reach): an arm meets its lake through water, so a lake there is none of this raster's."""
         keys = [(mapcells.ZOOM, x + dx, y + dy) for dy in range(-ARM_FIND_CELLS, ARM_FIND_CELLS + 1)
                 for dx in range(-ARM_FIND_CELLS, ARM_FIND_CELLS + 1)]
-        f0 = revisit.thread_faults()
-        got = self._waters(keys)
-        if revisit.thread_faults() != f0:
-            return None
+        with ThreadPoolExecutor(FETCH_THREADS, thread_name_prefix="sea-water") as ex:
+            read = list(ex.map(lambda k: revisit.unsaid(lambda: self._water(k)), keys))
+        got = [w for w, _whole in read]
+        bad = [k[1:] for k, (_w, whole) in zip(keys, read) if not whole]
+        if bad:
+            reach = self._arm_reach(x, y, water, {k[1:]: w for k, w in zip(keys, got)})
+            if any(c in reach or max(abs(c[0] - x), abs(c[1] - y)) <= 1 for c in bad):
+                revisit.fault(here=True)
+                return None
         out = {}
         for f in got:
             if f is None or not len(f.kind):
@@ -1481,6 +1488,35 @@ class SeaCarver:
                     out.setdefault((str(f.ids[i]), float(round(e / LEVEL_Q) * LEVEL_Q)),
                                    (str(tags[i]), None if cx is None or cy is None else (float(cx[i]), float(cy[i]))))
         return [k + out[k] for k in sorted(out)]
+
+    def _arm_reach(self, x, y, water, cells):
+        """The cells {(cx, cy)} the arm water on cell (x, y)'s raster (its pixels water) can lead to through cells
+        ({(cx, cy): its water}): from a cell to the one beside it where a river or untagged lake piece of its own comes
+        within GROW_MAX_M (the ground an arm drowns, _arm_cell) of their edge, by the pieces' boxes: at least the cells
+        the bodies _arm_body follows from here reach."""
+        jj, ii = np.nonzero(water)
+        out = set(zip((x + (ii - PAD_PX) // CELL_PX).tolist(), (y + (jj - PAD_PX) // CELL_PX).tolist()))
+        stack = list(out)
+        while stack:
+            c = stack.pop()
+            f = cells.get(c)
+            if f is None or not len(f.kind):
+                continue
+            tags = f.attrs.get("tags")
+            mid = float(_lonlat(np.array([0.0]), np.array([(c[1] + 0.5) * CELL_PX]))[0][0])
+            m = GROW_MAX_M / _px_m(mid) + 2 * ARM_PX
+            rows = [i for i in self._lake_rows(f) if _ele_of(str(tags[i]) if tags is not None else "") is None]
+            for i in [*self._river_rows(f), *rows]:
+                for part in f.parts(i):
+                    mx, my = _merc(part[0][:, 1], part[0][:, 0])
+                    mx, my = mx - c[0] * CELL_PX, my - c[1] * CELL_PX
+                    sx = [0] + [-1] * bool(mx.min() <= m) + [1] * bool(mx.max() >= CELL_PX - m)
+                    sy = [0] + [-1] * bool(my.min() <= m) + [1] * bool(my.max() >= CELL_PX - m)
+                    for k in ((c[0] + dx, c[1] + dy) for dx in sx for dy in sy):
+                        if k not in out:
+                            out.add(k)
+                            stack.append(k)
+        return out
 
     def _arm_cell(self, cx, cy, gid, up):
         """Cell (cx, cy) on the arms' grid (CELL_PX // ARM_PX nodes square) for the lake gid at its normal level up:
@@ -1635,26 +1671,29 @@ class SeaCarver:
                     return body, None
         return body, foot
 
-    def _arm_grid(self, c0, gid, up):
-        """(arm, foot) of cell c0 on the arms' grid: its nodes that are the lake gid's arm water (each body followed
-        whole, _arm_body), and each such node's foot (NaN off them). None when a read was short."""
+    def _arm_grid(self, c0, gid, up, need):
+        """(arm, foot, left) of cell c0 on the arms' grid: its nodes that are the lake gid's arm water (each body
+        followed whole, _arm_body), and each such node's foot (NaN off them); of the bodies on the nodes need only (the
+        raster's own water: another's may lead tens of cells away, to one that cannot be read), left the bodies not
+        followed yet. None when a read was short."""
         g = CELL_PX // ARM_PX
         done = self.__dict__.setdefault("_arm_done", OrderedDict())
         key = (c0, gid, up)
         with self._lock:
-            got = done.get(key)
-            if got is not None:
+            had = done.get(key)
+            if had is not None:
                 done.move_to_end(key)
-                return got
+                if not had[2]:
+                    return had
         got = self._arm_cell(c0[0], c0[1], gid, up)
         if got is None:
             return None
         lab, nb, _t, e, _n = got
-        arm = np.zeros((g, g), bool)
-        foot = np.full((g, g), np.nan, np.float32)
-        left = set(range(nb))
-        while left:
-            b0 = min(left)
+        arm, foot, left = (had[0].copy(), had[1].copy(), set(had[2])) if had is not None else \
+            (np.zeros((g, g), bool), np.full((g, g), np.nan, np.float32), set(range(nb)))
+        asked = set(np.unique(lab[need]).tolist())
+        while left & asked:
+            b0 = min(left & asked)
             body, ft = self._arm_body(c0, b0, gid, up)
             if body is None:
                 return None
@@ -1664,27 +1703,22 @@ class SeaCarver:
                 sel = np.isin(lab, sorted(mine)) & (e >= ft)
                 arm |= sel
                 foot[sel] = ft
-        out = (arm, foot)
+        out = (arm, foot, left)
         with self._lock:
             done[key] = out
             while len(done) > ARM_KEPT:
                 done.popitem(last=False)
         return out
 
-    def _arm_field(self, gid, up, ox, oy, n):
-        """(arm, foot) on the raster (n x n at z16 pixel ox, oy): its pixels on the lake gid's arm water (_arm_grid)
-        and their feet (NaN off them). None when a read was short (the raster built short)."""
+    def _arm_field(self, gid, up, ox, oy, water):
+        """(arm, foot) on the raster (n x n at z16 pixel ox, oy) for its pixels water: those on the lake gid's arm water
+        (_arm_grid) and their feet (NaN off them). None when a read was short (the raster built short)."""
         g = CELL_PX // ARM_PX
+        n = water.shape[0]
         arm = np.zeros((n, n), bool)
         foot = np.full((n, n), np.nan, np.float32)
         for cy in range(oy // CELL_PX, (oy + n - 1) // CELL_PX + 1):
             for cx in range(ox // CELL_PX, (ox + n - 1) // CELL_PX + 1):
-                got = self._arm_grid((cx, cy), gid, up)
-                if got is None:
-                    return None
-                a, ft = got
-                if not a.any():
-                    continue
                 j0, i0 = cy * CELL_PX - oy, cx * CELL_PX - ox
                 sj0, si0 = max(0, -j0), max(0, -i0)
                 dj0, di0 = max(0, j0), max(0, i0)
@@ -1693,6 +1727,15 @@ class SeaCarver:
                     continue
                 rows = (np.arange(sj0, sj0 + h) // ARM_PX)[:, None]
                 cols = (np.arange(si0, si0 + w) // ARM_PX)[None, :]
+                jj, ii = np.nonzero(water[dj0:dj0 + h, di0:di0 + w])
+                if not len(jj):
+                    continue
+                need = np.zeros((g, g), bool)
+                need[rows[jj, 0], cols[0, ii]] = True
+                got = self._arm_grid((cx, cy), gid, up, need)
+                if got is None:
+                    return None
+                a, ft, _left = got
                 arm[dj0:dj0 + h, di0:di0 + w] = a[rows, cols]
                 foot[dj0:dj0 + h, di0:di0 + w] = ft[rows, cols]
         return arm, foot
