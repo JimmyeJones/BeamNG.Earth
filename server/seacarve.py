@@ -1321,11 +1321,12 @@ class SeaCarver:
                 self._warm_thread.start()
             self._warm_cv.notify()
 
-    def water(self, lat, lon, wait=True):
+    def water(self, lat, lon, wait=True, held_only=False):
         """(floor depth below the surface, the surface's level) at the points: depth 0 and level NaN on
         land; the depth bilinear (continuous across the shore), the level of the nearest pixel.
         wait=False: cells not at hand are left out (and built in the background); a third array then
-        says which points were known."""
+        says which points were known. held_only (with wait=False): only the cells held in memory, nothing read from
+        disk nor built (the far tiles' sea_at)."""
         lat = np.asarray(lat, np.float64)
         lon = np.asarray(lon, np.float64)
         d = np.zeros(lat.shape, np.float32)
@@ -1350,6 +1351,15 @@ class SeaCarver:
         for kx, ky in _cells_of(cx, cy):
             if wait:
                 r, full = self.land_raster(int(kx), int(ky))
+            elif held_only:
+                k_ = (int(kx), int(ky))
+                with self._lock:
+                    hit = self._mem.get(k_)
+                    held = hit is not None or k_ in self._land
+                    r, full = (hit[0], bool(hit[1])) if hit is not None else (self._land.get(k_), False)
+                if not held:
+                    known[(cx == kx) & (cy == ky)] = False
+                    continue
             elif self.ready(int(kx), int(ky)):
                 r, full = self.raster(int(kx), int(ky)), True
             else:
@@ -1366,7 +1376,8 @@ class SeaCarver:
                 continue
             if not _lookup(r, pts, int(kx), int(ky), out, not full):
                 if not wait:                        # (by the sea: not at hand until its bathymetry is in)
-                    later.append((int(kx), int(ky)))
+                    if not held_only:
+                        later.append((int(kx), int(ky)))
                     known[(cx == kx) & (cy == ky)] = False
                     continue
                 r = self.raster(int(kx), int(ky))   # (a point by the sea: its floor waits for the bathymetry)
@@ -1458,7 +1469,13 @@ class SeaCarver:
             if known.all():
                 return sea
         else:
-            sea = np.zeros(lat.shape, bool)
+            # (the polygons where their cells are held in memory, as the near tiles there will have it; the DEM band
+            # elsewhere: low land the band (SEA_LO..SEA_HI) took for the sea, the Chesapeake Bay Bridge-Tunnel's
+            # islands, beaches, looked flooded from afar until the player came near, 2026-12-21)
+            d, lv, known = self.water(lat, lon, wait=False, held_only=True)
+            sea = (d > 0) & (np.abs(lv - SEA_E) < 0.01)
+            if known.all():
+                return sea
         z = demmod.zoom_for(float(np.mean(lat)), size / 16.0)
         z = min(max(z, getattr(demmod, "MIN_ZOOM", 0)), demmod.MAX_ZOOM)
         lon = np.asarray(lon, np.float64)
