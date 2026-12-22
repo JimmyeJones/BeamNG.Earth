@@ -538,6 +538,10 @@ class Build:
         meta = json.loads(bytes(meta).decode("utf-8"))
         if bool(meta.get("surface")) != bool(with_surface) or (meta.get("until") or np.inf) <= time.time():
             return None
+        if meta.get("without") and self.md is not None:
+            import aprons
+            if aprons.all_here(self.md, meta["without"]):       # (what it was painted without has come)
+                return None
         u = heightmap.chunk_grid(self.cx, self.cy, self.size, chunks, disk)
         if u is None:
             return None
@@ -558,6 +562,8 @@ class Build:
             info["layers"] = surfacemod.write_masks(idx[::-1], out_dir, name[:-4])
             info["surfaceComplete"] = meta["surfaceComplete"]
             info["roadsComplete"] = meta["roadsComplete"]
+            if meta.get("until"):       # (its unmapped lots made without a source: painted again once that is here)
+                info["lotsComplete"] = False
         ter = idx
         if holes is not None:
             ter = np.zeros(holes.shape, np.uint8) if idx is None else idx.copy()
@@ -593,6 +599,7 @@ class Build:
                 "roadsComplete": info.get("roadsComplete")}
         if keep.get("surface_until") is not None:       # (painted without a source that failed, aprons.py: kept till then)
             meta["until"] = float(keep["surface_until"])
+            meta["without"] = keep.get("lots_short") or []
         block = (self.block_key, int(self.size),
                  None if idx_pre is None else np.ascontiguousarray(idx_pre, np.uint8),
                  None if holes is None else np.ascontiguousarray(holes), json.dumps(meta, sort_keys=True).encode())

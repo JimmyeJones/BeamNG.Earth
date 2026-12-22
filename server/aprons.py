@@ -79,8 +79,12 @@ AISLE_STEP_M = 4.0
 MEMO = 128
 KIND = "aprons"             # (the revisit cache's)
 LAYERS = ("buildings", "roads", "places", "infrastructure", "land_use", "landcover", "water")
-GIVE_UP_S = 45.0            # a layer asked for this long, or whose source failed, is done without ...
-RETRY_S = 1800.0            # ... until this much later
+GIVE_UP_S = 45.0            # a layer whose download runs this long, or whose source failed, is done without ...
+RETRY_S = 1800.0            # ... until this much later, or until it is there
+PUT_OFF_S = 300.0           # a layer the fetch limiter keeps putting off is done without after this long ...
+PUT_OFF_RETRY_S = 120.0     # ... until this much later
+PUT_OFF_WAIT_S = 3.0        # (asked again after this)
+FETCH_THREADS = 3           # (the limiter holds each host to its own rate)
 RECHECK_S = 1.0             # (a cell still lacking layers: looked at again after this)
 BUS_CLASSES = frozenset({
     "commercial", "retail", "office", "industrial", "warehouse", "supermarket", "kiosk", "hotel", "school", "college",
@@ -97,12 +101,17 @@ GREEN_CLASSES = frozenset({"park", "grass", "garden", "cemetery", "golf_course",
                            "meadow", "village_green", "nature_reserve", "forest", "wood", "orchard", "vineyard",
                            "farmland", "allotments"})
 
-_memo = OrderedDict()       # (id(md), key) -> (Features, until or None)
+_memo = OrderedDict()       # (id(md), key) -> (Features, until or None, the layers done without)
+_looked = {}                # (id(md), key) -> monotonic time its layers done without were last looked for
 _waiting = {}               # (id(md), key) -> (monotonic time looked at, missing list)
-_asked = {}                 # (id(md), key, layer) -> {since: monotonic, gone: unix time given up or None, busy}
+_asked = {}                 # (id(md), key, layer) -> its download (_ask)
 _lock = threading.Lock()
 _building = [threading.Lock() for _ in range(16)]
-_pool = None
+_pool = None                # the downloads'
+_made = None                # settled()'s builds
+_making = set()             # ... under way
+
+
 def _is_business(cls, sub):
     return str(cls or "").lower() in BUS_CLASSES or str(sub or "").lower() in BUS_SUBTYPES
 
@@ -118,8 +127,6 @@ def _customer_place(cat, conf, status):
         except (TypeError, ValueError):
             return False
     return str(status or "") != "permanently_closed"
-
-
 
 
 def place_points(f):
@@ -179,37 +186,72 @@ def missing(md, key):
     return [(key, layer) for layer in LAYERS if not md.has(key, layer)]
 
 
+def _fetch(md, key, layer):
+    """One download of the layer. False: put off (the fetch limiter had no room just now: a refusal that passes, the
+    source is well); an error: the source failed, or is known to be down."""
+    import netfetch
+    read = getattr(md, "layer_arrays", None)
+    if read is None:                    # (a stand-in map: tests)
+        return md.prefetch(key, (layer,)) is not False
+    try:
+        read(key, layer, "prefetch")
+    except (netfetch.Deferred, netfetch.RateLimited):
+        return False
+    return True
+
+
 def _ask(md, key, layer):
-    """The layer asked for in this module's thread, once at a time. True: done without (its source failed, or has not
-    answered in GIVE_UP_S), asked again RETRY_S after that."""
+    """The layer asked for in this module's threads, once at a time. True: done without, asked again a while after that
+    (RETRY_S; PUT_OFF_RETRY_S when it was only put off): its source failed, its download has run GIVE_UP_S, or the
+    limiter has put it off for PUT_OFF_S. The time it waits here for the other cells' downloads does not count:
+    counted (to 2026-12-22), a teleport's third cell on had its healthy layers declared failed before their turn."""
     global _pool
     k = (id(md), key, layer)
     now = time.monotonic()
     with _lock:
         st = _asked.get(k)
-        if st is None or (st["gone"] is not None and time.time() >= st["gone"] + RETRY_S):
-            st = _asked[k] = {"since": now, "gone": None, "busy": False}
+        if st is None or (st["gone"] is not None and not st["busy"] and time.time() >= st["again"]):
+            # started: the running download's start; first: the first one's; next: not asked before; again: unix time
+            st = _asked[k] = {"started": None, "first": None, "next": 0.0, "gone": None, "again": 0.0, "busy": False}
             while len(_asked) > 4096:
                 _asked.pop(next(iter(_asked)))
-        if st["gone"] is None and now - st["since"] > GIVE_UP_S:
-            st["gone"] = time.time()
+        if st["gone"] is None and st["started"] is not None and now - st["started"] > GIVE_UP_S:
+            _gone(st, RETRY_S)
         if st["gone"] is not None:
             return True
-        if st["busy"]:
+        if st["busy"] or now < st["next"]:
             return False
         st["busy"] = True
         if _pool is None:
-            _pool = ThreadPoolExecutor(1, thread_name_prefix="aprons-fetch")
+            _pool = ThreadPoolExecutor(FETCH_THREADS, thread_name_prefix="aprons-fetch")
 
     def run():
         try:
-            md.prefetch(key, (layer,))      # (False: put off by the fetch limiter, no failure: asked again)
+            if md.has(key, layer):          # (another reader of the map brought it meanwhile)
+                return
+            t = time.monotonic()
+            with _lock:
+                st["started"] = t
+                st["first"] = st["first"] or t
+            if _fetch(md, key, layer):
+                if not md.has(key, layer):  # (a stand-in for it only: the source's own is asked for again later)
+                    _gone(st, RETRY_S)
+            elif time.monotonic() - st["first"] > PUT_OFF_S:
+                _gone(st, PUT_OFF_RETRY_S)
+            else:
+                st["next"] = time.monotonic() + PUT_OFF_WAIT_S
         except Exception as e:
             log.debug("aprons: %s of %s: %s: %s", layer, key, type(e).__name__, e)
-            st["gone"] = time.time()
-        st["busy"] = False
+            _gone(st, RETRY_S)
+        finally:
+            st["started"], st["busy"] = None, False
     _pool.submit(run)
     return False
+
+
+def _gone(st, retry_s):
+    st["again"] = time.time() + retry_s
+    st["gone"] = time.time()
 
 
 def _disk_key(md, key):
@@ -260,7 +302,7 @@ def cell_aprons(md, key):
     if not ON or md is None:
         return None, None
     k = (id(md), key)
-    got = _kept(k)
+    got = _kept(k, md)
     if got is None:
         now = time.monotonic()
         with _lock:
@@ -268,7 +310,7 @@ def cell_aprons(md, key):
         if held is not None and now - held[0] < RECHECK_S:
             return None, None
         with _building[hash(k) % len(_building)]:
-            got = _kept(k)                  # (another thread made it meanwhile)
+            got = _kept(k, md)                  # (another thread made it meanwhile)
             if got is None:
                 got = _make(md, key, k)
         if got is None:
@@ -276,7 +318,72 @@ def cell_aprons(md, key):
     return got
 
 
-def _kept(k):
+def without(md, key):
+    """[[z, x, y, layer]] the kept aprons of cell key were made without (their sources failed); a block kept on disk
+    with them remembers it (blockcache.py) and is not served any more once they are here."""
+    with _lock:
+        got = _memo.get((id(md), key))
+    return [[int(key.z), int(key.x), int(key.y), layer] for layer in (got[2] if got else ())]
+
+
+def all_here(md, lack):
+    """Whether every layer of a without() list is on the disk now."""
+    return bool(lack) and all(md.has(mapcells.CellKey(z, x, y), layer) for z, x, y, layer in lack)
+
+
+def settled(md, keys):
+    """The aprons of these cells ([Features], some empty) once every one is made with all it reads; None before that:
+    what is missing is asked for and what can be made is made in a thread of its own (the server's event loop asks:
+    a block painted before its lots came, earthd.Connection.roads_refresh). [] when off."""
+    global _made
+    if not ON or md is None:
+        return []
+    out, whole = [], True
+    for key in keys:
+        k = (id(md), key)
+        got = _kept(k, md)
+        if got is not None and got[1] is None:
+            out.append(got[0])
+            continue
+        whole = False
+        if got is not None:         # (made without a layer: good till that comes)
+            continue
+        with _lock:
+            if k in _making:
+                continue
+            _making.add(k)
+            if _made is None:
+                _made = ThreadPoolExecutor(1, thread_name_prefix="aprons-made")
+
+        def run(key=key, k=k):
+            try:
+                cell_aprons(md, key)
+            except Exception:
+                log.debug("aprons of %s failed", key, exc_info=True)
+            finally:
+                with _lock:
+                    _making.discard(k)
+        _made.submit(run)
+    return out if whole else None
+
+
+def reach(feats_list, frame, x0, y0, x1, y1):
+    """Whether any of these aprons' boxes reaches the box of frame (m)."""
+    for f in feats_list:
+        if f is None or not len(f):
+            continue
+        ll = np.asarray(f.lonlat, np.float64)
+        e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+        at = np.asarray(f.coord_off, np.int64)
+        at = at[:-1][np.diff(at) > 0]
+        lo = [np.minimum.reduceat(np.asarray(v, np.float64), at) for v in (e, n)]
+        hi = [np.maximum.reduceat(np.asarray(v, np.float64), at) for v in (e, n)]
+        if ((lo[0] < x1) & (hi[0] > x0) & (lo[1] < y1) & (hi[1] > y0)).any():
+            return True
+    return False
+
+
+def _kept(k, md=None):
     with _lock:
         got = _memo.get(k)
         if got is None:
@@ -285,7 +392,18 @@ def _kept(k):
             del _memo[k]
             return None
         _memo.move_to_end(k)
-        return got
+        now = time.monotonic()
+        look = md is not None and got[2] and now - _looked.get(k, -math.inf) >= RECHECK_S
+        if look:
+            _looked[k] = now
+            while len(_looked) > 1024:
+                _looked.pop(next(iter(_looked)))
+    if look and all(md.has(k[1], layer) for layer in got[2]):
+        with _lock:                 # (what it was made without has come: made again now, not RETRY_S on)
+            if _memo.get(k) is got:
+                del _memo[k]
+        return None
+    return got[:2]
 
 
 def _make(md, key, k):
@@ -299,7 +417,8 @@ def _make(md, key, k):
         return None
     with _lock:
         _waiting.pop(k, None)
-        until = time.time() + RETRY_S if gone else None
+        until = min((_asked.get((id(md), key, layer)) or {"again": time.time() + RETRY_S})["again"]
+                    for layer in gone) if gone else None
     dk = _disk_key(md, key) if not gone else None
     feats = _load(dk)
     if feats is None:
@@ -318,7 +437,7 @@ def _make(md, key, k):
             until = time.time() + RETRY_S
     got = (feats, until)
     with _lock:
-        _memo[k] = got
+        _memo[k] = (feats, until, tuple(gone))
         while len(_memo) > MEMO:
             _memo.popitem(last=False)
     return got

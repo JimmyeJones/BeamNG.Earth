@@ -239,6 +239,84 @@ class ApronTest(unittest.TestCase):
             t.time.return_value, t.monotonic.return_value = got[1] + 1, time.monotonic() + 1
             self.assertIsNone(aprons._kept((id(md), self.key)))
 
+    def queue(self, fetch, layers=aprons.LAYERS):
+        """A map without these layers whose downloads are fetch(key, layer) -> as prefetch: (md, on disk)."""
+        md, got = md_with([box(-10, -10, 20, 20)], ["commercial"]), set()
+        md.has = lambda key, layer: layer not in layers or (key, layer) in got
+
+        def prefetch(key, ls):
+            ok = fetch(key, ls[0])
+            if ok:
+                got.add((key, ls[0]))
+            return ok
+        md.prefetch = prefetch
+        return md, got
+
+    def until_made(self, md, keys):
+        out, end = {}, time.monotonic() + 30
+        while len(out) < len(keys) and time.monotonic() < end:
+            for k in keys:
+                if k not in out:
+                    f = aprons.cell_aprons(md, k)
+                    if f[0] is not None:
+                        out[k] = f
+            time.sleep(0.005)
+        return out
+
+    def test_waiting_for_its_turn_is_not_a_failure(self):
+        """The second review: nine cells' layers queued behind one another, each healthy and quick, all of them longer
+        than GIVE_UP_S: every cell is made with every layer."""
+        md, got = self.queue(lambda key, layer: time.sleep(0.02) or True)
+        c = self.key
+        keys = [mapcells.CellKey(c.z, c.x + i % 3, c.y + i // 3) for i in range(9)]
+        with mock.patch.object(aprons, "GIVE_UP_S", 0.15), mock.patch.object(aprons, "RECHECK_S", 0.0):
+            aprons.ahead(md, keys)
+            out = self.until_made(md, keys)
+        self.assertEqual([u for _, u in out.values()], [None] * 9)
+        self.assertEqual(len(got), 9 * len(aprons.LAYERS))
+
+    def test_a_download_that_hangs_is_done_without(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+        md, _ = self.queue(lambda key, layer: go.wait(30), ("places",))
+        with mock.patch.object(aprons, "GIVE_UP_S", 0.1), mock.patch.object(aprons, "RECHECK_S", 0.0):
+            (f, until), = self.until_made(md, [self.key]).values()
+            self.assertEqual(len(f), 1)
+            self.assertGreater(until, time.time() + 60)
+            go.set()                                    # (it comes after all: made again with it at once)
+            end = time.monotonic() + 20
+            while until is not None and time.monotonic() < end:
+                until = aprons.cell_aprons(md, self.key)[1]
+                time.sleep(0.01)
+        self.assertIsNone(until)
+
+    def test_the_limiters_refusals_are_not_the_sources(self):
+        left = [5]
+
+        def fetch(key, layer):
+            left[0] -= 1
+            return left[0] < 0
+        md, _ = self.queue(fetch, ("places",))
+        with mock.patch.object(aprons, "PUT_OFF_WAIT_S", 0.0), mock.patch.object(aprons, "RECHECK_S", 0.0):
+            (f, until), = self.until_made(md, [self.key]).values()
+        self.assertIsNone(until)
+        md, _ = self.queue(lambda key, layer: False, ("places",))       # (for good: not for ever)
+        aprons._memo.clear()
+        with mock.patch.object(aprons, "PUT_OFF_WAIT_S", 0.0), mock.patch.object(aprons, "RECHECK_S", 0.0), \
+                mock.patch.object(aprons, "PUT_OFF_S", 0.05):
+            (f, until), = self.until_made(md, [self.key]).values()
+        self.assertLess(until, time.time() + aprons.PUT_OFF_RETRY_S + 1)
+
+    def test_a_host_known_to_be_down_is_a_failure(self):
+        import netfetch
+        md, _ = self.queue(None, ("places",))
+        for err, want in ((netfetch.HostUnavailable("x"), "raises"), (netfetch.Deferred("x"), False)):
+            md.layer_arrays = mock.Mock(side_effect=err)
+            if want == "raises":
+                self.assertRaises(netfetch.HostUnavailable, aprons._fetch, md, self.key, "places")
+            else:
+                self.assertIs(aprons._fetch(md, self.key, "places"), False)
+
     def test_only_the_cells_own_layers(self):
         md, asked = md_with([box(-10, -10, 20, 20)], ["commercial"]), []
         has = md.has
@@ -279,7 +357,7 @@ class SurfaceTest(unittest.TestCase):
                 self.assertEqual(len(s.mapped_lots([LAT0], [LON0], 10.0)), 1)
             self.assertTrue(b.complete)
             with revisit.scope() as b:
-                self.assertEqual(s.aprons([LAT0], [LON0]), ([], None))
+                self.assertEqual(s.aprons([LAT0], [LON0]), ([], None, []))
             self.assertFalse(b.complete)                            # (its layers on their way: not kept)
         finally:
             s.close()

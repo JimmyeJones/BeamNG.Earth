@@ -863,7 +863,7 @@ def _square_lots(frame, x0, y0, size, surface, texel=None):
     if texel is not None and texel <= APRON_MAX_TEXEL and hasattr(surface, "aprons"):
         import genground
         if genground.ON:
-            more, until = surface.aprons(la, lo)
+            more, until, _short = surface.aprons(la, lo)
             if until is not None:
                 revisit.expires(until)
             out = list(out) + more
@@ -2311,21 +2311,25 @@ class Surface:
 
     def aprons(self, lat, lon):
         """The unmapped lots round businesses and along aisles (aprons.py) of the cells around the points, for the
-        ground's painters, after the mapped ones: ([Features], until): until (unix s, or None) when a source that
-        failed was done without. Never waits: a cell whose layers are on their way is left out (revisit.fault)."""
-        out, until = [], None
+        ground's painters, after the mapped ones: ([Features], until, short): until (unix s, or None) when a source
+        that failed was done without. Never waits: a cell whose layers are on their way is left out (revisit.fault).
+        short: None, or when something was left out or done without (a block is painted again once it is here:
+        earthd.Connection.roads_refresh) the layers done without (aprons.without)."""
+        out, until, short = [], None, None
         if not aprons.ON:
-            return out, until
+            return out, until, short
         for key in mapcells.cells_for_points(np.asarray(lat, np.float64), np.asarray(lon, np.float64)):
             got, ends = aprons.cell_aprons(self.md, key)
             if got is None:
                 revisit.fault()         # (left out: nothing built now is kept)
+                short = short or []
                 continue
             if ends is not None:
+                short = (short or []) + aprons.without(self.md, key)
                 until = ends if until is None else min(until, ends)
             if len(got):
                 out.append(got)
-        return out, until
+        return out, until, short
 
     def natural_land(self, lat, lon):
         """The "land" Features (natural.py) of the cells around the points that are cached; never waits (a missing
