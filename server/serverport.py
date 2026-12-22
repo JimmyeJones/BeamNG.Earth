@@ -13,10 +13,15 @@ asks first ('server_who'; the mod: net.lua; Python: ask) and the server answers 
 else is said: only the id in one's own folder's file is one's own server. Servers older than this answer no 'server_who'
 but any hello; their hello names their session, whose folder shows which game folder they serve.
 
+One server a game folder: the usual start holds a lock on LOCK beside the file (hold) until it ends. The system frees it
+with the process, however that ended, so the lock file left behind means nothing. Whoever finds it held asks the holder:
+one that answers is running, one that does not for STUCK_S is stuck, and the player is told which (blocker).
+
 A port given by hand (--port N, N not the usual one) is used or refused, never replaced, and not published: the game is
 told with -bngeport N, so a test server beside the player's own on the same folder changes nothing for the player.
 
 No imports from the server: the launcher loads this file too."""
+import errno
 import json
 import os
 import re
@@ -31,6 +36,9 @@ FILE = "server.json"        # in the game's temp/beamngEarth (net.lua's PORT_FIL
 CONNECT_S = 0.3             # a listener's connection is accepted by the system at once; a refusal takes Windows 2 s
 HELLO_AFTER_S = 1.0         # no answer to 'server_who' this long: an older server? (a bare hello)
 ASK_S = 4.0
+LOCK = "server.lock"        # beside FILE: empty, its first byte locked while this folder's server runs
+TAKE_S = 3.0                # a server that is ending, or somebody's look at the lock (held): waited for this long
+STUCK_S = 8.0               # the lock's holder answers nobody this long: stuck (a start's own window is < 1 s)
 MAX_ANSWER = 1 << 20        # a longer frame is no answer of ours (another program's bytes read as a length)
 _ID = re.compile(r"[0-9a-f]{32}")
 _SESSION = re.compile(r"[0-9A-Za-z-]{1,64}")
@@ -91,8 +99,74 @@ async def keep(root, port, sid, every=5.0):
             await asyncio.to_thread(publish, root, port, sid)
 
 
+_held = {}      # (this process's locks: folder -> (the open file, the server's id))
+
+
+def _key(root):
+    return os.path.normcase(os.path.realpath(root))
+
+
+def _lock(f):
+    """True: locked now, by us. False: another has it. None: no locks on this drive."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl        # (a record lock: a forked worker that outlives a crashed server does not keep it)
+            fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+        return True
+    except OSError as e:
+        return False if e.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) else None
+
+
+def hold(root, sid):
+    """This folder's lock for the server sid, until release or the process's end: True, False (another server has it) or
+    None (no lock can be had here: the folder is read-only, or the drive knows none; the port alone decides then)."""
+    key = _key(root)
+    if key in _held:
+        return False
+    try:
+        os.makedirs(root, exist_ok=True)
+        f = open(os.path.join(root, LOCK), "a+b")
+    except OSError:
+        return None
+    got = _lock(f)
+    if got:
+        _held[key] = f, sid
+    else:
+        f.close()
+    return got
+
+
+def held(root):
+    """Does a server hold this folder's lock? Nothing is written, no file made."""
+    if _key(root) in _held:
+        return True
+    try:
+        with open(os.path.join(root, LOCK), "r+b") as f:
+            return _lock(f) is False    # (one we got ends with the file)
+    except OSError:
+        return False
+
+
+def release(root, sid):
+    """sid's lock given back."""
+    key = _key(root)
+    if key in _held and _held[key][1] == sid:
+        _held.pop(key)[0].close()
+
+
 def withdraw(root, sid):
-    """The file removed at the server's end, unless a later server wrote its own."""
+    """The file removed and the lock given back at the server's end; a later server's file stays."""
+    try:
+        _withdraw(root, sid)
+    finally:
+        release(root, sid)
+
+
+def _withdraw(root, sid):
     ad = read(root)
     if ad is not None and ad[1] == sid:
         try:
@@ -179,6 +253,47 @@ def already_running(port):
             "from an earlier start. Close its window (or end 'BeamNG.Earth' in the task manager), then start again.")
 
 
+def stuck(port):
+    where = f" (port {port})" if port else ""
+    return (f"an old BeamNG.Earth world server for this game folder is stuck{where}: it still runs but does not answer. "
+            "End 'BeamNG.Earth' in the task manager (or restart the PC), then start again.")
+
+
+def _holder(root, asker):
+    """The server that holds this folder's lock: ("running", port) or ("stuck", port or None)."""
+    end = time.monotonic() + STUCK_S
+    while True:
+        ad = read(root)
+        if ad is not None and _serves(root, asker(ad[0]), ad):
+            return "running", ad[0]
+        if ad is None and asker(USUAL) == ("new", None):    # (it could not write its file)
+            return "running", USUAL
+        if time.monotonic() >= end:
+            return "stuck", ad and ad[0]
+        time.sleep(0.2)         # (it only starts now, its file comes in a moment)
+
+
+def blocker(root, asker=ask):
+    """What stops a new server of this folder: ("running", port), ("stuck", port or None), or None."""
+    if held(root):
+        return _holder(root, asker)
+    here = running_here(root, asker)        # (one from before the lock, or on a drive without locks)
+    return here and ("running", here)
+
+
+def _take(root, sid):
+    end = time.monotonic() + TAKE_S
+    while True:
+        got = hold(root, sid)
+        if got is not False or time.monotonic() >= end:
+            return got
+        time.sleep(0.1)
+
+
+def _refusal(what):
+    return PortError(already_running(what[1]) if what[0] == "running" else stuck(what[1]))
+
+
 async def listen(start, port, root, port_of, log, asker=ask):
     """(server, id): start(port) (a coroutine function: protocol.start_server on 127.0.0.1) on the port to use, and
     published in root when it is the usual start. id None: the file could not be written (on the usual port the game
@@ -191,6 +306,18 @@ async def listen(start, port, root, port_of, log, asker=ask):
         except OSError as e:
             raise PortError(f"port {port}, set with --port, cannot be used on this PC: another program uses it, or "
                             f"Windows has reserved it. Leave --port out and a free one is picked. ({e})") from e
+    if await asyncio.to_thread(_take, root, sid) is False:
+        raise _refusal(await asyncio.to_thread(_holder, root, asker))
+    try:
+        return await _listen(start, root, sid, port_of, log, asker)
+    except BaseException:
+        release(root, sid)
+        raise
+
+
+async def _listen(start, root, sid, port_of, log, asker):
+    """listen's usual start, the folder's lock taken (or none to be had)."""
+    import asyncio
     here = await asyncio.to_thread(running_here, root, asker)
     if here:
         raise PortError(already_running(here))

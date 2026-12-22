@@ -156,6 +156,7 @@
   "launcher.server.starting": "démarrage",
   "launcher.server.stopped": "Le serveur du monde s’est arrêté{status}. {detail} Consultez le journal pour en savoir plus. Redémarrez BeamNG.Earth pour vous reconnecter.",
   "launcher.server.stopping": "arrêt en cours",
+  "launcher.server.stuck": "Un ancien serveur de monde BeamNG.Earth est bloqué : il est toujours actif mais ne répond pas. Mettez fin à « BeamNG.Earth » dans le Gestionnaire des tâches (ou redémarrez le PC), puis relancez BeamNG.Earth.",
   "launcher.server.warningsNotShown": "Les avertissements ne sont pas affichés ici ({reason}). Consultez le journal à l’adresse {path}.",
   "launcher.settings.experimentsDefault": "Impossible de lire les réglages expérimentaux ({detail}). Les valeurs par défaut s’appliquent.",
   "launcher.settings.experimentsOff": "Impossible de configurer les fonctions expérimentales ({detail}). Elles sont toutes désactivées.",

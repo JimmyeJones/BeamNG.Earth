@@ -154,6 +154,7 @@
   "launcher.server.starting": "起動中",
   "launcher.server.stopped": "ワールドサーバーが停止しました{status}。{detail} 詳細はサーバーログを参照してください。再接続するには BeamNG.Earth を再起動してください。",
   "launcher.server.stopping": "停止中",
+  "launcher.server.stuck": "古い BeamNG.Earth ワールドサーバーが固まっています（まだ起動中ですが応答しません）。タスク マネージャーで「BeamNG.Earth」を終了するか PC を再起動してから、BeamNG.Earth を起動し直してください。",
   "launcher.server.warningsNotShown": "この画面には警告が表示されません（{reason}）。ログ {path} を確認してください。",
   "launcher.settings.experimentsDefault": "実験的機能の設定を読み込めませんでした（{detail}）。既定値を使用します。",
   "launcher.settings.experimentsOff": "実験的な機能を設定できませんでした（{detail}）。すべてオフになっています。",

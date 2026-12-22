@@ -154,6 +154,7 @@
   "launcher.server.starting": "正在启动",
   "launcher.server.stopped": "世界服务器已停止{status}。{detail} 详情请查看服务器日志。重启 BeamNG.Earth 即可重新连接。",
   "launcher.server.stopping": "正在停止",
+  "launcher.server.stuck": "旧的 BeamNG.Earth 世界服务器已卡住：仍在运行，但没有响应。请在任务管理器中结束“BeamNG.Earth”（或重启电脑），然后重新启动 BeamNG.Earth。",
   "launcher.server.warningsNotShown": "此处不显示警告（{reason}）。请查看日志：{path}。",
   "launcher.settings.experimentsDefault": "无法读取实验性设置（{detail}）。将使用默认值。",
   "launcher.settings.experimentsOff": "无法设置实验功能（{detail}）。所有实验功能均已关闭。",

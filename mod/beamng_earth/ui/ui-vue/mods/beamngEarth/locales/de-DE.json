@@ -155,6 +155,7 @@
   "launcher.server.starting": "wird gestartet",
   "launcher.server.stopped": "Der Weltserver wurde beendet{status}. {detail} Details stehen im Protokoll. Starte BeamNG.Earth neu, um die Verbindung wiederherzustellen.",
   "launcher.server.stopping": "wird beendet",
+  "launcher.server.stuck": "Ein alter Weltserver von BeamNG.Earth hängt: Er läuft noch, antwortet aber nicht. Beende „BeamNG.Earth“ im Task-Manager (oder starte den PC neu) und starte BeamNG.Earth dann erneut.",
   "launcher.server.warningsNotShown": "Warnungen erscheinen hier nicht ({reason}). Protokoll: {path}.",
   "launcher.settings.experimentsDefault": "Experimentelle Einstellungen konnten nicht gelesen werden ({detail}). Die Standardwerte gelten.",
   "launcher.settings.experimentsOff": "Experimentelle Funktionen konnten nicht eingerichtet werden ({detail}). Sie sind alle aus.",

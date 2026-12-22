@@ -155,6 +155,7 @@
   "launcher.server.starting": "starting",
   "launcher.server.stopped": "The world server stopped{status}. {detail} See its log for details; restart BeamNG.Earth to reconnect.",
   "launcher.server.stopping": "stopping",
+  "launcher.server.stuck": "An old BeamNG.Earth world server is stuck: it still runs but does not answer. End 'BeamNG.Earth' in the Task Manager (or restart the PC), then start BeamNG.Earth again.",
   "launcher.server.warningsNotShown": "Warnings are not shown here ({reason}). See the log at {path}.",
   "launcher.settings.experimentsDefault": "The experimental settings could not be read ({detail}). The defaults apply.",
   "launcher.settings.experimentsOff": "The experimental switches could not be set up ({detail}). They are all off.",

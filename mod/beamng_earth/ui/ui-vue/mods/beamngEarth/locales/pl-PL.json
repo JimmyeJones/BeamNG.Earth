@@ -157,6 +157,7 @@
   "launcher.server.starting": "uruchamianie",
   "launcher.server.stopped": "Serwer świata przestał działać{status}. {detail} Szczegóły znajdziesz w dzienniku serwera. Uruchom ponownie BeamNG.Earth, aby się połączyć.",
   "launcher.server.stopping": "zatrzymywanie",
+  "launcher.server.stuck": "Stary serwer świata BeamNG.Earth zawiesił się: nadal działa, ale nie odpowiada. Zakończ „BeamNG.Earth” w Menedżerze zadań (lub uruchom ponownie komputer), a potem uruchom BeamNG.Earth ponownie.",
   "launcher.server.warningsNotShown": "Ostrzeżenia nie są wyświetlane w tym oknie ({reason}). Zajrzyj do dziennika: {path}.",
   "launcher.settings.experimentsDefault": "Nie udało się odczytać ustawień eksperymentalnych ({detail}). Zastosowano wartości domyślne.",
   "launcher.settings.experimentsOff": "Nie udało się skonfigurować funkcji eksperymentalnych ({detail}). Wszystkie są wyłączone.",

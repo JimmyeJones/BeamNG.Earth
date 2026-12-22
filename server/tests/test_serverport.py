@@ -1,12 +1,14 @@
 """serverport.py: the server's port when the usual one cannot be had, the file the game finds it by, and who is asked
 before anyone is trusted; net.lua itself (lupa) over real sockets against it."""
 import asyncio
+import functools
 import inspect
 import json
 import logging
 import os
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -170,6 +172,7 @@ class ListenTest(Base):
                 return types.SimpleNamespace(port=50001, close=lambda: None)
             _srv, sid = self.lp.run(serverport.listen(start, self.usual, serverport.folder(self.a), lambda s: s.port, LOG))
             self.assertEqual((tried, serverport.read(serverport.folder(self.a))), ([self.usual, 0], (50001, sid)))
+            serverport.withdraw(serverport.folder(self.a), sid)
 
     def test_two_folders_two_servers(self):
         fa, fb = Fake(self.lp, self.a).start(), Fake(self.lp, self.b).start()
@@ -221,6 +224,79 @@ class ListenTest(Base):
             f.lp, f.root, f.old = self.lp, serverport.folder(self.b), False
             f.start()
 
+    def test_two_starts_at_once(self):
+        """One server a folder whatever the gap, with the usual port free and with it reserved (WSL2)."""
+        for reserved in (False, True):
+            for gap in (0, 0.02, 0.1, 0.3):
+                with self.subTest(reserved=reserved, gap=gap), mock.patch.object(serverport, "TAKE_S", 0.5), \
+                        tempfile.TemporaryDirectory(dir=os.path.dirname(self.a)) as d:
+                    fakes = [Fake(self.lp, d), Fake(self.lp, d)]
+
+                    async def one(f, wait):
+                        async def begin(p):
+                            if reserved and p == serverport.USUAL:
+                                raise OSError(10013, "reserved")
+                            return await protocol.start_server(f.handle, "127.0.0.1", p, rust=False)
+                        await asyncio.sleep(wait)
+                        try:
+                            f.srv, f.server_id = await serverport.listen(begin, serverport.USUAL, f.root,
+                                                                         protocol.listen_port, LOG)
+                        except serverport.PortError as e:
+                            return str(e)
+
+                    async def both():
+                        return await asyncio.gather(one(fakes[0], 0), one(fakes[1], gap))
+                    said = self.lp.run(both())
+                    up = [f for f in fakes if f.srv]
+                    self.assertEqual(len(up), 1, said)
+                    self.assertIn("already running for this game folder", next(x for x in said if x))
+                    self.assertEqual(serverport.read(up[0].root), (protocol.listen_port(up[0].srv), up[0].server_id))
+                    up[0].stop()
+
+    def other_process(self, root, more=""):
+        """Another process that holds root's lock, started and ready."""
+        code = (f"import sys, time; sys.path.insert(0, {str(ROOT / 'server')!r}); import serverport as sp\n"
+                f"assert sp.hold({root!r}, 'a' * 32)\n{more}\nprint('ready', flush=True); time.sleep(60)")
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertEqual(p.stdout.readline().strip(), "ready")
+        return p
+
+    def test_a_crash_leaves_no_lock(self):
+        root = serverport.folder(self.a)
+        p = self.other_process(root, f"sp.publish({root!r}, 50001, 'a' * 32)")
+        self.assertTrue(serverport.held(root))
+        p.kill()                        # (nothing of its own clean-up runs)
+        p.wait()
+        self.assertTrue(os.path.exists(os.path.join(root, serverport.LOCK)))
+        t = time.monotonic()
+        f = Fake(self.lp, self.a).start()
+        self.assertLess(time.monotonic() - t, 3)
+        self.assertEqual(serverport.read(root), (f.port, f.server_id))
+
+    def test_a_stuck_server_is_said_and_left_alone(self):
+        root = serverport.folder(self.a)
+        p = self.other_process(root, "import socket; s = socket.create_server(('127.0.0.1', 0))\n"
+                               f"sp.publish({root!r}, s.getsockname()[1], 'a' * 32)")
+        port = serverport.read(root)[0]
+        quick = functools.partial(serverport.ask, timeout=0.3, hello_after=0.1)
+        with mock.patch.object(serverport, "STUCK_S", 0.5), mock.patch.object(serverport, "TAKE_S", 0.2):
+            self.assertEqual(serverport.blocker(root, quick), ("stuck", port))
+            with self.assertRaisesRegex(serverport.PortError, "is stuck"):
+                self.lp.run(serverport.listen(None, self.usual, root, None, LOG, quick))
+        self.assertIsNone(p.poll(), "it still runs")
+        self.assertEqual(serverport.read(root), (port, "a" * 32), "its file stays")
+        self.assertIsNone(serverport.blocker(serverport.folder(self.b), quick), "another folder starts")
+
+    def test_a_folder_without_locks(self):
+        with mock.patch.object(serverport, "_lock", lambda f: None):
+            f = Fake(self.lp, self.a).start()
+            with self.assertRaisesRegex(serverport.PortError, "already running"):
+                Fake(self.lp, self.a).start()
+            f.stop()
+
     def test_files_that_say_nothing(self):
         root = serverport.folder(self.a)
         os.makedirs(root)
@@ -267,12 +343,12 @@ class LauncherTest(Base):
 
     def test_only_this_folders_server_stops_a_start(self):
         f = Fake(self.lp, self.a).start()
-        self.assertEqual(launcher.server_running_here(self.a, self.usual), self.usual)
-        self.assertIsNone(launcher.server_running_here(self.b, self.usual), "another folder's server")
+        self.assertEqual(launcher.server_in_the_way(self.a, self.usual), ("running", self.usual))
+        self.assertIsNone(launcher.server_in_the_way(self.b, self.usual), "another folder's server")
         self.assertEqual(f.port, self.usual)
         port = free_port()
         with socket.create_server(("127.0.0.1", port)):
-            self.assertEqual(launcher.server_running_here(self.b, port), port, "a port by hand: anything on it")
+            self.assertEqual(launcher.server_in_the_way(self.b, port), ("running", port), "a port by hand: anything on it")
 
     def test_ready_on_whichever_port_it_took(self):
         proc = types.SimpleNamespace(poll=lambda: None)

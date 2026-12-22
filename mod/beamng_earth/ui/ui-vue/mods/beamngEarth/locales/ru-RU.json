@@ -157,6 +157,7 @@
   "launcher.server.starting": "запускается",
   "launcher.server.stopped": "Сервер мира остановился{status}. {detail} Подробности смотрите в журнале. Перезапустите BeamNG.Earth, чтобы подключиться снова.",
   "launcher.server.stopping": "останавливается",
+  "launcher.server.stuck": "Старый сервер мира BeamNG.Earth завис: он ещё запущен, но не отвечает. Завершите «BeamNG.Earth» в Диспетчере задач (или перезагрузите ПК), затем снова запустите BeamNG.Earth.",
   "launcher.server.warningsNotShown": "Предупреждения здесь не показаны ({reason}). См. журнал по пути {path}.",
   "launcher.settings.experimentsDefault": "Не удалось прочитать экспериментальные настройки ({detail}). Применяются значения по умолчанию.",
   "launcher.settings.experimentsOff": "Не удалось настроить экспериментальные функции ({detail}). Все они отключены.",

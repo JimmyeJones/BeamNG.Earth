@@ -154,6 +154,7 @@
   "launcher.server.starting": "시작 중",
   "launcher.server.stopped": "월드 서버가 중지되었습니다{status}. {detail} 자세한 내용은 서버 로그를 확인하세요. 다시 연결하려면 BeamNG.Earth를 다시 시작하세요.",
   "launcher.server.stopping": "중지 중",
+  "launcher.server.stuck": "이전 BeamNG.Earth 월드 서버가 멈췄습니다. 아직 실행 중이지만 응답하지 않습니다. 작업 관리자에서 'BeamNG.Earth'를 끝내거나 PC를 다시 시작한 다음 BeamNG.Earth를 다시 시작하세요.",
   "launcher.server.warningsNotShown": "이 창에 경고가 표시되지 않습니다({reason}). 로그를 확인하세요: {path}.",
   "launcher.settings.experimentsDefault": "실험적 설정을 읽지 못했습니다({detail}). 기본값을 적용합니다.",
   "launcher.settings.experimentsOff": "실험적 기능을 설정하지 못했습니다({detail}). 모두 꺼져 있습니다.",
