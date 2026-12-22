@@ -544,5 +544,46 @@ class WriteBaseTest(unittest.TestCase):
                          "a quick stand-in without its map data on disk: no generator")
 
 
+class GreenGrassTest(unittest.TestCase):
+    """Grass and lawns in a humid climate read as grass (the BeamMP test 2026-12-21: Virginia "beach sand"); arid
+    places, bare ground and other kinds keep their colour."""
+
+    @staticmethod
+    def _run(lat, lon, kinds, colour=(157, 155, 139)):
+        import geodesy
+        n = 60
+        rgb = np.zeros((n, n, 3), np.uint8)
+        rgb[:] = colour
+        kind = np.full((n, n), gg.LAWN, np.uint8)
+        for k, (r0, r1) in kinds.items():
+            kind[r0:r1] = k
+        return rgb, gg.green_grass(rgb, kind, geodesy.EnuFrame(lat, lon), -30.0, -30.0, 60.0), kind
+
+    @staticmethod
+    def _exg(c):
+        c = np.asarray(c, np.int32)
+        return int(2 * c[..., 1].mean() - c[..., 0].mean() - c[..., 2].mean())
+
+    def test_virginia_lawn_greens_and_bare_keeps(self):
+        rgb, out, kind = self._run(37.1218, -79.7085, {gg.BARE: (0, 10), gg.GRASS: (10, 45)})
+        self.assertGreater(self._exg(out[50:]), 30)              # the lawn (Cfa): green
+        self.assertTrue((out[:10] == rgb[:10]).all())             # bare ground: its own colour
+        self.assertTrue((out[10:15] == rgb[10:15]).all())         # grass within GRASS_BARE_M of it (a berm): kept
+        self.assertGreater(self._exg(out[35:45]), 30)             # grass further off: green
+
+    def test_green_grass_is_kept(self):
+        rgb, out, _ = self._run(51.75, -1.25, {}, colour=(99, 120, 80))
+        self.assertTrue((out == rgb).all())
+
+    def test_arid_and_dry_summer_unchanged(self):
+        for lat, lon in ((38.573, -109.55), (36.24, -115.32), (37.40, -5.95)):     # Moab, Las Vegas, Seville
+            rgb, out, _ = self._run(lat, lon, {gg.GRASS: (0, 20)})
+            self.assertIs(out, rgb, (lat, lon))
+
+    def test_other_kinds_unchanged(self):
+        rgb, out, kind = self._run(37.1218, -79.7085, {gg.PAVED: (0, 30), gg.CROP: (30, 60)})
+        self.assertIs(out, rgb)
+
+
 if __name__ == "__main__":
     unittest.main()

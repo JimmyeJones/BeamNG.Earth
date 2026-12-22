@@ -545,6 +545,84 @@ def s2_paving(base, s2, cover, t):
     return out
 
 
+# Grass in a humid climate reads as grass (the BeamMP test of 2026-12-21, both players all evening in Virginia: lawns,
+# pasture and the ground round shops "beach sand with grass clumps"). Sentinel-2's composite there is a pale khaki at
+# 10 m: Virginia's grass (122, 124, 100), its built-up land's lawns (157, 155, 139), 2g - r - b 26 and 14, against
+# Oxford's grass (99, 117, 89), 46. The generator kept that colour, and surface.photo_lawns, reading it, turned most
+# lawn samples (2g - r - b <= LAWN_GREEN) to the dirt layer: dusty ground under sparse tufts. In a humid Koppen climate
+# (GRASS_HUMID_KOPPEN: A, Cw, Cf, Dw, Df) the GRASS and LAWN texels move toward GRASS_CHROMA (Oxford's grass, per unit
+# of brightness), the more the less green they are (a green texel keeps its colour), and bright ones darken a little
+# toward GRASS_Y (a lawn's 10 m pixel holds its drive and roof too). The climate's weight is bilinear between the
+# Koppen map's 0.1 degree cells (no step at a block or a far square). Untouched: arid, dry-summer (Cs, Ds) and polar
+# climates, every other kind (bare fields, beaches, crops, dunes, desert), and grass within GRASS_BARE_M of bare
+# ground (a beach's berm, a dune's grass, a bare field's edge).
+GRASS_HUMID_KOPPEN = (1, 2, 3, 11, 12, 13, 14, 15, 16, 21, 22, 23, 24, 25, 26, 27, 28)
+GRASS_CHROMA = (-0.03, 0.15, -0.12)     # (r, g, b) - their mean, per unit of the mean
+GRASS_PULL = 0.9                        # share of the way to it a colourless texel goes
+GRASS_Y = 110.0                         # brighter grass darkens toward this ...
+GRASS_DARKEN = 0.6                      # ... this share of the way (at the full pull)
+GRASS_BARE_M = 20.0
+GRASS_GRID = 17                         # climate weights on this many points a side, bilinear between
+
+
+def _humid_weight(frame, x0, y0, size, px):
+    """0..1 per texel (px, px), row 0 = north: how humid the climate is (GRASS_HUMID_KOPPEN), bilinear between the
+    Koppen map's cell centres; a sea cell takes the land's class round it (climate.koppen_at)."""
+    import climate
+    g = GRASS_GRID
+    e = x0 + (np.arange(g) / (g - 1)) * size
+    n = y0 + size - (np.arange(g) / (g - 1)) * size
+    E, N = np.meshgrid(e, n)
+    lat, lon, _ = frame.enu_to_geodetic(E.ravel(), N.ravel(), np.zeros(E.size))
+    res = climate.RES
+    fy, fx = (90.0 - lat) / res - 0.5, (lon + 180.0) / res - 0.5
+    j0, i0 = np.floor(fy).astype(np.int64), np.floor(fx).astype(np.int64)
+    ty, tx = fy - j0, fx - i0
+    memo = {}
+
+    def humid(j, i):
+        k = (int(j), int(i))
+        if k not in memo:
+            memo[k] = 1.0 if climate.koppen_at(90.0 - (k[0] + 0.5) * res,
+                                               (k[1] + 0.5) * res - 180.0) in GRASS_HUMID_KOPPEN else 0.0
+        return memo[k]
+    w = np.array([(1 - b) * ((1 - a) * humid(j, i) + a * humid(j, i + 1)) + b * ((1 - a) * humid(j + 1, i)
+                  + a * humid(j + 1, i + 1)) for j, i, a, b in zip(j0, i0, tx, ty)], np.float32).reshape(g, g)
+    if w.min() == w.max():
+        return np.full((px, px), float(w[0, 0]), np.float32)
+    from PIL import Image
+    return np.asarray(Image.fromarray(w, "F").resize((px, px), Image.BILINEAR), np.float32)
+
+
+def green_grass(rgb, kind, frame, x0, y0, size):
+    """rgb (px, px, 3) uint8 with its GRASS and LAWN texels greened in a humid climate (the comment above). A copy;
+    rgb itself when nothing changes."""
+    grass = (kind == GRASS) | (kind == LAWN)
+    if not grass.any():
+        return rgb
+    px = rgb.shape[0]
+    hw = _humid_weight(frame, x0, y0, size, px)
+    if hw.max() <= 0.0:
+        return rgb
+    import surface as surfacemod
+    near_bare = surfacemod._box_count(kind == BARE, surfacemod._odd(2 * GRASS_BARE_M, size / px)) > 0
+    sel = grass & ~(near_bare & (kind == GRASS)) & (hw > 0)
+    if not sel.any():
+        return rgb
+    c = rgb[sel].astype(np.float32)
+    y = c.mean(1, keepdims=True)
+    chroma = c - y
+    target = y * np.array(GRASS_CHROMA, np.float32)
+    need = 3.0 * target[:, 1]                       # (2g - r - b of the target)
+    have = 3.0 * chroma[:, 1]
+    w = np.clip((need - have) / np.maximum(need, 1.0), 0.0, 1.0) * GRASS_PULL * hw[sel]
+    y2 = y[:, 0] - w * GRASS_DARKEN * np.maximum(y[:, 0] - GRASS_Y, 0.0)
+    out_c = y2[:, None] + (chroma + w[:, None] * (target - chroma)) * (y2 / np.maximum(y[:, 0], 1.0))[:, None]
+    out = rgb.copy()
+    out[sel] = np.clip(np.rint(out_c), 0, 255).astype(np.uint8)
+    return out
+
+
 def _tags(f, i):
     """OSM's tags of feature i (Overture's source_tags JSON), {} when none."""
     t = f.attrs.get("tags")
@@ -1587,6 +1665,7 @@ def generate(rgb, frame, x0, y0, size, px, md, surface, widths=None, veg=None, d
     kind, region, canopy, complete, poly, dirs, phases, floor, mode = inputs(frame, x0, y0, size, px, md, surface,
                                                                              widths, veg, s2=rgb)
     _timed("inputs", t0)
+    rgb = green_grass(rgb, kind, frame, x0, y0, size)
     t = size / px
     # (the global texel grid of the anchor frame: the blocks' texels lie on it, so their lattices agree)
     gc, gr = int(np.floor(x0 / t + 0.5)), int(np.floor(-(y0 + size) / t + 0.5))
