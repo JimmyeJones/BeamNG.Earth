@@ -4,6 +4,8 @@
 // unmounting mods during a join): a load stuck behind a missing reply held the next unload/load, and with them the whole
 // UI, until the 30 s lifecycle timeout. A superseded operation now gives way at once, a missing file ends the load, and
 // unloading imports nothing (its modules may be unmounted).
+// On a busy PC a load takes longer than any deadline (2026-12-22): it is not ended or started again, only the loader
+// stops waiting for it (cases 5, 7-11, 13, 14).
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -12,15 +14,18 @@ const SRC = process.env.UI_INDEX_JS   // (another version of index.js to check, 
   || fileURLToPath(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/index.js", import.meta.url))
 const only = process.env.ONLY ? new Set(process.env.ONLY.split(",").map(Number)) : null
 const run = n => !only || only.has(n)
-const TIMEOUT_MS = 1500        // (the lifecycle timeout, shortened from 30 s for the test)
-const QUICK_MS = 300           // "at once": well under the timeout
+const TIMEOUT_MS = 30_000      // (when the loader stops waiting; the cases that wait for it use SHORT_MS)
+const SHORT_MS = 400
+const RESEND_MS = 100          // (a Lua call without an answer is sent again, shortened from 30 s)
+const QUICK_MS = 5_000         // "at once": well under the timeout, and more than a busy PC's stalls (2.5 s seen)
 
 // The entry point with its imports routed to the test: "@/bridge" -> a stub `lua`, import("./x") -> H.imp("./x")
 const source = readFileSync(SRC, "utf8")
   .replace(/^import \{ lua \} from "@\/bridge"$/m, "const { lua } = globalThis.__H")
-  .replace(/LIFECYCLE_TIMEOUT_MS = 30_000/, `LIFECYCLE_TIMEOUT_MS = ${TIMEOUT_MS}`)
+  .replace(/(LIFECYCLE_TIMEOUT_MS|RELEASE_MS) = 30_000/, "$1 = globalThis.__H.releaseMs")     // (the first: versions before 2026-12-22)
+  .replace(/LUA_RESEND_MS = 30_000/, "LUA_RESEND_MS = globalThis.__H.resendMs")
   .replace(/\bimport\(/g, "globalThis.__H.imp(")
-assert.ok(source.includes("globalThis.__H.imp(") && source.includes(`= ${TIMEOUT_MS}`), "index.js rewritten for the test")
+assert.ok(source.includes("globalThis.__H.imp(") && source.includes("= globalThis.__H.releaseMs"), "index.js rewritten for the test")
 let copies = 0
 async function evaluatedCopy() {      // a fresh evaluation, as the game's loader does on each reload
   copies += 1
@@ -65,6 +70,8 @@ function world({ replies = {}, files = {} } = {}) {
   globalThis.__H = {
     lua: { extensions: new Proxy({}, { get: (_, name) => ext(String(name)) }) },
     imp: path => { imports.push(path); return (modules[path] || (() => missing(path)))() },
+    resendMs: 30_000,
+    releaseMs: TIMEOUT_MS,
   }
   return { calls, imports, servers, paste, localization }
 }
@@ -75,6 +82,28 @@ async function timed(promise) {
   try { await promise } catch (e) { error = e }
   return { ms: Date.now() - t0, error }
 }
+
+// What the load says in the game's log while fn runs
+async function logged(fn) {
+  const out = { error: [], warn: [], info: [] }
+  const kept = {}
+  for (const k of Object.keys(out)) {
+    kept[k] = console[k]
+    console[k] = (...args) => out[k].push(args.map(a => a?.message ?? String(a)).join(" "))
+  }
+  try { await fn(out) } finally { Object.assign(console, kept) }
+  return out
+}
+const wait = ms => new Promise(r => setTimeout(r, ms))
+async function until(cond, ms, what) {
+  const t0 = Date.now()
+  while (!cond()) {
+    assert.ok(Date.now() - t0 < ms, `${what}: not within ${ms} ms`)
+    await wait(10)
+  }
+}
+const PAGES = ["beamngEarthMap", "beamngEarthMap3d", "beamngEarthSettings", "beamngEarthWelcome"]
+const names = routes => routes.map(r => r.name).sort()
 
 // 1. normal load and unload: everything registered, then removed; unloading imports nothing
 if (run(1)) {
@@ -129,20 +158,26 @@ if (run(2)) {
 // 3. a stuck load of one evaluated copy and the next copy's load (the server's copy replacing the player's): the new
 // load starts at once and finishes
 if (run(3)) {
-  const stuck = { "ui_pause_actions.registerModTab": never }
-  const w = world({ replies: stuck })
+  let sent = []
+  const stuck = { "ui_pause_actions.registerModTab": never, "ui_router_routeManager.registerModRoutes": (_source, routes) => {
+    sent.push(names(routes))
+    return ok({ success: true })
+  } }
+  let mapFile = never              // (the old copy: stuck on a file too, its other pages not registered yet)
+  const w = world({ replies: stuck, files: { "./EarthMap.vue": () => mapFile() } })
   const a = await evaluatedCopy()
   const loadingA = timed(a.onLoad())
   await new Promise(r => setTimeout(r, 20))
   delete stuck["ui_pause_actions.registerModTab"]
+  sent = []
+  mapFile = () => ok({ default: {} })
   const b = await evaluatedCopy()
   const loadB = await timed(b.onLoad())
   assert.ok(loadB.ms < QUICK_MS, `the next copy's load behind a stuck one: ${loadB.ms} ms`)
   assert.equal(loadB.error, null)
-  assert.ok(w.calls.filter(c => c === "ui_router_routeManager.registerModRoutes").length === 1,
-    "only the new copy registered its routes")
   const loadA = await loadingA
   assert.equal(loadA.error, null)
+  assert.ok(sent.length > 0 && sent.at(-1).length === PAGES.length, "the new copy registered every page")
   // the old copy's unload afterwards (the loader drops it): leaves the new copy's registrations alone
   const n = w.calls.length
   await a.onUnload()
@@ -166,13 +201,25 @@ if (run(4)) {
   assert.equal(w.imports.length, before, "unloading imports nothing")
 }
 
-// 5. a Lua reply that never comes with nothing else queued: the timeout still ends it (the backstop)
+// 5. a Lua reply that never comes with nothing else queued: the loader stops waiting after the time, without an error;
+// the pages are registered all the same, and the call left without an answer is named in the log once
 if (run(5)) {
-  world({ replies: { "ui_pause_actions.registerModTab": never } })
+  const sent = []
+  const w = world({ replies: { "ui_pause_actions.registerModTab": never,
+                               "ui_router_routeManager.registerModRoutes": (_s, r) => { sent.push(names(r)); return ok({ success: true }) } } })
+  Object.assign(globalThis.__H, { resendMs: RESEND_MS, releaseMs: SHORT_MS })
   const ui = await evaluatedCopy()
-  const load = await timed(ui.onLoad())
-  assert.ok(load.ms >= TIMEOUT_MS - 50 && load.ms < TIMEOUT_MS + 500, `timeout backstop: ${load.ms} ms`)
-  assert.ok(load.error && /timed out/.test(load.error.message), "the timeout is reported")
+  const log = await logged(async out => {
+    const load = await timed(ui.onLoad())
+    assert.ok(load.ms >= SHORT_MS - 50 && load.ms < SHORT_MS + QUICK_MS, `the loader waits no longer: ${load.ms} ms`)
+    assert.equal(load.error, null, "no error for the loader to log")
+    assert.deepEqual(sent.at(-1), PAGES, "every page registered")
+    assert.equal(w.servers.started, 1, "the rest of the load done")
+    await until(() => out.error.length > 0, 20_000, "the unanswered call named")
+  })
+  assert.equal(w.calls.filter(c => c === "ui_pause_actions.registerModTab").length, 4, "sent four times, not for ever")
+  assert.equal(log.error.length, 1)
+  assert.match(log.error[0], /no answer.*pause menu tab/)
 }
 
 // 6. our files unmounted part way through the load (Codex review): what the load had registered so far (pause tab and
@@ -209,6 +256,122 @@ if (run(6)) {
   ui = await evaluatedCopy()
   load = await timed(ui.onLoad())
   assert.ok(load.error === null && load.ms < TIMEOUT_MS, `rollback with a missing reply: ${load.ms} ms`)
+}
+
+// 7. a level load blocks the game for longer than the loader waits: every Lua answer comes late (beamng.1.log, 2026-12-22).
+// The pages compile meanwhile, their registrations are sent, nothing is ended, started again or logged as an error.
+if (run(7)) {
+  let answer
+  const unblocked = new Promise(r => { answer = r })
+  const sent = []
+  const late = () => unblocked.then(() => ({ success: true }))
+  const w = world({ replies: {
+    "ui_pause_actions.registerModTab": late, "ui_pause_actions.registerModButton": late, "ui_pause_actions.unregisterModButton": late,
+    "ui_router_routeManager.registerModRoutes": (_s, r) => { sent.push(names(r)); return late() } } })
+  globalThis.__H.releaseMs = SHORT_MS
+  const ui = await evaluatedCopy()
+  const log = await logged(async out => {
+    const loading = timed(ui.onLoad())
+    await until(() => sent.at(-1)?.length === PAGES.length, QUICK_MS, "routes sent while the game is blocked")
+    assert.ok(w.calls.includes("ui_pause_actions.registerModButton"), "buttons sent while the game is blocked")
+    assert.deepEqual(sent.at(-1), PAGES)
+    const load = await loading
+    assert.equal(load.error, null, "a slow start is not an error")
+    answer()
+    await until(() => out.info.some(l => /finished after/.test(l)), QUICK_MS, "the late finish in the log")
+  })
+  assert.deepEqual(log.error, [], "no error in the log")
+  assert.equal(w.imports.filter(p => p === "./EarthMap.vue").length, 1, "not started again")
+  assert.equal(w.servers.started, 1)
+}
+
+// 8. the pages take longer to compile than the loader waits (beamng.3.log: 30 s passed with the game running): each is
+// usable as soon as it is compiled, and the last ones come without anything asking for them again
+if (run(8)) {
+  const sent = []
+  let compiled
+  const w = world({ replies: { "ui_router_routeManager.registerModRoutes": (_s, r) => { sent.push(names(r)); return ok({ success: true }) } },
+                    files: { "./EarthMap.vue": () => new Promise(r => { compiled = () => r({ default: {} }) }) } })
+  globalThis.__H.releaseMs = SHORT_MS
+  const ui = await evaluatedCopy()
+  const log = await logged(async () => {
+    const load = await timed(ui.onLoad())
+    assert.equal(load.error, null)
+    assert.deepEqual(sent.at(-1), ["beamngEarthWelcome"], "the welcome page is there before the map is compiled")
+    compiled()
+    await until(() => w.servers.started === 1, QUICK_MS, "the rest of the load")
+  })
+  assert.deepEqual(sent.at(-1), PAGES, "every page registered in the end")
+  assert.deepEqual(log.error, [])
+  assert.equal(w.imports.filter(p => p === "./EarthMap.vue").length, 1)
+  await ui.onUnload()
+}
+
+// 9. calls lost on the way (no answer, ever): sent again, and a resend carries the full list of pages, not the old one
+if (run(9)) {
+  const sent = []
+  let tabs = 0
+  world({ replies: {
+    "ui_pause_actions.registerModTab": () => ++tabs === 1 ? never() : ok({ success: true }),
+    "ui_router_routeManager.registerModRoutes": (_s, r) => { sent.push(names(r)); return sent.length <= 4 ? never() : ok({ success: true }) } } })
+  globalThis.__H.resendMs = RESEND_MS
+  const ui = await evaluatedCopy()
+  const log = await logged(async () => {
+    const load = await timed(ui.onLoad())
+    assert.equal(load.error, null)
+    assert.ok(load.ms >= RESEND_MS - 20 && load.ms < TIMEOUT_MS, `answered after the resend: ${load.ms} ms`)
+  })
+  assert.equal(tabs, 2)
+  assert.ok(sent.length > 4 && sent.slice(4).every(r => r.length === PAGES.length), "resends carry every page")
+  assert.deepEqual(log.error, [])
+}
+
+// 10. one import at a time: the game's module graph can deadlock on two loads whose imports form a cycle
+if (run(10)) {
+  let running = 0, most = 0
+  const file = value => async () => { running++; most = Math.max(most, running); await wait(5); running--; return value }
+  const w = world({ files: Object.fromEntries(["Map", "Welcome", "Settings", "Map3d"].map(n => [`./Earth${n}.vue`, file({ default: {} })])) })
+  const ui = await evaluatedCopy()
+  await ui.onLoad()
+  assert.equal(most, 1)
+  assert.equal(w.servers.started, 1)
+}
+
+// 11. a page that does not compile costs only itself
+if (run(11)) {
+  const sent = []
+  world({ replies: { "ui_router_routeManager.registerModRoutes": (_s, r) => { sent.push(names(r)); return ok({ success: true }) } },
+          files: { "./EarthMap3d.vue": () => Promise.reject(new Error("does not compile")) } })
+  const ui = await evaluatedCopy()
+  const log = await logged(async () => assert.equal((await timed(ui.onLoad())).error, null))
+  assert.deepEqual(sent.at(-1), PAGES.filter(n => n !== "beamngEarthMap3d"))
+  assert.equal(log.error.length, 1)
+}
+
+// 13. unloaded while still loading in the background (a BeamMP join): it stops there, and registers nothing afterwards
+if (run(13)) {
+  let compiled
+  const w = world({ files: { "./EarthMap.vue": () => new Promise(r => { compiled = () => r({ default: {} }) }) } })
+  globalThis.__H.releaseMs = SHORT_MS
+  const ui = await evaluatedCopy()
+  await logged(async () => { assert.equal((await timed(ui.onLoad())).error, null) })
+  const unload = await timed(ui.onUnload())
+  assert.ok(unload.ms < QUICK_MS && unload.error === null)
+  const n = w.calls.length
+  compiled()
+  await wait(50)
+  assert.equal(w.calls.length, n, "nothing registered after the unload")
+  assert.equal(w.servers.started, 0)
+}
+
+// 14. unloading does not wait for a blocked game: the reload behind it starts at once
+if (run(14)) {
+  const w = world({ replies: { "ui_pause_actions.unregisterModTab": never, "ui_router_routeManager.unregisterModRoutes": never } })
+  const ui = await evaluatedCopy()
+  await ui.onLoad()
+  const unload = await timed(ui.onUnload())
+  assert.ok(unload.ms < QUICK_MS && unload.error === null, `unload with a blocked game: ${unload.ms} ms`)
+  assert.ok(w.calls.includes("ui_router_routeManager.unregisterModRoutes"), "the removals are sent")
 }
 
 console.log("test_ui_lifecycle: ok")

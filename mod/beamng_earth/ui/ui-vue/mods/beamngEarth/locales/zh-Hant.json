@@ -65,6 +65,8 @@
   "hud.mapDataChanged.reload": "世界伺服器使用的地圖資料與此關卡不同。請重新載入關卡以繼續生成世界。",
   "hud.mapDataChanged.title": "BeamNG.Earth：地圖資料已變更",
   "hud.memoryWarning.title": "BeamNG.Earth：記憶體不足",
+  "hud.pages.loading": "BeamNG.Earth 的頁面仍在載入。準備就緒後，頁面會開啟，或者你會收到提示。",
+  "hud.pages.ready": "BeamNG.Earth 的頁面已準備就緒，現在可以開啟了。",
   "hud.roadCondition.blackIce": "黑冰",
   "hud.roadCondition.bridges": "橋面：{condition}",
   "hud.roadCondition.damp": "微濕路面",

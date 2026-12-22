@@ -68,6 +68,8 @@
   "hud.mapDataChanged.reload": "Serwer świata używa innych danych mapy niż ten poziom. Wczytaj poziom ponownie, aby kontynuować budowanie świata.",
   "hud.mapDataChanged.title": "BeamNG.Earth: zmieniły się dane mapy",
   "hud.memoryWarning.title": "BeamNG.Earth: za mało pamięci",
+  "hud.pages.loading": "Strony BeamNG.Earth są jeszcze wczytywane. Gdy strona będzie gotowa, otworzy się lub pojawi się komunikat.",
+  "hud.pages.ready": "Strony BeamNG.Earth są gotowe. Możesz teraz otworzyć stronę.",
   "hud.roadCondition.blackIce": "Gołoledź",
   "hud.roadCondition.bridges": "mosty: {condition}",
   "hud.roadCondition.damp": "Wilgotna nawierzchnia",

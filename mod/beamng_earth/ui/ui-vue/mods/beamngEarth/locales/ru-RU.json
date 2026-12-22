@@ -68,6 +68,8 @@
   "hud.mapDataChanged.reload": "Сервер мира использует другие данные карты, чем этот уровень. Перезагрузите уровень, чтобы продолжить построение мира.",
   "hud.mapDataChanged.title": "BeamNG.Earth: данные карты изменились",
   "hud.memoryWarning.title": "BeamNG.Earth: недостаточно памяти",
+  "hud.pages.loading": "Страницы BeamNG.Earth ещё загружаются. Когда страница будет готова, она откроется или появится сообщение.",
+  "hud.pages.ready": "Страницы BeamNG.Earth готовы. Теперь страницу можно открыть.",
   "hud.roadCondition.blackIce": "Чёрный лёд",
   "hud.roadCondition.bridges": "мосты: {condition}",
   "hud.roadCondition.damp": "Влажная дорога",

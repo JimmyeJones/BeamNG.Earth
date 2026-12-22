@@ -66,6 +66,8 @@
   "hud.mapDataChanged.reload": "Der Weltserver verwendet andere Kartendaten als diese Karte. Lade die Karte neu, damit der Weltbau fortgesetzt werden kann.",
   "hud.mapDataChanged.title": "BeamNG.Earth: Kartendaten geändert",
   "hud.memoryWarning.title": "BeamNG.Earth: nicht genug Arbeitsspeicher",
+  "hud.pages.loading": "Die Seiten von BeamNG.Earth werden noch geladen. Sobald die Seite bereit ist, öffnet sie sich oder du bekommst eine Meldung.",
+  "hud.pages.ready": "Die Seiten von BeamNG.Earth sind bereit. Du kannst die Seite jetzt öffnen.",
   "hud.roadCondition.blackIce": "Glatteis",
   "hud.roadCondition.bridges": "Brücken: {condition}",
   "hud.roadCondition.damp": "Feuchte Fahrbahn",

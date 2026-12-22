@@ -66,6 +66,8 @@
   "hud.mapDataChanged.reload": "The world server now uses other map data than this level was built with. Load the level again to continue building the world.",
   "hud.mapDataChanged.title": "BeamNG.Earth: map data changed",
   "hud.memoryWarning.title": "BeamNG.Earth: not enough memory",
+  "hud.pages.loading": "The BeamNG.Earth pages are still loading. The page opens, or you get a message, when it is ready.",
+  "hud.pages.ready": "The BeamNG.Earth pages are ready. You can open the page now.",
   "hud.roadCondition.blackIce": "Black ice",
   "hud.roadCondition.bridges": "bridges: {condition}",
   "hud.roadCondition.damp": "Damp road",

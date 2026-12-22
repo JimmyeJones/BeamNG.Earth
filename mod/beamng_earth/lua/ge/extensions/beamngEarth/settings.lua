@@ -1750,13 +1750,91 @@ function M.mapOpened(on)
 end
 function M.isMapOpen() return mapOpen end
 
+-- Our pages' routes exist only once index.js has compiled and registered them: tens of seconds on a busy PC, and again
+-- after each reload of the UI's mods (a BeamMP join). A page asked for before that was only a "Route not found" in the
+-- game's log and nothing on the screen (2026-12-21 / 22: the welcome page, the map key). It is remembered here instead:
+-- the player is told, and onUpdate opens it when its route is there, or, after PAGE_OPEN_S, says that it can be opened
+-- now (a map must not cover the road long after the key). The welcome page always opens, whenever that is.
+M.PAGE_OPEN_S = 30
+M.PAGE_CHECK_S = 0.25
+M.PAGE_NOTE_S = 4            -- (the map key pressed again and again: one message per this long)
+M.MAP3D_ROUTE = 'beamngEarthMap3d'
+local pagesWaiting = {}      -- route -> os.clock() when asked for
+local pageCheckAt, pageNoteAt = 0, -math.huge
+
+-- Is a route registered? (true when the game cannot say: navigate as before)
+function M.routeReady(route)
+  local rm = ext('ui_router_routeManager') or (rawget(_G, 'extensions') and extensions.ui_router_routeManager)
+  if not (rm and rm.getRoute) then return true end
+  local ok, r = pcall(rm.getRoute, route)
+  return not ok or r ~= nil
+end
+
+local function pageNote(key, fallback)
+  local gh = rawget(_G, 'guihooks')
+  if not (gh and gh.trigger) then return end
+  local text = require('beamngEarth/i18n')
+  pcall(gh.trigger, 'toastrMsg', { type = 'info', title = 'BeamNG.Earth', msg = text.literal(text.t(key, nil, fallback)),
+    config = { timeOut = 6000 } })
+end
+
+function M.waitForPage(route)
+  pagesWaiting[route] = os.clock()
+  if route == M.WELCOME_ROUTE then return end      -- (it comes by itself: nothing the player asked for)
+  if os.clock() - pageNoteAt < M.PAGE_NOTE_S then return end
+  pageNoteAt = os.clock()
+  pageNote('hud.pages.loading', 'The BeamNG.Earth pages are still loading. The page opens, or you get a message, when it is ready.')
+end
+function M.pageWaiting(route) return pagesWaiting[route] ~= nil end
+
+-- One of the pages asked for too early, when its route is there: the welcome page first (the choice before playing; it
+-- has a map button of its own), then the one asked for last. The others are let go: one screen at a time.
+local function openWaitingPage()
+  if next(pagesWaiting) == nil or os.clock() < pageCheckAt then return end
+  pageCheckAt = os.clock() + M.PAGE_CHECK_S
+  local route, askedAt
+  for r, at in pairs(pagesWaiting) do
+    if M.routeReady(r) and route ~= M.WELCOME_ROUTE and (r == M.WELCOME_ROUTE or not route or at > askedAt) then
+      route, askedAt = r, at
+    end
+  end
+  if not route then return end
+  pagesWaiting = {}
+  if route == M.WELCOME_ROUTE then
+    if not M.welcomeSuppressed then M.showWelcome() end
+    return
+  end
+  local m3 = rawget(_G, 'beamngEarth_map3d')
+  local in3d = route == M.MAP3D_ROUTE and m3 and m3.isActive and m3.isActive()   -- (the 3D map open without its screen)
+  if os.clock() - askedAt > M.PAGE_OPEN_S and not in3d then
+    pageNote('hud.pages.ready', 'The BeamNG.Earth pages are ready. You can open the page now.')
+  elseif route == M.MAP3D_ROUTE and not in3d then
+    if m3 and m3.enter then m3.enter() end
+  else
+    M.navigate(route)
+  end
+end
+
 -- Go to a UI screen (route): extensions.ui_router.navigate, BeamNG 0.40's way (its patch notes: "Use
 -- extensions.ui_router.navigate(routeName, params) instead of guihooks.trigger('ChangeState', ...)"; it exists in 0.39.4
 -- too); the old ChangeState only without it.
 function M.navigate(state)
   local r = rawget(_G, 'ui_router')
+  local own = state == M.MAP_ROUTE or state == M.SETTINGS_ROUTE or state == M.WELCOME_ROUTE or state == M.MAP3D_ROUTE
+  if own and not M.routeReady(state) then
+    M.waitForPage(state)
+    -- (the welcome page's map button before the map is there: the choice is made, so the page closes)
+    local cur = r and r.getCurrent and r.getCurrent()
+    if cur and cur.request and cur.request.name == M.WELCOME_ROUTE then pcall(r.navigate, 'play') end
+    return false
+  end
   if r and r.navigate then
-    local ok = pcall(r.navigate, state)
+    local ok, res = pcall(r.navigate, state)
+    -- (another navigation the game protects is under way: ours again once it is over)
+    if ok and own and type(res) == 'table' and res.reason == 'active_navigation_not_cancellable' then
+      pagesWaiting[state] = pagesWaiting[state] or os.clock()
+      return false
+    end
     if ok then return true end
   end
   local gh = rawget(_G, 'guihooks')
@@ -1952,6 +2030,12 @@ function M.onUpdate(dtReal)
     welcomeAt = nil
     if not M.welcomeSuppressed then M.showWelcome() end
   end
+  openWaitingPage()
+end
+
+-- (a page asked for in a level is not wanted after it)
+function M.onClientEndMission()
+  pagesWaiting, welcomeAt = {}, nil
 end
 
 -- other extensions (sky, dev) may load after this one: apply again once the level runs

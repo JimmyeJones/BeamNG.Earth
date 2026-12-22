@@ -86,6 +86,12 @@ function M.enter()
   if active or transitioning then return end
   local veh, center, size = vehicleFrame()
   if not veh then return end
+  -- (its screen is not loaded yet, a busy start or a UI reload: no flight up to a map without buttons)
+  local pages = rawget(_G, 'beamngEarth_settings')
+  if pages and pages.routeReady and not pages.routeReady(M.ROUTE) then
+    pages.waitForPage(M.ROUTE)
+    return
+  end
   previousCamMode = core_camera.getActiveCamName and core_camera.getActiveCamName(0) or nil
   local data, endPos, endRot = startOrbit(center)
   local camQuat = core_camera.getQuat()
