@@ -7576,7 +7576,7 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                            lidar=bldlidar.Lazy(frame, x0, y0, x1, y1, ground))
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
-                      built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own)
+                      built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own, dense=dense_squares(items))
     return items, lamps, box
 
 
@@ -7627,19 +7627,39 @@ def built_squares(items, x0, y0, size, sq=256.0):
     return {k for k, v in n.items() if v >= FAR_LAMP_MIN_BLD}
 
 
-def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=256.0, own=None):
+def dense_squares(items, sq=256.0):
+    """The set of (i, j) 256 m squares of a tile (items' rings tile-relative) whose footprints cover POLES_COVERAGE of
+    them or more: a city's dense core, as a near road tile tells it (coverage, furniture.place's town)."""
+    import collections
+    a = collections.Counter()
+    for spec, _gmin, _gmax in items:
+        if (spec.min_h or 0) > 0.5:
+            continue
+        r = np.asarray(spec.ring, np.float64)[:, :2]
+        c = r.mean(0)
+        a[(int(c[0] // sq), int(c[1] // sq))] += abs(_area2(r)) / 2
+    return {k for k, v in a.items() if v >= POLES_COVERAGE * sq * sq}
+
+
+def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=256.0, own=None, dense=None):
     """The lamps of a far tile's streets: [x, y, z] in frame (rounded; z the frame's up at FAR_LAMP_Z over the ground),
     at most FAR_LAMP_MAX. built: the tile's built-up 256 m squares (built_squares); ground(lat, lon) the ground
     (arrays); region: furniture.lamp_region's (the spacing); own: a geotile's box (geotiles.OwnedBox): only its own
-    lamps (each in one tile)."""
+    lamps (each in one tile). dense: the built squares of a dense core (dense_squares): their streets at the dense
+    cores' spacing (furniture.lamp_spacing dense), as the near road tiles light them."""
     import furniture
     import roads as roadsmod
     import fast
     if not built:
         return []
-    table = furniture.lamp_spacing(region)
+    dense = set(dense or ()) & set(built)
+    tables = [(0, furniture.lamp_spacing(region))]
+    if dense:
+        dt = furniture.lamp_spacing(region, dense=True)
+        if dt != tables[0][1]:
+            tables.append((1, dt))
     hw = "na" if furniture._na(region) else None
-    pts, off, spacing, phase, side, lit_any = [], [0], [], [], [], []
+    pts, off, spacing, phase, side, lit_any, mode = [], [0], [], [], [], [], []
     for f in road_layers:
         if f is None or len(f.kind) == 0:
             continue
@@ -7657,13 +7677,16 @@ def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=2
             if highway:
                 every = (furniture.LINK_LAMP_SPACING if sp.link else furniture.HIGHWAY_LAMP_SPACING)[hw]
                 rules = [(every, -float(sp.dir) if sp.dir else (1.0 if furniture._h01(str(f.ids[i]), "pside") < 0.5
-                                                               else -1.0), 0.0)]
-            elif sp.cls in table:
-                every, both = table[sp.cls]
-                sd = 1.0 if furniture._h01(str(f.ids[i]), "side") < 0.5 else -1.0
-                rules = [(every, sd, 0.0)] + ([(every, -sd, every / 2)] if both else [])
+                                                               else -1.0), 0.0, -1)]
             else:
-                continue
+                rules = []
+                sd = 1.0 if furniture._h01(str(f.ids[i]), "side") < 0.5 else -1.0
+                for m_, table in tables:        # (each table's lamps kept in its own squares below)
+                    if sp.cls in table:
+                        every, both = table[sp.cls]
+                        rules += [(every, sd, 0.0, m_)] + ([(every, -sd, every / 2, m_)] if both else [])
+                if not rules:
+                    continue
             ph0 = furniture._h01(str(f.ids[i]), "pphase")
             reach = max(1.0, sp.width / 2 - 1.0)
             parts = roadsmod.ground_parts(f, i) if roadsmod.level_ranges(f, i) else [None]
@@ -7676,13 +7699,14 @@ def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=2
                     continue
                 e, n = mapgeom.enu_xy(f, frame, np.asarray(part, np.float64))
                 xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], 1)
-                for every, sd, shift in rules:
+                for every, sd, shift, m_ in rules:
                     pts.append(xy)
                     off.append(off[-1] + len(xy))
                     spacing.append(every)
                     phase.append(ph0 * every + shift)
                     side.append(sd * reach)
                     lit_any.append(bool(highway and sp.link))
+                    mode.append(m_)
     if not pts:
         return []
     fast.require(87, "lamp_stations")
@@ -7691,8 +7715,11 @@ def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=2
                                 np.asarray(side, np.float64), [x0, y0, x0 + size, y0 + size])
     if not len(st):
         return []
-    keep = [k for k in range(len(st)) if lit_any[int(st[k, 2])]
-            or (int((st[k, 0] - x0) // sq), int((st[k, 1] - y0) // sq)) in built]
+    def kept(k):
+        cell = (int((st[k, 0] - x0) // sq), int((st[k, 1] - y0) // sq))
+        m_ = mode[int(st[k, 2])]
+        return cell in built and (m_ < 0 or len(tables) == 1 or (m_ == 1) == (cell in dense))
+    keep = [k for k in range(len(st)) if lit_any[int(st[k, 2])] or kept(k)]
     st = st[keep]
     if own is not None and len(st):
         st = st[np.asarray(own.owns(st[:, 0], st[:, 1]), bool)]
@@ -7950,7 +7977,7 @@ def sky_items(frame, box, keys, md, ground, lamp_region=None, own=None):
                            parts_min_top=SKY_PARTS_MIN_M, years=years, colours=colours)
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
-                      built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own)
+                      built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own, dense=dense_squares(items))
     _sky_simplify(items)
     items.sort(key=lambda it: (-(float(it[0].height or 0.0) + float(it[0].min_h or 0.0)), str(it[0].seed)))
     picked, n = [], 0
