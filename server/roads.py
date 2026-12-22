@@ -8738,6 +8738,10 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
     h = float(np.median(z - g_all))
     span = float(np.clip(PIER_SPAN_M + PIER_SPAN_PER_M * max(h, 0.0), PIER_SPAN_M, PIER_SPAN_MAX))
     n = int(round(L / span))
+    if SPAN_SHORT_CEIL and 1.5 * PIER_SPAN_M < L <= SPAN_SHORT_MAX_M:
+        # (as many spans as its depth was drawn for, drawn_span: a 77 m overpass three, not two under a 1.2 m deck)
+        n = max(n, int(math.ceil(L / PIER_SPAN_M)))
+        span = L / n
     if n < 2:
         return []
     under = DECK_FULL_DEPTH if depth is None else float(depth)
