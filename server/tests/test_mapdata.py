@@ -1166,6 +1166,66 @@ class CliTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertIn("mapdata:", err.getvalue())
 
 
+
+class OsmReachTest(unittest.TestCase):
+    """MapData._osm_reach: a road's way left out of its cell's tag read (no box of it touches the cell) takes its tags
+    from the cell the road reaches, so its lanes are the same whichever cell builds it (Richmond's I-95 / I-64:
+    14/4668/6345 lacked OSM way 44888560, the road 14 m in one tile and 18 m in the next)."""
+
+    def layer(self, key, lonlat, record="w44888560@17", ways=()):
+        from types import SimpleNamespace
+        rules = {}
+        if ways:
+            rules["src_ways"] = type("T", (), {"feature": np.zeros(len(ways), np.int64), "value": np.array(ways),
+                                               "__len__": lambda s: len(ways)})()
+        return SimpleNamespace(attrs={"src_record": np.array([record])}, rules=rules,
+                               lonlat=np.asarray(lonlat, np.float64), part_off=np.array([0, 1]),
+                               ring_off=np.array([0, 1]), coord_off=np.array([0, len(lonlat)]))
+
+    def run_reach(self, key, f, tags, by_cell, src="build-1"):
+        import osmtags
+        asked = []
+
+        class Fake:
+            def _osm_tile(self, k, kind):
+                asked.append(k)
+                return by_cell.get((k.x, k.y), False)
+
+            def _osm_cell(self, k, kind):
+                raise AssertionError("the shards' build: never the Layercake file")
+        with mock.patch.object(osmtags, "from_tile", lambda t, bounds: (t, [])):
+            got = mapdata.MapData._osm_reach(Fake(), key, "demand", _Len(f), tags, src)
+        return got, asked
+
+    def test_the_missing_way_from_the_cell_it_lies_in(self):
+        key = mapcells.cell_of(37.5498, -77.4299)
+        west = mapcells.CellKey(key.z, key.x - 1, key.y)
+        lon0, lat0, lon1, lat1 = west.bounds()
+        line = [((lon0 + lon1) / 2, (lat0 + lat1) / 2), (key.bounds()[0] + 1e-4, (lat0 + lat1) / 2)]
+        f = self.layer(key, line, ways=["w601098879@3", "w44888560@17"])
+        tags = {601098879: {"lanes": 3.0}}
+        got, asked = self.run_reach(key, f, tags, {(west.x, west.y): {44888560: {"lanes": 1.0}, 5: {"lanes": 9.0}}})
+        self.assertEqual(got, "build-1")
+        self.assertEqual(tags, {601098879: {"lanes": 3.0}, 44888560: {"lanes": 1.0}}, "only the ways it names")
+        self.assertEqual(asked, [west])
+        # every way already there: nothing asked
+        _, asked = self.run_reach(key, f, dict(tags), {})
+        self.assertEqual(asked, [])
+        # the cell it reaches unreadable: a stand-in, joined again later
+        got, _ = self.run_reach(key, f, {601098879: {}}, {})
+        self.assertEqual(got, "none")
+
+
+class _Len:
+    """A layer stand-in with a length (SimpleNamespace has none)."""
+
+    def __init__(self, f):
+        self.__dict__.update(f.__dict__)
+
+    def __len__(self):
+        return len(self.attrs["src_record"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1264,3 +1324,4 @@ class StoreLevelTest(unittest.TestCase):
                 for k in za.files:
                     self.assertEqual(za[k].dtype, zb[k].dtype)
                     np.testing.assert_array_equal(za[k], zb[k])
+

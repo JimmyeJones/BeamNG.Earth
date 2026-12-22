@@ -142,6 +142,10 @@ VERSION = 2                     # pipeline version: bump when what a cell's laye
 # roads (plans, cell facts, road tiles, the decoded roads' cache); the old files, with their own week's tags, are
 # fetched again once.
 LAYER_VERSIONS = {"roads": 10}
+# The OSM tags of the ways a cell's roads name that its own read left out (no box of theirs touches the cell), from the
+# cells those roads reach (MapData._osm_reach): a road's lanes the same whichever cell builds it. BNE_OSM_REACH=off: none.
+REACH_ON = os.environ.get("BNE_OSM_REACH", "on") != "off"
+REACH_MAX = 8                   # cells asked at most per join (nearest first)
 # The decoded layers that carry the stamp of the file they were read from (MapData.layer_stamp_of): what genground's sun
 # fits kept on disk are made from (the stamp of the layer read, not of the file now: a layer kept in memory may be older)
 STAMPED_LAYERS = ("buildings", "canopy")
@@ -1644,6 +1648,8 @@ class MapData:
         deferred = False
         try:
             tags, ways, geometry, src = self._osm_read(key, kind)
+            if REACH_ON and src != "none":
+                src = self._osm_reach(key, kind, f, tags, src)
         except DEFERRED:
             # (a prefetch's / background read's tile the host had no room for: the layer without tags, a stand-in,
             # decoded again after STAND_IN_S; the file is there, the read is not refused for want of its tags)
@@ -1679,6 +1685,65 @@ class MapData:
         f.rules = {k: f.rules[k] for k in sorted(f.rules)}
         f.__dict__["_osm_built"] = src
         return f, src == ident, moved
+
+    def _osm_reach(self, key, kind, f, tags, src):
+        """The tags of the ways cell key's roads name (their src_record, the "src_ways" rule's) that its own read left
+        out, from the cells those roads reach (REACH_MAX at most, nearest first), added to tags in place: a segment
+        whose way lies wholly in the next cell took that way's lanes there and none here, so its lanes and width
+        followed the cell that built it (Richmond's I-95 / I-64 by 37.5498,-77.4299: 14 m in one road tile, 18 m in
+        the next; cell 14/4668/6345 lacked OSM way 44888560). src: _osm_read's; returned as it is, or "none" when a
+        cell asked could not answer (a stand-in: joined again later, nothing kept is made of it)."""
+        import osmtags
+        n = len(f)
+        rec = f.attrs.get("src_record")
+        if not n or rec is None or f.lonlat is None:
+            return src
+        want = {}                       # way id -> the features naming it
+        for i in range(n):
+            w = osmtags.way_id(str(rec[i]))
+            if w is not None and w not in tags:
+                want.setdefault(w, set()).add(i)
+        table = f.rules.get("src_ways")
+        if table is not None and len(table):
+            for i, r in zip(np.asarray(table.feature, np.int64).tolist(), np.asarray(table.value).tolist()):
+                w = osmtags.way_id(str(r))
+                if w is not None and w not in tags and 0 <= i < n:
+                    want.setdefault(w, set()).add(i)
+        if not want:
+            return src
+        feats = sorted(set().union(*want.values()))
+        cells = {}
+        for i in feats:
+            a = f.coord_off[f.ring_off[f.part_off[i]]]
+            b = f.coord_off[f.ring_off[f.part_off[i + 1]]]
+            ll = np.asarray(f.lonlat[a:b], np.float64)
+            if not len(ll):
+                continue
+            k0 = mapcells.cell_of(float(ll[:, 1].max()), float(ll[:, 0].min()), key.z)
+            k1 = mapcells.cell_of(float(ll[:, 1].min()), float(ll[:, 0].max()), key.z)
+            for x in range(min(k0.x, k1.x), max(k0.x, k1.x) + 1):
+                for y in range(min(k0.y, k1.y), max(k0.y, k1.y) + 1):
+                    if (x, y) != (key.x, key.y):
+                        cells[(x, y)] = max(abs(x - key.x), abs(y - key.y))
+        order = sorted(cells, key=lambda c: (cells[c], c))[:REACH_MAX]
+        for x, y in order:
+            nk = mapcells.CellKey(key.z, x, y)
+            if src == "layercake":
+                got = self._osm_cell(nk, kind)
+                if isinstance(got, _NoTags):
+                    return "none"
+                more = got[0]
+            else:
+                t = self._osm_tile(nk, kind)
+                if t is False:
+                    return "none"
+                more = osmtags.from_tile(t, nk.bounds())[0]
+            for w in sorted(want):
+                if w in more and w not in tags:
+                    tags[w] = more[w]
+            if all(w in tags for w in want):
+                break
+        return src
 
     @staticmethod
     def _osm_witness(key, tags, ways, geometry, src, ident, deferred):
