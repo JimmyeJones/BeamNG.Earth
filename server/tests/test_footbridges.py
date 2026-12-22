@@ -33,6 +33,17 @@ def under_slab(mesh, x, half):
     return float(P[m, 2].min()) if m.any() else -np.inf
 
 
+def over_track(mesh, zg):
+    """The lowest vertex of a tile mesh over the track along x = 130 (within 2 m) where the span crosses it (y = 128)
+    standing more than 1 m over its ground zg (the track's own rails and ballast under it): the slab's underside; -inf
+    with none."""
+    if mesh is None:
+        return -np.inf
+    P = np.asarray(mesh[0])
+    m = (np.abs(P[:, 0] - 130.0) < 2.0) & (np.abs(P[:, 1] - 128.0) < 1.5) & (P[:, 2] > zg + 1.0)
+    return float(P[m, 2].min()) if m.any() else -np.inf
+
+
 def bridge(cls="footway", line=((100.0, 128.0), (160.0, 128.0)), extra=()):
     lines = [list(line)] + [list(e[0]) for e in extra]
     classes = [cls] + [e[1] for e in extra]
@@ -147,8 +158,10 @@ class FootbridgeTest(unittest.TestCase):
     # against the landing (r1, r2, r3) draw the same deck, style, rails and posts in both tiles.
     def test_no_landing_is_left_in_the_footbridge_or_its_edges(self):
         import dataclasses
-        # (on_road: footbridges.TRIM_ON's mask of the points on a carriageway, not a landing; compare=False)
-        self.assertEqual([f.name for f in dataclasses.fields(footbridges.Footbridge)], ["material", "light", "on_road"])
+        # (on_road: footbridges.TRIM_ON's mask of the points on a carriageway, over_rail RAIL_CLEAR_ON's of the points
+        # over a track, not landings; compare=False)
+        self.assertEqual([f.name for f in dataclasses.fields(footbridges.Footbridge)],
+                         ["material", "light", "on_road", "over_rail"])
         for name in ("_landings", "_land_ends", "_with_landing_roads", "LANDING_MAX_GRADE"):
             self.assertFalse(hasattr(footbridges, name), name)
         # (a light asphalt span on a bank with a 6 % crossfall: the landing eased its edges to the bank; now the
@@ -466,6 +479,44 @@ class FootbridgeTest(unittest.TestCase):
         self.assertIsNone(railways.tile_mesh(FRAME, 0, 0, [ground_path], valley))
         with unittest.mock.patch.object(railways, "FOOTBRIDGES_ON", False):
             self.assertIsNone(railways.tile_mesh(FRAME, 0, 0, [bridge()], valley))
+
+    def test_a_footbridge_over_a_railway_clears_its_trains(self):
+        """A footbridge over a ground railway track rises to CLEAR_RAIL_M over the track's ground (RAIL_CLEAR_ON): on
+        level ground (its stairs other ways) it was left out, in a shallow dip it lay 1-3 m over the ballast (Roanoke's
+        footbridge over the main line by the Hotel Roanoke, 3.2-3.5 m, 2026-12-21). A rise past RAIL_RAISE_MAX_M is
+        capped, never left out; with no track under it, as before."""
+        rail = (((130.0, 0.0), (130.0, 256.0)), "standard_gauge")
+
+        def with_rail(extra):
+            f = bridge(extra=extra)
+            f.attrs["subtype"] = np.array(["road"] + ["rail" if c == "standard_gauge" else "road" for _l, c in extra])
+            return f
+        for name, ground in (("level", flat), ("a dip", lambda xy: flat(xy) - 2.0 * np.clip(
+                1.0 - np.abs(np.asarray(xy).reshape(-1, 2)[:, 0] - 130.0) / 25.0, 0.0, 1.0))):
+            with self.subTest(name):
+                parts = footbridges.parts(FRAME, [with_rail([rail])], (0.0, 0.0, 256.0, 256.0))
+                self.assertEqual(len(parts), 1)
+                self.assertIsNotNone(parts[0][3].over_rail, "over the track")
+                zg = float(ground(np.array([[130.0, 128.0]]))[0])
+                self.assertGreaterEqual(over_track(railways.tile_mesh(FRAME, 0, 0, [with_rail([rail])], ground), zg)
+                                        - zg, footbridges.CLEAR_RAIL_M - 0.05, "the train's room")
+                with unittest.mock.patch.object(footbridges, "RAIL_CLEAR_ON", False):
+                    m = railways.tile_mesh(FRAME, 0, 0, [with_rail([rail])], ground)
+                    self.assertLess(over_track(m, zg) - zg, 3.0, "(off: as before, none or low)")
+        # (no track under it: nothing marked, the deck as before)
+        far = (((0.0, 230.0), (256.0, 230.0)), "standard_gauge")
+        parts = footbridges.parts(FRAME, [with_rail([far])], (0.0, 0.0, 256.0, 256.0))
+        self.assertIsNone(parts[0][3].over_rail)
+        xy = np.c_[np.arange(0.0, 61.0, 2.0), np.zeros(31)]
+        over = np.abs(xy[:, 0] - 30.0) <= footbridges.RAIL_REACH_M
+        deep = flat(xy)
+        deep[[0, -1]] = 4.0         # (its ends 6 m down: the track's room 12.95 m over the line between them)
+        z = footbridges.deck(xy, deep, [], over)
+        self.assertIsNotNone(z, "a railway never leaves it out")
+        line = 4.0 + 0.0 * xy[:, 0]
+        self.assertLessEqual(float((z - line).max()), footbridges.RAIL_RAISE_MAX_M + 1e-6, "raised that far at most")
+        np.testing.assert_allclose(footbridges.deck(xy, valley(xy + [110.0, 0.0]), [], np.zeros(len(xy), bool)),
+                                   footbridges.deck(xy, valley(xy + [110.0, 0.0]), []))
 
     def test_deck_rule(self):
         xy = np.c_[np.arange(0.0, 41.0, 2.0), np.zeros(21)]
