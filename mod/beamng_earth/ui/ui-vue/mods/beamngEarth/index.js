@@ -274,8 +274,8 @@ async function registerPages(run, translate = (_key, fallback) => fallback) {
 }
 
 async function loadUi(run) {
-  // the old shared-Mods-tab button, if this UI session still has one (before the tab: its id is the first page's)
-  ask(run, "the old settings button's removal", () => lua.extensions.ui_pause_actions.unregisterModButton("beamngEarth-settings"))
+  // (an older version's button in the shared Mods tab has the first page's id: registering that page moves it to our tab.
+  // Never removed here: a removal sent again after a slow start ran after the registration and took the page away)
   const translate = await registerPauseTab(run)
   check(run)
   // Ctrl+V in the mod's text boxes, through the engine's clipboard (paste.js: the game's browser has none of its own)

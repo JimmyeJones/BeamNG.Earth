@@ -26,6 +26,9 @@ const source = readFileSync(SRC, "utf8")
   .replace(/LUA_RESEND_MS = 30_000/, "LUA_RESEND_MS = globalThis.__H.resendMs")
   .replace(/\bimport\(/g, "globalThis.__H.imp(")
 assert.ok(source.includes("globalThis.__H.imp(") && source.includes("= globalThis.__H.releaseMs"), "index.js rewritten for the test")
+// (the pages' real button ids: the first one is also the old Mods-tab button's, which made-up ids here hid)
+const STORE = readFileSync(fileURLToPath(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/earthSettingsStore.js", import.meta.url)), "utf8")
+const pageId = new Function(`return ${STORE.match(/^export const pageId = (.*)$/m)[1]}`)()
 let copies = 0
 async function evaluatedCopy() {      // a fresh evaluation, as the game's loader does on each reload
   copies += 1
@@ -44,7 +47,7 @@ function world({ replies = {}, files = {} } = {}) {
   const paste = { installed: 0, removed: 0 }
   const localization = { started: 0, stopped: 0, watched: 0, unwatched: 0 }
   const modules = {
-    "./earthSettingsStore.js": () => ok({ settingsSchema: [{ name: "General" }], pageId: (n, i) => `beamngEarth-${i}`,
+    "./earthSettingsStore.js": () => ok({ settingsSchema: ["Graphics", "World", "Air traffic"].map(name => ({ name })), pageId,
                                           PAGE_ICONS: {}, pageLabel: page => page.name,
                                           startLocalization() { localization.started++; return () => localization.stopped++ },
                                           readyLocalization: () => ok(),
@@ -372,6 +375,45 @@ if (run(14)) {
   const unload = await timed(ui.onUnload())
   assert.ok(unload.ms < QUICK_MS && unload.error === null, `unload with a blocked game: ${unload.ms} ms`)
   assert.ok(w.calls.includes("ui_router_routeManager.unregisterModRoutes"), "the removals are sent")
+}
+
+// 15. the game blocked for longer than the resend time, with the pause menu's rules (lua/ge/extensions/ui/pause/actions.lua:
+// a button registered under another tab moves there): every page's button is there afterwards, wherever the block falls
+// and whatever is sent twice, also when an older version's button is still in the shared Mods tab
+if (run(15)) {
+  for (const [storeMs, blockedMs] of [[10, 50], [50, 125], [80, 160], [10, 350]]) {
+    const tabs = new Map([["mods", ["beamngEarth-settings"]]])
+    const buttons = new Map([["beamngEarth-settings", "mods"]])
+    const drop = id => { const t = buttons.get(id); buttons.delete(id); if (t) tabs.set(t, tabs.get(t).filter(b => b !== id)) }
+    const game = {
+      registerModTab: tab => { if (!tabs.has(tab.id)) tabs.set(tab.id, []) },
+      registerModButton: b => { if (buttons.get(b.id) !== b.tabId) { drop(b.id); buttons.set(b.id, b.tabId); tabs.get(b.tabId).push(b.id) } },
+      unregisterModButton: drop,
+    }
+    let blocked = true
+    const queue = []
+    const replies = Object.fromEntries(Object.entries(game).map(([name, act]) => [`ui_pause_actions.${name}`, (...args) =>
+      new Promise(resolve => {
+        const exec = () => { act(...args); resolve({ success: true }) }
+        if (blocked) queue.push(exec); else exec()
+      })]))
+    const w = world({ replies })
+    const store = await globalThis.__H.imp("./earthSettingsStore.js")
+    const imp = globalThis.__H.imp
+    globalThis.__H.imp = path => path === "./earthSettingsStore.js" ? wait(storeMs).then(() => store) : imp(path)
+    globalThis.__H.resendMs = RESEND_MS
+    const ui = await evaluatedCopy()
+    const loading = timed(ui.onLoad())
+    await wait(blockedMs)
+    blocked = false
+    while (queue.length) queue.shift()()
+    assert.equal((await loading).error, null)
+    await wait(RESEND_MS)
+    assert.deepEqual(tabs.get("beamngEarth"), ["beamngEarth-settings", "beamngEarth-settings-world", "beamngEarth-settings-air-traffic"],
+      `every page's button after a block of ${blockedMs} ms (store after ${storeMs} ms)`)
+    assert.deepEqual(tabs.get("mods"), [], "the old button is gone from the Mods tab")
+    assert.equal(w.servers.started, 1)
+  }
 }
 
 console.log("test_ui_lifecycle: ok")
