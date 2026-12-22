@@ -3226,7 +3226,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
             (("slip_lanes", 2),) if SLIP_LANES_ON else ()) + (
             (("motorway_rooms", 2),) if MW_ROOM_ON else ()) + (
             (("dual_context", 1),) if DUAL_CTX_ON else ()) + (
-            (("divided_rooms", 1),) if divided else ())    # (_named_service_streets, _slip_lanes,
+            (("divided_rooms", 2),) if divided else ())    # (_named_service_streets, _slip_lanes,
         # _motorway_rooms, _dual_context, _divided_rooms)
         cid = _fact_cell(feats.__dict__)
         # (the land cover's too, by this process's urban_fn: its own Surface, the same all along; a city layer's
@@ -5027,6 +5027,10 @@ def _motorway_rooms(feats, out):
 DIVIDED_ROOM_ON = os.environ.get("BNE_DIVIDED_ROOMS", "on").lower() not in ("off", "0", "false")
 DIVIDED_CLASSES = {"trunk", "primary", "secondary", "tertiary"}
 DIVIDED_MEDIAN_M = 2.0      # m kept between the pavements while there are strips to give
+# A town side is left as it is but where its width cannot hold its lanes: a 47 m piece of Hampton's Mercury Boulevard at a
+# junction (37.0388,-76.4015), four lanes and ~13.5 m on the aerials, was paired with the piece it meets: 3.5 m, no median.
+DIVIDED_TOWN_SHARE = 0.6    # of its lanes' width
+DIVIDED_TOWN_MAX_M = 7.0    # m
 
 
 def divided_lanes_m(cls, lanes):
@@ -5055,8 +5059,12 @@ def _divided_rooms(feats, out):
 
     def named(v):
         return bool(v) and v not in ("nan", "none")
+    def cramped(sp, i):         # (a town side drawn too narrow for its map's lanes: paired with a piece at its junction)
+        n = own["lanes"][i]
+        return math.isfinite(n) and n >= 2 and sp.width < DIVIDED_TOWN_SHARE * n * LANE_W.get(sp.cls, LANE_W_DEFAULT) \
+            and sp.width < DIVIDED_TOWN_MAX_M
     cand = [i for i, sp in enumerate(out) if sp is not None and sp.cls in DIVIDED_CLASSES and sp.oneway and not sp.link
-            and not sp.urban and not sp.mountain and sp.kind in BUILT and named(own["name"][i]) and not is_ring(feats, i)]
+            and (not sp.urban or cramped(sp, i)) and not sp.mountain and sp.kind in BUILT and named(own["name"][i]) and not is_ring(feats, i)]
     if not cand:
         return out
     ll = np.asarray(feats.lonlat, np.float64)
@@ -5109,8 +5117,12 @@ def _divided_rooms(feats, out):
         li, lk = _ctx_lanes(ctx, me), _ctx_lanes(ctx, other)
         li = int(li) if math.isfinite(li) else sp.lanes
         lk = int(lk) if math.isfinite(lk) else li
-        full = carriageway(sp.cls, sp.kind, False, None, True, li)
-        w = divided_width(full, divided_lanes_m(sp.cls, li), divided_lanes_m(sp.cls, lk), near, gap)
+        full = carriageway(sp.cls, sp.kind, sp.urban, None, True, li)
+        if sp.urban:                # (the cap of every divided town street)
+            full = min(full, URBAN_DUAL_MAX_W)
+        w = divided_width(full, min(divided_lanes_m(sp.cls, li), full), divided_lanes_m(sp.cls, lk), near, gap)
+        if sp.urban and w <= sp.width:
+            continue
         if abs(w - sp.width) < 1e-9 and sp.median == gap:
             continue
         if got is None:

@@ -2927,6 +2927,8 @@ FIT_ABUT_M = (10.0, 25.0)   # m along a road from a bridge's end up to / from wh
 FIT_RUN = 2.0               # m of room a metre of height between two roads needs (their ground's slope, 1 in 2)
 FIT_KEEP_K = 1.3            # (nearly the planned core is the planned core: no sliver taken off it)
 FIT_STEP_M = 3.0            # m between the points a neighbour's line is read at
+FIT_HOLD_M = 0.4            # m past its drawn edge a road holds its ground against another's, as far as it was planned to:
+                            # held to the edge alone, a crossing street's ledge began on the paint (Roanoke, 0 -> 0.23 m)
 
 
 def fit_cores(plans):
@@ -2974,7 +2976,8 @@ def fit_cores(plans):
         q.fit = None
         set_widen(q, half - base if float(half.max()) - base > FIT_MIN_M else None)
         plans[i] = q
-        halves[i] = (float(p.half), float(p.road_half), float(p.fit[0]), min(float(p.fit[1]), float(p.fit[0])))
+        hold = max(float(p.fit[1]), min(float(p.fit[1]) + FIT_HOLD_M, float(p.road_half)))
+        halves[i] = (float(p.half), float(p.road_half), float(p.fit[0]), min(hold, float(p.fit[0])))
     # (the carriageway that holds its ground against another road's, by segment: the planned one where the planned core
     # is kept, the drawn one where the drawn is laid out; Plan.widen widens both by the same)
     pack = PlanPack(plans)
