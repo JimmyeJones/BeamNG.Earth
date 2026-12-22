@@ -4240,7 +4240,7 @@ def _ramp_lines(feats, out):
     """The local metre lines (m, 2) of the motorway and trunk roads (their links too), and the metres-per-degree
     (lon, lat) they were made with."""
     ll = np.asarray(feats.lonlat, np.float64)
-    m = (111320.0 * math.cos(math.radians(float(np.mean(ll[:, 1])))) if len(ll) else 111320.0, 110540.0)
+    m = (111320.0 * dmath.cos(math.radians(float(np.mean(ll[:, 1])))) if len(ll) else 111320.0, 110540.0)
     cls = feats.attrs.get("class")
     lines = []
     for k in range(len(out)):
@@ -7159,10 +7159,10 @@ def _line_dist(p, line):
     """m from the point p (2,) to the polyline line (m, 2)."""
     a, b = line[:-1], line[1:]
     ab = b - a
-    l2 = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12)
-    t = np.clip(np.einsum("ij,ij->i", p - a, ab) / l2, 0.0, 1.0)
+    l2 = np.maximum(ab[:, 0] * ab[:, 0] + ab[:, 1] * ab[:, 1], 1e-12)
+    t = np.clip(((p - a)[:, 0] * ab[:, 0] + (p - a)[:, 1] * ab[:, 1]) / l2, 0.0, 1.0)
     q = a + ab * t[:, None]
-    return float(np.min(np.hypot(*(q - p).T))) if len(a) else float(np.hypot(*(line[0] - p)))
+    return float(np.min(dnp.hypot(*(q - p).T))) if len(a) else float(dnp.hypot(*(line[0] - p)))
 
 
 def cut_outside_curb(pts, blockers, road, half_w, spacing=0.5):
@@ -7176,7 +7176,7 @@ def cut_outside_curb(pts, blockers, road, half_w, spacing=0.5):
     if len(xy) < 2 or len(road) < 2:
         return cut_outside(pts, blockers, spacing)
     t = np.gradient(xy, axis=0)
-    t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+    t /= np.maximum(dnp.hypot(*t.T), 1e-9)[:, None]
     nrm = np.c_[-t[:, 1], t[:, 0]]
     off = half_w - WALK_CURB_IN_M
     m = len(xy) // 2
