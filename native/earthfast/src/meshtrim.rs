@@ -38,8 +38,11 @@ type Trim<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 /// runs within that cosine of the ribbon's own way (a ramp beside its mainline); one crossing it (a track's deck 4.1 m
 /// under the B 254 at Trutzhain) cut both edges to the centre round the crossing point, a hole across the carriageway
 /// that a car at 80 km/h fell into. Four values: every piece counts (the version before). Returns (tl, tr): each
-/// target's left and right cut per point, one after another (before the 0.9 half-width cap).
+/// target's left and right cut per point, one after another (before the 0.9 half-width cap). (790) clear (R,): the most
+/// a ribbon may lie over another it is cut against: its slab's depth and a car's height; further, a car fits under it
+/// and neither is cut (a 1.4 m deep bridge 3.3-4.1 m over Houston's ramp 8a7f1709 cut 2.2 m off the ramp's side).
 #[pyfunction]
+#[pyo3(signature = (left, right, z, off, owner, group, in_shared, targets, params, clear=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn deck_trim_overlaps<'py>(
     py: Python<'py>,
@@ -52,6 +55,7 @@ pub fn deck_trim_overlaps<'py>(
     in_shared: PyReadonlyArray1<'py, bool>,
     targets: PyReadonlyArray1<'py, i64>,
     params: PyReadonlyArray1<'py, f64>,
+    clear: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<Trim<'py>> {
     let bad = |m: &str| pyo3::exceptions::PyValueError::new_err(format!("deck_trim_overlaps: {m}"));
     let (l, r, z, off) = (left.as_array(), right.as_array(), z.as_array(), off.as_array());
@@ -79,6 +83,10 @@ pub fn deck_trim_overlaps<'py>(
     if r.nrows() != np_ || z.len() != np_ || l.ncols() < 2 || r.ncols() < 2 || owner.len() != nr || group.len() != nr
         || in_shared.len() != nr {
         return Err(bad("array sizes"));
+    }
+    let clear = clear.as_ref().map(|c| c.as_array());
+    if clear.as_ref().is_some_and(|c| c.len() != nr) {
+        return Err(bad("clear needs one value a ribbon"));
     }
     for k in 0..nr {
         if off[k] < 0 || off[k + 1] < off[k] || off[k + 1] as usize > np_ {
@@ -174,6 +182,11 @@ pub fn deck_trim_overlaps<'py>(
                     let hit = best < h[i] + wo && dz >= dz_lo && dz < dz_hi && best > 1e-3;
                     if !hit {
                         continue;
+                    }
+                    if let Some(c) = &clear {
+                        if dz >= c[if zo > z[a0 + i] { o } else { own }] {
+                            continue;
+                        }
                     }
                     // a deck crossing this one (its piece far off the ribbon's way) passes over or under it: no gore
                     if along_cos > f64::NEG_INFINITY {

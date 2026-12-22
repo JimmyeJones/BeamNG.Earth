@@ -520,12 +520,29 @@ JUNCTION_UNDER_CLASSES = {"motorway", "trunk"}     # ... over a road of these cl
 JUNCTION_MIN_LIFT = 3.0     # m: an inferred abutment lift this big (or more) raises its junction with it ...
 JUNCTION_STUB_M = 60.0      # an approach this short (abutment to junction) carries its ramp on through the junction
 APPROACH_SKIP = ("motorway", "trunk")   # never raised (their links are: _never_raised); the roads over them rise
+# A freeway's deck ending at a tunnel's portal keeps its end where the bore has it: another road meeting it there is not
+# raised by the clearance rules' inferred lift (_lift_approaches; measured, solved and water lifts still apply). A
+# one-lane service road joining the Fort Pitt Bridge's lower deck at its portal was raised 4.5 m, and its grading stood a
+# 1-3 m ridge across the motorway's lanes past the deck's end (40.43758, -80.01391, 2026-12-22). Only at a portal: at the
+# bridge's other end the ramps rise with the deck they join. BNE_PORTAL_END_HELD=off: as before.
+PORTAL_HELD_M = 12.0        # m: a portal this near the deck's end (Fort Pitt's lower one has 4.5 m of ground between them)
+PORTAL_END_HELD = os.environ.get("BNE_PORTAL_END_HELD", "on") != "off"
 WATER_LIFT_ON = os.environ.get("BNE_WATER_FILL", "on") != "off"
 WATER_CURVE_M = 16.0        # m from an abutment a deck over water spends on its vertical curve before climbing ...
 WATER_MAX_LIFT = 2.0        # ... and its approach fill is raised at most this (any class: a motorway's too)
 OBS_HALF_M = 4.0            # m: the half width a bridge line is matched with when its abutment's lift is measured
 OBS_STALE_LIFT_M = 3.0      # m: a measured deck on the ground (OBS_NO_DECK_M) where the clearance rules need this
 OBS_NO_DECK_M = 2.0         # lift is stale: nowhere this far over the ground under it
+# (a part spanning no freeway itself is stale too where its chain's part over one is measured lying on it: the survey is
+# from before all of the bridge. One arm of a fork off US 220's new bridge in Roanoke kept its "measured" ground while the
+# other, not measured, rose 6.3 m: a wall between them, 37.2580, -79.9471, 2026-12-22)
+OBS_STALE_CHAIN = os.environ.get("BNE_OBS_STALE_CHAIN", "on") != "off"
+# An approach the clearance rules raise passes under another deck, a measured one, with OVERHEAD_CLEAR_M under its girders
+# (or as the ground leaves it), and climbs OVERHEAD_GRADE at most from there to its own abutment (_overhead). The same
+# fork's arms pass under I-581 25 m on: raised without it they left 2.5 m under it. BNE_OVERHEAD_CAP=off: not asked
+OVERHEAD_ON = os.environ.get("BNE_OVERHEAD_CAP", "on") != "off"
+OVERHEAD_CLEAR_M = 4.5
+OVERHEAD_GRADE = 0.08
 OBS_END_M = 12.0            # m from the end the measured deck's height is taken at most (its first measured station)
 APPROACH_GAP_M = 1.0        # m of flat ground kept between a ramp's fill slope and the road beside it
 ENU_CACHE_MAX = 512         # cells' road parts in the anchor frame kept (Grader._cell_enu; ~0.02-0.5 MB each)
@@ -4517,6 +4534,8 @@ class _Planner:
                     if lift < APPROACH_MIN_LIFT:
                         continue
                 else:
+                    if PORTAL_END_HELD and not got[3] and self._freeway_portal(e):
+                        continue        # (a freeway's deck at its tunnel's portal: it stays at the bore's height)
                     # (the lift is over the ground at the bridge's end point (bridge_lifts): where the plan is higher
                     # there, filled up the embankment its map line ends down (fill_abutment), only what it still lacks.
                     # The fill and the whole lift on top took Kurna - Tuhala's deck end 6 m over the embankment it
@@ -4536,6 +4555,8 @@ class _Planner:
                                  MEASURED_SIDE_RUN if measured or solved else SLOPE_RUN,
                                  XS_FIXED_GRADE if solved and _never_raised(specs[i]) else None,
                                  fill_z=p.z if APPROACH_FILL else None)
+                if not measured and not solved and not got[3]:
+                    a = self._overhead_add(p.xy, p.z, a, np.asarray(e, np.float64)[:2])
                 _la, _lo, _ = self.frame.enu_to_geodetic(np.array([e[0]]), np.array([e[1]]), 0.0)
                 log.debug("grading: approach %s at %s (%.6f, %.6f): lift %.1f m, raised %s, %d caps", fid, np.round(e[:2], 1),
                           float(_la[0]), float(_lo[0]), lift, None if a is None else round(float(np.max(a)), 2),
@@ -4608,6 +4629,109 @@ class _Planner:
                 np_.steep = getattr(p, "steep", False)
                 set_widen(np_, getattr(p, "widen", None))
                 plans[i] = (fid, np_)
+
+    def _chain_stale(self, chain, cs, z_at):
+        """Is a part of the bridge chain (lines (k, 2)) measured lying on a freeway or its ramp it crosses, away from the
+        part's own ends (a ramp may meet it at grade there): under OBS_NO_DECK_M over the ground at the crossing? No real
+        deck lies on one: the survey is from before the bridge, all of it."""
+        import roadz
+        prov = roadz.PROVIDER
+        if prov is None or not chain:
+            return False
+        fw = [np.asarray(line, np.float64)[:, :2] for c in cs
+              for line, _h, cls in c["ground"] if cls in JUNCTION_UNDER_CLASSES and len(line) >= 2]
+        if not fw:
+            return False
+        for part in chain:
+            b = np.asarray(part, np.float64)[:, :2]
+            if len(b) < 2:
+                continue
+            sp = float(dnp.hypot(*np.diff(b, axis=0).T).sum())
+            at = [np.asarray(c[2], np.float64) for cr in roadsmod._crossings_by([b], fw) for c in cr
+                  if APPROACH_MIN_CROSS_M <= float(c[1]) <= sp - APPROACH_MIN_CROSS_M]
+            if not at:
+                continue
+            try:
+                line = roadsmod.densify(b, roadsmod.DECK_STEP)
+                z = prov.observed(self.frame, line, OBS_HALF_M, 1)
+            except Exception as e:
+                _caught(e)
+                log.debug("grading: measured deck over a freeway: %s: %s", type(e).__name__, e)
+                continue
+            if z is None:
+                continue
+            z = np.asarray(z, np.float64)
+            ok = np.isfinite(z)
+            if not ok.any():
+                continue
+            line, over = line[ok], z[ok] - np.asarray(z_at(line[ok]), np.float64)
+            for q in at:
+                d = dnp.hypot(*(line - q).T)
+                k = int(np.argmin(d))
+                if d[k] <= 2.0 * roadsmod.DECK_STEP and over[k] < OBS_NO_DECK_M:
+                    return True
+        return False
+
+    def _overhead(self, line, xy):
+        """[(arc m along the road line (k, 2) from its end xy, the most its height may be there (geodetic m), the deck's
+        half width)] of the measured decks it passes under (OVERHEAD_ON): not one ending at the road's ends (its own
+        bridge), nor one measured under OBS_STALE_LIFT_M over the ground there (from before it, or no deck over it)."""
+        import roadz
+        prov = roadz.PROVIDER
+        ln = np.asarray(line, np.float64)[:, :2]
+        if not OVERHEAD_ON or prov is None or not prov.enabled or len(ln) < 2:
+            return []
+        if dnp.hypot(*(ln[-1] - xy)) < dnp.hypot(*(ln[0] - xy)):
+            ln = ln[::-1]
+        la, lo, _ = self.frame.enu_to_geodetic(ln[:, 0], ln[:, 1], 0.0)
+        pad = 20.0 / 111320.0
+        keys = sorted(set(mapcells.cells_for_points(np.asarray(la), np.asarray(lo), pad,
+                                                    pad / max(0.05, dmath.cos(math.radians(float(np.mean(la))))))), key=str)
+        lo_, hi_ = ln.min(0) - 20.0, ln.max(0) + 20.0
+        decks, seen = [], set()
+        for k in keys:
+            hc = self._cell_enu(k, ground=False)
+            for b, h in zip(hc["bridges"], hc.get("bridge_half") or [4.0] * len(hc["bridges"])):
+                b = np.asarray(b, np.float64)[:, :2]
+                kb = (round(float(b[0, 0]), 1), round(float(b[0, 1]), 1), len(b)) if len(b) >= 2 else None
+                if kb is None or kb in seen or (b.max(0) < lo_).any() or (b.min(0) > hi_).any():
+                    continue
+                seen.add(kb)
+                if min(float(dnp.hypot(*(e - q))) for e in (b[0], b[-1]) for q in (ln[0], ln[-1])) > APPROACH_TOUCH_M:
+                    decks.append((b, float(h)))
+        if not decks:
+            return []
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
+        out = []
+        for (b, h), crs in zip(decks, [roadsmod._crossings_by([ln], [b])[0] for b, _h in decks]):
+            if not crs:
+                continue
+            d = roadsmod.densify(b, roadsmod.DECK_STEP)
+            z = prov.observed(self.frame, d, h, 1)
+            if z is None:
+                continue
+            z = np.asarray(z, np.float64)
+            for cr in crs:
+                q = np.asarray(cr[2], np.float64)[:2]
+                k = int(np.argmin(dnp.hypot(*(d - q).T)))
+                g = float(self._z_raw(q[None])[0])
+                if np.isfinite(z[k]) and z[k] - g >= OBS_STALE_LIFT_M:
+                    out.append((float(cr[1]), max(g, float(z[k]) - roadsmod.DECK_FULL_DEPTH - OVERHEAD_CLEAR_M), h))
+        return out
+
+    def _overhead_add(self, line, z, add, xy):
+        """add (m a road plan's points, heights z, are raised by towards its end xy) held to what the decks over it leave
+        (_overhead): full height at most OVERHEAD_GRADE x the way past the deck's edge over its limit under it."""
+        if add is None:
+            return None
+        over = self._overhead(line, xy)
+        if not over:
+            return add
+        ln = np.asarray(line, np.float64)[:, :2]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
+        if dnp.hypot(*(ln[-1] - xy)) < dnp.hypot(*(ln[0] - xy)):
+            s = s[-1] - s
+        return overhead_cap(s, z, add, over)
 
     def _crosses_freeway(self, bridge, cs):
         """Does the bridge line (k, 2) itself cross a freeway's carriageway (JUNCTION_UNDER_CLASSES, not a link) among
@@ -5892,6 +6016,26 @@ class _Planner:
             touch[js] = (d <= APPROACH_TOUCH_M).any(axis=1)
         return touch
 
+    def _freeway_portal(self, xy):
+        """Whether the bridge end _end_lift_raw takes for the road end xy is a freeway's own deck's (its class in
+        APPROACH_SKIP; not a link's) with a tunnel's end within PORTAL_HELD_M."""
+        la, lo, _ = self.frame.enu_to_geodetic(np.array([xy[0]]), np.array([xy[1]]), 0.0)
+        hc = self._cell_enu(mapcells.cell_of(float(la[0]), float(lo[0])), ground=False)
+        if not len(hc["ends"]):
+            return False
+        d = dnp.hypot(hc["ends"][:, 0] - xy[0], hc["ends"][:, 1] - xy[1])
+        hit = np.flatnonzero(d <= APPROACH_TOUCH_M)
+        if not len(hit):
+            return False
+        if NEAREST_END:
+            hit = hit[np.argsort(d[hit], kind="stable")]
+        bi = hc["end_of"][int(hit[0])]
+        if (hc.get("bridge_cls") or [None] * len(hc["bridges"]))[bi] not in APPROACH_SKIP:
+            return False
+        t = np.asarray(self._tunnel_ends(mapcells.cell_of(float(la[0]), float(lo[0]))), np.float64).reshape(-1, 2)
+        e = np.asarray(hc["ends"][int(hit[0])], np.float64)[:2]
+        return bool(len(t)) and float(dnp.hypot(*(t - e).T).min()) <= PORTAL_HELD_M
+
     def _end_raised(self, xy):
         """m the abutment at bridge end xy is raised by its approach ramps (_lift_approaches: the most any road leading
         onto it rises there, its fill slope kept clear of the roads beside), 0 when it is not raised."""
@@ -5905,6 +6049,10 @@ class _Planner:
             a = approach_add(line, at_end, lift, half, others,
                              MEASURED_SIDE_RUN if (len(got) > 4 and got[4] is not None) or (len(got) > 6 and got[5])
                              else SLOPE_RUN)
+            if a is not None and OVERHEAD_ON and not got[3] and not (len(got) > 4 and got[4] is not None) \
+                    and not (len(got) > 6 and got[5]):
+                a = self._overhead_add(line, self._z_raw(np.asarray(line, np.float64)[:, :2]), a,
+                                       np.asarray(xy, np.float64)[:2])
             if a is not None:
                 best = max(best, float(a[-1] if at_end else a[0]))
             if JR_CARRY and JUNCTION_RAISE_ON and JR_RAISE and best < lift:
@@ -7912,6 +8060,11 @@ class _Planner:
             # over a road in a cutting stands high over the cut, a short deck on its fill over no freeway is low: both
             # trusted as before)
             log.debug("grading: measured deck end at %s on the ground, %.1f m needed: from before the bridge", xy, best)
+            seen = None
+        if OBS_STALE_CHAIN and seen is not None and seen[0] < APPROACH_MIN_LIFT and best is not None \
+                and best >= OBS_STALE_LIFT_M and self._chain_stale(chain, cs, z_at):
+            log.debug("grading: measured deck end at %s: its chain measured on the freeway it spans, %.1f m needed: from "
+                      "before the bridge", xy, best)
             seen = None
         if seen is not None:            # (a measured deck: its own end, not what the clearance rules would need)
             seen, target = seen
@@ -11089,6 +11242,18 @@ def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, f
                                  float(grade or 0.0), float(APPROACH_MIN_LIFT), float(APPROACH_GRADE),
                                  float(APPROACH_MIN_RUN), float(APPROACH_MAX_RUN), float(APPROACH_GAP_M),
                                  float(APPROACH_CAP_GRADE), fz)
+
+
+def overhead_cap(s, z, add, over):
+    """add (m raised at arcs s of a road of heights z) with z + add nowhere over the limits over [(arc, height, half
+    width)], each rising OVERHEAD_GRADE from its half width out towards the raised end (s 0), and past the deck no more than
+    under it (the raise ends there: no hump on its far side); never under 0. Pure."""
+    s, z, add = (np.asarray(v, np.float64) for v in (s, z, add))
+    for a, top, half in over:
+        add = np.minimum(add, np.maximum(0.0, top + OVERHEAD_GRADE * np.maximum(np.abs(s - a) - half, 0.0) - z))
+        under = np.abs(s - a) <= max(half, float(np.abs(s - a).min()))
+        add = np.where(s > a, np.minimum(add, float(add[under].min())), add)
+    return add
 
 
 def _is_link(spec):

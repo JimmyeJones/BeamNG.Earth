@@ -2872,6 +2872,13 @@ def edge_margin(spec, side=None):
     return EDGE_STRIP_CLASS_M.get(spec.cls, EDGE_STRIP_M)
 
 
+def shoulder_tag(spec):
+    """A ground carriageway chunk's "sh": [m of shoulder left, right of its line's way], {} without any (a deck beside it
+    is kept off its traffic lanes: roadmesh._gore_clamp)."""
+    sh = [round(float(edge_margin(spec, 1)), 2), round(float(edge_margin(spec, -1)), 2)] if highway_shoulders(spec) else None
+    return {"sh": sh} if sh and max(sh) > 0.0 else {}
+
+
 def driving_offset(spec):
     """Signed offset of the travel lanes from the pavement's geometric centre."""
     return (edge_margin(spec, -1) - edge_margin(spec, 1)) / 2
@@ -5447,6 +5454,15 @@ END_ON_STEP_M = 0.3
 LANDING_ON = os.environ.get("BNE_LANDING", "on") != "off"
 LANDING_FREEBOARD_M = 2.0   # m over the sea such an end is held at (a ferry's car deck, a pier's top: about level with its quay)
 LANDING_ROAD_M = 3.0        # m: a ground road's point this near a loose end makes it an abutment
+# A bridge going straight into a tunnel, no ground road between or meeting them there: no road is graded to that end, so
+# the bridge's end and the tunnel's portal stand at the height the deck was measured at there, not at the hillside's
+# ground. The Fort Pitt Bridge's upper deck, level at 248.4 m to the inbound bore, came down to the hill's 242.3 m at
+# the portal (40.4375, -80.0138), 2026-12-22. BNE_PORTAL_DECK_Z=off: the ground.
+PORTAL_DECK_Z_ON = os.environ.get("BNE_PORTAL_DECK_Z", "on") != "off"
+PORTAL_DECK_NODE_M = 1.0    # m: ends this near are one place; a ground road's point this near is a road meeting it
+PORTAL_DECK_READ_M = 40.0   # m of the deck from the portal its height is read along ...
+PORTAL_DECK_IN_M = 20.0     # m into the tunnel lower ground is taken at the deck's height (portal_hold)
+PORTAL_DECK_OFF_M = 1.0     # ... each point at most this far off their line (a portal's roof or a truck: no reading)
 
 
 def _end_ons(lines, halves, levels, ground_lines):
@@ -9157,6 +9173,64 @@ OBS_HID_CARRY_M = 10.0      # m: ... and only from a sample this near the end (a
 OBS_UNDER_SHARE = 0.7       # a sample this share of the two half widths from a higher deck's line is under it
 
 
+# A sample under a higher deck in plan is still this deck's where the lidar saw it beside that deck: it goes on from the
+# profile outside the cover (OBS_OWN_STEP_M and OBS_OWN_GRADE at most from sample to sample) and the higher deck, read
+# along its own line, stands OBS_OWN_BELOW_M or more over it there. At the east end of the Fort Pitt Bridge a ramp climbs
+# beside the upper deck to the lower deck's joint, read all the way, 231.4 m under the upper deck's 238 m; as "hidden" it
+# left the joint to the solve, up to 0.8 m higher, and stood 0.3-0.7 m over the ramp merging with it (40.43978,
+# -80.00975, 2026-12-22). BNE_OBS_OWN_UNDER=off: every covered sample is left out
+OBS_OWN_UNDER_ON = os.environ.get("BNE_OBS_OWN_UNDER", "on") != "off"
+OBS_OWN_BELOW_M = 3.0
+OBS_OWN_STEP_M = 0.15
+OBS_OWN_GRADE = 0.10
+
+
+def _own_under(z, cov, top, xy):
+    """cov less the samples that read this deck itself (OBS_OWN_UNDER_ON): z the samples (NaN: none), top the higher
+    decks' own measured height at each (their lowest; NaN: not known), xy the samples' points. Pure."""
+    z, top = np.asarray(z, np.float64), np.asarray(top, np.float64)
+    out = np.asarray(cov, bool).copy()
+    n = len(z)
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(xy, np.float64)[:, :2], axis=0).T))]
+    for step in (1, -1):
+        last = None
+        for i in (range(n) if step > 0 else range(n - 1, -1, -1)):
+            if not np.isfinite(z[i]):
+                last = None
+            elif not out[i]:
+                last = i
+            elif (last is not None and z[i] <= top[i] - OBS_OWN_BELOW_M         # (False where top is NaN)
+                  and abs(z[i] - z[last]) <= OBS_OWN_STEP_M + OBS_OWN_GRADE * abs(s[i] - s[last])):
+                out[i] = False
+                last = i
+            else:
+                last = None
+    return out
+
+
+def _tops_over(xy, half, level, key, pool, read):
+    """(k,): at each sample of deck line xy the lowest height read(k2) (the samples along part k2's line, or None) gives
+    of the parts of pool covering it (_covered_by_higher), NaN where none covers it or one of them is not read there."""
+    xy = np.asarray(xy, np.float64)[:, :2]
+    out = np.full(len(xy), np.inf)
+    for k2, v in pool.items():
+        cov = _covered_by_higher(xy, half, level, key, {k2: v})
+        if not cov.any():
+            continue
+        ln, z2 = np.asarray(v[1], np.float64)[:, :2], read(k2)
+        if z2 is None:
+            out[cov] = np.nan
+            continue
+        z2 = np.asarray(z2, np.float64)
+        a, d = ln[:-1], np.diff(ln, axis=0)
+        t = np.clip(((xy[:, None] - a[None]) * d[None]).sum(2) / np.maximum((d * d).sum(1), 1e-12)[None], 0.0, 1.0)
+        j = np.argmin(dnp.hypot(*(xy[:, None] - a[None] - t[..., None] * d[None]).transpose(2, 0, 1)), axis=1)
+        w = t[np.arange(len(xy)), j]
+        h = z2[j] * (1.0 - w) + z2[j + 1] * w
+        out = np.where(cov, np.minimum(out, h), out)        # (np.minimum keeps a NaN)
+    return np.where(np.isinf(out), np.nan, out)
+
+
 def _covered_by_higher(xy, half, level, key, pool, share=None):
     """(k,) bool: the samples of deck line xy (half width half, level) under another part of pool (BridgeProfiles' {key:
     (spec, line, lon, level, ...)}) of a higher level: within OBS_UNDER_SHARE of the two half widths of its line."""
@@ -9364,6 +9438,7 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
     pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
     arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))] if len(p) >= 2 else np.zeros(len(p)) for p in pts]
     cons, floors = {}, {}
+    by, through = {}, set()         # ({(lower part, cap): its higher part}; the (lower, higher) pairs it runs under too)
     for hi, sh, lo, sl in _deck_stacks(lines, levels, widths, step):
         if not (np.isfinite(zs[hi]).all() and np.isfinite(zs[lo]).all()):
             continue
@@ -9372,6 +9447,9 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
         floors.setdefault(hi, []).append((sh, under + clear))
         if under > top - OBS_STACK_GAP_M:
             cons.setdefault(lo, []).append((sl, top - clear, top))
+            by[(lo, cons[lo][-1])] = hi
+            if under >= top:
+                through.add((lo, hi))
     out = list(zs)
     for lo in list(cons):
         cs, xy = cons[lo], pts[lo]
@@ -9381,12 +9459,18 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
         if not cons[lo]:
             del cons[lo]
     joints, ends = {}, []
-    if OBS_STACK_JOINTS_ON and cons and all(len(p) >= 2 for p in pts) and all(np.isfinite(z).all() for z in zs):
+    # (a joint goes down only for a deck standing over the hidden one: beside the Zakim Bridge a layer-3 ramp runs down to
+    # the ground, 2.2 m, past the end of a layer-2 deck at 16.4 m, and its "cap" took their joint 4 m down, a hole in every
+    # lane of I-93's connector at 42.37758, -71.07526, 2026-12-22)
+    # Two decks passing through each other's height anywhere (through) are left out whole
+    over = {i: [q for q in cs if (i, by.get((i, q))) not in through] for i, cs in cons.items()}
+    over = {i: cs for i, cs in over.items() if cs}
+    if OBS_STACK_JOINTS_ON and over and all(len(p) >= 2 for p in pts) and all(np.isfinite(z).all() for z in zs):
         nk = _EndJoin()
         ends = [(nk(np.asarray(ln)[0]), nk(np.asarray(ln)[-1])) for ln in lines]
         deg, stay = {}, set()
         P = np.asarray([] if pins is None else [p[:2] for p in pins], np.float64).reshape(-1, 2)
-        near = {nd for i in cons for nd in ends[i]}
+        near = {nd for i in over for nd in ends[i]}
         for i, e in enumerate(ends):
             for nd, at in zip(e, (0, -1)):
                 deg[nd] = deg.get(nd, 0) + 1
@@ -9395,11 +9479,12 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
                         (len(P) and (dnp.hypot(P[:, 0] - q[0], P[:, 1] - q[1]) < PIN_M).any())
                         or not _covered_by_higher(q[None], widths[i] / 2, levels[i], comp[i], pool)[0]):
                     stay.add(nd)
-        joints = _cap_joints(arcs, zs, cons, floors if OBS_STACK_FLOOR_ON else {}, ends, deg, near - stay)
+        joints = _cap_joints(arcs, zs, over, floors if OBS_STACK_FLOOR_ON else {}, ends, deg, near - stay)
     if joints:
         for i, (a, b) in enumerate(ends):
             if a in joints or b in joints:
-                out[i] = _cap_to_joints(arcs[i], zs[i], cons.pop(i, ()), joints.get(a), joints.get(b))
+                cons.pop(i, None)
+                out[i] = _cap_to_joints(arcs[i], zs[i], over.get(i, ()), joints.get(a), joints.get(b))
                 fl = np.full(len(arcs[i]), -np.inf)
                 for sh, f in floors.get(i, ()) if OBS_STACK_FLOOR_ON else ():
                     fl = np.maximum(fl, f - DECK_GRADE * np.abs(arcs[i] - sh))
@@ -9475,6 +9560,83 @@ def _hid_carry(z, cov, hid, xy=None):
         if not (np.abs(top - z[first]) <= OBS_HID_SAME_M).any():
             out[e] = False
     return out[0], out[1]
+
+
+def portal_deck_ends(feats):
+    """[(lon, lat, line, spec, name)]: each bridge part's end that is a tunnel part's end too with no ground road's point
+    there (PORTAL_DECK_NODE_M), line the bridge's points from it on; not one under a bridge of a higher level near it.
+    Pure given feats."""
+    ts = tunnel_specs(feats)
+    tun = [np.asarray(r, np.float64)[at, :2] for i in range(len(feats)) if ts[i] is not None
+           for r in tunnel_parts(feats, i) if len(r) >= 2 for at in (0, -1)]
+    if not tun:
+        return []
+    tun = np.asarray(tun)
+    k = np.array([111320.0 * dmath.cos(math.radians(float(tun[0, 1]))), 111320.0])
+    near = lambda q, pts: len(pts) > 0 and float(dnp.hypot(*((np.asarray(pts) - q) * k).T).min()) <= PORTAL_DECK_NODE_M
+    bs, decks, out = bridge_specs(feats), [], []
+    for i in range(len(feats)):
+        if bs[i] is not None:
+            lv = bridge_levels(feats, i)
+            for j, r in enumerate(bridge_parts(feats, i)):
+                if len(r) >= 2:
+                    decks.append((i, np.asarray(r, np.float64)[:, :2], lv[j] if j < len(lv) else 1.0))
+    ends = [(i, r if at == 0 else r[::-1], lv) for i, r, lv in decks for at in (0, -1) if near(r[at], tun)]
+    if not ends:
+        return []
+    rs = road_specs(feats)
+    gpts = [np.asarray(g, np.float64)[:, :2] for i in range(len(feats)) if rs[i] is not None
+            for g in ground_parts(feats, i) if len(g)]
+    gpts = np.concatenate(gpts) if gpts else np.zeros((0, 2))
+    names = feats.attrs.get("name")
+    for i, r, lv in ends:
+        if near(r[0], gpts):
+            continue
+        q = (r[:1] - r[0]) * k
+        if any(l2 > lv and float(_seg_dist(q, (r2[:-1] - r[0]) * k, (r2[1:] - r[0]) * k).min())
+               < (bs[i].width + bs[i2].width) / 2 for i2, r2, l2 in decks):
+            continue
+        nm = str(names[i]) if names is not None else ""
+        out.append((float(r[0, 0]), float(r[0, 1]), r, bs[i], "" if nm in ("None", "nan") else nm))
+    return out
+
+
+def portal_hold(s, g, e, z):
+    """The ground g along a tunnel (arcs s) with its end e (0 first, 1 last) at the deck's height z: the lower ground from
+    there in, PORTAL_DECK_IN_M at most, at z too (the bore stands on its abutment there, not down in the hollow in front
+    of the hill: the floor's hull fell 5.3 m in the first 5.6 m of Fort Pitt's inbound bore). Pure."""
+    g = np.asarray(g, np.float64).copy()
+    d = s if e == 0 else s[-1] - s
+    for i in (range(len(g)) if e == 0 else range(len(g) - 1, -1, -1)):
+        if d[i] > min(PORTAL_DECK_IN_M, s[-1] / 2) or (d[i] > 0 and g[i] >= z):
+            break
+        g[i] = z
+    return g
+
+
+def portal_deck_height(prov, lon, lat, ring, half, name=""):
+    """The measured height (geodetic m) of the deck along ring (lon/lat, from its end at lon, lat) at that end: its points
+    of the first PORTAL_DECK_READ_M on one line (PORTAL_DECK_OFF_M), the line's height there; None without one."""
+    import geodesy
+    fr = geodesy.EnuFrame(lat, lon, 0.0)
+    x, y, _ = fr.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
+    xy = np.stack([np.asarray(x, np.float64), np.asarray(y, np.float64)], axis=1)
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    n = int(min(s[-1], PORTAL_DECK_READ_M) / DECK_STEP)
+    if n < 2:
+        return None
+    t = np.arange(n + 1) * float(DECK_STEP)
+    z = prov.observed(fr, np.stack([dnp.interp(t, s, xy[:, 0]), dnp.interp(t, s, xy[:, 1])], axis=1), half, 1, name)
+    if z is None:
+        return None
+    z = np.asarray(z, np.float64)
+    if not np.isfinite(z).all():
+        return None
+    a, b = t - t.mean(), z - z.mean()
+    m = float((a * b).sum() / (a * a).sum())
+    if float(np.abs(b - m * a).max()) > PORTAL_DECK_OFF_M:
+        return None
+    return float(z.mean() - m * t.mean())
 
 
 class BridgeProfiles:
@@ -9614,6 +9776,67 @@ class BridgeProfiles:
                     out.append((k, float(sc), fl, cc))
                 i = j + 1
         return out
+
+    def _portal_decks_at(self, key):
+        """[(lon, lat, the deck's lon/lat line from there, its spec, name)] of the bridge ends in cell key standing at a
+        tunnel's end with no ground road meeting them (PORTAL_DECK_Z_ON), not under a deck of a higher level (the lidar
+        saw that one's top). Kept per cell. Pure given the cell."""
+        memo = self.__dict__.setdefault("_portal_deck_memo", {})
+        got = memo.get(str(key))
+        if got is not None:
+            return got
+        import revisit
+        with revisit.scope() as read:
+            feats = self.cell_fn(key)
+            out = [] if feats is None or not len(feats) else portal_deck_ends(feats)
+        if read.complete:
+            memo[str(key)] = out
+        return out
+
+    def _portal_deck_z(self, p):
+        """This frame's z of the measured deck at p (x, y), a bridge's or a tunnel's end where one goes on into the other
+        (_portal_decks_at), or None. Read in a frame of the portal's own: the same height for the bridge and the tunnel,
+        whichever store asks."""
+        import roadz
+        prov = roadz.PROVIDER
+        if not PORTAL_DECK_Z_ON or prov is None or not prov.enabled:
+            return None
+        la, lo, _ = self.frame.enu_to_geodetic(np.array([float(p[0])]), np.array([float(p[1])]), 0.0)
+        la, lo = float(np.asarray(la)[0]), float(np.asarray(lo)[0])
+        kx = 111320.0 * dmath.cos(math.radians(la))
+        for lon, lat, ring, spec, name in self._portal_decks_at(mapcells.cell_of(la, lo)):
+            if math.hypot((lon - lo) * kx, (lat - la) * 111320.0) > PORTAL_DECK_NODE_M:
+                continue
+            try:
+                h = portal_deck_height(prov, lon, lat, ring, spec.width / 2, name)
+            except Exception as ex:             # (the ground, as without a measurement)
+                log.debug("deck at a portal %.6f, %.6f: %s: %s", lat, lon, type(ex).__name__, ex)
+                h = None
+            if h is not None:
+                return float(np.asarray(self.frame.geodetic_to_enu(np.array([la]), np.array([lo]), np.array([h]))[2])[0])
+        return None
+
+    def _portal_ground(self, base, lines):
+        """base (a ground function) with the chain's ends at a tunnel's portal at the deck's measured height
+        (_portal_deck_z); base itself where there is none."""
+        keep = []
+        if PORTAL_DECK_Z_ON:
+            for ln in lines:
+                for at in ((0, -1) if len(ln) >= 2 else ()):
+                    q = np.asarray(ln, np.float64)[at, :2]
+                    z = self._portal_deck_z(q)
+                    if z is not None:
+                        keep.append((float(q[0]), float(q[1]), z))
+        if not keep:
+            return base
+
+        def ground(xy):
+            z = np.asarray(base(xy), np.float64)
+            xy = np.asarray(xy, np.float64).reshape(-1, 2)
+            for px, py, zt in keep:
+                z = np.where((np.abs(xy[:, 0] - px) < 1e-6) & (np.abs(xy[:, 1] - py) < 1e-6), zt, z)
+            return z
+        return ground
 
     def _landing_ground(self, lines, gl):
         """self._ground with each loose end of the chain (lines) that stands over water and has no ground road (gl)
@@ -10142,7 +10365,7 @@ class BridgeProfiles:
             return deck_profile(lines, ground_fn, required + rails + water, clear=deck_road_clear(depth),
                                 levels=levels, widths=[pool[k][0].width for k in comp], pins=pins, crest=crest,
                                 fast=fast, level_clear=level_clear)
-        base = self._landing_ground(lines, gl)
+        base = self._portal_ground(self._landing_ground(lines, gl), lines)
         if crest is not None:
             base = _profile_ground_cache(base)
         zs = solve(base)
@@ -10256,6 +10479,15 @@ class BridgeProfiles:
         obs = []
         raws = []           # (each part's heights as measured, covered or not: _crossed_level)
         hid = []            # (each part's ends under a deck of a higher level: (start, end) bool)
+        reads = {}          # (the parts' heights as measured, by key: _tops_over)
+
+        def read(k):
+            if k not in reads:
+                v = pool[k]
+                nm = v[5] if len(v) > 5 else ""
+                reads[k] = prov.observed(self.frame, np.asarray(v[1], np.float64)[:, :2], v[0].width / 2, level,
+                                         "" if nm in ("None", "nan") else nm)
+            return reads[k]
         for k, ln in zip(comp, lines):
             xy = np.asarray(ln, np.float64)[:, :2]
             got = None
@@ -10274,6 +10506,9 @@ class BridgeProfiles:
                     # its upper deck's measured height and lay inside it, 61.9 m both, solved 52.3 / 60.7, Discord
                     # 2026-11-10)
                     cov = _covered_by_higher(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0, k, pool)
+                    if OBS_OWN_UNDER_ON and cov.any() and not cov.all():
+                        cov = _own_under(z, cov, _tops_over(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0,
+                                                            k, pool, read), xy)
                     if cov.any():
                         hid[-1] = (bool(cov[0]), bool(cov[-1])) if OBS_HID_END_ON else (False, False)
                         if OBS_HID_CARRY_ON:
@@ -11999,10 +12234,18 @@ class TunnelProfiles(BridgeProfiles):
             # and asking for its ground planned the roads of its cell for nothing)
             at = [e for e in (0, 1) if underwater or not np.isfinite(pins.get(k, (np.nan, np.nan))[e])]
             ge = g[[0, -1]].copy()
+            held = []                   # (its ends at a measured deck's height: (end, z))
             if at and not underwater:
                 ge[at] = np.asarray(self._ends_ground(xy[[0, -1]][at]), np.float64)
+                for e in at:                # (a portal onto a bridge: where the deck was measured, PORTAL_DECK_Z_ON)
+                    zp = self._portal_deck_z(xy[0 if e == 0 else -1, :2])
+                    if zp is not None:
+                        ge[e] = zp
+                        held.append((e, zp))
             g = g.copy()
             g[0], g[-1] = ge[0], ge[-1]
+            for e, zp in held:
+                g = portal_hold(s, g, e, zp)
             pinned = [False, False]
             race_cap = None             # (racedig: the height the vault's soil keeps under a racetrack over it)
             gc = None                   # (the ground the cover is read on, where g's ends are pinned)
@@ -15225,10 +15468,17 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
                     logging.getLogger("earthd.roadsurf3").warning("deck surface: %s", ex)
             surface["deck_short"] = not deck_scope.kept_until()[0]
         depth = {d[0]: dd(d[0]) for d in got} if dd else None
+
+        def stop_fn(decks_):
+            # (every part near, whichever of them are drawn here)
+            at = {(fid, tuple(p[e, :2])) for (i, e) in deck_stops(got, exact, bridges._ground, getattr(bridges, "wet", None),
+                                                                  frame, cells) for fid, p in [(got[i][0], got[i][2])]}
+            return {(i, e) for i, d in enumerate(decks_) for e in (0, -1)
+                    if len(d[2]) >= 2 and (d[0], tuple(d[2][e, :2])) in at} if at else set()
         if not covered:
             return _deck_chunks(got, exact, bridges._ground, depth, walks, shift_of, width_of, context_m,
                                 marks_of=marks_of, shapes=shapes, sheet_wide=wide, sheet_marks=sheet_marks,
-                                profiled=pf)
+                                profiled=pf, stop_fn=stop_fn)
         if wide is not None:
             wide = [d for d in wide if _sheet_key(d[0], d[2]) not in covered]
         ordinary, by_group = [], {}
@@ -15248,7 +15498,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
             return _deck_chunks([got[i] for i in indices], exact, bridges._ground, depth, walks, shift_of,
                                 width_of, context_m, marks_of=marks_of, shapes=[shapes[i] for i in indices]
                                 if shapes is not None else None, sheet_wide=wide, sheet_marks=sheet_marks,
-                                profiled=pf, surface_cuts=cuts)
+                                profiled=pf, surface_cuts=cuts, stop_fn=stop_fn)
         for indices, cuts in by_group.values():
             face_chunks.extend(chunks_for(indices, cuts))
         return chunks_for(ordinary) + face_chunks
@@ -15318,8 +15568,67 @@ def _corner_look(point, roads):
 
 
 DECK_JOIN_M = 1.0       # m: deck parts' ends this close go on one from the other (no parapet end there)
+# A deck that stops in mid-air, STOP_DROP_M or more over the ground (or the water over it), no road, deck or tunnel going
+# on from its end, has a barrier across that end. A ferry's linkspan (LANDING_FREEBOARD_M over the sea) is under it; a way
+# ending on another deck's slab is no such end (the Chesapeake Bay Bridge-Tunnel's service way 504a0899 runs onto the
+# trunk's deck, whose own parapets stand there, 2026-12-22). BNE_DECK_STOP=off: open
+DECK_STOP_ON = os.environ.get("BNE_DECK_STOP", "on") != "off"
+STOP_DROP_M = 3.0
+STOP_ROAD_M = 4.0       # m past the deck's half width: a road's line this near its end meets it
 ABUT_GROUND_M = 1.0     # a deck part's end within this of the ground under it is an abutment (roadmesh.deck: its
                         # parapets ramp down there to the approach)
+
+
+def deck_stops(decks, box, ground_fn, wet=None, frame=None, cells=()):
+    """{(i, e)}: the ends (e 0 first, -1 last) of the deck parts decks [(fid, spec, pts (k, 3), lon)] within box that stop
+    in mid-air (DECK_STOP_ON). wet(lat, lon): the water's depth; cells: the roads' Features there. Never raises."""
+    out = set()
+    if not DECK_STOP_ON or ground_fn is None:
+        return out
+    try:
+        x0, y0, x1, y1 = box
+        P = [np.asarray(d[2], np.float64) for d in decks]
+        cand = []
+        for i, p in enumerate(P):
+            for e in ((0, -1) if len(p) >= 2 else ()):
+                q, h = p[e], decks[i][1].width / 2
+                if not (x0 - 1.0 <= q[0] <= x1 + 1.0 and y0 - 1.0 <= q[1] <= y1 + 1.0):
+                    continue
+                if any(j != i and len(o) >= 2 and float(_seg_dist(q[None, :2], o[:-1, :2], o[1:, :2]).min())
+                       <= h + decks[j][1].width / 2 for j, o in enumerate(P)):
+                    continue            # (another deck goes on from it, or it ends at one's side)
+                cand.append((i, e, q, h))
+        if not cand:
+            return out
+        xy = np.array([q[:2] for _i, _e, q, _h in cand])
+        g = np.asarray(ground_fn(xy), np.float64).copy()
+        if wet is not None and frame is not None:
+            la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            sea = np.asarray(frame.geodetic_to_enu(la, lo, np.zeros(len(xy)))[2], np.float64)
+            d = wet(la, lo)
+            if d is not None:
+                g = np.where(np.asarray(d, np.float64) > 0.5, np.maximum(g, sea), g)
+        cand = [k for k, gz in zip(cand, g) if np.isfinite(gz) and k[2][2] - gz > STOP_DROP_M]
+        if not cand:
+            return out
+        met = set()
+        for f in cells or ():
+            if f is None or not len(f):
+                continue
+            rs, ts = road_specs(f), tunnel_specs(f)
+            for i in range(len(f)):
+                rings = (list(ground_parts(f, i)) if rs[i] is not None else []) + \
+                        (list(tunnel_parts(f, i)) if ts[i] is not None else [])
+                for ln in mapgeom.enu_rings(f, frame, [r for r in rings if len(r) >= 2]):
+                    ln = np.asarray(ln, np.float64)[:, :2]
+                    for k, (_i, _e, q, h) in enumerate(cand):
+                        if k not in met and float(_seg_dist(q[None, :2], ln[:-1], ln[1:]).min()) <= h + STOP_ROAD_M:
+                            met.add(k)
+        out = {(i, e) for k, (i, e, _q, _h) in enumerate(cand) if k not in met}
+    except Exception as ex:             # (no barrier there, as before)
+        log.debug("deck ends in mid-air: %s: %s", type(ex).__name__, ex)
+        return set()
+    return out
 
 
 def _abutments(pts, ground_fn):
@@ -16411,7 +16720,8 @@ def _cut_ends(ch, line, box):
 
 
 def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of=None, width_of=None, context_m=None,
-                 marks_of=None, shapes=None, sheet_wide=None, sheet_marks=None, profiled=None, surface_cuts=None):
+                 marks_of=None, shapes=None, sheet_wide=None, sheet_marks=None, profiled=None, surface_cuts=None,
+                 stop_fn=None):
     """Deck + line chunks of bridge parts [(fid, spec, pts (k, 3), lon)] clipped to the box `exact`, and their decks
     within context_m (default DECK_CONTEXT_M) as "ctx" chunks (not drawn: build_tile's caller hands them to roadmesh.deck).
     ground_fn(xy) -> heights: a part's ends on the ground are its abutments (each deck chunk's "abut" points: the
@@ -16437,12 +16747,13 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     abut = {}
     ends = [(i, e, np.asarray(pts, np.float64)[e, :2]) for i, (_, _, pts, _) in enumerate(decks) if len(pts) >= 2
             for e in (0, -1)]
+    stops = stop_fn(decks) if stop_fn is not None else set()    # (deck_stops: a barrier across those ends)
     for i, (fid, spec, pts, lon) in enumerate(decks):
         abut.setdefault(fid, []).extend(_abutments(pts, ground_fn))
         # an end no other deck part goes on from is an end of its parapets too (it stood there full height, square, on
         # the slab's edge: a short channel bridge's ends on the Sunshine Skyway causeway, 2026-10-27)
         for i2, e, q in ends:
-            if i2 != i:
+            if i2 != i or (i, e) in stops:
                 continue
             if not any(j != i and dnp.hypot(*(q - q2)) < DECK_JOIN_M for j, _, q2 in ends):
                 abut[fid].append((float(q[0]), float(q[1])))
@@ -16597,6 +16908,10 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                                 ch["dd"] = round(float(depths[fid]), 3)     # (roadmesh.deck: its slab and girders)
                             if abut.get(fid):
                                 ch["abut"] = abut[fid]
+                            if (i, 0) in stops or (i, -1) in stops:
+                                ch["stop"] = [(i, e) in stops and float(dnp.hypot(*(np.asarray(ch["n"][e][:2]) -
+                                                                                   line[e, :2]))) <= 2e-3
+                                              for e in (0, -1)]
                         out.append(ch)
     if surface_cuts is not None:
         import roadsurf3
@@ -17160,7 +17475,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                        y1 + COVER_MARGIN_M):
                 for c in split(densify(simplify(piece))):
                     if len(c) >= 2:
-                        cover_out.append(_chunk(look_of(spec), spec.width, c))
+                        cover_out.append({**_chunk(look_of(spec), spec.width, c), **shoulder_tag(spec)})
     # no smooth ribbon over rough ground — but only where the ground layer will paint it (--surface on); with the
     # surface pass off there is no ROCK/GRASS mask, and the road would otherwise vanish entirely
     rough = (lambda sp: terrain_paint and terrain_surface(sp) is not None)     # noqa: E731
