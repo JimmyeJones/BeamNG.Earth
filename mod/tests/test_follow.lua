@@ -327,6 +327,54 @@ T.check(f.decide(want + 1, 0, v116, 0, 0, 0, { cx = 384, cy = 0, ready = true },
   'a gate-held ready block: committed past the speed\'s hard commit distance')
 T.check(f.decide(want - 1, 0, v116, 0, 0, 0, { cx = 384, cy = 0, ready = true }, 0, 0, closed, 0.3) == nil,
   '... and still held before it')
+-- a ready block without its photo (the server sends it after 1.5 s without one, the photo ~2 s later) waits for it past the
+-- hard commit distance while the block in use has ground to spare; taken without it, the ground went flat brown at 75 mph
+-- (2026-12-21, "world randomly unloads")
+do
+  local none, has = function() return false end, function() return true end
+  local pend = { cx = 384, cy = 0, ready = true }
+  T.check(f.decide(330, 0, 33, 0, 0, 0, pend, 0, 0, closed, 0.3) == 'commit', 'photo wait: without the rule taken past 320 m')
+  T.check(f.decide(330, 0, 33, 0, 0, 0, pend, 0, 0, closed, 0.3, none) == nil, 'photo wait: no photo, ground to spare: waits')
+  T.check(f.decide(330, 0, 33, 0, 0, 0, pend, 0, 0, closed, 0.3, has) == 'commit',
+    'photo wait: its photo there: taken, whatever the far tiles\' gate says')
+  T.check(f.decide(f.photoHoldDist(33, 0) + 1, 0, 33, 0, 0, 0, pend, 0, 0, closed, 0.3, none) == 'commit',
+    'photo wait: over near the edge, the car\'s ground comes first')
+  T.check(f.photoHoldDist(33, 0) == f.HALF - f.SQUARE_SIZE - f.PHOTO_NEAR_M and f.photoHoldDist(60, 0) < f.photoHoldDist(33, 0),
+    'photo wait: PHOTO_NEAR_M of ground left, more at speed')
+  T.check(f.decide(330, 0, 33, 0, 0, 0, { cx = 128, cy = 0, ready = true }, 0, 0, closed, 0.3, none) == 'commit',
+    'photo wait: never for a block that would ask for its own successor already')
+  -- a drive, every block's photo `late` s after it: how many are taken without one, and how near the edge it gets
+  local function drive(v, hdg, late, rule)
+    local x, y, cx, cy, t, p = 0, 0, 0, 0, 0, nil
+    local bare, blocks, edge = 0, 0, math.huge
+    local vx, vy = v * math.cos(hdg), v * math.sin(hdg)
+    while t < 300 do
+      t = t + 0.05
+      x, y = x + vx * 0.05, y + vy * 0.05
+      if p and t >= p.at then p.ready = true end
+      local ph = function() return p ~= nil and t >= p.at + late end
+      local a, tx, ty = f.decide(x, y, vx, vy, cx, cy, p, t, 0, ph, 3, rule and ph or nil)
+      if a == 'prepare' then p = { cx = tx, cy = ty, at = t + 3 }
+      elseif a == 'discard' then p = nil
+      elseif a == 'commit' then
+        blocks = blocks + 1
+        if not ph() then bare = bare + 1 end
+        cx, cy, p = p.cx, p.cy, nil
+      end
+      edge = math.min(edge, f.HALF - f.SQUARE_SIZE - f.cheb(x, y, cx, cy))
+    end
+    return bare, blocks, edge
+  end
+  local old, new, near = 0, 0, math.huge
+  for k = 0, 15 do
+    old = old + drive(33, k * math.pi / 8 + 0.1, 3.5, false)
+    local b, _, e = drive(33, k * math.pi / 8 + 0.1, 3.5, true)
+    new, near = new + b, math.min(near, e)
+  end
+  print(string.format('  photo 3.5 s late at 74 mph, 16 headings: %d blocks without it before, %d now, min edge %.0f m', old, new, near))
+  T.check(old > 0 and new < old / 2, 'photo wait: far fewer blocks taken without their photo')
+  T.check(near > eg.STOP_M + 33, 'photo wait: never near the edge guard\'s stop line')
+end
 -- a block taken from the server's ready set (preferReady) is never re-checked away for not being the target: the
 -- re-check dropped it and the next frame took it again, every 0.1-0.3 s, never committed (Midtown, 200 mph, 2026-11-02)
 lattice.configure(512, 2.0)

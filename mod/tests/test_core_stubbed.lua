@@ -1454,6 +1454,30 @@ do
   T.check(core.photoGateOpen({ base = false }, shown, 'terrain'), 'photo gate: only in detail mode')
   T.check(core.photoGateOpen(nil, shown, 'detail'), 'photo gate: no message: open')
 end
+-- what replaces or strips the world is said in both logs, one line each (core._worldNote)
+do
+  local core = require('beamngEarth/core')
+  local net = require('beamngEarth/net')
+  local send, isC, sent = net.send, net.isConnected, {}
+  local st = core._state()
+  local was = { st.photoMissing, st.photoGoneAt, st.clock }
+  net.send = function(m) if m.type == 'perf_log' then sent[#sent + 1] = m.lines[1] end return true end
+  net.isConnected = function() return true end
+  core.setNearVisual('detail')
+  st.photoMissing, st.photoGoneAt, st.clock = true, 10, 11.5
+  core._blockPhotoInstalled('/temp/beamngEarth/s2/base.png')
+  T.check(#sent == 1 and sent[1]:find('photo back after 1.5 s', 1, true) and st.photoGoneAt == nil and not st.photoMissing,
+    'world note: how long the ground had no photo')
+  core._blockPhotoInstalled('/temp/beamngEarth/s2/base2.png')
+  T.check(#sent == 1, 'world note: an ordinary photo change says nothing')
+  core._blockPhotoInstalled(false)
+  T.check(st.photoGoneAt == 11.5 and st.photoMissing and #sent == 1, 'world note: a block without its photo starts the clock')
+  net.isConnected = function() return false end
+  core._worldNote('x')
+  T.check(#sent == 1, 'world note: nothing sent without a server')
+  net.send, net.isConnected = send, isC
+  st.photoMissing, st.photoGoneAt, st.clock = was[1], was[2], was[3]
+end
 -- a block's refreshed base photo (block_base) waits while the car is fast and comes once it is slower (core.applyBaseLater)
 do
   local core = require('beamngEarth/core')

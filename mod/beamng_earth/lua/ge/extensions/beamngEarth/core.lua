@@ -1010,8 +1010,20 @@ local function commitRebase(msg, purpose)
   return true
 end
 
+-- One line for everything that replaces or strips the world the player sees, into the game's log and the server's (the
+-- file players send): "world randomly unloads" (2026-12-21) could not be told from the tester's side, no line said
+-- whether his world had been replaced, by what, or only its ground photo was missing.
+function M._worldNote(text)
+  local line = 'world: ' .. text
+  log('I', 'beamngEarth', line)
+  if net.isConnected() then net.send({ type = 'perf_log', lines = { line } }) end
+end
+
 local function commitAnchor(msg, purpose)
   if st.rebasing then finishRebase() end -- never mix two frame changes
+  M._worldNote(string.format('replaced: %s%s', tostring(purpose), purpose == 'rebase'
+    and string.format(' (%.1f km from the origin)', ((st.player or {}).dist or 0) / 1000)
+    or purpose == 'resync' and ' (the same place again: a new server session, or another player\'s origin)' or ''))
   -- the anchor's region's gas station shapes loaded now (in this heavy slot), not at its first station
   if msg.fuelShapes then
     local gt = stopwatch.new()
@@ -1353,6 +1365,7 @@ M._netq = { q = {}, head = 1, cost = {}, budgetMs = 4.0, busyMs = 12.0, busyN = 
 -- shows one (shown: terrain.base()). It is follow.decide's gate, so only until the hard commit distance: past it the
 -- block is taken anyway. The ground went brown for seconds at a time on every lap of Daytona (2026-11-19): blocks built
 -- again came without their photo and were taken at once; the block in use still had its own under the car.
+-- (follow.decide's `photo` holds it on past that distance while the car has ground to spare: follow.photoHolds)
 function M.photoGateOpen(msg, shown, mode)
   if mode ~= 'detail' or shown == nil or type(msg) ~= 'table' then return true end
   return type(msg.base) == 'string'
@@ -1706,6 +1719,7 @@ local function onMessage(msg)
       -- Until it commits the block cannot follow (st.resync: the edge guard runs, a failed resync is
       -- asked again in updateWorld).
       st.resync = true
+      M._worldNote('server connected again with a new session: the world is asked for again round the car')
       requestAnchor(st.anchor.lat, st.anchor.lon, 'resync', resyncHint())
     elseif st.inOurLevel and not st.anchor and not st.autoTeleportDone then
       st.autoTeleportDone = true
@@ -2554,8 +2568,14 @@ local function updateWorld(dt)
     local tp = st.terrainPending
     return farfield.uncoverReady(b.cx, b.cy, ncx, ncy) and M.photoGateOpen(tp and tp.msg, not st.photoMissing and terrain.base() or nil, nearVisual)
   end
+  local photo = b and function()
+    local tp = st.terrainPending
+    local ok = M.photoGateOpen(tp and tp.msg, not st.photoMissing and terrain.base() or nil, nearVisual)
+    if not ok and tp then tp.photoHeldAt = tp.photoHeldAt or st.clock end    -- (waited for past the hard commit distance)
+    return ok
+  end
   local fa, tx, ty, preferred = follow.decide(pl.x, pl.y, pl.vx, pl.vy, b and b.cx, b and b.cy, st.terrainPending,
-    st.clock, st.terrainRetryAt, gate, st.terrainLatency)
+    st.clock, st.terrainRetryAt, gate, st.terrainLatency, photo)
   if fa == 'prepare' then
     if net.isConnected() and anchorKnown() then
       local id = nextId()
@@ -2567,11 +2587,19 @@ local function updateWorld(dt)
     -- isolated heavy slot (governor.lua); until then the request repeats. Past the hard commit
     -- distance it is urgent: the car's ground comes before the frame budget (a far-tile import backlog
     -- held commits for seconds at 90 m/s, 2026-10-12)
-    local urgent = b ~= nil and follow.cheb(pl.x, pl.y, b.cx, b.cy) > follow.HARD_COMMIT_DIST
+    -- (so is one that waited for its photo past that distance: what it had to spare is used up)
+    local urgent = b ~= nil and (follow.cheb(pl.x, pl.y, b.cx, b.cy) > follow.HARD_COMMIT_DIST
+      or (st.terrainPending or {}).photoHeldAt ~= nil)
     if gov:requestHeavy(urgent) then
       local tp = st.terrainPending
       st.terrainPending = nil
+      local had = not st.photoMissing and terrain.base()
       commitTerrain(tp.msg)
+      if had and st.photoMissing then
+        M._worldNote(string.format('ground block %d,%d taken without its photo (plain ground until it comes): %.0f mph, %.0f m from the edge%s',
+          tp.cx, tp.cy, (pl.speed or 0) * 2.23694, follow.HALF - follow.cheb(pl.x, pl.y, b.cx, b.cy),
+          tp.photoHeldAt and string.format(', waited %.1f s for it', st.clock - tp.photoHeldAt) or ''))
+      end
     else
       st.followWait.governor = st.followWait.governor + 1
     end
@@ -2704,7 +2732,9 @@ local function updateGuard()
   -- guard's own pause. warnCap: the server answers, the block merely late; not g.healthy, whose STUCK_S guess turned
   -- the braking off on a CPU-bound block and left the car to the pause)
   local sd = require('beamngEarth/softdrag')
-  if g.warnCap and not g.pausedByUs and g.mode ~= 'hold' then
+  -- (nor for a block that is here and only waits for its photo: follow.photoHolds takes it well before the edge)
+  local tp = st.terrainPending
+  if g.warnCap and not g.pausedByUs and g.mode ~= 'hold' and not (tp and tp.ready and tp.photoHeldAt) then
     local okd, errd = pcall(sd.update, veh, box, g.warnCap, st.clock)
     if not okd then log('W', 'beamngEarth', 'soft drag: ' .. tostring(errd)) end
   else
@@ -4173,6 +4203,11 @@ end
 
 function M._blockPhotoInstalled(base)   -- (base: the photo's path; nil or false: the level's flat base)
   if nearVisual ~= 'detail' then return end
+  if base and st.photoGoneAt then
+    M._worldNote(string.format('ground photo back after %.1f s of plain ground', st.clock - st.photoGoneAt))
+  end
+  -- (however the photo-less block came: a block move, a rebase, a resync)
+  if base then st.photoGoneAt = nil elseif st.photoMissing == false then st.photoGoneAt = st.clock end
   st.photoMissing = not base
   M._baseLater = nil
   M._groundRender()

@@ -245,7 +245,19 @@ def follow_hard_commit_dist(vx, vy, size=1024):
                                      - FOLLOW["COMMIT_MARGIN"]))
 
 
-def follow_decide(px, py, vx, vy, cx, cy, pending, now=0.0, retry_at=0.0, gate=None, latency=None, size=1024):
+def follow_photo_holds(px, py, vx, vy, d, pending, size=1024):
+    """follow.photoHolds: a ready block without its photo still waits for it past the hard commit distance."""
+    n, sq, _w, _t = _block(size)
+    edge = n * sq / 2 - sq
+    far = min(edge - FOLLOW["PHOTO_NEAR_M"], edge - EDGE["STOP_M"] - FOLLOW["COMMIT_MARGIN"]
+              - FOLLOW["PHOTO_LEAD_S"] * math.sqrt(vx * vx + vy * vy))
+    c = pending["cx"], pending["cy"]
+    return d <= far and (cheb(px, py, *c) <= follow_table(size)["PREPARE_DIST"]
+                         or follow_centre_ahead(px, py, vx, vy, *c, size))
+
+
+def follow_decide(px, py, vx, vy, cx, cy, pending, now=0.0, retry_at=0.0, gate=None, latency=None, size=1024,
+                  photo=None):
     """follow.decide: ('prepare', tx, ty) | ('commit',) | ('discard',) | None."""
     if cx is None:
         return None
@@ -264,7 +276,11 @@ def follow_decide(px, py, vx, vy, cx, cy, pending, now=0.0, retry_at=0.0, gate=N
                     + FOLLOW["RECHECK_SLACK_S"]
                     and _retargets(px, py, vx, vy, pending, size)):
                 return ("discard",)
-            if d > follow_hard_commit_dist(vx, vy, size) or gate is None or gate(pending["cx"], pending["cy"]):
+            if d > follow_hard_commit_dist(vx, vy, size):
+                if photo is not None and not photo() and follow_photo_holds(px, py, vx, vy, d, pending, size):
+                    return None
+                return ("commit",)
+            if gate is None or gate(pending["cx"], pending["cy"]):
                 return ("commit",)
             return None
         if pending.get("ready") and T["RECHECK_S"] > 0 and pd >= d:

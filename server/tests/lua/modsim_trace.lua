@@ -82,7 +82,8 @@ for _, square in ipairs({ 2.0, 1.0 }) do
     local latency = nil -- (`c and nil or x` would always be x)
     if lr >= 0.2 then latency = lr * 2 end
     local now, retry = rnd() * 10, rnd() * 10
-    local a, tx, ty = follow.decide(px, py, vx, vy, cx, cy, pending, now, retry, function() return gateOk end, latency)
+    local a, tx, ty = follow.decide(px, py, vx, vy, cx, cy, pending, now, retry, function() return gateOk end, latency,
+      function() return i % 3 ~= 0 end)
     local tgx, tgy = follow.target(px, py, vx, vy)
     local dist, dd = rnd() * 18000, rnd()
     local rp = nil
