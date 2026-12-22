@@ -56,6 +56,10 @@ PORTAL_M = 150.0        # m from a tunnel end on it where it reaches ABOVE_M (sm
 DONE_KEPT = 4096        # cells whose seeds were looked at, kept
 WINDOWS_KEPT = 4        # seeds' windows kept (3 x TILE_NODES square, ~3 MB each)
 DEM_ZOOM = 16           # the DEM's zoom read for "measured or not"
+HIGH_MARGIN_M = 60.0    # m round a road its tunnel ends can lie (roads.PORTAL_EXTEND_MAX_M past a mapped end, a grid node,
+                        # the datum shift): _high's tiles
+HIGH_TILES = 9          # a road touching more DEM tiles than this is looked at end by end instead (_high)
+LOWS_KEPT = 4096        # DEM tiles whose lowest height is kept
 
 
 def _smooth(x):
@@ -86,6 +90,7 @@ class Islands:
         self._done = OrderedDict()      # (cell x, y) z14 -> True: its tunnel ends looked at
         self._tiles = set()             # (tile i, j, seed row, col) looked at
         self._wins = OrderedDict()      # (tile i, j) -> its window's (kind, DEM) (_window)
+        self._lows = OrderedDict()      # (tile x, y) z16 -> its lowest height (_high)
         self.islands = {}               # (r0, c0) global node -> (r0, c0, lift (rows, cols) m over SEA_E, padded by 1,
                                         # the lift with its portals' ramps: _portal)
 
@@ -171,11 +176,68 @@ class Islands:
         for i in range(len(feats)):
             if not any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i)):
                 continue
+            if self._high(feats, i):
+                continue                    # (no end of it can be on such an island: its parts not asked for)
             for part in roadsmod.tunnel_parts(feats, i):
                 if len(part) >= 2:
                     out.append((float(part[0][1]), float(part[0][0])))
                     out.append((float(part[-1][1]), float(part[-1][0])))
         return sorted(set(out))
+
+    def _high(self, feats, i):
+        """Is the DEM over DEM_MAX_M everywhere feature i's tunnel ends can lie? Then none of them is on such an island
+        (_seed's own test: a bilinear height is never under its tile's lowest pixel), and its tunnel parts need not be
+        made. They need every level of the roads of the cell and of the cells round it (gradesep's spans, the lidar's
+        gaps, the road specs): a city's first tiles made them for ~40 cells where 6 were planned, and fetched those
+        cells' map data, for street tunnels tens of metres over the sea (Richmond, Baltimore, 2026-12-22)."""
+
+        import revisit
+        dem = self.carver.dem
+        tiles = getattr(dem, "tiles", None)
+        if tiles is None:
+            return False
+        keys = set()
+        n = 1 << DEM_ZOOM
+        for part in feats.parts(i):
+            for ring in part:
+                p = np.asarray(ring, np.float64)
+                if not len(p) or not np.isfinite(p).all() or np.abs(p[:, 1]).max() > 80.0:
+                    return False            # (the polar DEM's: end by end)
+                x = (p[:, 0] + 180.0) / 360.0 * n
+                y = (1.0 - dnp.arcsinh(dnp.tan(np.radians(p[:, 1]))) / math.pi) / 2.0 * n
+                pad = HIGH_MARGIN_M * n / (2 * math.pi * 6378137.0 * dmath.cos(math.radians(float(np.abs(p[:, 1]).max()))))
+                p0 = np.column_stack([x, y])
+                a, b = p0[:-1], p0[1:]
+                if not len(a):
+                    a = b = p0
+                lo = np.floor(np.minimum(a, b) - pad).astype(np.int64)
+                hi = np.floor(np.maximum(a, b) + pad).astype(np.int64)
+                if ((hi - lo + 1).prod(axis=1) > HIGH_TILES).any():
+                    return False
+                for (x0, y0), (x1, y1) in zip(lo.tolist(), hi.tolist()):
+                    keys.update((u % n, v) for u in range(x0, x1 + 1) for v in range(y0, y1 + 1))
+                if len(keys) > HIGH_TILES:
+                    return False
+        for k in sorted(keys):
+            with self._lock:
+                low = self._lows.get(k)
+            if low is None:
+                f0 = revisit.thread_faults()
+                try:
+                    low = float(np.min(np.asarray(tiles([(DEM_ZOOM, *k)])[(DEM_ZOOM, *k)], np.float32)))
+                except Exception as e:
+                    if type(e).__name__ == "Abandoned":
+                        raise
+                    return False            # (not to be had: end by end)
+                if revisit.thread_faults() != f0:
+                    return False            # (read short: end by end, which says so to its reader)
+                with self._lock:
+                    self._lows[k] = low
+                    while len(self._lows) > LOWS_KEPT:
+                        self._lows.popitem(last=False)
+            if not low > DEM_MAX_M + 1e-3:      # (the bilinear's own rounding)
+                return False
+        return bool(keys)
 
     def _seed(self, lat, lon):
         """Look for the island under one tunnel end; False when what it read was short (not kept)."""
@@ -192,11 +254,18 @@ class Islands:
         f0 = revisit.thread_faults()
         # (a cheap look first: the end on low land at all)
         la1, lo1 = seacarve._lonlat(np.array([ni * NODE_PX], np.float64), np.array([nj * NODE_PX], np.float64))
-        d1, _lv1 = self.carver.water(la1, lo1)
+        # (the DEM before the water: an end over DEM_MAX_M is on no such island whatever the water there, and the water
+        # may have to build a whole cell's raster, read short where a cell beside it is missing: a city's many street
+        # tunnels were looked at again at every read of their cells, 2026-12-22)
         z1 = np.asarray(self.carver.dem.sample(la1, lo1, DEM_ZOOM), np.float64)
         if revisit.thread_faults() != f0:
             return False
-        if float(d1[0]) > 0 or not (float(z1[0]) <= DEM_MAX_M):
+        if not (float(z1[0]) <= DEM_MAX_M):
+            return True
+        d1, _lv1 = self.carver.water(la1, lo1)
+        if revisit.thread_faults() != f0:
+            return False
+        if float(d1[0]) > 0:
             return True
         ti, tj = ni // TILE_NODES, nj // TILE_NODES
         tk = (ti, tj, nj, ni)
