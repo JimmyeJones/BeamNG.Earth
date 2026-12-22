@@ -653,6 +653,8 @@ class MapData:
         self.picnic_osm = picnicsource.Source(self.overture, self.fetcher)
         import billboardsource         # (OSM billboards: Overture does not keep advertising=billboard)
         self.billboard_osm = billboardsource.Source()
+        import towersource             # (OSM masts and towers: Overture keeps only man_made=communications_tower)
+        self.tower_osm = towersource.Source()
         # the per-cell sources a road tile's props read without waiting (cells(keys, wait=False)): side_prefetch starts
         # their reads at the tile's build start, so they are mostly there when the props ask at its end
         self.side_sources = [self.picnic_osm]
