@@ -2934,6 +2934,8 @@ def _is_link(path, st=None):
         return True
     if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
         return True
+    if hasattr(st, "st_file_attributes"):       # (Windows: a junction is a reparse point, told above; the path's own
+        return False                            # isjunction call was 0.6 CPU-s a pruner pass over 4,500 folders)
     isjunction = getattr(os.path, "isjunction", None)          # (Python 3.12+)
     return bool(isjunction and isjunction(path))
 
