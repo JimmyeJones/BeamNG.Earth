@@ -541,6 +541,7 @@ PHOTO_ROAD_TONE = {"dirt": (70.0, 150.0, 0.45, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0, 0.
                    "cobble": (80.0, 150.0, 0.22, 0.75, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0),
                    "concrete": (70.0, 205.0, 0.12, 0.8, 12.0, 215.0, 0.0, 0.0, 0.0, 4.0),
                    "paved": (55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11, 4.0)}
+APRON_MAX_TEXEL = 1.0           # m per texel: the unmapped lots on the near generated ground (_square_lots)
 PHOTO_ROADS_MAX_TEXEL = 2.0     # m per texel: coarser far tiles keep the photo's own roads (far, under a pixel wide)
 PHOTO_ROAD_EDGE_M = 0.2         # m the photo's asphalt reaches past the drawn edge, under the edge decal's inner sliver (its
                                 # antialiased rim left a pale hair between the edge line and the decal)
@@ -851,12 +852,22 @@ def _square_pts(frame, x0, y0, size):
     return np.asarray(la), np.asarray(lo)
 
 
-def _square_lots(frame, x0, y0, size, surface):
-    """The infrastructure and land-use Features around a photo square (Surface.lots; never waits)."""
+def _square_lots(frame, x0, y0, size, surface, texel=None):
+    """The infrastructure and land-use Features around a photo square (Surface.lots; never waits). texel (m): with the
+    unmapped lots (Surface.aprons) on the generated ground, up to APRON_MAX_TEXEL: an aerial photo shows the real
+    ones, and the distance asks for no more of the map than it did."""
     if surface is None or not hasattr(surface, "lots"):
         return []
     la, lo = _square_pts(frame, x0, y0, size)
-    return surface.lots(la, lo)
+    out = surface.lots(la, lo)
+    if texel is not None and texel <= APRON_MAX_TEXEL and hasattr(surface, "aprons"):
+        import genground
+        if genground.ON:
+            more, until = surface.aprons(la, lo)
+            if until is not None:
+                revisit.expires(until)
+            out = list(out) + more
+    return out
 
 
 # Golf playing surfaces (Overture land_use class, subtype golf: OSM golf=*). Painted under the roads and the
@@ -995,7 +1006,7 @@ def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=
     roads = _square_roads(frame, x0, y0, size, surface, pending)
     lots = []
     if not simple:          # (simple, a stand-in's: the carriageways alone, photo_roads)
-        lots = _square_lots(frame, x0, y0, size, surface)
+        lots = _square_lots(frame, x0, y0, size, surface, size / max(w, 1))
         if pads is None:
             pads = _square_pads(frame, x0, y0, size, surface)
     if simple and not roads:
@@ -1112,7 +1123,7 @@ def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=
     if surface is None or size / max(px, 1) > ROAD_MASK_MAX_TEXEL:
         return None
     pads = pads_mask(frame, x0, y0, size, px, _square_pads(frame, x0, y0, size, surface) if pads is None else pads)
-    lots = lots_mask(frame, x0, y0, size, px, _square_lots(frame, x0, y0, size, surface))
+    lots = lots_mask(frame, x0, y0, size, px, _square_lots(frame, x0, y0, size, surface, size / max(px, 1)))
     feats = _square_roads(frame, x0, y0, size, surface)
     pavement = _photo_pavement(surface, frame, x0, y0, size, widths, px, px) if feats else None
     got = _road_segments(frame, x0, y0, size, px, px, feats, surface.urban, widths, omit_v3=pavement is not None) if feats else None
@@ -1419,24 +1430,18 @@ def _width_m(v, default):
     return w if 2.0 <= w <= 120.0 else default
 
 
-_AIRFIELD_MEMO = {}
-
-
 def airfield_pads(feats_list):
     """[(lat (k,), lon (k,))] of the airfields' pavement in feats_list (AIRFIELD_*: the aprons' outer rings, the
-    taxiways and the paved runway lines buffered to their width). Memoized per Features (cells are immutable)."""
+    taxiways and the paved runway lines buffered to their width). Kept on the Features they are of (a cell's are
+    immutable), so they go when the map data's memory drops the cell."""
     out = []
     for feats in feats_list or ():
         if feats is None or len(feats) == 0 or feats.attrs.get("class") is None:
             continue
-        key = id(feats)
-        got = _AIRFIELD_MEMO.get(key)
-        if got is None or got[0] is not feats:
-            got = (feats, _airfield_pads_of(feats))
-            _AIRFIELD_MEMO[key] = got
-            while len(_AIRFIELD_MEMO) > 512:
-                _AIRFIELD_MEMO.pop(next(iter(_AIRFIELD_MEMO)))
-        out.extend(got[1])
+        got = feats.__dict__.get("_airfield_pads")
+        if got is None:
+            got = feats.__dict__["_airfield_pads"] = _airfield_pads_of(feats)
+        out.extend(got)
     return out
 
 
@@ -2109,6 +2114,7 @@ class Surface:
                 if not self.md.has(k, layer):
                     self._queue(k, (layer,))
                     keys.append(k)
+        aprons.ahead(self.md, cells)        # (what the unmapped lots read: asked for now, never waited for)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             if not any(self._is_queued(k) for k in keys):
@@ -2279,15 +2285,47 @@ class Surface:
                     out.append(self.md.cell(key, layers=(layer,), kind="background").layers.get(layer))
                 except Exception as e:      # an unreadable cache file: like a missing one
                     log.debug("surface: %s of %s: %s: %s", layer, key, type(e).__name__, e)
-            if aprons.ON:               # (the unmapped lots round businesses and along aisles, painted as mapped ones)
-                got = aprons.cell_features(self.md, key)
-                if got is None:
-                    for k2, layer in aprons.missing(self.md, key):
-                        self._queue(k2, (layer,))
-                    revisit.fault()     # (left out: nothing built now is kept)
-                elif len(got):
-                    out.append(got)
         return out
+
+    def mapped_lots(self, lat, lon, pad_m=0.0):
+        """The "infrastructure" Features of the cached cells within pad_m of the points (lotlevel.py: a lot's ground
+        blends that far past its edge, across a cell's too); never waits (as lots)."""
+        lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+        pla = pad_m / 110574.0
+        plo = pad_m / (111320.0 * max(0.01, dmath.cos(math.radians(float(np.max(np.abs(lat)))))))
+        out = []
+        for key in mapcells.cells_for_points(lat, lon, pla, plo):
+            if not self.md.has(key, "infrastructure"):
+                self._queue(key, ("infrastructure",))
+                revisit.fault()
+                continue
+            try:
+                f = self.md.cell(key, layers=("infrastructure",), kind="background").layers.get("infrastructure")
+            except Exception as e:      # an unreadable cache file: like a missing one
+                log.debug("surface: lots of %s: %s: %s", key, type(e).__name__, e)
+                revisit.fault()
+                continue
+            if f is not None and len(f):
+                out.append(f)
+        return out
+
+    def aprons(self, lat, lon):
+        """The unmapped lots round businesses and along aisles (aprons.py) of the cells around the points, for the
+        ground's painters, after the mapped ones: ([Features], until): until (unix s, or None) when a source that
+        failed was done without. Never waits: a cell whose layers are on their way is left out (revisit.fault)."""
+        out, until = [], None
+        if not aprons.ON:
+            return out, until
+        for key in mapcells.cells_for_points(np.asarray(lat, np.float64), np.asarray(lon, np.float64)):
+            got, ends = aprons.cell_aprons(self.md, key)
+            if got is None:
+                revisit.fault()         # (left out: nothing built now is kept)
+                continue
+            if ends is not None:
+                until = ends if until is None else min(until, ends)
+            if len(got):
+                out.append(got)
+        return out, until
 
     def natural_land(self, lat, lon):
         """The "land" Features (natural.py) of the cells around the points that are cached; never waits (a missing

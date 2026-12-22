@@ -77,13 +77,16 @@ def keep(cache_dir, k, built, px, name_len, sides=None, extra=None,
                                          cliff_frame=cliff_frame, cliff_surface=cliff_surface, cliff_texture=cliff_texture)
         built.shape_plain = (plain, int(name_len), int(px))
         built.shape_photo = photo_identity(cliff_texture) if cliff_texture is not None else None
-        if cliff_texture is not None and not revisit.saveable(texture_faults):
+        tex_ok, tex_until = revisit.saveable_until([texture_faults]) if cliff_texture is not None else (True, None)
+        if not tex_ok:
             return False        # (its colors from a photo whose render was short: rule K)
         # Missing cached land cover may still produce a live fallback, but must
         # not freeze that fallback into subsequent visits once cover arrives.
         complete, until = inputs.kept_until()
         if not complete:
             return False
+        if tex_until is not None:
+            until = tex_until if until is None else min(until, tex_until)
         grid = b"" if built.grid is None else np.ascontiguousarray(built.grid, np.float32).tobytes()
         gshape = None if built.grid is None else list(np.shape(built.grid))
         meta = {"pos": [float(v) for v in built.pos], "err": float(built.err),

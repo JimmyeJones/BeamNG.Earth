@@ -827,11 +827,11 @@ def _level_yards_of(holder, z, la, lo):
 
 
 def _level_lots_of(holder, z, la, lo):
-    """z with the mapped parking lots levelled (lotlevel.LotGrader: Surface.lots' cached cells); holder: the worker's
+    """z with the mapped parking lots levelled (lotlevel.LotGrader: Surface.mapped_lots' cached cells); holder: the worker's
     state or earthd.Server (its surface and DEM)."""
     import lotlevel
     surf = getattr(holder, "surface", None)
-    if not lotlevel.ON or surf is None or not hasattr(surf, "lots") or getattr(holder, "dem", None) is None:
+    if not lotlevel.ON or surf is None or not hasattr(surf, "mapped_lots") or getattr(holder, "dem", None) is None:
         return z
     grader = getattr(holder, "lot_grader", None)
     if grader is None:
@@ -1196,6 +1196,9 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
             if land:
                 idx = surfacemod.paint_natural(idx, keep["lat"], keep["lon"], land)
         lots = _s.surface.lots(keep["lat"], keep["lon"]) if hasattr(_s.surface, "lots") else None
+        if hasattr(_s.surface, "aprons"):
+            more, keep["surface_until"] = _s.surface.aprons(keep["lat"], keep["lon"])
+            lots = list(lots or ()) + more
         if lots:                        # farmland under the carriageways (a field does not cover the asphalt)
             idx = surfacemod.paint_fields(idx, keep["lat"], keep["lon"], lots)
             idx = surfacemod.paint_grass(idx, keep["lat"], keep["lon"], lots)  # (PR #505's mapped lawns, Europe on)
@@ -5272,21 +5275,22 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
         mask_here = surfacemod.put_road_mask(tex["path"], blobs.get("mask.dds")) if mask else None
         revisit.place(blobs["tex.dds"], tex["path"])
         built, got = _built_from(blobs["built.npz"], extra), (int(extra["tex_bytes"]), extra["used"])
-        built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
+        built.revisit_faults = (0, 0, extra.get(revisit.UNTIL_KEY))     # (kept: whole; the server's revisit.received)
         if not quick:
             _keep_fin(k, built, tex, mask_here, got, lat, lon, revisit.taken(built.revisit_faults))
         return built, got
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         built, got = _far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask)
     mask_here = getattr(built, "road_mask", None)       # (the render's own mask: _far_tile_, put_road_mask)
-    if got is not None and revisit.ON and f0.complete and not quick:
+    whole, until = f0.kept_until()
+    if got is not None and revisit.ON and whole and not quick:
         try:
             blob, meta = _built_blob(built)
             blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}     # (linked in, not copied)
             if mask_here is not None:
                 blobs["mask.dds"] = revisit.Side(mask_here)
             meta.update(tex_bytes=int(got[0]), used={str(n): int(c) for n, c in (got[1] or {}).items()})
-            revisit.store(_s.cache_dir, "far", k, blobs, meta,
+            revisit.store(_s.cache_dir, "far", k, blobs, meta, until=until,
                           where=_where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),
                                            chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
                                            season_mode=tex["season_mode"],

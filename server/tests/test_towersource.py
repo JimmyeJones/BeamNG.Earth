@@ -45,6 +45,19 @@ class TowerSourceTest(unittest.TestCase):
                                    "Sydney": (-34.0, 151.0, -33.7, 151.3)}.items():
             self.assertGreater(sum(len(f) for f in src.cells(mapcells.cells_for_bbox(s, w, n, e))), 5, name)
 
+    def test_part_of_the_cached_tiles_key(self):
+        """A road tile kept without the extract is not served once it is there (or another one is)."""
+        import revisit
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "towersource.py").write_text("", encoding="utf-8")
+            none = revisit.source_id(d)
+            (Path(d) / "data").mkdir()
+            (Path(d) / "data" / "towers.npz").write_bytes(b"1")
+            one = revisit.source_id(d)
+            (Path(d) / "data" / "towers.npz").write_bytes(b"2")
+            self.assertEqual(len({none, one, revisit.source_id(d)}), 3)
+        self.assertTrue(all((Path(towersource.PATH).parents[1] / n).is_file() for n in revisit.KEYED_DATA))
+
 
 if __name__ == "__main__":
     unittest.main()

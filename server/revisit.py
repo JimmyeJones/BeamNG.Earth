@@ -183,6 +183,17 @@ def all_complete(builds):
     return all(saveable(b) for b in builds)
 
 
+def saveable_until(builds):
+    """(whether bytes made in these builds may be kept: each has its record and read nothing short; the time the first
+    answer they read expires, or None): saveable for a store that keeps an item only until then (store's until)."""
+    keep, until = True, None
+    for b in builds:
+        ok, ends = (False, None) if b is None else b.kept_until()
+        keep = keep and ok
+        until = until if ends is None else _min_until(until, ends)
+    return keep, until
+
+
 def saveable(b):
     """Rule K (tq265): bytes a render made may be kept for reuse (a revisit item, a memo) only with its fault record,
     complete: b its Build (scope / begin / received). None (not checked) is not saveable."""
@@ -480,10 +491,15 @@ def source_closure(here):
     return sorted(f"{m}.py" for m in seen)
 
 
+# Bundled data a road tile is built from that may come or change without its code (a world extract made by a tool of its
+# own): part of the fingerprint, so tiles made without the file are not served once it is there.
+KEYED_DATA = ("data/towers.npz",)
+
+
 def source_id(here):
     """The fingerprint of source_closure's files and the native module (a packaged app's REVISIT_ID, tools/build_app.py)."""
     h = hashlib.sha1()
-    names = source_closure(here) + sorted(n for n in os.listdir(here) if n.startswith("earthfast"))
+    names = source_closure(here) + sorted(n for n in os.listdir(here) if n.startswith("earthfast")) + list(KEYED_DATA)
     for name in names:
         try:
             with open(os.path.join(here, name), "rb") as f:
