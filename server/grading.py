@@ -642,6 +642,7 @@ UNDER_CLIMB = os.environ.get("BNE_UNDER_CLIMB", "on") != "off"  # the deck as th
 # 2026-12-21). BNE_UNDER_MEASURED_HEADROOM=4.5: as before.
 UNDER_MEASURED_HEADROOM_M = float(os.environ.get("BNE_UNDER_MEASURED_HEADROOM", "4.2"))
 UNDER_MEASURED_TOL_M = 0.5
+UNDER_DRAWN_CLASSES = {"motorway"}   # roads under a deck dug for its drawn depth (roads.drawn_span), not geom_span's
 # A measured deck's height over the road under it is its lowest over that road's carriageway (UNDER_FOOT_MARGIN_M past
 # its edges, across the deck at their angle), not over DECK_CLEAR_REACH_M either side of the crossing: an overpass
 # climbs to its middle, and its lowest within 20 m of the crossing was its height near an abutment, ~0.3-1 m under it
@@ -4921,8 +4922,13 @@ class _Planner:
                 # (the deck's own clearance: its depth scales with its span, roads.deck_depth; the full-depth
                 # UNDER_CLEAR_M dug the road out under a short overpass that sits lower)
                 # (a rail deck's height is its bed: its own depth under the ballast's top, railways.DECK_D)
+                # (over a motorway, the depth the deck is drawn with, roads.drawn_span: a short overpass's pier in its
+                # median. Over any other road geom_span's, deeper: its dip as before, its rank with it (a trunk at
+                # Porte Maillot dipped less than UNDER_RANK_DIP_M kept its rank and stepped 0.5 m at a junction 200 m
+                # on, drivability paris_maillot_1083))
                 depth = railwaysmod.DECK_D - railwaysmod.BALLAST_H if rail else \
-                    roadsmod.deck_depth(roadsmod.geom_span([b]))
+                    roadsmod.deck_depth((roadsmod.drawn_span if ground[gids[i]][3] in UNDER_DRAWN_CLASSES
+                                         else roadsmod.geom_span)([b]))
                 # (LEVEL_SPACING: this crossing's own target, its road's class, the one the deck's solve asks over it
                 # (roads.crossing_clear); a measured deck: that clearance at most UNDER_MEASURED_HEADROOM_M)
                 if rail or not roadsmod.LEVEL_SPACING:
