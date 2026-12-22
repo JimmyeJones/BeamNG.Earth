@@ -834,6 +834,29 @@ class TileFilesTest(unittest.TestCase):
         self.assertTrue(os.path.exists(maptiles.tile_path(self.root, "map", 3, 1, 1)))
         self.assertEqual(maptiles._read_marker(marker), (maptiles.SAT_FORMAT, da))
 
+    def test_a_marker_held_for_a_moment_is_still_written(self):
+        # (Windows: a virus scanner holding the marker refused the only rename; the run kept its "sat" tiles as stand-ins)
+        from unittest import mock
+        marker = os.path.join(self.root, maptiles.FORMAT_FILE)
+        with open(marker, "w") as f:
+            f.write("old")
+        real, tries = os.replace, []
+
+        def held(src, dst, *a, **k):
+            tries.append(dst)
+            if len(tries) <= refuse:
+                raise PermissionError(13, "Access is denied")
+            return real(src, dst, *a, **k)
+        for refuse, ok, text in ((2, True, "new"), (99, False, "old")):
+            with open(marker, "w") as f:
+                f.write("old")
+            tries.clear()
+            with mock.patch("os.replace", held):
+                self.assertIs(maptiles._write_marker(marker, "new"), ok)
+            with open(marker) as f:
+                self.assertEqual(f.read(), text)
+            self.assertEqual([n for n in os.listdir(self.root) if n.endswith(".tmp")], [])
+
     def test_the_first_sat_tile_waits_for_the_marker(self):
         # the invariant without start_sweep (a TileFiles made by the first request): no final "sat" tile of chain B is
         # written while the folder's marker still names chain A
