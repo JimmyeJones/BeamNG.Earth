@@ -13,6 +13,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Driving fast, ground the game asked for and then gave up on (the car had already passed it) is no longer built: the next piece of ground no longer waits behind it. After a slow download this skipped up to 13 pieces in a row that would each have taken about 10 s. Not yet tested in the game.
 
 ### Fixed
+- Where a wide bridge deck splits into a road and a ramp, or a road and a ramp join into a wider deck (I-264 in Norfolk, the West Seattle Bridge, the Fort Pitt Bridge), its outer lanes no longer end over a 7-22 m drop: the ramp's deck now starts beside the road instead of on top of it, and thin gaps between two decks that meet at a slight angle are closed. Measured offline, not yet tested in the game.
 - Ramps and carriageways that merge or part on a bridge (Fort Pitt Bridge, Tobin Bridge, West Seattle Bridge, I-95 in Baltimore) now share one height for as long as their decks overlap. Before, one could stand 0.3-1.5 m over the other along their seam, because a ramp was matched to its road before that road's own height was final, or was matched to a different deck above or below.
 - Hampton Roads Bridge-Tunnel, north end: the newly built trestles no longer dip to the water with a 2.6 m drop across every lane. The height survey was flown before they were built and read the bay there; those readings, on the shore too, are now left out.
 - Fort Pitt Tunnel, outbound: a service road ending between the bridge and the tunnel no longer raises a 0.4-0.9 m step across the lanes at the tunnel's entrance.
