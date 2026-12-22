@@ -18,6 +18,7 @@ import time
 import uuid
 import ioprofiler
 import jobtrace
+import quickthread              # (every pool of the process starts its threads without waiting for them to run)
 from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
 
 _context = contextvars.ContextVar("earth_profile_job", default=None)
