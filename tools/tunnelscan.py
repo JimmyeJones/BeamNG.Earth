@@ -192,7 +192,8 @@ def scan(cache, lat, lon, R):
     sea = getattr(s, "sea", None)
     tun.wet = sea.depth if sea is not None else None
     tun.water = sea.water if sea is not None else None
-    tun.raw = lambda la, lo: blockworker.ground(None, la, lo, s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
+    tun.raw = lambda la, lo: blockworker.ground(None, la, lo, s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),
+                                                islands=False)   # (as the servers' tunnel stores: seaislands off)
     if g is not None:
         tun.ends = lambda la, lo: g.apply(la, lo, tun.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
     bridges = blockworker._bridges(1, frame, elev)

@@ -1480,7 +1480,7 @@ class SeaCarver:
         z = min(max(z, getattr(demmod, "MIN_ZOOM", 0)), demmod.MAX_ZOOM)
         lon = np.asarray(lon, np.float64)
         e = np.asarray(dem.sample(lat[~known], lon[~known], z), np.float64)
-        sea[~known] = (e >= SEA_LO) & (e <= SEA_HI)
+        sea[~known] = band_sea(e, lat[~known], lon[~known], cover_of(getattr(self, "md", None)))
         return sea
 
 
@@ -1549,23 +1549,64 @@ def shore_plan(frame, x, y, carver, radius=SHORE_RADIUS_M):
     return out
 
 
-def sink(e):
-    """Far-tile elevations with the DEM's sea (SEA_LO..SEA_HI m) sunk SINK_M below the surface, so the
-    far tiles never show through the mod's water tiles (levels without the carved polygons)."""
+# The DEM band (SEA_LO..SEA_HI) is the sea where no polygons are at hand (sink, sea_at's larger tiles) but land
+# WorldCover calls land: low swamp, woods and towns the DEM puts at 0 m (Cape Canaveral, 2026-12-21: 24-52 % of the
+# ground round two reported places in the band, 2-7 % of it the sea; the rest trees, wetland, grass, all drawn as sea
+# from afar). Its water (80), bare ground (60: beaches, tidal flats) and no data (0: the open ocean) keep the band's
+# answer, so the Wadden Sea's flats and a coast's sand stay the sea's; a Dutch polder's crops and towns in the band
+# are land, as its polygons have them near. From WorldCover's overview (maprasters.worldcover_coarse, ~75 m); a read
+# that fails leaves the band's answer (short: revisit.fault).
+COVER_ON = os.environ.get("BNE_SEA_COVER", "on") != "off"
+COVER_LAND = (10, 20, 30, 40, 50, 90, 95)      # tree, shrub, grass, crop, built-up, wetland, mangroves
+SINK_RULE = "cover1" if COVER_ON else "band"    # (the far tiles' key: blockworker._far_key)
+
+
+def cover_of(md):
+    """The coarse land cover function (lat, lon) -> classes of md's rasters, or None (off, no map data)."""
+    if not COVER_ON or md is None:
+        return None
+    r = getattr(md, "rasters", None)
+    return getattr(r, "worldcover_coarse", None)
+
+
+def band_sea(e, lat=None, lon=None, cover=None):
+    """Which DEM heights e are the sea by the band (SEA_LO..SEA_HI), less the points (lat, lon) cover says are land."""
     e = np.asarray(e, np.float64)
-    return np.where((e >= SEA_LO) & (e <= SEA_HI), np.minimum(e, SEA_E - SINK_M), e)
+    band = (e >= SEA_LO) & (e <= SEA_HI)
+    if cover is None or lat is None or not band.any():
+        return band
+    la = np.broadcast_to(np.asarray(lat, np.float64), e.shape)
+    lo = np.broadcast_to(np.asarray(lon, np.float64), e.shape)
+    try:
+        cls = np.asarray(cover(la[band], lo[band]))
+    except Exception as ex:             # (the cover unknown: the band's answer, not kept)
+        import revisit
+        revisit.fault()
+        log.debug("sea band: land cover: %s: %s", type(ex).__name__, ex)
+        return band
+    out = band.copy()
+    out[band] = ~np.isin(cls, COVER_LAND)
+    return out
+
+
+def sink(e, lat=None, lon=None, cover=None):
+    """Far-tile elevations with the DEM's sea (SEA_LO..SEA_HI m, band_sea: less what cover calls land) sunk SINK_M
+    below the surface, so the far tiles never show through the mod's water tiles (levels without the carved
+    polygons)."""
+    e = np.asarray(e, np.float64)
+    return np.where(band_sea(e, lat, lon, cover), np.minimum(e, SEA_E - SINK_M), e)
 
 
 class SeaDem:
     """A dem.Dem-like sampler with the sea floor carved in (carver) or, for the far levels without map
     data (carver None), the DEM's sea sunk (sink)."""
 
-    def __init__(self, dem, carver=None):
-        self.dem, self.carver = dem, carver
+    def __init__(self, dem, carver=None, cover=None):
+        self.dem, self.carver, self.cover = dem, carver, cover      # (cover: sink's, cover_of)
 
     def sample(self, lat, lon, zoom, progress=None):
         z = self.dem.sample(lat, lon, zoom, progress) if progress is not None else self.dem.sample(lat, lon, zoom)
-        return self.carver.carve(lat, lon, z) if self.carver is not None else sink(z)
+        return self.carver.carve(lat, lon, z) if self.carver is not None else sink(z, lat, lon, self.cover)
 
     def __getattr__(self, name):
         return getattr(self.dem, name)

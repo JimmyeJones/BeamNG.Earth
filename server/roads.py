@@ -5704,6 +5704,8 @@ WATER_CAUSEWAY_M = 1500.0
 WATER_CAUSEWAY_CLEAR = 5.0
 WATER_STEP_M = 16.0         # m between a wet run's clearance points
 CAUSEWAY_MEASURED_ON = os.environ.get("BNE_CAUSEWAY_MEASURED", "on") != "off"   # (BridgeProfiles._causeway_clear)
+CAUSEWAY_SURFACE_ON = os.environ.get("BNE_CAUSEWAY_SURFACE", "on") != "off"     # (BridgeProfiles._water: an
+                                # unmeasured causeway's WATER_CAUSEWAY_CLEAR from the water's surface, not its bed)
 CAUSEWAY_PIECE_M = 400.0        # m pieces a causeway's part is asked of the lidar by
 CAUSEWAY_MEASURED_MIN_M = 200.0     # m of measured wet deck its height is taken from at least
 WATER_SEA_CLEAR_M = WATER_CLEAR_MIN     # m a deck over a wet run stands over the sea's surface at least (BridgeProfiles._water)
@@ -8806,6 +8808,9 @@ OBS_BLEND_MIN_M = 10.0  # m, the shortest easing
 OBS_NO_DECK_M = 2.0     # m: a measured deck at most this far over the ground under it ...
 OBS_STALE_M = 3.5       # ... where the solve stands this much higher is a measurement from before the bridge (kept out)
 OBS_MAX_GRADE = 0.14    # a measured deck steeper than this after the easing (2 m steps) keeps the inference
+OBS_WATER_ON = os.environ.get("BNE_OBS_WATER", "on") != "off"     # (BridgeProfiles._off_water)
+OBS_WATER_DECK_M = 1.0  # m: a measured deck height over water at most this over the water's surface is the water itself
+OBS_WATER_DEPTH_M = 0.5     # m of water depth a station stands over to count as over water
 OBS_END_MAX_M = float(os.environ.get("BNE_OBS_END_MAX", "inf"))  # m a measured deck's end may lie off the graded road at
                         # its abutment, else the inference (inf: always eased onto it; 4 m made Springfield worse)
 
@@ -9215,6 +9220,8 @@ class BridgeProfiles:
                 if len(idx) < 2 or not wet[idx].any():
                     continue
                 z = prov.observed(self.frame, xy[idx], spec.width / 2, 1, nm)
+                if z is not None and OBS_WATER_ON:
+                    z = self._off_water(xy[idx], z)
                 if z is None:
                     continue
                 z = np.asarray(z, np.float64)
@@ -9246,7 +9253,8 @@ class BridgeProfiles:
                 continue
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
             la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
-            w = np.asarray(self.wet(la, lo), np.float64) > 0.5
+            dep = np.asarray(self.wet(la, lo), np.float64).reshape(-1)
+            w = dep > 0.5
             if not w.any():
                 continue
             g = self._ground(xy)
@@ -9265,6 +9273,12 @@ class BridgeProfiles:
                     # (a causeway stands at one height over the water along it: where the lidar saw a stretch of it,
                     # that height, from the sea's surface; the rest of it is out at sea, past the lidar's flights)
                     c, base = float(measured), np.maximum(g, sea)
+                elif CAUSEWAY_SURFACE_ON and nav <= 0 and s[j] - s[i] + (s[1] - s[0]) > WATER_CAUSEWAY_M:
+                    # (an unmeasured causeway's clearance from the water's surface, the carved bed plus its depth,
+                    # not from the bed: over a 10 m deep bay 5 m over the bed was under the sea, and the floor below
+                    # held the Chesapeake Bay Bridge-Tunnel's middle trestles 2.5 m over it, the bay's waves over
+                    # the deck, 2026-12-22)
+                    base = np.maximum(g, g + dep)
                 if nav > 0:
                     # the inventory's clearance decides over the share-of-span rule, from the water's surface (sea
                     # level) not the carved bed: a causeway's 100 m channel bridge with 3.8 m of clearance was asked
@@ -9895,6 +9909,34 @@ class BridgeProfiles:
                 "rank": [int(_SPEED_RANK.get(str(getattr(sp, "cls", "")), 5)) for sp in specs],
                 "link": [bool(getattr(sp, "link", False)) for sp in specs]}
 
+    def _off_water(self, xy, z):
+        """A deck's measured heights z (k,) (geodetic, NaN unseen) at its line's points xy without the stations over
+        water (OBS_WATER_DEPTH_M deep or more) measured within OBS_WATER_DECK_M of the water's surface: the lidar's
+        returns off the water under a deck it did not see, classed unclassified or ground rather than water. The Route
+        122 bridge over Smith Mountain Lake: no deck returns along 220 m of its 316 m, the lake's at 0.4 m over the
+        surface taken for the deck, which sagged 8 m to the water like a dam (2026-12-22). They are left unmeasured
+        (_observed joins the measurement across them, and holds it flat past its last station to the abutment, eased
+        onto it); none left: None (the inference keeps the part)."""
+        z = np.asarray(z, np.float64)
+        ok = np.isfinite(z)
+        if self.wet is None or not ok.any():
+            return z
+        la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+        d = np.asarray(self.wet(la, lo), np.float64).reshape(-1)
+        wet = ok & (d > OBS_WATER_DEPTH_M)
+        if not wet.any():
+            return z
+        # (the ground is the carved one, the bed: its depth over it the water's surface)
+        surf = np.asarray(self._ground(xy), np.float64) + d
+        top = np.asarray(self.frame.geodetic_to_enu(la, lo, np.where(ok, z, 0.0))[2], np.float64)
+        low = wet & (top < surf + OBS_WATER_DECK_M)
+        if not low.any():
+            return z
+        if not (ok & ~low).any():
+            return None
+        return np.where(low, np.nan, z)
+
     def _observed(self, comp, pool, lines, zs, level=1, pins=None):
         """The chain's deck heights where a source measured them (roadz.py: IGN BD TOPO, NVDB, US lidar), the solved
         ones (the inference) elsewhere. Each joint ends up at one height: an abutment (a joint no other part of the
@@ -9918,6 +9960,9 @@ class BridgeProfiles:
                 spec = pool[k][0]
                 nm = pool[k][5] if len(pool[k]) > 5 else ""
                 z = prov.observed(self.frame, xy, spec.width / 2, level, "" if nm in ("None", "nan") else nm)
+                if z is not None and level > 0 and OBS_WATER_ON:
+                    z = self._off_water(xy, z)
+                # (after the water's returns are out: two decks read at one lake's surface are not level with each other)
                 raws[-1] = None if z is None else np.asarray(z, np.float64)
                 if z is not None and OBS_UNDER_ON:
                     # (not under a deck of a higher level: the lidar saw that one's top. The Bay Bridge's lower deck took

@@ -372,6 +372,25 @@ class PortalWallPinTest(unittest.TestCase):
             self.assertFalse(subsea._wall_at(np.zeros(2), d, wall))
 
 
+class SagTest(unittest.TestCase):
+    """subsea._sag: an immersed tube's floor in one even sag, not following the bed's steps (2026-12-22)."""
+
+    def test_one_even_sag_under_the_floor(self):
+        import subsea
+        # a solved floor stepping down and up with the bed (the Thimble Shoal tube's every 60 m)
+        z = np.array([-8, -12, -14.7, -15.7, -17, -19.6, -23, -25.2, -27, -30.5, -34, -35.8, -35.7, -33.9, -30.5,
+                      -27.9, -27.0, -26.4, -24.1, -21.7, -19.3, -16.9, -15.0, -13.4, -11.4])
+        v = subsea._sag(z)
+        self.assertTrue((v <= z + 1e-9).all(), "never over the floor (its cover)")
+        self.assertEqual((v[0], v[-1]), (z[0], z[-1]), "the run's ends kept")
+        self.assertAlmostEqual(float(v.min()), float(z.min()), places=9)
+        g = np.diff(v)
+        self.assertTrue((np.diff(g) >= -1e-9).all(), "its grade only grows")
+        self.assertLessEqual(float(np.abs(g).max()), float(np.abs(np.diff(z)).max()) + 1e-9)
+        np.testing.assert_allclose(subsea._sag(v), v, atol=1e-9)      # (a sag is its own)
+        np.testing.assert_array_equal(subsea._sag(z[:2]), z[:2])
+
+
 class SubseaHandshakeTest(ServerHarness):
     def test_an_older_mod_still_gets_its_world_and_is_told(self):
         # (a mod without the water guard: told its underwater tunnels may flood, but its world loads: refusing every
