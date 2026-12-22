@@ -5893,6 +5893,7 @@ def _tie_beside(lines, zs, specs, measured=None):
         if len(pts[i]) < 2:
             continue
         wi = float(specs[i].width)
+        held = None                 # (arc to which its first end was held at a road)
         for e in (0, -1):
             p = pts[i][e]
             best, other = None, False
@@ -5943,6 +5944,10 @@ def _tie_beside(lines, zs, specs, measured=None):
             s0 = arcs[i][0 if e == 0 else -1]
             sep, delta = None, 0.0
             s_far = arcs[i][-1 if e == 0 else 0]
+            if TIE_ORDER_ON and held is not None and held < s0:
+                # (no nearer the length held at its other end's road: lifted off that one again, a ramp in Houston lay
+                # 0.3 m over the road it merges with, 29.72716, -95.46422)
+                far, s_far = True, held
             for k in order:
                 d, zj = project(j, pts[i][k][None])
                 if d - (wi + wj) / 2 >= TIE_JOIN_M:
@@ -5964,6 +5969,8 @@ def _tie_beside(lines, zs, specs, measured=None):
                 zs[i][k] = zj
             if TIE_ORDER_ON:
                 follow(i, e, z_end)
+                if e == 0 and sep:
+                    held = arcs[i][sep]
             if sep is None or abs(delta) < 1e-3:
                 continue
             ss = arcs[i][sep]
