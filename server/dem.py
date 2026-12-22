@@ -645,17 +645,17 @@ class DemUnavailable(IOError):
     """Neither Mapterhorn nor AWS could deliver a tile (network, offline)."""
 
 
-# North America's lidar (USGS 3DEP; NRCan's HRDEM) is in NAD83, and Mapterhorn's tiles carry its coordinates as WGS84
+# The US lidar (USGS 3DEP) is in NAD83, and Mapterhorn's tiles carry its coordinates as WGS84
 # ones (a null datum shift): every height there was the ground ~0.9 m away (Virginia: 0.27 m west and 0.87 m north,
 # 2026-12-21: 300 points on five sloped sites against USGS EPQS, the slope regression's shift; read at the same
 # coordinates taken as NAD83 the shift was 0.03 m, rms 0.29 -> 0.11 m). WGS84 points are read at their NAD83
 # coordinates there: ITRF2008 -> NAD83(2011) (NGS, epoch 1997.0, the coordinate-frame rotation), lat >= NAD83_MIN_LAT
-# and lon in NAD83_LON (the lower 48, Canada, Alaska; Hawaii's PA11 and Greenland left alone: lat > 59.5 east of
-# NAD83_GREENLAND_LON). BNE_DEM_NAD83=0: as before.
+# and lon in NAD83_LON (the lower 48 and Alaska; Canada, Hawaii's PA11 and Greenland left alone: see nad83_points). BNE_DEM_NAD83=0: as before.
 NAD83 = os.environ.get("BNE_DEM_NAD83", "1") != "0"
 NAD83_MIN_LAT = 24.0
 NAD83_LON = (-170.0, -50.0)
 NAD83_GREENLAND_LON = -73.0
+NAD83_FADE_DEG = 0.1
 _NAD83_T = (0.99343, -1.90331, -0.52655)                    # m
 _NAD83_R = tuple(-v * math.pi / (180.0 * 3600.0 * 1000.0) for v in (25.91467, 9.42645, 11.59935))   # mas -> rad
 
@@ -669,8 +669,19 @@ def nad83_points(lat, lon):
         return lat, lon
     m = ((lat >= NAD83_MIN_LAT) & (lat <= 85.0) & (lon >= NAD83_LON[0]) & (lon <= NAD83_LON[1])
          & ~((lat > 59.5) & (lon > NAD83_GREENLAND_LON)))
+    # Canada's own lidar in Mapterhorn is WGS84 already (North Vancouver: its tiles 1.18 m east, 0.67 m south of
+    # hrdem.py's NAD83(CSRS)-as-WGS84 reading, the predicted datum shift): only the US is moved. North of Canada's
+    # southernmost land (hrdem.SOUTH, interpolated between its columns, plus its 0.15 degree margin) the move fades
+    # out over NAD83_FADE_DEG of latitude, so there is no step; Alaska west of the table moved whole.
+    col = (lon - hrdemmod.SOUTH_W0) / hrdemmod.SOUTH_STEP - 0.5
+    south = np.asarray(hrdemmod.SOUTH, np.float64)
+    lim = dnp.interp(col, np.arange(len(south), dtype=np.float64), south) + 0.15
+    w = np.clip((lim - lat) / NAD83_FADE_DEG, 0.0, 1.0)
+    w = np.where(col < -0.5, 1.0, np.where(col > len(south) - 0.5, 0.0, w))
+    m &= w > 0.0
     if not m.any():
         return lat, lon
+    w = w[m]
     a, e2 = 6378137.0, 0.00669438002290
     la, lo = np.radians(lat[m]), np.radians(lon[m])
     sla, cla, slo, clo = dnp.sin(la), dnp.cos(la), dnp.sin(lo), dnp.cos(lo)
@@ -685,8 +696,8 @@ def nad83_points(lat, lon):
     de = -slo * dx + clo * dy
     dn = -sla * clo * dx - sla * slo * dy + cla * dz
     lat, lon = lat.copy(), lon.copy()
-    lat[m] += np.degrees(dn / rm)
-    lon[m] += np.degrees(de / (rn * cla))
+    lat[m] += w * np.degrees(dn / rm)
+    lon[m] += w * np.degrees(de / (rn * cla))
     return lat, lon
 
 
