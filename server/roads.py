@@ -8759,6 +8759,11 @@ OBS_HID_CARRY_ON = os.environ.get("BNE_OBS_HID_CARRY", "on") != "off"
 OBS_HID_SAME_M = 2.0
 OBS_STACK_CAP_ON = os.environ.get("BNE_OBS_STACK_CAP", "on") != "off"   # (_cap_hidden_under)
 OBS_STACK_FLOOR_ON = os.environ.get("BNE_OBS_STACK_FLOOR", "on") != "off"   # (_cap_hidden_under: not onto a deck under it)
+# (_cap_hidden_under: a cap that would move the hidden deck's end keeps that end, DECK_GRADE back up to it, when the
+# deck still leaves the trim band under the one over it everywhere it was capped. A layer-2 link under the Galleria's
+# layer-4 flyover in Houston (I-610 / US 59), its end held by its road beyond, stood 1.4-4.1 m under the flyover over
+# 50 m: both slabs were trimmed away and the flyover's lanes fell 5-8 m, 2026-12-21. BNE_OBS_STACK_KEEP_END=off: skipped)
+OBS_STACK_KEEP_END_ON = os.environ.get("BNE_OBS_STACK_KEEP_END", "on") != "off"
 OBS_REMERGE_ON = os.environ.get("BNE_OBS_REMERGE", "on") != "off"   # (_observed: _merge_overlaps again)
 OBS_STACK_GAP_M = 4.5   # m: a hidden deck nearer than this under the one over it (its slab trimmed: roadmesh.TRIM_DZ)
 OBS_HID_CARRY_M = 10.0      # m: ... and only from a sample this near the end (a longer carry stays no measurement)
@@ -8856,11 +8861,11 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0):
         under = float(dnp.interp(sl, arcs[lo], zs[lo]))
         floors.setdefault(hi, []).append((sh, under + clear))
         if under > top - OBS_STACK_GAP_M:
-            cons.setdefault(lo, []).append((sl, top - clear))
+            cons.setdefault(lo, []).append((sl, top - clear, top))
     out = list(zs)
     for lo, cs in cons.items():
         xy = pts[lo]
-        q = np.array([[dnp.interp(sl, arcs[lo], xy[:, 0]), dnp.interp(sl, arcs[lo], xy[:, 1])] for sl, _ in cs])
+        q = np.array([[dnp.interp(sl, arcs[lo], xy[:, 0]), dnp.interp(sl, arcs[lo], xy[:, 1])] for sl, _, _ in cs])
         cov = _covered_by_higher(q, widths[lo] / 2, levels[lo], comp[lo], pool)
         cs = [c for c, hid in zip(cs, cov) if hid]
         if not cs:
@@ -8877,10 +8882,23 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0):
         capf = np.full(len(s), np.inf)
         for run in runs:
             cf = np.full(len(s), np.inf)
-            for sl, cap in run:
+            for sl, cap, _ in run:
                 cf = np.minimum(cf, cap + DECK_GRADE * np.abs(s - sl))
             if cf[0] < z0[0] - 1e-6 or cf[-1] < z0[-1] - 1e-6:
-                continue    # (it would move an end: the decks meet there, or part there: a joint or an abutment holds it)
+                # (it would move an end: the decks meet there, or part there: a joint or an abutment holds it. The end
+                # kept, DECK_GRADE back up to it from the cap, when that still takes the deck out of the trim
+                # (OBS_STACK_GAP_M under the one over it) at every capped sample: OBS_STACK_KEEP_END)
+                if not OBS_STACK_KEEP_END_ON:
+                    continue
+                keep = np.full(len(s), -np.inf)
+                if cf[0] < z0[0] - 1e-6:
+                    keep = np.maximum(keep, z0[0] - DECK_GRADE * (s - s[0]))
+                if cf[-1] < z0[-1] - 1e-6:
+                    keep = np.maximum(keep, z0[-1] - DECK_GRADE * (s[-1] - s))
+                cf = np.maximum(cf, keep)
+                if any(min(float(dnp.interp(sl, s, z0)), float(dnp.interp(sl, s, cf))) > top - OBS_STACK_GAP_M + 1e-6
+                       for sl, _, top in run):
+                    continue
             capf = np.minimum(capf, cf)
         # nor down onto a deck under it in turn: held a clearance over that one, DECK_GRADE either way from it (I-93
         # by the Zakim Bridge: capped under the ramp over it, it came down to 1.9 m over the ramp crossing under it)
