@@ -2981,13 +2981,21 @@ def _dual_context(feats, inp, off, rng):
 
 
 def _rule_ranges(f, k):
-    """(m, 2) the start / end fractions of feature k's bridge and tunnel rows in its flags / level rules."""
+    """(m, 2) the start / end fractions of feature k's bridge and tunnel rows in its flags / level rules, joined where
+    they overlap, as the home copy's: a bridge is a row of both, and counted twice the Gowanus Expressway's other side
+    (87d794b8, 66 % bridge) was all bridge as another cell's partner: a median in one copy, none in the next."""
     out = []
     for t, name in ((f.rules.get("flags"), "flags"), (f.rules.get("level"), "level")):
         fi, a, b, kind = _tag_rule_rows(t, name)
         sel = (np.asarray(fi) == k) & (np.asarray(kind) > 0)
         out.extend(zip(np.asarray(a, np.float64)[sel].tolist(), np.asarray(b, np.float64)[sel].tolist()))
-    return np.asarray(sorted(out), np.float64).reshape(-1, 2)
+    joined = []
+    for u0, u1 in sorted(out):
+        if joined and u0 <= joined[-1][1]:
+            joined[-1][1] = max(joined[-1][1], u1)
+        else:
+            joined.append([u0, u1])
+    return np.asarray(joined, np.float64).reshape(-1, 2)
 
 
 def _spec_cols_rj(feats, inp):

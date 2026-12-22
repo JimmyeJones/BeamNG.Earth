@@ -2829,6 +2829,24 @@ class CellContextTest(unittest.TestCase):
         alone = roads._road_specs(east, None, False)[0]
         self.assertIsNone(alone.median, "the east cell's pieces alone: no other side")
 
+    def test_a_partner_s_bridge_is_counted_once(self):
+        """The Gowanus Expressway (128d4781 beside 87d794b8, 66 % bridge): a bridge is a row of the flags and of the
+        level; the other cell's partner was handed both, more bridge than road, and paired in one copy only."""
+        import mapcells
+        k = mapcells.cell_of(LAT, LON)
+        e0 = (mapcells._lon_of(k.x + 1, 1 << k.z) - LON) * M_LON
+        y = 100.0
+        lines = [[(e0 - 400.0, y), (e0 + 60.0, y)], [(e0 - 20.0, y + 20.0), (e0 - 400.0, y + 20.0)]]
+        west, east, _ = self.split(lines, ["primary", "primary"], [], [0, 1], [0], tag="dual-bridge")
+        for f in (west, east):
+            f.attrs["name"] = np.array(["Main Street"] * len(f), dtype=object)
+        west.rules["flags"] = rules([(1, "is_bridge", 0.0, 0.66)])
+        west.rules["level"] = rules([(1, 1.0, 0.0, 0.66)], "float")
+        self.assertEqual(len(roads._rule_ranges(west, 1)), 1, "one bridge")
+        ws, es = roads.road_specs(west)[0], roads.road_specs(east)[0]
+        self.assertIsNotNone(ws.median, "paired where both are")
+        self.assertEqual((ws.median, ws.width), (es.median, es.width))
+
     def test_map_facts_from_every_copy(self):
         """OpenStreetMap's tags are joined into each cell on its own: the A23 at Vienna (w8741891) had lanes 2 in
         14/8940/5679 and none in 14/8941/5679, so only one copy shared the room with the carriageway beside it. The
