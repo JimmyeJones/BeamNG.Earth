@@ -2747,7 +2747,7 @@ class CellContextTest(unittest.TestCase):
     (roads.build_tile keeps one cell's copy, the plans another's). The roads round it are read from every cell within
     reach (_context_layers): each copy decides alike."""
 
-    def split(self, lines, classes, con, west_idx, east_idx, sub=()):
+    def split(self, lines, classes, con, west_idx, east_idx, sub=(), tag="{}"):
         import mapcells
         k = mapcells.cell_of(LAT, LON)
         k2 = mapcells.CellKey(k.z, k.x + 1, k.y)
@@ -2757,7 +2757,7 @@ class CellContextTest(unittest.TestCase):
             f = features([lines[i] for i in idx], [classes[i] for i in idx], ids=[f"id{i:03d}" for i in idx],
                          subclasses=[(pos[i], v) for i, v in sub if i in pos])
             f.rules["connectors"] = rules([(pos[i], c, a, b) for i, c, a, b in con if i in pos])
-            f.__dict__["_bnge_cell"] = (str(key), "roads", "{}")
+            f.__dict__["_bnge_cell"] = (str(key), "roads", tag)    # (tag: roads._FACTS_MEM keeps specs by it)
             layers[str(key)] = f
         for name, f in layers.items():
             other = [g for n, g in layers.items() if n != name]
@@ -2784,6 +2784,27 @@ class CellContextTest(unittest.TestCase):
         west.__dict__.pop("_bnge_ctx_index", None)
         alone = roads._road_specs(west, None, False)[0].width
         self.assertAlmostEqual(alone, roads.STYLE["service"][0], msg="one cell's roads alone: the other end unseen")
+
+    def test_map_facts_from_every_copy(self):
+        """OpenStreetMap's tags are joined into each cell on its own: the A23 at Vienna (w8741891) had lanes 2 in
+        14/8940/5679 and none in 14/8941/5679, so only one copy shared the room with the carriageway beside it. The
+        rules read a road's lanes, layer, width and surface from all of its copies (_ctx_copies)."""
+        import mapcells
+        k = mapcells.cell_of(LAT, LON)
+        e0 = (mapcells._lon_of(k.x + 1, 1 << k.z) - LON) * M_LON
+        # (100 m north: LAT is 12 m inside its cell's south edge, and a context reaching a cell the test has not is
+        # skipped by both copies alike)
+        lines = [[(e0 - 200.0, 100.0), (e0 + 200.0, 100.0)], [(e0 - 200.0, 110.2), (e0 + 200.0, 110.2)]]
+        west, east, _ = self.split(lines, ["motorway", "motorway"], [], [0, 1], [0, 1], tag="map-facts")
+        for f, lanes in ((west, ["2", "2"]), (east, [None, None])):
+            f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+            f.attrs["osm_lanes"] = np.array(lanes, dtype=object)
+            f.attrs["name"] = np.array(["Suedosttangente", "Tunnel Hirschstetten"])
+        self.assertTrue(math.isnan(float(roads._ctx_index(east)["lanes"][0])), "the east copy has no lanes of its own")
+        ww, we = roads.road_specs(west)[0].width, roads.road_specs(east)[0].width
+        self.assertAlmostEqual(ww, we, msg="both copies")
+        self.assertLess(ww, 10.2, "sharing the room in both copies")
+        self.assertGreaterEqual(ww, roads._mw_floor(2) - 1e-9)
 
 
 class NamedMotorwayOverlapTest(unittest.TestCase):
