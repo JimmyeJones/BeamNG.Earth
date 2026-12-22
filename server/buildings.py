@@ -1389,7 +1389,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         if nb is not None and not (shed or barn or garage or terminal or church or home or low or industrial
                                    or west_town or part or cls in HOUSE_CLASSES):
             nb = min(float(nb), NB_SLENDER * math.sqrt(area))     # (a small footprint among towers: no needle)
-            nf = max(nf, min(NB_MAX_FLOORS, int(round((nb - 0.6) / FLOOR_M))))
+            up = min(NB_MAX_FLOORS, int(round((nb - 0.6) / FLOOR_M)))
+            lo_ = attrs.get("_nb_low")      # (... and no taller than the most of them: NB_Q_LOW)
+            nf = up if up > nf else max(1, min(nf, int(round((float(lo_) - 0.6) / FLOOR_M)))) if lo_ is not None \
+                else nf
     # (Overture writes half_hipped: OSM's half-hipped never matched, its 133 k roofs came out predicted; its saltbox is
     # mostly OSM's double / quadruple saltbox, a gambrel's or a mansard's look: research 2026-11-10)
     roof_given = ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower())
@@ -2023,6 +2026,11 @@ NB_ON = os.environ.get("BNE_BLD_NEIGHBOURS", "on") != "off"
 NB_R_M = 150.0          # m round its centre the mapped neighbours are read from
 NB_MIN = 5              # mapped neighbours at least
 NB_Q = 25.0             # the percentile of their tops it reaches at least
+# ... and the one it stays under (a prediction taller than nine in ten of its mapped neighbours comes down to them).
+# Over the 8 US places' 666 no-data footprints of >= 150 m2 against the lidar (2026-12-22, offline): mean |log| 0.306
+# -> 0.294, within 25 % 56 -> 60 %, over twice the lidar 30 -> 28 (the 75th percentile: no better, and lower than the
+# lidar in downtown Richmond).
+NB_Q_LOW = 90.0
 NB_MAX_FLOORS = 40
 NB_SLENDER = 1.0        # its top at most this times the square root of its area (m: 400 m2, 20 m; 2,500 m2, 50 m)
 NB_MIN_M2 = 60.0        # a neighbour's footprint at least (a mapped kiosk says nothing of the block)
@@ -2071,7 +2079,7 @@ def nb_pool(f, frame, cx, cy, x0, y0, x1, y1):
     return (np.asarray(xs), np.asarray(ys), np.asarray(ts)) if ts else None
 
 
-def neighbour_tops(rings, attrs, mins, pool=None):
+def neighbour_tops(rings, attrs, mins, pool=None, q=None):
     """{index: top m} for the footprints of a tile (local rings, their attrs and min heights) that lidar_wants (no
     height, no floors, not a house or a shed) with NB_MIN neighbours with a top (_nb_top) within NB_R_M: the NB_Q
     percentile of those tops. pool: nb_pool's (x, y, top) of the map's footprints round the tile, with the tile's own
@@ -2102,7 +2110,7 @@ def neighbour_tops(rings, attrs, mins, pool=None):
     for k, c in want:
         near = kh[dnp.hypot(kc[:, 0] - c[0], kc[:, 1] - c[1]) < NB_R_M]
         if len(near) >= NB_MIN:
-            out[k] = float(np.percentile(near, NB_Q))
+            out[k] = float(np.percentile(near, NB_Q if q is None else q))
     return out
 
 
@@ -5974,8 +5982,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     cover = sum(_area2(r) / 2 for r, mh in zip(rings, mins) if mh <= 0.5) / ((x1 - x0) * (y1 - y0))
     town, dense = cover < TOWN_COVERAGE, cover > BRICK_WALK_COVERAGE
     nb_pools = [p for p in nb_pools if p is not None]
-    nb_tops = neighbour_tops(rings, attrs, mins, pool=tuple(np.concatenate(c) for c in zip(*nb_pools))
-                             if nb_pools else (np.zeros(0), np.zeros(0), np.zeros(0)))
+    nb_pool_ = tuple(np.concatenate(c) for c in zip(*nb_pools)) if nb_pools else (np.zeros(0),) * 3
+    nb_tops = neighbour_tops(rings, attrs, mins, pool=nb_pool_)
+    nb_lows = neighbour_tops(rings, attrs, mins, pool=nb_pool_, q=NB_Q_LOW) if nb_tops else {}
     clat, clon, _ = frame.enu_to_geodetic((x0 + x1) / 2, (y0 + y1) / 2, 0.0)
     clat, clon = float(clat), float(clon)
     alpine = False
@@ -6065,7 +6074,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                       _fr_part=look is not None or mh > .5, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
         if k in nb_tops and look is None:
-            at = dict(at, _nb_top=nb_tops[k])
+            at = dict(at, _nb_top=nb_tops[k], _nb_low=nb_lows.get(k))
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine, cover)
         spec.min_h = mh
         # (a building drawn from its parts (the map's, New York's 3-D model's): its tank on its topmost part, the

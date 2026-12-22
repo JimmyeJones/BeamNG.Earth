@@ -846,6 +846,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual((low.floors, low.height), (base.floors, base.height), "never lower than predicted")
         mapped = bld.plan(rect(0, 0, 20, 20), {"class": "", "height": 18.0, "_nb_top": 60.0})
         self.assertAlmostEqual(mapped.height, 18.0)
+        lower = bld.plan(rect(0, 0, 40, 40), {"class": "", "_nb_top": 3.6, "_nb_low": 4.0})
+        self.assertEqual(lower.floors, 1, "taller than nine in ten of its neighbours: down to them")
         house = bld.plan(rect(0, 0, 10, 12), {"class": "house", "_nb_top": 60.0})
         self.assertLessEqual(house.floors, 2)
 
