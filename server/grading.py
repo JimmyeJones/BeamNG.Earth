@@ -243,6 +243,17 @@ APPROACH_WIDE_M = 20.0      # m from the approach's line a road that lies on it 
 APPROACH_REACH_M = 150.0
 APPROACH_COS = 0.866        # ... the plan within this of the approach's direction there
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
+# A lower-ranked road that crosses a lowered approach's carriageway, or ends in it, out of grade with it (not lowered
+# itself: it neither runs along the approach nor leaves it) gives way: its plan is cut out of the carriageway, as a
+# railway's bed is (_Planner._approach_yield). Kept there, its plan held the ground in the lanes at its own height: a
+# service road ending in the Hampton Roads tunnel's north approach stood a 3.4 m mound 8 m out of the mouth, one
+# crossing its south approach a 3.0 m block (2026-12-21); grade_points eases a lower road onto a higher one only within
+# WALL_CUT_M of it.
+APPROACH_YIELD_ON = os.environ.get("BNE_APPROACH_YIELD", "on") != "off"
+APPROACH_YIELD_DZ_M = WALL_CUT_M    # m off the approach's height where it meets the carriageway: past it, it gives way
+APPROACH_YIELD_PAD_M = 0.5  # m past the carriageway (and the yielding plan's core round its cut end) it stops
+APPROACH_LOWERED_M = 0.5    # m an approach's vertex was lowered by (tunnel_approach_apply) to be part of the cut stretch
+APPROACH_YIELD_STEP_M = 2.0     # m between the cut stretch's points (its heights read there)
 # An underwater network's covered section beside a tunnel's open section (side-by-side bores: one boxed in a dip, the
 # other in its trench out to a portal; staggered portals) keeps the ground over it only over its own lanes (its half
 # width), not TUNNEL_KEEP_M past it, where that open section's road lies within that reach: the kept
@@ -3249,6 +3260,7 @@ class _Planner:
         if feats is not None and len(feats):
             portals = {}
             uw = set()
+            trench = []         # (the portals' trenches: (xy, z, carriageway half width, rank), _approach_yield)
             secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw)
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
@@ -3262,8 +3274,14 @@ class _Planner:
                     # trench, the roads beside it on the cover: they keep their ground)
                     p.open_tunnel = OPEN_TUNNEL_EASE and fid.rsplit("#", 1)[0] not in covered
                     plans.append((fid + TUNNEL_TAG, p))
+                    if not p.open_tunnel and len(xy) >= 2 and APPROACH_YIELD_ON:
+                        # (a portal's trench: a lower road crossing it out of grade gives way, _approach_yield)
+                        trench.append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
+                                       float(spec.width) / 2, p.rank))
             if roadsmod.UNDERWATER_BOX:
-                plans = self._approach_plans(plans, self._approach_profiles(key))
+                plans = self._approach_plans(plans, self._approach_profiles(key), trench)
+            elif trench:
+                plans = self._approach_yield(plans, trench, set())
             plans.extend(self._mouth_plans(secs, portals))
             covers = _uw_covers(_twin_trimmed(secs), uw)
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
@@ -8148,16 +8166,15 @@ class _Planner:
         return False
 
     @staticmethod
-    def _approach_plans(plans, appr):
+    def _approach_plans(plans, appr, trench=()):
         """(t1j) plans ([(fid, Plan)]) with the road plans along the solved approaches (appr: _approach_profiles) at
         their heights (earthfast tunnel_approach_apply); a railway's bed yields to them as to a ramped approach
-        (_ramp_yield). The road stage's plans are shared: a moved one is a new Plan (_replan)."""
-        if not appr:
-            return plans
+        (_ramp_yield), and a lower road crossing them out of grade gives way to them and to the portals' trenches
+        (trench: _approach_yield's). The road stage's plans are shared: a moved one is a new Plan (_replan)."""
         idx = [i for i, (fid, p) in enumerate(plans) if TUNNEL_TAG not in str(fid) and len(p.xy) >= 2
-               and getattr(p, "rank", GRADE_RANK_NONE) != GRADE_RANK_NONE]
+               and getattr(p, "rank", GRADE_RANK_NONE) != GRADE_RANK_NONE] if appr else []
         if not idx:
-            return plans
+            return _Planner._approach_yield(plans, list(trench), set()) if trench else plans
         import fast
         fast.require(667, "tunnel_approach_apply")
         xy = [np.asarray(plans[i][1].xy, np.float64)[:, :2] for i in idx]
@@ -8174,8 +8191,18 @@ class _Planner:
         mouth = np.asarray(mouth, np.float64)
         out = list(plans)
         ramped = []
+        lowered = []        # (the lowered stretches: (xy, z, carriageway half width, rank) per run, _approach_yield)
         for n, i in enumerate(idx):
             fid, p = plans[i]
+            if moved[n] and APPROACH_YIELD_ON:
+                zn = z[starts[n]:starts[n + 1]]
+                low = (np.asarray(p.z, np.float64) - zn) > APPROACH_LOWERED_M
+                edges = np.flatnonzero(np.diff(np.concatenate([[0], low.astype(np.int8), [0]])))
+                pxy = np.asarray(p.xy, np.float64)[:, :2]
+                for a, b in zip(edges[::2], edges[1::2]):
+                    a, b = max(a - 1, 0), min(b + 1, len(pxy))
+                    if b - a >= 2:
+                        lowered.append((pxy[a:b], zn[a:b], float(p.road_half), getattr(p, "rank", GRADE_RANK_NONE)))
             # (its core APPROACH_WIDEN_M wider each side at the mouth: the tunnel's floor reaches its shoulders' width
             # past the carriageway, and the strip between two carriageways of one trench is cut with them; the cut's
             # side stood 10-12 cm over the slab's outer corners at Fort McHenry's mouths. Wherever that widens the plan,
@@ -8191,7 +8218,72 @@ class _Planner:
             out[i] = (fid, q)
             if moved[n]:
                 ramped.append(q)
+        if lowered or trench:
+            out = _Planner._approach_yield(out, lowered + list(trench), {i for n, i in enumerate(idx) if moved[n]})
         return _Planner._ramp_yield(out, ramped, [a[0][0] for a in appr]) if ramped else out
+
+    @staticmethod
+    def _approach_yield(plans, lowered, skip):
+        """(APPROACH_YIELD_*) plans ([(fid, Plan)]) with each road's plan ranked under a lowered approach's (lowered:
+        [(xy, z, carriageway half width, rank)] its lowered stretches) cut out of that carriageway where it meets it
+        more than APPROACH_YIELD_DZ_M off the approach's height: its vertices within the carriageway (+ PAD) so, and
+        its core's half width (+ PAD) further along it; the pieces left of 2 vertices or more, each a Plan of that
+        road under the same id (its per-vertex values sliced with it). skip: the indices of the plans the approaches
+        moved (they run along it or leave it: lowered with it). The tunnels' own plans and railway beds are left as
+        they are (_ramp_yield: the beds'). Pure."""
+        import fast
+        fast.require(302, "grow_along")
+        lines = []
+        for lxy, lz, rh, rk in lowered:
+            d = roadsmod.densify(np.c_[lxy, lz], APPROACH_YIELD_STEP_M)
+            lines.append((np.ascontiguousarray(d[:, :3]), rh + APPROACH_YIELD_PAD_M, rk,
+                          d[:, 0].min() - rh, d[:, 1].min() - rh, d[:, 0].max() + rh, d[:, 1].max() + rh))
+        out = []
+        for i, (fid, p) in enumerate(plans):
+            rk = getattr(p, "rank", GRADE_RANK_NONE)
+            if (i in skip or TUNNEL_TAG in str(fid) or str(fid).startswith(RAIL_TAG) or rk == GRADE_RANK_NONE
+                    or len(p.xy) < 2):
+                out.append((fid, p))
+                continue
+            bx = p.bbox
+            near = [ln for ln in lines if ln[2] > rk and not (ln[3] > bx[2] or ln[5] < bx[0] or ln[4] > bx[3]
+                                                              or ln[6] < bx[1])]
+            if not near:
+                out.append((fid, p))
+                continue
+            xy = np.ascontiguousarray(np.asarray(p.xy, np.float64)[:, :2])
+            pz = np.ascontiguousarray(np.asarray(p.z, np.float64))
+            pts = np.ascontiguousarray(np.concatenate([ln[0] for ln in near]))
+            st = np.r_[0, np.cumsum([len(ln[0]) for ln in near])].astype(np.int64)
+            reach = np.array([ln[1] for ln in near], np.float64)
+            inside = np.asarray(fast._ef.near_crossers(xy, pz, pts, st, reach, 1e12), bool)
+            if not inside.any():
+                out.append((fid, p))
+                continue
+            level = np.asarray(fast._ef.near_crossers(xy, pz, pts, st, reach, float(APPROACH_YIELD_DZ_M)), bool)
+            blk = inside & ~level
+            if not blk.any():
+                out.append((fid, p))
+                continue
+            seg = dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
+            s = np.r_[0.0, np.cumsum(seg)]
+            blk = np.asarray(fast._ef.grow_along(np.ascontiguousarray(s, np.float64), np.ascontiguousarray(blk, bool),
+                                                 float(p.half + APPROACH_YIELD_PAD_M + 1e-9)), bool)
+            idx = np.flatnonzero(np.diff(np.concatenate([[0], (~blk).astype(np.int8), [0]])))
+            n = len(xy)
+            for a, b in zip(idx[::2], idx[1::2]):
+                if b - a < 2:
+                    continue
+                q = _replan(p, np.asarray(p.xy)[a:b].copy(), pz[a:b].copy(),
+                            abut=(p.abut[0] and a == 0, p.abut[1] and b == n))
+                if p.cut is not None:
+                    q.cut = np.asarray(p.cut)[a:b - 1].copy()
+                if getattr(p, "bank", None) is not None:
+                    q.bank = np.asarray(p.bank)[a:b].copy()
+                w = getattr(p, "widen", None)
+                set_widen(q, None if w is None else np.asarray(w)[a:b].copy())
+                out.append((fid, q))
+        return out
 
     @staticmethod
     def _ramp_yield(plans, ramped, pr):

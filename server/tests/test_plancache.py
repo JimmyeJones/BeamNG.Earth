@@ -346,7 +346,7 @@ class PortalStageTest(unittest.TestCase):
         self.addCleanup(os.environ.pop, plancache.RUN_ENV, None)
         import roads
 
-        def lowered(plans, appr):       # (every road plan 1 m lower under its own id, as an approach's)
+        def lowered(plans, appr, trench=()):    # (every road plan 1 m lower under its own id, as an approach's)
             return [(f, p) if grading.TUNNEL_TAG in f else (f, grading._replan(p, p.xy, np.asarray(p.z) - 1.0, cut=True))
                     for f, p in plans]
         for patch in (mock.patch.object(roads, "UNDERWATER_BOX", True),
@@ -2507,12 +2507,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 182 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 35
+        """PLANS_FORMAT 183 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 35
         stay, and cells keep the very key dev gave them (literals made on dev d8f3237ec's plancache, the format marker
         pinned: plans_switches_key reads BNE_*); the runway's cells the dev formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (182, 35))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (183, 35))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))

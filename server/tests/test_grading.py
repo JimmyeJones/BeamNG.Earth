@@ -2058,6 +2058,59 @@ class ApproachPlansTest(unittest.TestCase):
             self.assertGreater(float(np.abs(q.xy[:, 1]).min()), 7.0)         # (none of it on the carriageway)
         self.assertIs([q for f, q in out if f == grading.RAIL_TAG + "b"][0], far)
 
+    def test_a_lower_road_crossing_the_lowered_approach_gives_way(self):
+        """(APPROACH_YIELD_*) a service road crossing the approach out of grade just out of the mouth is cut out of its
+        carriageway (kept, its plan held the ground in the lanes at its own height: the Hampton Roads tunnel's south
+        approach, a 3.0 m block, 2026-12-21); one of the approach's own rank, and one crossing near its outer end at
+        the approach's own height, keep their plans."""
+        x = np.arange(-160.0, 0.1, 4.0)
+        road = grading.Plan(np.c_[x, np.zeros_like(x)], np.full(len(x), 2.0), 8.0, road_half=7.0)
+        road.rank, road.rid = 118, 1
+        ry = np.arange(-40.0, 40.1, 4.0)
+        def crossing(cx, z, rank, rid):
+            p = grading.Plan(np.c_[np.full(len(ry), cx), ry], np.full(len(ry), z), 4.0, road_half=3.0)
+            p.rank, p.rid = rank, rid
+            p.bank = np.linspace(0.0, 0.01, len(ry))
+            return p
+        service = crossing(-14.0, 2.0, 102, 2)
+        equal = crossing(-30.0, 2.0, 118, 3)
+        level = crossing(-118.0, 2.0, 102, 4)          # (where the approach is back near the road's own 2 m)
+        axy, _ = self._approach()
+        az = 2.0 - 6.0 * (1.0 + axy[:, 0] / 120.0) ** 2   # (6 m under the road at the portal: a tunnel's cut)
+        plans = [("road", road), ("service", service), ("equal", equal), ("level", level)]
+        out = grading._Planner._approach_plans(plans, [(axy, az, az - 2.0)])
+        svc = [q for f, q in out if f == "service"]
+        self.assertEqual(len(svc), 2)                                        # (cut in two round the carriageway)
+        for q in svc:
+            self.assertGreater(float(np.abs(q.xy[:, 1]).min()), 7.0 + grading.APPROACH_YIELD_PAD_M)
+            self.assertEqual(q.rank, 102)
+            self.assertEqual(len(q.bank), len(q.xy))                         # (its per-vertex values cut with it)
+        self.assertIs([q for f, q in out if f == "equal"][0], equal)
+        self.assertIs([q for f, q in out if f == "level"][0], level)
+        self.assertEqual(len(service.xy), len(ry))                           # (the stage's plan untouched)
+
+    def test_a_road_ending_in_a_portal_trench_gives_way(self):
+        """A service road's end inside a portal trench's lanes (a tunnel's open section, its own plan) out of grade is cut
+        back off them (the Hampton Roads tunnel's north mouth: a 3.4 m mound 8 m out of it, 2026-12-21); its other end
+        and the stretch away from the trench keep their heights."""
+        tx = -np.arange(0.0, 30.1, 2.0)
+        trench = (np.c_[tx, np.zeros_like(tx)], np.full(len(tx), -4.0), 8.0, 118)
+        sx = np.arange(-60.0, -5.9, 4.0)
+        service = grading.Plan(np.c_[sx, -0.6 * (sx + 6.0)], np.full(len(sx), 3.0), 4.0, road_half=3.0)
+        service.rank, service.rid = 102, 7
+        out = grading._Planner._approach_yield([("service", service)], [trench], set())
+        self.assertEqual(len(out), 1)
+        q = out[0][1]
+        self.assertLess(len(q.xy), len(service.xy))
+        self.assertTrue(np.array_equal(q.xy, service.xy[:len(q.xy)]))
+        self.assertGreater(float(np.abs(q.xy[:, 1]).max()), 8.0)
+        last = q.xy[-1]
+        self.assertGreater(float(abs(last[1])), 8.0 + grading.APPROACH_YIELD_PAD_M - 1e-9)
+        # (at the trench's own height: kept as it was)
+        level = grading.Plan(service.xy.copy(), np.full(len(sx), -3.0), 4.0, road_half=3.0)
+        level.rank = 102
+        self.assertIs(grading._Planner._approach_yield([("level", level)], [trench], set())[0][1], level)
+
 
 class SideBandCarriagewayTest(unittest.TestCase):
     """A paved street's lanes inside a higher road's side band (its core plus RANK_SIDE_FADE_M, where a lower road eases
