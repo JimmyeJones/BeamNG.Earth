@@ -67,6 +67,8 @@
   "hud.mapDataChanged.reload": "Le serveur du monde utilise des données de carte différentes de celles de ce niveau. Rechargez le niveau pour poursuivre la génération du monde.",
   "hud.mapDataChanged.title": "BeamNG.Earth : les données de carte ont changé",
   "hud.memoryWarning.title": "BeamNG.Earth : mémoire insuffisante",
+  "hud.pages.loading": "Les pages de BeamNG.Earth sont encore en cours de chargement. Dès que la page sera prête, elle s'ouvrira ou un message s'affichera.",
+  "hud.pages.ready": "Les pages de BeamNG.Earth sont prêtes. Vous pouvez maintenant ouvrir la page.",
   "hud.roadCondition.blackIce": "Verglas",
   "hud.roadCondition.bridges": "ponts : {condition}",
   "hud.roadCondition.damp": "Chaussée humide",
