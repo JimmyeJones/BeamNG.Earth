@@ -2304,7 +2304,7 @@
   }
  },
  "vienna_suedtiroler_1083": {
-  "steps": 171,
+  "steps": 165,
   "parts": {
    "bridge:19582d0c-f16b-46e9-8a72-eef94ebcba25": {
     "step_m": 0.1255,
@@ -2457,7 +2457,7 @@
     "lift_g": 0.0
    },
    "ground:34707287-bea4-402f-8bd4-2a4b8a8938d4": {
-    "step_m": 0.1805,
+    "step_m": 0.1836,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -2497,9 +2497,9 @@
     "lift_g": 0.1
    },
    "ground:862f0256-702f-4557-ae30-ef413558e6bc": {
-    "step_m": 0.0411,
-    "grade": 0.0731,
-    "lift_g": 0.5978
+    "step_m": 0.0357,
+    "grade": 0.0733,
+    "lift_g": 0.5517
    },
    "ground:90b88bff-89e3-4daf-a7c3-e3a60cc1684f": {
     "step_m": 0.019,
@@ -2527,9 +2527,9 @@
     "lift_g": 0.5787
    },
    "ground:d9ba9af7-c80d-4d01-af60-c4f39db4fdfe": {
-    "step_m": 0.2858,
-    "grade": 0.0641,
-    "lift_g": 1.0796
+    "step_m": 0.2849,
+    "grade": 0.0674,
+    "lift_g": 0.9385
    },
    "ground:e53dee4b-ebe6-4e87-ac72-20e1168b6061": {
     "step_m": 0.0447,
@@ -2542,7 +2542,7 @@
     "lift_g": 2.1656
    },
    "ground:f05674d4-db9a-4ac8-84e6-b379f91a911d": {
-    "step_m": 0.2086,
+    "step_m": 0.1823,
     "grade": 0.0,
     "lift_g": 0.0
    },

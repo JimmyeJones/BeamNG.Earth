@@ -398,6 +398,19 @@ def ease_length(step, minor=False):
 # (off by default: at Perm the trench turned out to be the underpass dip, which this does not touch; an A/B across
 # coarse-elevation places comes first, BNE_COARSE_EASE=1 turns it on)
 COARSE_EASE_ON = os.environ.get("BNE_COARSE_EASE", "0") == "1"
+# A street running through a crossing of a higher-ranked road (no end there) takes that road's height where it crosses
+# its carriageway, eased in over JUNCTION_TAPER_M either side (snap_junctions' crossing pass, earthfast 144: steps of
+# 0.05 to JUNCTION_MAX_M), on every elevation, not only the coarse one: the higher road's core won the ground across its
+# lanes at its own height and the street's plan, up to 15 cm off it, met it in a ledge at each edge, one per crossing
+# down a city grid ("several junctions in a row rough as sandpaper": Richmond's Fan, 9-12 cm steps both sides of a
+# crossing). Only steps up to CROSS_SNAP_MAX_M: a bigger one is a crossing the map draws at grade that is not (Perth's
+# Tonkin Highway x Morley Drive: the underpass and the overpass both at ground level; pulled together, a hump in each).
+# Its own pass after the ends' (a second snap_junctions call, the ends met already), and only a street of
+# CROSS_SNAP_CLASSES moves (a secondary eased onto a primary, a trunk onto a motorway's ground stretch: lift_g worse at
+# Paris' Porte Maillot, Kingsport's US 11W and Lynn Garden Drive in tests/drivability.py). BNE_CROSS_SNAP=0: off.
+CROSS_SNAP_ON = os.environ.get("BNE_CROSS_SNAP", "1") == "1"
+CROSS_SNAP_MAX_M = float(os.environ.get("BNE_CROSS_SNAP_MAX", "0.5"))
+CROSS_SNAP_CLASSES = frozenset({"living_street", "residential", "unclassified", "service"})   # the streets eased
 COARSE_REACH_M = 20.0
 COARSE_MAX_STEP_M = 6.0
 COARSE_MAX_SLOPE = 0.25
@@ -2219,6 +2232,14 @@ def snap_junctions(plans, specs):
     js.hold_r = np.array([JUNCTION_HOLD_R_M if (sp.cls or "") in JUNCTION_HOLD_R_CLASSES else 0.0 for sp in specs],
                          np.float64)
     changed = js.snap(rank)
+    if CROSS_SNAP_ON and not COARSE_EASE_ON:     # (the crossings only: the ends are met already, within this)
+        street = np.array([(sp.cls or "") in CROSS_SNAP_CLASSES for sp in specs], bool)
+        if street.any():
+            z0 = js.z.copy()
+            moved = js.snap(rank, True, CROSS_SNAP_MAX_M)
+            for j in np.flatnonzero(moved & ~street):       # (only the streets move: the others as they were)
+                js.z[js.off[j]:js.off[j + 1]] = z0[js.off[j]:js.off[j + 1]]
+            changed |= moved & street
     # (a road joining one that the hold changed meets it at its new height: snapped again)
     if _hold_junction_corridors(js, rank, changed):
         _hold_junction_corridors(js, rank, js.snap(rank))
@@ -2244,12 +2265,13 @@ class _Junctions:
         self.boxes = np.ascontiguousarray(np.array([q.bbox for q in plans], np.float64).reshape(-1, 4))
         self.touched = np.zeros(len(plans), bool)
 
-    def snap(self, rank):
-        """One pass of earthfast.snap_junctions; the plans it changed (bool array)."""
+    def snap(self, rank, cross=None, max_m=JUNCTION_MAX_M):
+        """One pass of earthfast.snap_junctions (cross: its crossing pass too, default COARSE_EASE_ON; steps over
+        max_m left as they were); the plans it changed (bool array)."""
         import fast
         self.z, changed = fast._ef.snap_junctions(self.xy, self.z, self.off, rank, self.half, self.abut, self.boxes,
-                                                  JUNCTION_REACH_M, JUNCTION_END_M, JUNCTION_TAPER_M, JUNCTION_MAX_M,
-                                                  bool(COARSE_EASE_ON))
+                                                  JUNCTION_REACH_M, JUNCTION_END_M, JUNCTION_TAPER_M, float(max_m),
+                                                  bool(COARSE_EASE_ON if cross is None else cross))
         changed = np.asarray(changed, bool)
         self.touched |= changed
         return changed
