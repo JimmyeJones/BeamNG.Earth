@@ -592,6 +592,22 @@ class GuardrailForestTest(unittest.TestCase):
             d2 = abs(float((q - corner) @ np.array([-turn[1], turn[0]])))
             self.assertGreater(min(d1, d2, float(np.hypot(*(q - corner)))), 4.15 - 0.1)
 
+    def test_a_raised_barrier_on_a_ground_roads_centre_line_is_not_its_centre_barrier(self):
+        """Pittsburgh (Fort Pitt Boulevard's bridge over a ramp): a jersey barrier at Overture level 2 (no layer in its
+        kept tags) ran along a deck and right over a one-way ramp's centre line under it. It was taken for the ramp's
+        centre barrier and stood on the ramp's centre line at the ground. It is the deck's now; the same barrier at
+        level 0 is still the ramp's centre barrier."""
+        decks, parapets = [{"n": [[0.0, -1.0, 20.0], [100.0, 1.0, 20.0]], "w": 8.0}], ()
+        ramp = [self.road([[0.0, 8.0], [100.0, 8.0]], width=8.3)]
+        for level, on_ramp in ((2.0, False), (0.0, True)):
+            f = self.features("jersey_barrier", xy=[[10.0, 8.0], [90.0, 8.0]])
+            f.attrs["level"] = np.array([level])
+            rows = guardrails.forest_rows(self.frame, lambda _k: f, self.BOX,
+                                          lambda lat, lon: np.full(np.shape(lat), 12.0, np.float64),
+                                          decks=decks, parapets=parapets, roads=ramp)
+            at_centre = [r for r in rows if abs(r[2] - 8.0) < 1.5 and abs(r[3] - 12.0) < 0.5]
+            self.assertEqual(bool(at_centre), on_ramp, level)
+
     def test_a_side_rail_goes_to_the_edge_of_the_widest_piece_on_its_line(self):
         """Richmond (lanes widening): a road drawn 14 m and, on the same line, 18 m (a wider piece of it). A side rail
         mapped 7.2 m out stood past the 14 m edge and 1.8 m inside the 18 m surface; it goes to the 18 m edge."""
