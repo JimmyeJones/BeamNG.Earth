@@ -45,6 +45,11 @@ local wait = RECONNECT_S
 local CONNECT_TIMEOUT_S = 2.0
 -- no answer to 'server_who' this long: a bare hello (an older server?); no answer to that either: not ours
 local HELLO_AFTER_S, CHECK_S = 1.0, 4.0
+-- ... twice as long after each silence of our own server's port, up to this. A server whose event loop stands (a PC at
+-- 100 %) still accepts connections but says nothing for 10-100 s: dropped after CHECK_S each time, the game never got
+-- back in although its server ran (in game, 2026-12-22: "not connected" at every place after the first drop)
+M.CHECK_MAX_S = 30.0
+local FILE_EVERY_S = 2.0     -- (past CHECK_S: is our file still that server's? a new one is not kept waiting)
 local TELL_S = 6.0           -- another folder's server seen this long, ours not: told our folder (ours may still start)
 local STUCK_N = 2            -- our file's port taken but silent (CHECK_S) this many times in a row: stuck
 local CHECK_DT_MAX = 0.25    -- (a long frame, a level loading, is not a silent server)
@@ -58,6 +63,18 @@ local MAX_RECV_PER_FRAME = 64 -- chunks; 4 MiB per frame is plenty for JSON cont
 M.DECODE_BYTES_PER_FRAME, M.DECODE_DIV = 512 * 1024, 16
 M.MAX_SEND_BYTES, M.MAX_SEND_MESSAGES = 8 * 1024 * 1024, 1024
 M.SEND_BYTES_PER_FRAME, M.SEND_CALLS_PER_FRAME = 256 * 1024, 32
+-- What waits for a server that does not read (its event loop busy for minutes). The pose goes out twice a second whatever
+-- the server does: 1024 of them, ~8 minutes of one, dropped the connection (in game, 2026-12-22, "outgoing queue limit
+-- exceeded"). So a snapshot still waiting gives way to the newer one of its kind (a pose keeps the slots the older one
+-- let go: slotsGone is an event list, as the server's own merge, host/merge.rs), and at the limits above the oldest
+-- questions and log lines go first (nobody waits for their answers minutes later; those who asked ask again). Only what
+-- must arrive (commits, releases, settings) can still reach the limits: then the connection starts afresh, and the
+-- hello's snapshot settles what was lost.
+M.REPLACES = { pose = true, peers = true }
+M.EXPENDABLE = { perf_log = true, perf_summary = true, ground = true, air_traffic = true, place_previews = true,
+  map_tiles = true, preload_place = true, cache_map = true, debug_map = true, places = true, towns = true,
+  place_details = true, geocode = true, where = true, server_list = true, plants = true, stations = true,
+  space_clouds_req = true, globe_req = true, share_in = true }
 
 local socket = nil
 local sock = nil
@@ -72,10 +89,13 @@ local answered, asked = false, false     -- (this check: anything of ours was sa
 local silent = 0             -- checks in a row without an answer on our file's port
 local foreign = {}           -- the other folder's server seen: id, since (clock), verdict (its 'folder')
 local trouble = {}           -- by port: 'stuck', 'moved' or 'other', what the last attempt there found
+local fileAt = 0             -- (clock: our file read again while a check lasts)
 local poked = nil            -- (menuStatus: attempts when it asked for one)
 local timer = RECONNECT_S    -- first attempt happens on the first update
 local rx = framing.newReassembler()
 local outQueue = {}          -- encoded frames waiting to be sent
+local outInfo = {}           -- ... each one's {kind, key, slotsGone} (REPLACES, EXPENDABLE), or false
+local outDropped, outReplaced = 0, 0     -- (of this connection: profileState)
 local outHead, outTail, outPos, outBytes = 1, 0, 1, 0
 local outRetained = 0          -- the partial head frame still retains its already-sent prefix
 local sendBytes, sendCalls = 0, 0
@@ -142,7 +162,7 @@ local function closeSocket(err)
   sock, state, timer = nil, 'disconnected', 0
   ready = false
   rx:reset()
-  outQueue, outHead, outTail, outPos, outBytes = {}, 1, 0, 1, 0
+  outQueue, outInfo, outHead, outTail, outPos, outBytes = {}, {}, 1, 0, 1, 0
   outRetained = 0
   M.lastError = err
   if wasConnected then
@@ -185,6 +205,7 @@ end
 
 local function connectedEvent()
   generation, ready = generation + 1, false
+  outReplaced, outDropped = 0, 0
   local event = { type = '_connected' }
   receivedOn[event] = generation
   events[#events + 1] = event
@@ -279,10 +300,19 @@ local function checkServer(dt)
     return
   end
   timer = timer + math.min(dt, CHECK_DT_MAX)
-  if timer >= CHECK_S then
-    local ours = not pinned and M.PORT == filePort and not answered
+  local own = pinned or M.PORT == filePort
+  if own and timer > CHECK_S and clock >= fileAt then
+    fileAt = clock + FILE_EVERY_S
+    if not pinned then
+      local _, id = portFile()
+      if id ~= fileId then missed('another BeamNG.Earth server started'); return end
+    end
+  end
+  if timer >= (own and math.min(M.CHECK_MAX_S, CHECK_S * 2 ^ silent) or CHECK_S) then
+    local ours = own and not answered
     if ours then silent = silent + 1 end
-    missed('no BeamNG.Earth server answers on port ' .. tostring(M.PORT), ours and silent >= STUCK_N and 'stuck' or nil)
+    missed('no BeamNG.Earth server answers on port ' .. tostring(M.PORT),
+      ours and not pinned and silent >= STUCK_N and 'stuck' or nil)
   elseif timer >= HELLO_AFTER_S and not saidHello then
     saidHello = true
     local ok, e = sock:send(framing.encode('{"type":"hello","protocol":4}'))
@@ -318,7 +348,7 @@ local function pollConnect(dt)
   end
   timer = timer + dt
   if timer >= CONNECT_TIMEOUT_S then
-    if M.PORT == filePort then silent = 0 end
+    if pinned or M.PORT == filePort then silent = 0 end
     missed('connect timeout / refused')
   end
 end
@@ -334,8 +364,8 @@ local function flush()
     if profiling then profile.sentBytes = profile.sentBytes + sent end
     if outPos > #data then
       outRetained = outRetained - #data
-      outQueue[outHead], outHead, outPos = nil, outHead + 1, 1
-      if outHead > outTail then outQueue, outHead, outTail = {}, 1, 0 end
+      outQueue[outHead], outInfo[outHead], outHead, outPos = nil, nil, outHead + 1, 1
+      if outHead > outTail then outQueue, outInfo, outHead, outTail = {}, {}, 1, 0 end
     end
     if not last and err ~= 'timeout' then
       closeSocket('send: ' .. tostring(err))
@@ -443,17 +473,72 @@ function M.update(dt, unlimited)
   return out
 end
 
+-- Takes frame i out of the queue (never one partly sent).
+local function unqueue(i)
+  local n = #outQueue[i]
+  for k = i, outTail - 1 do outQueue[k], outInfo[k] = outQueue[k + 1], outInfo[k + 1] end
+  outQueue[outTail], outInfo[outTail], outTail = nil, nil, outTail - 1
+  outBytes, outRetained = outBytes - n, outRetained - n
+end
+
+-- Pure: slotsGone `old` then `new`, joined (nil when neither has any).
+local function joinSlots(old, new)
+  if type(old) ~= 'table' or next(old) == nil then return new end
+  local out = {}
+  for _, g in ipairs(old) do out[#out + 1] = g end
+  for _, g in ipairs(type(new) == 'table' and new or {}) do out[#out + 1] = g end
+  return out
+end
+
+-- The waiting message of msg's kind (and anchor: another anchor's position is in another frame) goes, msg replacing it.
+local function replaceOlder(msg, info)
+  for i = outTail, outHead, -1 do
+    local q = outInfo[i]
+    if q and q.kind == info.kind then
+      if q.key == info.key and not (i == outHead and outPos > 1) then
+        if q.slots then msg.slotsGone = joinSlots(q.slots, msg.slotsGone) end
+        unqueue(i)
+        outReplaced = outReplaced + 1
+      end
+      return
+    end
+  end
+end
+
+local function over(n)
+  return outRetained + n > M.MAX_SEND_BYTES or outTail - outHead + 1 >= M.MAX_SEND_MESSAGES
+end
+
+-- Room for n bytes more: the oldest expendable frames dropped, down to three quarters of the limits (not one search of
+-- the queue a message while the server stands).
+local function makeRoom(n)
+  local i = outHead + (outPos > 1 and 1 or 0)
+  while i <= outTail and (outRetained + n > 0.75 * M.MAX_SEND_BYTES
+      or outTail - outHead + 1 >= 0.75 * M.MAX_SEND_MESSAGES) do
+    local q = outInfo[i]
+    if q and M.EXPENDABLE[q.kind] then unqueue(i); outDropped = outDropped + 1 else i = i + 1 end
+  end
+end
+
 -- Queue a message table; returns false when not connected (the message is dropped).
 function M.send(msg)
   if state ~= 'connected' then return false end
   if not ready and msg.type ~= 'hello' then return false end
+  local kind, info = msg.type, false
+  if M.REPLACES[kind] then
+    info = { kind = kind, key = msg.anchorId }
+    if outHead <= outTail then replaceOlder(msg, info) end
+    info.slots = msg.slotsGone
+  elseif M.EXPENDABLE[kind] then info = { kind = kind } end
   local data = framing.encode(jsonEncode(msg))
-  if outRetained + #data > M.MAX_SEND_BYTES or outTail - outHead + 1 >= M.MAX_SEND_MESSAGES then
+  if over(#data) then makeRoom(#data) end
+  if over(#data) then
+    if info and M.EXPENDABLE[kind] then outDropped = outDropped + 1; return false end
     closeSocket('outgoing queue limit exceeded')
     return false -- reconnect's complete ownership snapshot reconciles any dropped acknowledgements
   end
   outTail = outTail + 1
-  outQueue[outTail], outBytes = data, outBytes + #data
+  outQueue[outTail], outInfo[outTail], outBytes = data, info, outBytes + #data
   outRetained = outRetained + #data
   flush()
   return state == 'connected'
@@ -481,7 +566,8 @@ end
 
 function M.profileState()
   local out = { state = state, endpoint = M.HOST .. ":" .. tostring(M.PORT), enabled = profiling,
-    queuedBytes = outBytes, retainedBytes = outRetained, queuedMessages = outTail - outHead + 1 }
+    queuedBytes = outBytes, retainedBytes = outRetained, queuedMessages = outTail - outHead + 1,
+    replacedMessages = outReplaced, droppedMessages = outDropped }
   for k, v in pairs(profile) do out[k] = v end
   return out
 end
@@ -499,6 +585,7 @@ end
 -- connected is tried at once, not at the backed-off time; never a wait here.
 function M.menuStatus()
   if state == 'connected' then poked = nil; return 'up' end
+  if state == 'checking' and M.problem() == 'stuck' then return 'stuck' end     -- (a long wait for its answer)
   if state ~= 'disconnected' or known then return 'checking' end
   if poked and attempts > poked then poked = nil; return M.problem() or 'down' end
   if not poked then poked, timer = attempts, math.huge end

@@ -55,6 +55,48 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(msg["data"]["items"], [[1, 2.5, -0.125]], "read as the value it holds")
         self.assertEqual(json.loads(protocol.encode({"d": protocol.RawJson("[1]")})[4:]), {"d": [1]}, "no other key")
 
+    def test_waiting_poses_merged(self):
+        """Poses that came while the loop stood are one pose: the later one, slotsGone joined (as the Rust host's
+        merge.rs); none across another message or another anchor, and a half-arrived frame stays."""
+        P = lambda n, aid=1, **kw: {"type": "pose", "anchorId": aid, "x": n, **kw}
+        msgs = [P(1, slotsGone=["a"]), P(2, slotsGone={}), P(3, slotsGone=["b", "c"]), P(4), {"type": "commit"},
+                P(5), P(6, aid=2), P(7, aid=2), P(8, aid=2, slotsGone="?"), P(9, aid=2)]
+        tail = protocol.encode(P(10, aid=2))
+
+        async def run():
+            r, out = asyncio.StreamReader(), []
+            r.feed_data(b"".join(map(protocol.encode, msgs)) + tail[:20])
+            for _ in range(6):
+                out.append(protocol.latest_pose(r, await protocol.read_message(r)))
+            r.feed_data(tail[20:])
+            r.feed_eof()
+            out.append(protocol.latest_pose(r, await protocol.read_message(r)))
+            return out, await protocol.read_message(r)
+        out, end = asyncio.run(run())
+        self.assertEqual(out, [P(4, slotsGone=["a", "b", "c"]), {"type": "commit"}, P(5), P(7, aid=2), msgs[8], P(9, aid=2),
+                               P(10, aid=2)])
+        self.assertIsNone(end)
+
+    def test_pose_merge_resumes_the_socket(self):
+        class Transport:
+            paused = False
+
+            def pause_reading(self):
+                self.paused = True
+
+            def resume_reading(self):
+                self.paused = False
+
+        async def run():
+            r, t = asyncio.StreamReader(limit=1024), Transport()
+            r.set_transport(t)
+            r.feed_data(b"".join(protocol.encode({"type": "pose", "anchorId": 1, "x": i}) for i in range(200)))
+            self.assertTrue(t.paused)
+            m = protocol.latest_pose(r, await protocol.read_message(r))
+            self.assertFalse(t.paused, "read on: the game's queue drains")
+            return m
+        self.assertEqual(asyncio.run(run())["x"], 199)
+
     def test_async_reader_truncated(self):
         async def run():
             r = asyncio.StreamReader()

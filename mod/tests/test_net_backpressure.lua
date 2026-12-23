@@ -164,4 +164,38 @@ do
   net.close()
 end
 
+-- a server that does not read for hours: the poses and questions do not pile up, what must arrive does, in order
+do
+  local enc = jsonEncode
+  jsonEncode = function(m)
+    local g = {}
+    for _, s in ipairs(m.slotsGone or {}) do g[#g + 1] = s end
+    return m.type .. ':' .. tostring(m.anchorId) .. ':' .. tostring(m.n) .. ':' .. table.concat(g, ',')
+  end
+  local net = fresh(5)                     -- (5 bytes of the first pose go out, then nothing)
+  net.send({ type = 'pose', anchorId = 1, n = 0, slotsGone = { 'a' } })
+  net.update(0)
+  local peak = 0
+  for i = 1, 20000 do
+    net.send({ type = 'pose', anchorId = i <= 10000 and 1 or 2, n = i, slotsGone = i % 5000 == 0 and { 's' .. i } or nil })
+    net.send({ type = 'perf_log', n = i })
+    if i % 4000 == 0 then net.send({ type = 'commit_anchor', n = i }) end
+    if i % 100 == 0 then net.update(0) end
+    peak = math.max(peak, net.profileState().queuedMessages)
+  end
+  T.check(net.isConnected() and #peers == 1, '2.8 hours of poses unread: still the same connection')
+  T.check(peak <= net.MAX_SEND_MESSAGES and net.profileState().droppedMessages > 0, 'the queue stays bounded: ' .. peak)
+  mode.allow = math.huge
+  for _ = 1, 100 do net.update(0) end
+  local frames, got = framing.newReassembler(), {}
+  frames:feed(peers[1].wire)
+  while true do local p = frames:pop(); if not p then break end; if not p:find('^perf') then got[#got + 1] = p end end
+  T.check(table.concat(got, ' ') == 'pose:1:0:a commit_anchor:nil:4000: commit_anchor:nil:8000: pose:1:10000:s5000,s10000 '
+    .. 'commit_anchor:nil:12000: commit_anchor:nil:16000: pose:2:20000:s15000,s20000 commit_anchor:nil:20000:'
+    , 'what must arrive did, the newest pose of each origin, no slot lost: ' .. table.concat(got, ' '))
+  T.check(not frames.err and net.profileState().retainedBytes == 0, 'the partly sent frame stayed whole')
+  net.close()
+  jsonEncode = enc
+end
+
 T.done('test_net_backpressure')
