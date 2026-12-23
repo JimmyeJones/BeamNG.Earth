@@ -508,6 +508,12 @@ local function msgSlot(msg, what)
   return { n, serial, session, path = e[1] }
 end
 
+-- A tile's message that is not taken: its pooled slots go back to the server (which waits for them).
+function M.refuse(msg)
+  if type(msg.slots) ~= 'table' then return end
+  for w in pairs(msg.slots) do slotDrop(msgSlot(msg, w)) end
+end
+
 -- The [slot, serial] pairs gone since the last call, for server session `sess`.
 function M.takeSlotsGone(sess)
   if #slotsGone == 0 then return {} end
@@ -1235,7 +1241,7 @@ end
 -- Server message `roads_tile` for a geotile key: its content (data: the JSON; frame, h, slots, exact).
 function M.onGeoTile(msg, currentAnchor, a)
   a = a or anchorObj
-  if not a then return false end
+  if not a then M.refuse(msg) return false end
   anchorObj = a
   local ok, data = true, msg.data
   if type(data) ~= 'table' then ok, data = pcall(jsonDecode, readFile(msg.path) or '') end
@@ -4296,6 +4302,7 @@ function M.reset()
   M._dropRetiring()         -- (their objects went with the level: the delete queue is emptied below)
   M._dirsigns.unrefAll()
   tiles, createQ, deleteQ, walkQ, anchorId, loadedMaterials = {}, {}, {}, {}, nil, false
+  anchorObj = nil           -- (a geotile coming before the next level's anchor was placed into this one's)
   M.townBrickLoaded = false
   far, farQ, farSeen = {}, {}, {}
   held, parked, newColliders, swapQuiet = {}, {}, {}, nil     -- (walkQ entries of objects gone with the level)

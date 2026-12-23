@@ -1814,4 +1814,70 @@ do
   T.check(core.headingDir(nil, x, y) == nil and core.headingDir(0 / 0, x, y) == nil, 'no heading: nothing to turn to')
   stH.anchor, veh.getDirectionVector = savedA, savedDir
 end
+-- messages at the edges: late ones after the level was left, and a teleport during a teleport. Real message orders.
+do
+  core.onClientEndMission(); core.onClientStartMission()
+  local n = #received('hello')
+  if not require('beamngEarth/net').isConnected() then
+    T.check(pumpUntil(function() return #received('hello') > n end, 10), 'edges: connected')
+  end
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, sessionId = 'edge',
+    farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
+  frames(5)
+  local st = core._state()
+  T.check(st.inOurLevel and st.sessionId == 'edge', 'edges: our level, a session')
+
+  -- 1. roads / turbines / plants of the place just left arrive after the level's end
+  local geo = geodesy.newAnchor(39.0, -76.0)
+  local roads = require('beamngEarth/roads')
+  local turbines = require('beamngEarth/turbinestream')
+  roads.replace(geo, 1)                     -- (an anchor was committed in this level)
+  -- 2. messages still queued when the level is left: handled then, in order, not after the menu's newer ones
+  local handled, origHandle = {}, core._netHandle
+  core._netHandle = function(m) if m.type == 'catchup' then handled[#handled + 1] = m.on end return origHandle(m) end
+  local nq = core._netq
+  nq.q[#nq.q + 1] = { type = 'catchup', on = true }
+  core.onClientEndMission()
+  serverSend({ type = 'catchup', on = false })
+  frames(3)
+  T.check(#handled >= 1 and handled[1] == true and nq.head > #nq.q,
+    'edges: what was queued when the level was left is handled then')
+  core._netHandle = origHandle
+
+  local asked = {}
+  local onGeo = roads.onGeoTile
+  roads.onGeoTile = function(...) local r = onGeo(...); asked[#asked + 1] = r; return r end
+  local key = 'g17_100_200'
+  serverSend({ type = 'roads_tile', key = key, anchorId = 1, h = 'x', data = { chunks = {}, frame = { 39.0, -76.0, 0 } },
+    slots = { bld = { '/temp/x/slot_77.cdae', 5 } } })
+  serverSend({ type = 'turbines_tile', key = key, anchorId = 1, frame = { 39.0, -76.0, 0 },
+    data = { sid = 'edge', turbines = { { x = 1, y = 2, z = 3 } } } })
+  frames(3)
+  roads.onGeoTile = onGeo
+  T.check(not asked[1], 'edges: a road tile that comes after the level was left is not kept')
+  local gone = roads.takeSlotsGone('edge')
+  T.check(gone[1] and gone[1][1] == 77 and gone[1][2] == 5, 'edges: ... and its shape slot goes back to the server')
+  T.check(turbines.status().tiles == 0, 'edges: ... nor a wind turbine tile')
+
+  -- 3. the road state asked in our level comes when another map is loading: its grip is not that map's
+  local W = require('beamngEarth/winter')
+  serverSend({ type = 'snowstate', v = 1, lat = 39, lon = -76, roads = {}, bridges = {} })
+  frames(3)
+  T.check(W._state() == nil, 'edges: a road state that comes after the level was left is not taken')
+  core.onClientStartMission()
+  frames(2)
+  serverSend({ type = 'snowstate', v = 1, lat = 39, lon = -76, roads = {}, bridges = {} })
+  frames(3)
+  T.check(W._state() ~= nil, 'edges: ... in our level it is')
+
+  -- 4. a teleport during a teleport: the second place's graded block, then the first place's late one, both before the
+  -- second place's anchor is committed
+  st = core._state()
+  serverSend({ type = 'terrain_refresh', anchorId = 902, cx = 0, cy = 0, size = 1024, ter = 'second' })
+  serverSend({ type = 'terrain_refresh', anchorId = 901, cx = 0, cy = 0, size = 1024, ter = 'first' })
+  frames(3)
+  T.check(st.refreshLater and st.refreshLater.anchorId == 902,
+    'edges: the left place\'s late block does not take the place of the newer one\'s')
+  st.refreshLater = nil
+end
 T.done('test_core_stubbed')

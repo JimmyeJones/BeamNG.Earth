@@ -196,6 +196,20 @@ function M.configure(flags)
   end
 end
 
+-- A level loaded: a group whose materials went with the last one is prepared again (its files are there). forget(group)
+-- for each: trees.lua's catalog names it as ready.
+function M.onMissionStart(forget)
+  local matload = require('beamngEarth/matload')
+  for _, list in ipairs({ loaded, preparing }) do
+    for group in pairs(list) do
+      if not matload.there(M.materialNames(group)) then
+        list[group] = nil
+        if forget then forget(group) end
+      end
+    end
+  end
+end
+
 function M.catalog(group, incremental)
   if not M.available(group) or not texturesReady then return nil end
   if loaded[group] then return loaded[group] end

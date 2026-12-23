@@ -36,6 +36,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Going back to the BeamNG.Earth map after another map or the main menu, in the same game session, now looks like the first visit again: cliff rocks and cliff faces have their materials, the ground texture has the right size on the Low and Medium presets, and in winter the snow look and the thinner grass are there. Not tested in the game yet.
+- Leaving the map while it was still loading no longer carries things over: roads, buildings and wind turbines of the place you left are not kept for your next visit, and a wet or icy road from there cannot change the grip on another map. Not tested in the game yet.
+- Teleporting again while a teleport is still loading: the first place's finished ground can no longer push out the second place's, which left ground sticking through the roads there. Not tested in the game yet.
 - If the world server restarted while the 3D map looked at a far place, the map could no longer be closed and the car stayed frozen. It should now load the place again and close as usual. Not tested in the game yet.
 - Looking at a rainy or snowy place in the 3D map no longer changes the road your car stands on. Before, the car's dry road could still be wet for up to about 45 minutes after you closed the map (or a wet one dry), and in BeamMP its grip could be that of the place on the map. Not tested in the game yet.
 - The clock's time zone is your car's again as soon as the 3D map closes, instead of with the next weather update. Not tested in the game yet.

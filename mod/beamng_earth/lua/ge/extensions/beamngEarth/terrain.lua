@@ -880,8 +880,16 @@ function M.applyWet(slots)
   end
 end
 
+local levelObj = nil          -- the level's MissionGroup (a new object every level load)
 function M.onLevelChanged()
   materialsChecked = false
+  -- (the materials are new objects with the level's own values: nothing written to the last level's is on them; the
+  -- ground's detail textures kept the 1 m sizes on the 2 m ground of Low and Medium at a second visit)
+  -- (the same level still there, this extension loaded again: its materials keep what we wrote, so the notes stay too)
+  local mg = scenetree and scenetree.MissionGroup
+  local okI, id = pcall(function() return mg:getID() end)
+  if not okI or id ~= levelObj then M.looked, M.levelSizes, M.runtimeMade, M.overridden = {}, {}, {}, {} end
+  levelObj = okI and id or nil
   wetHave, wetOrig = {}, {}
   M.wetDirty = false
 end

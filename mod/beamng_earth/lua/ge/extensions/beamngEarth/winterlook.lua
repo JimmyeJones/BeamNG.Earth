@@ -81,6 +81,12 @@ function M.restore()
   pcall(function() require('beamngEarth/groundcover').setSnow(1) end)
 end
 
+-- Our level started: its snow layer and grass are the level's own again (restore at the last one's end, or no level yet
+-- when the server said hello), and the server sends its state only when it changes.
+function M.resume()
+  if M.snowy(M.state) then M.set(M.state) end
+end
+
 -- Another snow state live (dev / tests: the console or MCP, beamngEarth_winterlook is not an extension, so
 -- require('beamngEarth/winterlook').request('heavy')): the server textures what is shown again with it and answers with
 -- 'snow'. mode: a preset (dusting light heavy deep alpine spring), 'none' or 'real'; only while the server has winter on.
