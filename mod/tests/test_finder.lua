@@ -138,8 +138,21 @@ T.check(added and added.level == '/root/sandbox/other/', 'the Other ring: ' .. t
 T.check(added.uniqueID == 'beamngEarthFinder', 'a uniqueID: registered again (an extension reload) it replaces itself')
 local entries = {}
 added.generator(entries)
-T.check(#entries == 1 and type(entries[1].onSelect) == 'function' and entries[1].title == 'Nearest station',
-  'one Nearest station action')
+T.check(#entries == 2 and type(entries[1].onSelect) == 'function' and entries[1].title == 'Nearest station',
+  'the Nearest station action')
+do
+  local savedGps, on, toggles = F.gps, false, 0
+  F.gps = { autodrive = function() return on end, toggleAutodrive = function() toggles = toggles + 1 end }
+  entries = {}
+  added.generator(entries)
+  local off = entries[2].title
+  T.check(entries[2].uniqueID == 'beamngEarthAutodrive' and entries[2].onSelect()[1] == 'hide' and toggles == 1,
+    'the Autodrive action toggles it and closes the menu')
+  on, entries = true, {}
+  added.generator(entries)
+  T.check(entries[2].title ~= off, 'its title says what it does now: ' .. off .. ' / ' .. entries[2].title)
+  F.gps = savedGps
+end
 core_quickAccess = nil
 
 T.done('test_finder')

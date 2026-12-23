@@ -15,6 +15,8 @@
   "beamngEarth.controls.reportNote.desc": "Erfasst einen Screenshot, den Standort, Leistungsdaten und die Hardware. Öffnet ein Fenster für Kartenfehler, Leistungsprobleme, andere Fehler oder Ideen und speichert einen fertigen GitHub-Bericht (Ctrl+Shift+E).",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth: Leistungsprofil (30 s)",
   "beamngEarth.controls.reportBench.desc": "Zeichnet beim Fahren 30 Sekunden lang die Framezeiten auf und öffnet anschließend den Bericht über ein Leistungsproblem (Ctrl+Shift+Y).",
+  "beamngEarth.controls.autodriveToggle.title": "BeamNG.Earth: Automatisches Fahren ein / aus",
+  "beamngEarth.controls.autodriveToggle.desc": "Dein Fahrzeug folgt selbstständig der GPS-Route von der BeamNG.Earth-Karte; noch einmal: Du fährst selbst.",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth: Route zur nächsten Tankstelle oder Ladesäule",
   "beamngEarth.controls.nearestStation.desc": "Setzt das GPS-Ziel auf die nächste Tankstelle oder bei Elektroautos auf die nächste Ladesäule (Ctrl+Shift+Q). Die Kraftstoffwarnung zeigt die Taste an.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Weltkarte",
