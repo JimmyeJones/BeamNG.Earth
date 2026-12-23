@@ -260,7 +260,8 @@ def stuck(port):
 
 
 def _holder(root, asker):
-    """The server that holds this folder's lock: ("running", port) or ("stuck", port or None)."""
+    """The server that holds this folder's lock: ("running", port) or ("stuck", port or None);
+    None when it ended meanwhile (the last start's, still closing when the next one came)."""
     end = time.monotonic() + STUCK_S
     while True:
         ad = read(root)
@@ -268,6 +269,8 @@ def _holder(root, asker):
             return "running", ad[0]
         if ad is None and asker(USUAL) == ("new", None):    # (it could not write its file)
             return "running", USUAL
+        if not held(root):
+            return None
         if time.monotonic() >= end:
             return "stuck", ad and ad[0]
         time.sleep(0.2)         # (it only starts now, its file comes in a moment)
@@ -276,7 +279,9 @@ def _holder(root, asker):
 def blocker(root, asker=ask):
     """What stops a new server of this folder: ("running", port), ("stuck", port or None), or None."""
     if held(root):
-        return _holder(root, asker)
+        what = _holder(root, asker)
+        if what:
+            return what
     here = running_here(root, asker)        # (one from before the lock, or on a drive without locks)
     return here and ("running", here)
 
@@ -306,8 +311,10 @@ async def listen(start, port, root, port_of, log, asker=ask):
         except OSError as e:
             raise PortError(f"port {port}, set with --port, cannot be used on this PC: another program uses it, or "
                             f"Windows has reserved it. Leave --port out and a free one is picked. ({e})") from e
-    if await asyncio.to_thread(_take, root, sid) is False:
-        raise _refusal(await asyncio.to_thread(_holder, root, asker))
+    while await asyncio.to_thread(_take, root, sid) is False:
+        what = await asyncio.to_thread(_holder, root, asker)
+        if what:
+            raise _refusal(what)
     try:
         return await _listen(start, root, sid, port_of, log, asker)
     except BaseException:

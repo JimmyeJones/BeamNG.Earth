@@ -67,8 +67,24 @@ class TrimToEdgeTest(unittest.TestCase):
     def test_no_hole_between_them(self):
         for gap in (15.5, 14.0, 12.0, 10.5):
             a, b = self.halves(gap)
-            self.assertGreater(a + b, gap - 0.2, gap)
+            self.assertGreaterEqual(a + b + 2 * roadmesh.PARAPET_W, gap, gap)      # (the slabs end that far past the edges)
             self.assertLessEqual(a + b, gap + 0.01, gap)
+
+    def third(self, z, ground=False):
+        """m kept of the 22 m deck where a 4 m ramp or road at height z runs 10.5 m from its line, on the narrow deck's side."""
+        rb = [deck(f, v, [[0.0, y, h], [40.0, y, h], [80.0, y, h]])
+              for f, v, y, h in (("a", 22.0, 0.0, 20.9), ("b", 10.0, -15.5, 20.0), ("c", 4.0, -10.5, z))]
+        with mock.patch.object(roadmesh, "TRIM_CLEAR_M", 0.0):
+            if ground:
+                road = dict(rb.pop()[1], deck=False, fixed=False)
+                return -float(roadmesh.trim_overlaps(rb, ground=[road])[0][0][1][1, 1])
+            return -float(roadmesh.trim_overlaps(rb)[0][0][1][1, 1])
+
+    def test_not_low_over_a_third(self):
+        # (its concrete, PARAPET_W past the edge, ends where the ramp or road under it begins)
+        for ground in (False, True):
+            self.assertLessEqual(self.third(18.0, ground) + roadmesh.PARAPET_W, 8.5 + 1e-6, ground)
+        self.assertGreater(self.third(10.0, True), 9.8)        # (a truck fits under it)
 
     def test_alike_halfway_as_before(self):
         a, b = self.halves(10.0, w=(13.1, 13.1))

@@ -14,6 +14,15 @@ What changed in each release of BeamNG.Earth, newest first.
 - Driving fast, ground the game asked for and then gave up on (the car had already passed it) is no longer built: the next piece of ground no longer waits behind it. After a slow download this skipped up to 13 pieces in a row that would each have taken about 10 s. Not yet tested in the game.
 
 ### Fixed
+- Saved areas: adding or removing an area while its size is being counted no longer leaves a wrong total, or a wrong "enough room" answer, for up to 10 minutes.
+- BeamMP: the message that the server sets the time of day is shown again in every session, not only the first.
+- BeamMP: the soft slow-down no longer brakes another player's car while you are watching it.
+- Starting BeamNG.Earth again right after closing it no longer reports the old world server as stuck while it is still closing.
+- Roads: a server run with --surface off no longer leaves its different road ground behind for later normal runs.
+- Long piers and docks no longer have missing or doubled pieces where they cross from one map tile to the next, and a large pier with a street on it is no longer drawn only in part.
+- Streets beside underground and multi-storey car parks are no longer bent up or down by as much as 5 m: only car parks on the ground are levelled, and only where that moves the ground by 2 m or less.
+- Aisles of underground car parks no longer paint asphalt on the ground above them.
+- Small islands at the ends of undersea tunnels get the same height every time, whichever tunnel end is loaded first.
 - On a very busy PC the game no longer loses its world server for good. When the server could not keep up for several minutes, the game's position reports piled up until the game closed the connection ("outgoing queue limit exceeded"), and every place after that said "not connected". Now only the newest position waits, and the server skips positions that are already out of date and keeps answering while it catches up. If the connection does drop, the game gives a slow server longer to answer (up to 30 s instead of 4), connects again by itself, and a teleport that was under way is carried on. Not yet tested in the game.
 - A car no longer ends up stuck half on a road's edge or against a guardrail after a teleport, or when picked from the vehicle menu with no car yet, as on every BeamMP join. Once the roads around it are loaded, a car that stands in something solid, on uneven ground at a road's edge, across the road or within 3 m beside it is set in the nearest lane, facing along the road. A car standing free in open ground, one you have already driven, and one that comes back where you left it standing free all stay where they are. Not yet tested in the game.
 - Windows: starting while a screensaver is showing no longer crashes BeamNG.drive at its main menu. The app says so and waits until the screensaver is closed (two minutes at most). When the game does crash at its start, the app now says that it crashed and where its log is.

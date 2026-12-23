@@ -232,7 +232,8 @@ class ModelTest(unittest.TestCase):
         for code, face in source["faces"].items():
             n = "bne_eu_stop_" + code
             self.assertEqual(
-                hashlib.sha256((stops.ART / (code + ".svg")).read_bytes()).hexdigest(),
+                # (the art as committed: a Windows checkout with core.autocrlf has its line ends as CRLF)
+                hashlib.sha256((stops.ART / (code + ".svg")).read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
                 face["sha256"],
             )
             self.assertTrue((stops.OUT / (n + ".dae")).exists())

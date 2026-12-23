@@ -13,6 +13,7 @@ painters read anyway, and a neighbour's within the blend's reach: a lot by a cel
 cell not cached yet levels nothing and the block is not kept (revisit.fault). A ground() call by no lot costs one test
 of the cell's lots' boxes; a lot's plane is fitted when a point first comes near it.
 BNE_LOT_LEVEL=off: none."""
+import json
 import os
 from collections import OrderedDict
 
@@ -29,12 +30,26 @@ LOT_SLOPE_MAX = 0.08
 LOT_MAX_CUT_M = 2.0
 LOT_AREA_M2 = (150.0, 60000.0)
 LOT_CLASSES = ("parking",)
+# OSM parking= kinds that are no lot on the ground: the streets and the ground over an underground car park or round a
+# multi-storey one were bent to its plane (downtown Richmond, 37.5369,-77.4319: 5.3 m at its edge)
+LOT_NOT = frozenset({"underground", "multi-storey", "multistorey", "multi_storey", "multi-level", "rooftop"})
 
 
 PLANS = 4096        # the lots' planes kept (a dense cell has over 300 lots; ~3 kB each)
 BIN_M = 64.0        # a large ask's points are sorted into squares this wide, so each lot looks only at those by it
 BIN_MIN = 4096
 _TABLE = "_lot_table"
+
+
+def _kind(tags):
+    """OSM's parking= of a lot's tags (JSON text), "" without one."""
+    if '"parking"' not in tags:
+        return ""
+    try:
+        t = json.loads(tags)
+    except ValueError:
+        return ""
+    return str(t.get("parking") or "").strip().lower() if isinstance(t, dict) else ""
 
 
 class _Table:
@@ -45,9 +60,11 @@ class _Table:
         self.ids, self.rings, boxes = [], [], []
         cls = f.attrs.get("class")
         if cls is not None:
-            sub = f.attrs.get("subtype")
+            sub, tags = f.attrs.get("subtype"), f.attrs.get("tags")
             for i in np.flatnonzero(np.isin(np.asarray(cls).astype(str), LOT_CLASSES) & (f.kind == mapgeom.POLYGON)):
                 if sub is not None and str(sub[i]) == "apron":
+                    continue
+                if tags is not None and _kind(str(tags[i])) in LOT_NOT:
                     continue
                 parts = f.parts(i)
                 if not parts or not parts[0] or len(parts[0][0]) < 3:

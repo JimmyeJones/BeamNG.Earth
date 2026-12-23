@@ -466,6 +466,7 @@ end
 
 local function onLevel()
   clock, graceUntil, bigMapUntil, mission, pending = 0, M.GRACE_S, 0, false, nil
+  rulesNoticeAt = nil           -- (a time on the last level's clock: the toast stayed away until this one passed it)
   inOurLevel = getCurrentLevelIdentifier and getCurrentLevelIdentifier() == M.LEVEL_ID or false
 end
 M.onClientStartMission = onLevel

@@ -309,6 +309,15 @@ run(sky.MISSION_SETUP_S + 1)
 check(#toasts == 1 and near(tod.time, realTime(), 1e-9), 'again within a minute: put back, no second toast')
 sky.onClientEndMission()
 check(not sky.serverRules() and sky.effectiveMode() == 'manual', 'the session over: the player\'s own mode again')
+-- ... and the next session tells again: the toast's clock starts over with the level's (it stayed at the last session's,
+-- so a second session's changes were put back without a word until its clock had passed that)
+sky.onClientStartMission()
+sky.setServerRules(true)
+run(sky.GRACE_S + 1)
+core_environment.setTimeOfDay({ time = 0.3 })
+run(sky.MISSION_SETUP_S + 1)
+check(#toasts == 2 and near(tod.time, realTime(), 1e-9), 'the next session: put back, and said once more')
+sky.onClientEndMission()
 sky.setMode('real')
 
 -- the sun's elevation (GitHub #874: the map's badge shows the moon at night). Paris on the June solstice: about
