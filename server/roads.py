@@ -1082,7 +1082,7 @@ def _facts_load(feats, kind, extra):
 # (bakepack.py), in place of the code hash; the plans' key holds it too (plancache.plans_format). Bump it whenever a
 # change makes other facts (level ranges, specs, lane flow, grade separations or their inputs' rules), or players keep
 # the old ones; tests/test_bake_formats.py fails until it is bumped.
-FACTS_FORMAT = 48     # 48 (fix-decks5, with fix-lanewalls): wide links' lane width (LINK_M), decks' floors at joints; 47 (fix-rev-morning): a short tunnel piece at a longer tunnel's mouth kept from its joint on, whichever way it is drawn (_portals_under_streets); 45 (fix-tunnelmerge; 43 and 44 are fix-decks5's and fix-lanewalls' own): a merging tunnel's portal stays under the street over it (_portals_under_streets); 42 (integ-1223b, 2026-12-22): a neighbour cell's bridge counted once in the rule ranges, narrow town sides get their lanes back; 41 (integ-1223): 39 and 40 together, 2026-12-22; 40 (the roads3 branch's): a road's specs the same in every cell: the home copy's ramp junction for its lane count, the kernel's dual in each road's own frame and with the other cells' carriageways as partners (_dual_context), nameless motorways' room in _motorway_rooms (earthfast 845), 2026-12-22; 39 (fix-ramps): the two sides of a divided rural road give up their paved strips before their median, their lanes last, one width and median in every cell (_divided_rooms), 2026-12-22; 38 (the roads2 branch's): the width rules that read a road's neighbours read every cell the road spans (roads._context_layers: _through_driveway, _slip_lanes, _motorway_rooms, the same width in every copy), an unpaired named motorway capped beside another at its level and mapped lanes in Python not the kernel (kernel 821), a named service street's kind its own mapped surface, 2026-12-22; 37 (merged): the specs of kernel 740 (slip roads under trunk class, two-way roads paired only beside another) and the named service streets' width, 2026-12-22; 36: two nameless one-way motorway carriageways side by side share the room between them (dual_carriageways, earthfast 780: I-581 in Roanoke), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
+FACTS_FORMAT = 49     # 49 (fix-tunnelmerge): an underwater tunnel's dry stretches buried under flat ground, ramps tied down to them, a few metres of full tunnel beside a box a box; 48 (fix-decks5, with fix-lanewalls): wide links' lane width (LINK_M), decks' floors at joints; 47 (fix-rev-morning): a short tunnel piece at a longer tunnel's mouth kept from its joint on, whichever way it is drawn (_portals_under_streets); 45 (fix-tunnelmerge; 43 and 44 are fix-decks5's and fix-lanewalls' own): a merging tunnel's portal stays under the street over it (_portals_under_streets); 42 (integ-1223b, 2026-12-22): a neighbour cell's bridge counted once in the rule ranges, narrow town sides get their lanes back; 41 (integ-1223): 39 and 40 together, 2026-12-22; 40 (the roads3 branch's): a road's specs the same in every cell: the home copy's ramp junction for its lane count, the kernel's dual in each road's own frame and with the other cells' carriageways as partners (_dual_context), nameless motorways' room in _motorway_rooms (earthfast 845), 2026-12-22; 39 (fix-ramps): the two sides of a divided rural road give up their paved strips before their median, their lanes last, one width and median in every cell (_divided_rooms), 2026-12-22; 38 (the roads2 branch's): the width rules that read a road's neighbours read every cell the road spans (roads._context_layers: _through_driveway, _slip_lanes, _motorway_rooms, the same width in every copy), an unpaired named motorway capped beside another at its level and mapped lanes in Python not the kernel (kernel 821), a named service street's kind its own mapped surface, 2026-12-22; 37 (merged): the specs of kernel 740 (slip roads under trunk class, two-way roads paired only beside another) and the named service streets' width, 2026-12-22; 36: two nameless one-way motorway carriageways side by side share the room between them (dual_carriageways, earthfast 780: I-581 in Roanoke), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
 
 
 # The measured widths' specs' own version (road_specs with widths: in their facts key's extra, beside FACTS_FORMAT, so
@@ -8279,6 +8279,7 @@ BURY_NEED_M = 6.5       # m a buried tunnel's floor lies under the ground over i
                         # roof and soil (8.5 m for a full tube dug the replays' lid junctions 2-3 m under their trenches)
 BURY_RUN_M = 150.0      # m of flat ground the hull leaves open, at least, to bury a tunnel under it (shorter: a box
                         # under a shallow mound, Goeschenen's, portal_cover)
+BURY_FIT_M = 0.25        # (... short of it by the solve's own easing: subsea._buried's)
 BURY_OPEN_M = 6.0       # m: a buried tunnel is covered where its box (MAJOR_LOW_H) fits under the ground with soil over
                         # it; up to there the ramp is an open trench (a 5 m box under 4 m of street stood through it)
 GAP_CLOSE_M = 40.0      # m: an open gap this short between two covered sections of a tunnel is covered ...
@@ -12917,6 +12918,27 @@ UW_SHUT_COVER = TUNNEL_OPEN_COVER
 UW_ROOF_FIT = os.environ.get("BNE_UW_ROOF_FIT", "on").strip().lower() not in ("0", "off", "false", "no")
 
 
+def _uw_buried(kinds, cover, joined, s=None):
+    """_uw_shut for a part of a network buried under flat ground (subsea._buried): a box (1) wherever one fits under the
+    ground (BURY_OPEN_M over the floor, as a buried tunnel's on land), the way down to it from a portal open, and between
+    its closed stretches and joints with UW_SHUT_COVER all along. Also (s: the arcs) a pit in the ground between two closed
+    stretches less than BURY_RUN_M apart, whatever is left over the floor there: the map's tunnel goes on through it, the
+    streets over it (I-93 at 42.36315, -71.05720: they stood in its lanes, 6 m high). Pure."""
+    k = np.asarray(kinds, np.int64)
+    cover = np.asarray(cover, np.float64)
+    k = np.where((k == 0) & (cover >= BURY_OPEN_M - BURY_FIT_M), 1, k)
+    # (_uw_shut's closed samples are full ones; a part open from joint to joint is closed too)
+    got = _uw_shut(np.r_[2 if joined[0] else 0, np.where(k > 0, 2, 0), 2 if joined[1] else 0], np.r_[np.inf, cover, np.inf],
+                   (False, False), UW_SHUT_COVER)[1:-1]
+    k = np.where((k == 0) & (got > 0), 1, k)
+    if s is not None:
+        shut = np.r_[-1 if joined[0] else [], np.flatnonzero(k > 0), len(k) if joined[1] else []].astype(np.int64)
+        for a, b in zip(shut[:-1], shut[1:]):
+            if b > a + 1 and s[min(b, len(k) - 1)] - s[max(a, 0)] < BURY_RUN_M:
+                k[a + 1:b] = 1
+    return k
+
+
 def _uw_shut(kinds, cover, joined, need):
     """kinds (0 open, 2 full: an underwater network part's dry sections) with each open run shut (1) whose ends are
     both closed (a covered sample beside it, or the part's end at a joint: joined (start, end)) and whose cover (over
@@ -13426,18 +13448,20 @@ class TunnelProfiles(BridgeProfiles):
         with self.lock:
             return bool(self._drowned.get(pid))
 
-    def _chain_pins(self, comp, pool, ground):
+    def _chain_pins(self, comp, pool, ground, wet=None):
         """{key: (start, end)}: the floor height (this frame's z, NaN at a portal) at each end of the chain comp's parts
         where the tunnel goes on inside the hill: a joint with another part of it, or a closed end
         (earthfast.tunnel_chain_nodes over the whole network, on the raw ground alone, so every process gets the
-        same). A part's ends at the ground were joints too: a tunnel split anywhere climbed out of the hill to the
+        same). wet ({key: (xy, floor, width)}): the buried parts of the underwater networks among them, solved before
+        (subsea._buried): an end inside one's lanes that no road on the ground goes on from lies on its floor (Boston's
+        ramps joining I-93 between its ends: they ran 4 m over it, their floors through its room). A part's ends at the ground were joints too: a tunnel split anywhere climbed out of the hill to the
         split (GitHub #1160 #1161; Tromsø's roundabouts inside the mountain drawn on its top, GitHub #490 too). Also
         kept as geodetic heights per part (part_pins: the grading's). Nothing for a part alone (CHAIN_PINS off: none)."""
         keys = [k for k in sorted(comp) if len(pool[k][1]) >= 2]
         out = {}
         if not CHAIN_PINS:
             return out
-        if len(keys) < 2:
+        if len(keys) < 2 and not (keys and wet):
             return out
         import fast
         fast.require(248, "tunnel_chain_nodes")
@@ -13576,7 +13600,15 @@ class TunnelProfiles(BridgeProfiles):
                 ksr.append(srs[i][lo_:hi_])
         kstarts = np.r_[0, np.cumsum([len(x) for x in kss])].astype(np.int64)
         node_g = np.asarray(gfn(nodes_xy), np.float64)
-        fixed = np.where(approach, node_g, np.nan)
+        onto = np.full(n, np.nan)       # (wet: the floor of the underwater part a node lies on)
+        for k in sorted(wet or {}):
+            wxy, wz, ww = wet[k]
+            near, wfl, beside = tubejoins._onto(nodes_xy, np.c_[wxy, wz])
+            on = beside & (near < ww / 2) & ~road_at & ~np.isfinite(onto) & (wfl < node_g - TUNNEL_OPEN_COVER)
+            onto[on] = wfl[on]
+        held = np.isfinite(onto)
+        approach |= held
+        fixed = np.where(held, onto, np.where(approach, node_g, np.nan))
         args = (int(n), np.asarray(kea, np.int64), np.asarray(keb, np.int64), kstarts,
                 np.ascontiguousarray(np.concatenate(kss)), np.ascontiguousarray(np.concatenate(kgs)),
                 np.ascontiguousarray(np.concatenate(ksl)), np.ascontiguousarray(np.concatenate(ksr)),
@@ -13592,7 +13624,7 @@ class TunnelProfiles(BridgeProfiles):
                     self.__dict__.setdefault("_net_buried", set()).update(self._part_id(k) for k in keys)
         # pinned: a node inside (not a portal) the network solved; a free single end the kernel made a portal at its
         # ground keeps the part's own end (its graded ground)
-        pin = np.isfinite(z) & ~approach & ~((deg == 1) & (np.abs(z - node_g) < 1e-6))
+        pin = np.isfinite(z) & (held | (~approach & ~((deg == 1) & (np.abs(z - node_g) < 1e-6))))
         _la, _lo, h = self.frame.enu_to_geodetic(nodes_xy[:, 0], nodes_xy[:, 1], np.where(pin, z, 0.0))
         h = np.where(pin, np.asarray(h, np.float64), np.nan)
         zz = np.where(pin, z, np.nan)
@@ -13688,7 +13720,9 @@ class TunnelProfiles(BridgeProfiles):
         shut = {}
         dry = [k for k in comp if k not in underwater_floors]
         # (bores solved each on its own, subsea._apart: the dry networks among them keep their joints inside the hill)
-        pins = self._chain_pins(dry, pool, ground) if dry and (
+        pins = self._chain_pins(dry, pool, ground, {
+            k: (np.asarray(pool[k][1], np.float64)[:, :2], underwater_floors[k], pool[k][0].width)
+            for k in comp if k in getattr(underwater_floors, "buried", ())}) if dry and (
             len(dry) == len(comp) or getattr(underwater_floors, "apart", False)) else {}
         # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
         uw_box = UNDERWATER_BOX and olds is not None and not getattr(self._tls, "no_box", False)
@@ -13753,7 +13787,14 @@ class TunnelProfiles(BridgeProfiles):
                     if UW_SHUT_ON:
                         joined = tuple(jdeg.get(e, 0) > 1 or (k, bool(n_)) in mid_joins
                                        for n_, e in enumerate(jends.get(k, (None, None))))
-                        kinds = _uw_shut(kinds, cover_ground - floor, joined, UW_SHUT_COVER)
+                        if k in getattr(underwater_floors, "buried", ()):
+                            kinds = _uw_buried(kinds, cover_ground - floor, joined, s)
+                        else:
+                            kinds = _uw_shut(kinds, cover_ground - floor, joined, UW_SHUT_COVER)
+                        # (a few metres of full tunnel beside a box are the box too, as on land: Fort McHenry's bore
+                        # stood 6.8 m high for its last 8 m, its 1.75 m of wall over the street beside it, 39.26456,
+                        # -76.58951, and its mouth's collar in a lane of the other bore's road, 39.26445, -76.58969)
+                        kinds = _shallow_full_low(s, cover_ground, floor, kinds)[1]
                     if ROAD_LID_ON:         # (its floor is the water's to say: no dip, but down from a portal, _lid_fall)
                         kinds_was = kinds
                         free = [e for e in (0, 1) if UW_LID_APPROACH and not mid_joins and k not in approaches
@@ -13789,6 +13830,10 @@ class TunnelProfiles(BridgeProfiles):
                     dug = self._race_dig(pool[k][0], xy, s, floor, kinds, ground)
                     if dug is not None:
                         floor, kinds, race_cap = dug
+            if not underwater and lower is not None and k in lower and float(np.max(lower[k])) > tubejoins.TIE_M:
+                # (tied down to a buried tunnel's floor: under the ground there, no trench 7 m deep across the streets)
+                kinds = _uw_buried(kinds, (g if gc is None else gc) - (floor - lower[k]),
+                                   tuple(jdeg.get(e, 0) > 1 for e in jends.get(k, (None, None))))
             secs, i = [], 0
             while i < len(kinds):
                 j = i
@@ -13913,7 +13958,8 @@ class TunnelProfiles(BridgeProfiles):
                 *(tips - np.asarray(pool[k][1], np.float64)[-e, :2]).T).min() > CHAIN_PORTAL_M)
             got = tubejoins.lowered([
                 {"xy": np.asarray(pool[k][1], np.float64)[:, :2], "z": z, "shut": shut[k], "w": pool[k][0].width,
-                 "level": pool[k][3], "ends": jends[k], "free": (free(k, 0), free(k, 1))}
+                 "level": pool[k][3], "ends": jends[k], "free": (free(k, 0), free(k, 1)),
+                 "deep": k in getattr(underwater_floors, "buried", ())}
                 for k, z in zip(comp, out) if k in shut])
             got = {k: v for k, v in zip(keys, got) if len(v) and float(v.max()) > 0.02}
             if got:
