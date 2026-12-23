@@ -10833,8 +10833,11 @@ class BridgeProfiles:
         return ground
 
     def _ground(self, xy):
+        import grading
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
-        return self.frame.geodetic_to_enu(la, lo, np.asarray(self.elev(la, lo), np.float64))[2]
+        with grading.deck_ground_read():
+            z = np.asarray(self.elev(la, lo), np.float64)
+        return self.frame.geodetic_to_enu(la, lo, z)[2]
 
     specs_of = staticmethod(lambda feats: bridge_specs(feats))
     parts_of = staticmethod(lambda feats, i: bridge_parts(feats, i))
