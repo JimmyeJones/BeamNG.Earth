@@ -93,6 +93,22 @@ class _Records(queue.Queue):
 
 
 class _Listener(QueueListener):
+    def _monitor(self):
+        """QueueListener's, but a record handled is let go before the next one is waited for: an exception among its
+        arguments holds every frame it came through, and the last record of an idle process kept a whole map cell's
+        planning alive with it (56 MB, a Richmond road process, 2026-12-23)."""
+        while True:
+            try:
+                record = self.dequeue(True)
+                if record is self._sentinel:
+                    self.queue.task_done()
+                    break
+                self.handle(record)
+                self.queue.task_done()
+            except queue.Empty:
+                break
+            record = None
+
     def enqueue_sentinel(self):
         self.queue.put(self._sentinel)  # shutdown may find a full queue
 

@@ -224,6 +224,15 @@ def _ring_dist(ring, pts):
     return dnp.hypot(qx - pts[:, None, 0], qy - pts[:, None, 1]).min(1)
 
 
+def _every(ring, step):
+    """The ring's corners and the points between them no more than step apart."""
+    out = []
+    for a, b in zip(ring, np.roll(ring, -1, axis=0)):
+        n = max(1, int(math.ceil(float(dnp.hypot(b[0] - a[0], b[1] - a[1])) / step)))
+        out.append(a + (b - a) * (np.arange(n) / n)[:, None])
+    return np.vstack(out)
+
+
 class YardPlan:
     """One station's level yard: its rings (local metres round lat0, lon0) and the plane z = z0 + gx x + gy y."""
 
@@ -265,6 +274,13 @@ class YardPlan:
         if max_cut is not None:
             moved = z[keep] - (z0 + (pts[keep, 0] - mx) * gxy[0] + (pts[keep, 1] - my) * gxy[1])
             if float(np.abs(moved).max()) > max_cut:
+                self.plane = None
+                return
+            # (and at its outline, where the ground blends back over FLAT_BLEND_M: a bank along one edge is few samples,
+            # left out above as a tree is, and was cut 3-4 m, 37.5389,-77.4424)
+            q = np.concatenate([_every(r, step) for r in self.rings])
+            zq = np.asarray(dem_sample(self.lat0 + q[:, 1] / 110574.0, self.lon0 + q[:, 0] / self.kx), float).ravel()
+            if float(np.abs(zq - (z0 + (q[:, 0] - mx) * gxy[0] + (q[:, 1] - my) * gxy[1])).max()) > max_cut:
                 self.plane = None
 
     def inside(self, pts):

@@ -5,6 +5,11 @@ The world server's own process makes a small shared memory block (init) before i
 it by name (the environment, BNGE_NETSTATE) and each takes a slot: its pid, the requests it has in flight and the bytes
 it has received. netfetch marks every request (begin / end); the server's process sums the slots (snapshot) for the
 mod's load_progress. Best effort everywhere: no block, a full table or any error only means nothing is shown.
+
+The same slot says what a process waits for, for the pools' hung-job watch (pools.RespawningPool.overdue): downloads of
+its own, or work another process holds the lock of (waiting_for; xproc.once). A worker waiting for a slow connection
+uses no CPU and was taken for a hung one: six road processes were killed at once, 300 s into a first load over a slow
+connection, with all they had loaded (2026-12-22).
 """
 import os
 import struct
@@ -16,8 +21,10 @@ SLOTS = 96
 # pid, requests in flight, bytes received, last change (time.time), and what the loading line names (the user,
 # 2026-11-11: players with gigabit lines read "1 MB/s" as their connection; it is the photo hosts' request limits):
 # the host most of this process's requests are on now (its index in hosts(), -1: none), how many, and how many of its
-# requests wait for our own per-host limit (netfetch._acquire)
-SLOT = struct.Struct("<qqqdiii")
+# requests wait for our own per-host limit (netfetch._acquire); then the time of its last request that went out or came
+# back, and the processes it waits for now (waiting_for: WAITS at most, 0: none)
+WAITS = 4
+SLOT = struct.Struct("<qqqdiiid%dq" % WAITS)
 STALE_S = 120.0                         # a slot not changed this long with nothing in flight may be taken over
 
 _shm = None
@@ -28,6 +35,8 @@ _active = 0
 _bytes = 0
 _per_host = {}          # host -> [in flight, waiting for our limit]
 _waiting = 0
+_moved = 0.0            # time.time() of this process's last request begun or ended
+_for = {}               # thread id -> the process it waits for
 _HOSTS = None
 
 
@@ -109,22 +118,30 @@ def _attach():
     return _shm
 
 
+def _gone(pid):
+    try:
+        import xproc
+        return not xproc.alive(pid)
+    except Exception:
+        return True
+
+
 def _claim(shm):
-    """This process's slot: its own, else a free or stale one (pid written into it)."""
+    """This process's slot: its own, else a free one or one of a process gone (pid written into it)."""
     global _slot
     pid = os.getpid()
     now = time.time()
     first = None
     for i in range(SLOTS):
-        p, act, _b, at, _t, _n, _w = SLOT.unpack_from(shm.buf, i * SLOT.size)
+        p, act, _b, at = SLOT.unpack_from(shm.buf, i * SLOT.size)[:4]
         if p == pid:
             _slot = i
             return i
-        if first is None and (p == 0 or (act <= 0 and now - at > STALE_S)):
+        if first is None and (p == 0 or (act <= 0 and now - at > STALE_S and _gone(p))):
             first = i
     if first is None:
         return None
-    SLOT.pack_into(shm.buf, first * SLOT.size, pid, 0, 0, now, -1, 0, 0)
+    SLOT.pack_into(shm.buf, first * SLOT.size, pid, 0, 0, now, -1, 0, 0, 0.0, *[0] * WAITS)
     _slot = first
     return first
 
@@ -137,15 +154,18 @@ def _write():
     if i is None:
         return
     t, n = _top()
-    SLOT.pack_into(shm.buf, i * SLOT.size, os.getpid(), _active, _bytes, time.time(), t, n, _waiting)
+    on = sorted(set(_for.values()))[:WAITS]
+    SLOT.pack_into(shm.buf, i * SLOT.size, os.getpid(), _active, _bytes, time.time(), t, n, _waiting, _moved,
+                   *on, *[0] * (WAITS - len(on)))
 
 
 def begin(host=None):
     """A request of this process went out (netfetch)."""
-    global _active
+    global _active, _moved
     try:
         with _lock:
             _active += 1
+            _moved = time.time()
             if host:
                 _per_host.setdefault(host, [0, 0])[0] += 1
             _write()
@@ -155,9 +175,10 @@ def begin(host=None):
 
 def end(nbytes=0, host=None):
     """It came back (nbytes received) or failed."""
-    global _active, _bytes
+    global _active, _bytes, _moved
     try:
         with _lock:
+            _moved = time.time()
             _active = max(0, _active - 1)
             _bytes += int(nbytes or 0)
             if host and host in _per_host:
@@ -185,6 +206,56 @@ def wait(host, on):
         pass
 
 
+def waiting_for(pid):
+    """This thread waits for work process pid is doing (xproc.once: its lock's holder), or for none any more (None)."""
+    me = threading.get_ident()
+    try:
+        with _lock:
+            if _for.get(me) == (pid or None):
+                return
+            if pid:
+                _for[me] = int(pid)
+            else:
+                del _for[me]
+            _write()
+    except Exception:
+        pass
+
+
+def _states():
+    """pid -> (requests in flight or waiting for our limits, time of its last one, the processes it waits for)."""
+    shm = _attach()
+    out = {}
+    for i in range(SLOTS if shm is not None else 0):
+        r = SLOT.unpack_from(shm.buf, i * SLOT.size)
+        if r[0]:
+            out[r[0]] = (max(0, r[1]) + max(0, r[6]), r[7], [p for p in r[8:] if p > 0])
+    return out
+
+
+def waits(pids, within=0.0, now=None):
+    """(downloading, others) of processes pids: downloading a (pid, requests) of one of them, or of a process one of
+    them waits for (through any number of others), that has requests out or had one within the last `within` s, else
+    None; others: the processes waited for. (None, []) without the block."""
+    now = time.time() if now is None else now
+    try:
+        st = _states()
+    except Exception:
+        return None, []
+    todo, seen, down = list(pids), set(), None
+    own = set(todo)
+    while todo:
+        p = todo.pop(0)
+        if p in seen:
+            continue
+        seen.add(p)
+        n, moved, on = st.get(p, (0, 0.0, ()))
+        if down is None and (n > 0 or now - moved < within):
+            down = (p, n)
+        todo += on
+    return down, sorted(seen - own)
+
+
 def snapshot(detail=False):
     """(requests in flight, bytes received) summed over the server's processes; (0, 0) without the block. detail: also
     the host most requests are on across them (None) and how many requests wait for our own limits."""
@@ -195,7 +266,7 @@ def snapshot(detail=False):
     by = {}
     try:
         for i in range(SLOTS):
-            p, a, b, _at, t, n, w = SLOT.unpack_from(shm.buf, i * SLOT.size)
+            p, a, b, _at, t, n, w = SLOT.unpack_from(shm.buf, i * SLOT.size)[:7]
             if p:
                 act += max(0, a)
                 got += max(0, b)

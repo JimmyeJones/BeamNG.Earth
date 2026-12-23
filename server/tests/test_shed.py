@@ -341,6 +341,46 @@ class TreeBudgetTest(unittest.TestCase):
             self.assertTrue(budget.tree_publish(200.0, now=now + budget.TREE_FRESH_S + 1))
         self.assertEqual(budget.tree_total(now=now + budget.TREE_FRESH_S + 1)[1], 2)
 
+    def test_the_table_is_what_was_measured(self):
+        """tree_sync (memwatch, every check): a process gone counts no more at once, not TREE_FRESH_S later; one in a
+        job longer than that still does, with its memory now."""
+        self.assertTrue(budget.tree_init())
+        now = 1000.0
+        for pid, mb in ((101, 900.0), (102, 1500.0), (103, 300.0)):
+            budget._tree_slot = None
+            with mock.patch.object(os, "getpid", return_value=pid):
+                self.assertTrue(budget.tree_publish(mb, now=now))
+        budget.tree_sync({101: 1000.0, 103: 300.0, 104: 50.0}, now=now + 1)
+        self.assertEqual(budget.tree_total(now=now + 1), (1300.0, 2), "102 ended; 104 has written nothing yet")
+        later = now + budget.TREE_FRESH_S + 60
+        budget.tree_sync({101: 2000.0, 103: 300.0}, now=later)
+        self.assertEqual(budget.tree_total(now=later), (2300.0, 2), "no job of theirs ended meanwhile")
+
+    def test_an_idle_process_answers_whatever_its_share(self):
+        """A request for the processes over 2000 MB: an idle one at 800 MB drops its caches too, once until its next
+        job; not one that just ended a job, nor one under SHED_FLOOR_MB, nor for a request long past."""
+        import time
+        budget.SHED_MB, budget.LOW_FREE_GB, budget.TREE_MB = 0, 0.0, 10000
+        self.assertTrue(budget.tree_init())
+        mem = [800.0]
+        with mock.patch.object(budget, "memory_mb", side_effect=lambda *a, **k: mem[0]), \
+                mock.patch.object(budget, "_asked_seen", 0), mock.patch.object(budget, "_idle_answered", False), \
+                mock.patch.object(budget, "_last_job_end", time.monotonic()):
+            self.assertTrue(budget.shed_ask(2000.0))
+            self.assertFalse(budget.asked_idle_shed(), "a job ended just now")
+            budget._last_job_end -= budget.IDLE_ASK_S + 1
+            mem[0] = budget.SHED_FLOOR_MB - 1.0
+            self.assertFalse(budget.asked_idle_shed(), "little to give")
+            mem[0] = 800.0
+            self.assertTrue(budget.asked_idle_shed())
+            self.assertEqual(self.calls, [1])
+            budget._last_shed = None
+            budget.shed_ask(2000.0)
+            self.assertFalse(budget.asked_idle_shed(), "nothing new kept since")
+            budget._idle_answered = False
+            with mock.patch.object(budget, "ASK_KEEP_S", -1.0):
+                self.assertFalse(budget.asked_idle_shed(), "asked long ago")
+
     def test_no_table(self):
         os.environ.pop(budget.TREE_ENV, None)
         budget.tree_close()

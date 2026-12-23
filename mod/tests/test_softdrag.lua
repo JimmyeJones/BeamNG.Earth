@@ -71,6 +71,22 @@ D.setEnabled(false)
 T.check(not D.enabled(), 'single player, setting off: off')
 MPCoreNetwork = { isMPSession = function() return true end }
 T.check(D.enabled(), 'BeamMP: on whatever the setting (the hold there is an instant stop)')
+-- ... our own car only: while the camera follows another player's car (their game drives it), it is never braked
+local braked = 0
+local function car(id)
+  return { getID = function() return id end, getPosition = function() return { x = 900, y = 0, z = 0 } end,
+    getVelocity = function() return { x = 45, y = 0, z = 0 } end,
+    applyClusterVelocityScaleAdd = function() braked = braked + 1 end }
+end
+MPVehicleGE = { isOwn = function(id) return id == 1 end }
+D.reset()
+for i = 1, 30 do D.update(car(1), box, 1000, i / 60) end
+T.check(braked > 0 and D.active(), 'BeamMP: our own car is braked')
+braked = 0
+for i = 31, 60 do D.update(car(2), box, 1000, i / 60) end
+T.check(braked == 0 and not D.active(), 'BeamMP: another player\'s car is left alone, no slow-down line')
+MPVehicleGE = nil
+D.reset()
 MPCoreNetwork = nil
 D.setEnabled(true)
 T.check(D.enabled(), 'the setting on: on')

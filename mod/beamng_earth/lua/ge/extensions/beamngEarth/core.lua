@@ -3656,6 +3656,8 @@ local function onUpdate(dtReal, dtSim)
   end
   -- the governor's frame opens first: its clock is the wall time since the last onUpdate (hptimer)
   local cover = M._loadCover()
+  local bt = package.loaded['beamngEarth/baretrees']
+  if bt then bt.cover = cover and true or false end     -- (new tree tints' far pictures: baked behind the cover)
   gov:setFarCap(governor.FAR_CAP_MS)    -- (PR #1128's far cap; FAR_CAP_MS 0: off, the old behaviour as a whole)
   gov:setLoading(cover or st.slowFor > SLOW_S)
   gov:setCover(cover and M._cover.GOV)   -- (governor.lua: the cover's budget, frame cap and heavy slots)

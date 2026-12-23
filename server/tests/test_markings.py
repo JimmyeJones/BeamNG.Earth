@@ -126,6 +126,32 @@ class BuswayStripeTest(unittest.TestCase):
         self.assertIn(("lane", False), drawn, "the bus lane's boundary is solid")
 
 
+class MarkedLocalTest(unittest.TestCase):
+    """An unclassified road with mapped lanes and a highway's speed is striped as a tertiary one in the Americas."""
+    LINE = np.array([[0.0, 0, 0], [80.0, 0, 0]])
+
+    def drawn(self, country="US", osm=None, **kw):
+        sp = roads.Spec(6.0, "paved", False, "unclassified", False)._replace(**dict(dict(lanes=2, kmh=88.5), **kw))
+        return roads.extras(sp, self.LINE, -79.7, country=country, osm=osm)
+
+    def centre(self, *a, **kw):
+        return any(lk.get("kind") == "centre" for lk, _, _ in self.drawn(*a, **kw))
+
+    def test_striped_like_the_tertiary_road_it_continues(self):
+        tert = roads.Spec(6.0, "paved", False, "tertiary", False)._replace(lanes=2, kmh=88.5)
+        want = roads.extras(tert, self.LINE, -79.7, country="US")
+        self.assertTrue(self.centre())
+        self.assertEqual([(lk, w, np.asarray(ln).tolist()) for lk, w, ln in self.drawn()],
+                         [(lk, w, np.asarray(ln).tolist()) for lk, w, ln in want])
+
+    def test_others_stay_bare(self):
+        self.assertFalse(self.centre(lanes=0))
+        self.assertFalse(self.centre(lanes=1))
+        self.assertFalse(self.centre(kmh=56.0))
+        self.assertFalse(self.centre(osm={"lane_markings": "no"}))
+        self.assertFalse(self.centre(country="GB"))
+
+
 class SwedenTest(unittest.TestCase):
     LINE = np.array([[0.0, 0, 0], [118, 0, 0]])     # (no dash ends right at its end)
 

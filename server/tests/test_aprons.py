@@ -154,6 +154,17 @@ class ApronTest(unittest.TestCase):
         self.assertTrue(p.contains_points(np.array([[20.0, stall - 0.2], [20.0, -stall + 0.2]])).all())
         self.assertFalse(p.contains_points(np.array([[20.0, stall + 1.5]]))[0])
 
+    def test_an_underground_aisle_paves_nothing(self):
+        roads = feats("roads", [(mapgeom.LINE, [(0, 0), (40, 0)]), (mapgeom.LINE, [(0, 60), (40, 60)])],
+                      **{"class": ["service"] * 2, "subtype": ["road"] * 2, "subclass": ["parking_aisle"] * 2})
+        roads.rules["flags"] = mapgeom.RuleTable(np.array([0, 1], np.int32), np.array(["is_tunnel", "is_tunnel"]),
+                                                 np.array([0.0, 0.0], np.float32), np.array([1.0, 0.5], np.float32))
+        md = md_with([box(300, 300, 20, 20)], ["house"], roads=roads)
+        f = aprons.cell_features(md, self.key)
+        self.assertEqual(len(f), 1)                                 # (the second one's half on the ground)
+        self.assertTrue(covers(f, [(30, 60), (22, 60)]).all())
+        self.assertFalse(covers(f, [(20, 0), (30, 0), (10, 60)]).any())
+
     def test_waits_for_its_layers(self):
         md = md_with([box(-10, -10, 20, 20)], ["commercial"], missing=("places",))
         self.assertIsNone(aprons.cell_features(md, self.key))

@@ -1141,7 +1141,7 @@ class LidApproachTest(unittest.TestCase):
 
     NEED = roads.TUNNEL_LOW_H + roads.BORE_FIT_M
 
-    def solve(self, over, end_z=0.0, road=lambda d: 0.0 * d, length=60.0, extra=(), free=(1,), n=26):
+    def solve(self, over, end_z=0.0, road=lambda d: 0.0 * d, length=60.0, extra=(), free=(1,), n=26, floor=None, **kw):
         """_road_lids of a level tunnel of (n - 1) * 4 m along +x, its end's height end_z, the road going on from it
         (length m, its surface road(d) at d m out) and the crossings over [(m before the end, half width, height)]."""
         s = np.arange(n) * 4.0
@@ -1158,10 +1158,12 @@ class LidApproachTest(unittest.TestCase):
         tp._stage_ground = lambda pts: np.array(
             [min(over, key=lambda c: abs(L - c[0] - p[0]))[2] for p in np.asarray(pts)], np.float64)
         tp._ends_ground = lambda pts: road(np.asarray(pts)[:, 0] - L)
-        floor = np.zeros(n)
-        floor[-1] = end_z
+        if floor is None:
+            floor = np.zeros(n)
+            floor[-1] = end_z
         spec = types.SimpleNamespace(cls="service", width=6.0)
-        return s, tp._road_lids(("t.1", 0), xy, s, floor, np.zeros(n, np.int64), np.full(n, 3.0), spec, ground, free=free)
+        return s, tp._road_lids(("t.1", 0), xy, s, floor, np.zeros(n, np.int64), np.full(n, 3.0), spec, ground, free=free,
+                                 **kw)
 
     def check(self, s, floor, outs, end_road):
         """One profile through the portal, no steeper than the grades allow, at the road's height at its far end."""
@@ -1212,6 +1214,40 @@ class LidApproachTest(unittest.TestCase):
         s, (floor, _k, _l, _a, outs) = self.solve([(10.0, 3.0, 3.6)], extra=[side])
         self.check(s, floor, outs, 0.0)
         self.assertLessEqual(float(outs[0][1][-1, 0] - s[-1]), 30.0)
+
+    def test_an_underwater_tunnel_goes_down_from_its_portal_under_the_streets_near_it(self):
+        # (the Fort McHenry Tunnel's west portal: 2.4 m under East McComas Street 35 m in, open for 335 m)
+        n = 76
+        was = -0.03 * (300.0 - np.arange(n) * 4.0)
+        over = [(35.0, 4.0, 2.4), (90.0, 4.0, 2.4)]
+        s, (floor, kinds, lid, _a, outs) = self.solve(over, n=n, floor=was.copy(), dip=False)
+        self.check(s, floor, outs, 0.0)
+        for d, _h, z in over:
+            under = np.abs(s[-1] - s - d) <= 5.0
+            self.assertLessEqual(float(floor[under].max()), z - self.NEED + 3 * roads.ROAD_LID_TOL_M)
+            self.assertTrue((kinds[under] == 1).all())
+        self.assertLessEqual(float((floor - was).max()), 0.05, "never raised")
+        wet = was < 2.4 - self.NEED - 1.0
+        self.assertTrue(wet.any())
+        np.testing.assert_allclose(floor[wet], was[wet], atol=1e-9, err_msg="the water's own depth stays")
+        inside = s[-1] - s >= 35.0
+        self.assertGreaterEqual(float(np.diff(floor[inside]).min()), -0.05, "down once, not up and down again")
+
+    def test_an_underwater_tunnel_that_never_gets_so_low_or_has_no_portal_there_stays(self):
+        n = 76
+        for slope, kw in ((0.001, {}), (0.03, {"free": ()})):
+            was = -slope * (300.0 - np.arange(n) * 4.0)
+            _s, (floor, _k, _l, _a, outs) = self.solve([(35.0, 4.0, 2.4)], n=n, floor=was.copy(), dip=False, **kw)
+            np.testing.assert_array_equal(floor, was)
+            self.assertEqual(outs, [])
+
+    def test_the_next_bores_approach_is_no_street(self):
+        n = 76
+        was = -0.03 * (300.0 - np.arange(n) * 4.0)
+        ends = np.array([[265.0, 30.0], [900.0, 30.0]])         # (its portal: where the road over this one ends)
+        _s, (floor, _k, _l, _a, outs) = self.solve([(35.0, 4.0, 2.4)], n=n, floor=was.copy(), dip=False, bores=[ends])
+        np.testing.assert_array_equal(floor, was)
+        self.assertEqual(outs, [])
 
 
 class ArchLanesTest(unittest.TestCase):
@@ -1276,6 +1312,34 @@ class TwinRoadGroundTest(unittest.TestCase):
         got = self.mask(z_out=3.0)[3]
         with mock.patch.object(roads, "TWIN_ROAD_GROUND", False):
             np.testing.assert_array_equal(got, self.mask(z_out=3.0)[3])
+
+
+class SpareCarriagewaysTest(unittest.TestCase):
+    """roads.spare_carriageways: which roads' lanes the tunnels' terrain holes stay out of."""
+
+    def spared(self, lines, flags, ids, part):
+        from test_roads import FRAME, features
+        feats = features(lines, ["motorway"] * len(lines), flags=flags, ids=ids)
+        mask = np.zeros((64, 64), bool)
+        mask[24:41, 32:52] = True               # x 0..19, y -8..8: the opening over the tunnel's first metres
+        out = roads.spare_carriageways(mask, [part], [feats], FRAME, 0.0, 0.0, 1.0)
+        return mask & ~out
+
+    def test_the_road_into_a_tunnel_is_no_other_road_where_the_tube_starts_in_from_the_portal(self):
+        # Fort Pitt Tunnel, outbound: mapped as a tunnel from x = 0, its covered section from 3.6 m in; the road out of
+        # it is the same feature's: its round end over the opening kept ground there, two spikes 6-7 m high on the lanes
+        x = np.arange(3.6, 100.0, 4.0)
+        part = ("a.1540544#1", types.SimpleNamespace(width=14.0), np.c_[x, 0 * x], 0 * x, None)
+        got = self.spared([[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)]], [(0, "is_tunnel", 0.5, 1.0)], ["a"], part)
+        self.assertEqual(int(got.sum()), 0)
+
+    def test_a_road_beside_or_over_the_mouth_keeps_its_lanes(self):
+        x = np.arange(3.6, 100.0, 4.0)
+        part = ("a.1540544#1", types.SimpleNamespace(width=14.0), np.c_[x, 0 * x], 0 * x, None)
+        got = self.spared([[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)], [(10.0, -90.0), (10.0, 90.0)]],
+                          [(0, "is_tunnel", 0.5, 1.0)], ["a", "b"], part)
+        ix = np.nonzero(got)[1] - 32
+        self.assertTrue(len(ix) and ix.min() > 2 and ix.max() < 18, ix)
 
 
 class BoxCoverTest(unittest.TestCase):

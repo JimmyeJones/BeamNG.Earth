@@ -292,7 +292,9 @@ class Islands:
         with self._lock:
             for key, (r0, c0, grid, ramped) in list(self.islands.items()):
                 h, w = grid.shape
-                if r0 <= nj <= r0 + h - 3 and c0 <= ni <= c0 + w - 3:
+                # (on the island itself, not only in its box: an end under the water beside it, or on a second island
+                # inside its box, counted or not by which end was looked at first)
+                if r0 <= nj <= r0 + h - 3 and c0 <= ni <= c0 + w - 3 and grid[nj - r0 + 1, ni - c0 + 1] > 0:
                     self.islands[key] = (r0, c0, grid, _portal(ramped, r0, c0, ni, nj))
                     return True             # (on one found already: its portal here too)
         f0 = revisit.thread_faults()
