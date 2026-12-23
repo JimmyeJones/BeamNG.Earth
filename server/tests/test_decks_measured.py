@@ -151,6 +151,65 @@ class OnCrossedRoadTest(unittest.TestCase):
         self.assertAlmostEqual(float(got[len(got) // 2]), 17.6, places=1)   # raised to OBS_STOREY_CLEAR_M)
 
 
+class SteepJointTest(unittest.TestCase):
+    """A busway under Houston's I-69, mapped in parts: the 14 m one read 27 m, something over it. Left out as too steep, it
+    still set its joint's height: the parts on both sides climbed 10 m to it and fell again within 50 m. The part beside
+    it had read the ground, 8 m, and was left out for that."""
+
+    def heights(self, raws, xs=(0.0, 60.0, 74.0), z=16.0):
+        lines = [flat((a, 0), (b, 0), 3.5) for a, b in zip(xs, xs[1:])]
+        comp = [("part%d" % i, 0) for i in range(len(lines))]
+        pool = {k: (spec(7.0), ln, 0.0, 1.0) for k, ln in zip(comp, lines)}
+        raw = {ln[:, :2].tobytes(): None if r is None else np.full(len(ln), r) for ln, r in zip(lines, raws)}
+        bp = roads.BridgeProfiles.__new__(roads.BridgeProfiles)
+        bp.frame = types.SimpleNamespace(enu_to_geodetic=lambda x, y, z: (y, x, z), geodetic_to_enu=lambda a, o, h: (o, a, h))
+        bp.wet = None
+        bp._ground = lambda xy: np.full(len(xy), 8.0)
+        prov = types.SimpleNamespace(enabled=True, observed=lambda fr, xy, *a, **k: raw[np.asarray(xy).tobytes()])
+        with mock.patch.object(roadz, "PROVIDER", prov):
+            return bp._observed(comp, pool, lines, [np.full(len(ln), z) for ln in lines], pins=[])
+
+    def test_the_part_beside_a_reading_left_out(self):
+        for z in self.heights([8.5, 27.0]):
+            np.testing.assert_allclose(z, 16.0)
+
+    def test_a_reading_the_part_beside_it_shares_is_kept(self):
+        # (Seattle's SR 99: both read the same at the joint, the steep one's own end is what is off)
+        a, b = self.heights([24.0, 24.0])
+        self.assertAlmostEqual(float(a[-1]), 24.0)
+        self.assertAlmostEqual(float(b[0]), 24.0)
+
+    def test_one_other_that_agrees_is_enough(self):
+        lines = [flat((0, 0), (60, 0)), flat((60, 0), (74, 0)), flat((60, 0), (60, 80))]
+        raws = [np.full(len(ln), h) for ln, h in zip(lines, (8.5, 27.0, 26.0))]
+        zs, ends = [np.full(len(ln), 16.0) for ln in lines], [(0, 1), (1, 2), (1, 3)]
+        self.assertEqual(roads._alone_at_joint(lines, raws, [None] + raws[1:], zs, ends), set())
+        self.assertEqual(roads._alone_at_joint(lines[:2], raws[:2], [None, raws[1]], zs[:2], ends[:2]), {1})
+
+    def test_a_neighbours_reading_that_stops_before_the_joint(self):
+        # (the busway's: the last 11 m under the flyover unread)
+        lines = [flat((0, 0), (60, 0)), flat((60, 0), (74, 0))]
+        for last, want in ((48.0, {1}), (30.0, set())):
+            raws = [np.where(lines[0][:, 0] <= last, 14.0, np.nan), np.full(len(lines[1]), 27.0)]
+            zs = [np.full(len(ln), 16.0) for ln in lines]
+            self.assertEqual(roads._alone_at_joint(lines, raws, [None, raws[1]], zs, [(0, 1), (1, 2)]), want)
+
+    def test_nor_one_with_nothing_beside_it_to_tell(self):
+        self.assertAlmostEqual(float(self.heights([None, 27.0])[0][-1]), 27.0)
+
+    def test_the_measured_part_beside_it_keeps_its_own(self):
+        # (it is steep with it only: the steepest goes first)
+        a, b = self.heights([17.0, 27.0])
+        self.assertLess(max(float(a.max()), float(b.max())), 17.01)
+        self.assertAlmostEqual(float(a[len(a) // 2]), 17.0)
+        self.assertAlmostEqual(float(a[-1]), 17.0)
+
+    def test_a_good_measurement_sets_its_joint(self):
+        a, b = self.heights([None, 16.5])
+        self.assertAlmostEqual(float(a[-1]), 16.5)
+        self.assertAlmostEqual(float(b[0]), 16.5)
+
+
 class OwnUnderTest(unittest.TestCase):
     """A ramp read beside the higher deck over it (Fort Pitt's east merge) keeps its own readings."""
     def setUp(self):

@@ -1,6 +1,7 @@
 """tools/roadhits.py: what a car would hit on a built road (its drive over triangles, no server)."""
 import math
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -55,6 +56,18 @@ class RoadHitsTest(unittest.TestCase):
         got = self.hits(a, ("terrain", quad(4.0, -20, 60, 20, 0.0)))
         self.assertEqual({h["what"] for h in got}, {"void"})
         self.assertTrue(all(math.isnan(h["rise"]) for h in got))
+
+
+class DrawnHalfTest(unittest.TestCase):
+    """A Houston road planned 21.6 m wide and drawn 12 m: the ramp's deck beside it counted as an edge in its outer lane."""
+
+    def test_as_drawn_not_as_planned(self):
+        plan = types.SimpleNamespace(road_half=10.79, fit=(7.0, 6.0, None))
+        self.assertEqual(roadhits.drawn_half(plan), 6.0)
+
+    def test_as_planned_where_nothing_else_is_known(self):
+        for fit in (None, (7.0, None, None)):
+            self.assertEqual(roadhits.drawn_half(types.SimpleNamespace(road_half=4.0, fit=fit)), 4.0)
 
 
 if __name__ == "__main__":

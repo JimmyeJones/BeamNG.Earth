@@ -299,7 +299,7 @@ def built(lat, lon, R, cache, offline=False):
                             mids=None if spec is None else lane_mids(roads, spec)))
     for p in g.plans(la, lo, roads_only=True):
         if p.rank >= 0:
-            add("ground", p.rid, p.rank, p.xy, p.z, float(p.road_half))
+            add("ground", p.rid, p.rank, p.xy, p.z, drawn_half(p))
     el0 = deckseat.tile_elev(fr, s.dem.sample, 16, g, bw.ground)
     shift_of = roads.deck_shift_fn(fr, feats, s.surface.urban if s.surface is not None else None, s.widths, False)
     width_of = roads.deck_width_fn(fr, feats)
@@ -341,6 +341,14 @@ def built(lat, lon, R, cache, offline=False):
                 tris.append(tr)
                 what += [f"{nm} {mats[k] if k < len(mats) else ''}".strip() for k in mi]
     return fr, out, Tris(np.concatenate(tris), what), (ax, ax, u, hole)
+
+
+def drawn_half(plan):
+    """Half the carriageway a ground road's plan is drawn with (grading.Plan.fit: heights and clearances are planned with
+    the widest its class can have, road_half: 21.6 m for a road drawn 12 m wide beside a ramp in Houston, whose deck then
+    counted as an edge in a lane)."""
+    fit = getattr(plan, "fit", None)
+    return float(plan.road_half) if fit is None or fit[1] is None else float(fit[1])
 
 
 def heightmap_zoom(lat):
