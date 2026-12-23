@@ -1480,7 +1480,7 @@ function M._noAnswer(kind, id)
   elseif kind == 'cache_map' then M._cacheMapResults = { [id] = { id = id, error = text } }
   elseif kind == 'stations' then
     local f = rawget(_G, 'beamngEarth_finder')
-    if f and f.onStations then f.onStations({ id = id, items = {}, error = text, lost = true }) end
+    if f and f.onLost then f.onLost(id, text) end
   end
 end
 

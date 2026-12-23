@@ -82,7 +82,7 @@ connected = true
 -- the question lost before it went out (net.lua), or never answered: said, not silence
 sent, msgs = {}, {}
 F.nearest()
-F.onStations({ id = sent[1].id, items = {}, error = 'x', lost = true })
+F.onLost(sent[1].id, 'x')
 T.check(msgs[#msgs] == 'No answer from the companion server', 'lost: ' .. tostring(msgs[#msgs]))
 msgs = {}
 F.nearest()
@@ -97,6 +97,9 @@ T.check(#msgs == 1, 'said once')
 
 -- an answer nobody waits for (the world map's) is kept for take
 F.onStations({ id = 9999, items = { { lat = 1, lon = 1, kind = 'fuel', km = 1 } }, partial = false })
+F.onLost(9998, 'no answer')
+local gone = F.take(9998)
+T.check(gone and gone.error == 'no answer' and #gone.items == 0, 'the map\'s question lost: an error')
 local r = F.take(9999)
 T.check(r and #r.items == 1 and F.take(9999) == nil, 'the map\'s answer taken once')
 

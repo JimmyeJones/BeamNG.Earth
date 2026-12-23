@@ -148,6 +148,13 @@ function M.noAnswer(req)
   if req.purpose == 'nearest' then M.say(i18n.t('common.companionTimeout', nil, 'No answer from the companion server')) end
 end
 
+-- Question id never went out (core.lua, net.ANSWERED): its search ends so, the world map's gets an error.
+function M.onLost(id, text)
+  local req = pending[id]
+  pending[id] = nil
+  if req then M.noAnswer(req) else results[id] = { items = {}, error = text } end
+end
+
 function M.onStations(msg)
   local req = msg and pending[msg.id]
   if not req then
@@ -157,7 +164,6 @@ function M.onStations(msg)
   pending[msg.id] = nil
   local items = msg.items or {}
   if #items > 0 then req.best = items end
-  if msg.lost then return M.noAnswer(req) end
   if msg.partial and M.now() < req.deadline then
     req.again = M.now() + M.POLL_S
     waiting[#waiting + 1] = req
