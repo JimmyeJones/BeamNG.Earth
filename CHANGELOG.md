@@ -27,6 +27,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Houses on slopes no longer stand too tall over a blank wall. Where the ground falls more than about 1 m under a house, its height now counts from the ground it was measured from; the lower storey shows windows on the downhill side, and front doors and porches there reach the ground or get steps. Houses on flat ground are unchanged.
+- Fast two-lane country roads in the Americas that the map calls "unclassified" now have their yellow centre line, like the road they continue.
 - Saved areas: adding or removing an area while its size is being counted no longer leaves a wrong total, or a wrong "enough room" answer, for up to 10 minutes.
 - BeamMP: the message that the server sets the time of day is shown again in every session, not only the first.
 - BeamMP: the soft slow-down no longer brakes another player's car while you are watching it.
