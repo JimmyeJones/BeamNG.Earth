@@ -375,6 +375,26 @@ class LidarRuleMemoTest(unittest.TestCase):
                     ask()
                 self.assertTrue(b.complete, "one long build: whole again within BUILD_SHORT_S")
 
+    def test_a_layer_on_the_lidar_rule_is_made_once_a_build(self):
+        import roads
+        from test_roads import features
+        f = features([[(0, 0), (100, 0)]], ["residential"])
+        f.__dict__["_lidar_rule"] = True
+        made = []
+
+        def specs(*a, **k):
+            made.append(1)
+            revisit.fault(lidar=True)
+            return [None]
+        from unittest import mock
+        with mock.patch.object(roads, "_road_specs", specs):
+            for n in (1, 2):
+                with revisit.scope() as b:
+                    for _ in range(10):
+                        roads._road_specs_kept(f)
+                self.assertFalse(b.complete)
+                self.assertEqual(len(made), n)
+
     def test_road_specs_whole_once_the_land_cover_or_the_lidar_is_there(self):
         """road_specs on ONE layer object (a holder that keeps it): short while an input is out, whole at the first ask
         of the next build after it, for a failed read and for the lidar rule."""

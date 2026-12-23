@@ -756,12 +756,18 @@ def _short_rows_get(st, part, idx):
 # data decoded the layer again, STAND_IN_S later, and marked everything else made on it short with them: dev.147's
 # candidate, 2026-12-23). A build that made them short is handed them for its other asks, with their fault, for
 # BUILD_SHORT_S, once they were made short twice on the layer within that time (what is missing stays missing; a read
-# that failed once is whole at the very next ask, and nothing made on it is marked): that build is short already, and
+# that failed once is whole at the very next ask, and nothing made on it is marked) or at once on a layer that is on
+# the lidar rule (_lidar_rule: said for as long as it lives, each making falls short the same way): that build is short already, and
 # it asked a whole cell's specs for every rail node and every tunnel part (Boston's Fort Point Channel planned without
 # an end). The build: the outermost revisit scope of the thread (a pool task carries its submitter's); no scope open:
 # made at every ask.
 BUILD_SHORT_S = 30.0            # s (as mapdata.STAND_IN_S)
 BUILD_SHORTS_KEPT = 8           # builds a layer holds short specs of at once (threads building side by side)
+
+
+def _on_lidar_rule(st):
+    """Is the layer st (or one of a Placement's cells) on the lidar rule?"""
+    return bool(st.get("_lidar_rule")) or any(f.__dict__.get("_lidar_rule") for f in st.get("cells") or ())
 
 
 def _build_put(st, name, value, reason, key=None):
@@ -773,6 +779,7 @@ def _build_put(st, name, value, reason, key=None):
         last = st.setdefault("_build_short_at", {})
         again = k in last and now - last[k] < BUILD_SHORT_S     # (made short before, by whichever build)
         last[k] = now
+        again = again or (reason == "lidar" and _on_lidar_rule(st))
         if root is not None:
             held = st.setdefault("_build_shorts", OrderedDict())
             for r in [r for r, (_b, vals) in held.items() if all(v[2] <= now for v in vals.values())]:
