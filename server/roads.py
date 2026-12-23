@@ -15327,7 +15327,10 @@ def _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own=None):
                      & (np.abs(w[:, 0] * t[1] - w[:, 1] * t[0]) <= spec.width / 2 + roadmesh.TUNNEL_SHOULDER))
     k = np.flatnonzero(keep)
     if own is not None and len(k):
-        k = k[_line_near(q[k], np.asarray(own[2], np.float64)[:, :2])[0] > own[1].width / 2 + roadmesh.TUNNEL_SHOULDER]
+        # (its floor's, not its walls': where the two are nearer than their tubes, those lie in the other road's lanes, and
+        # the pair has one tube there: a 1 m slot in the lane, even_mouths)
+        k = k[_line_near(q[k], np.asarray(own[2], np.float64)[:, :2])[0] > own[1].width / 2 + (
+            0.0 if TWIN_EVEN else roadmesh.TUNNEL_SHOULDER)]
     mask[iy[k], ix[k]] = False
 
 
@@ -15350,7 +15353,8 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
     parts = list(parts)
     n_own = len(parts)
     sound = [p for p in parts if np.isfinite(np.asarray(p[3])).all()]
-    twins = [t for t in twin_tunnels(sound) if len(t[2]) >= 2]
+    twins = even_mouths(sound, [t for t in twin_tunnels(sound) if len(t[2]) >= 2],
+                        lambda fid: (mouths or {}).get(fid, (True, True)))
     parts += [(sound[i][0], sound[i][1]._replace(width=w), mid[:, :2], mid[:, 2], sound[i][4]) for i, j, mid, w in twins]
     ground_of = {}              # (TWIN_ROAD_GROUND: part index -> the roads whose ground its holes leave, its own part)
     if TWIN_ROAD_GROUND and twins:
@@ -17152,6 +17156,58 @@ def bore_rows(parts, subsea):
             for members, line, width in rows]
 
 
+# (TWIN_EVEN) a pair's shared tube goes on to the farther of its two mouths where that one's own tube (twin_overhangs) would
+# have its portal in the other road's way: at the Monitor-Merrimac tunnel's north end (36.95953, -76.41073) one bore
+# comes out 2 m past the other, 13 m beside it, and its 2 m tube's headwall stood 6.6 m high in the other's outer lane,
+# 2026-12-23. BNE_TWIN_EVEN=off: as before.
+TWIN_EVEN = os.environ.get("BNE_TWIN_EVEN", "on").strip().lower() not in ("0", "off", "false", "no")
+TWIN_EVEN_M = 12.0      # m the shared tube goes on at most (past it the other road can be anywhere: TWIN_ROAD_OUT_M)
+
+
+def even_mouths(parts, twins, mouth):
+    """(TWIN_EVEN) twins (twin_tunnels' (i, j, midline, width)) with each midline carried on, beside the part that comes
+    out farther, to that part's mouth, where both ends are mouths (mouth(fid) -> (start, end)) and its own tube there
+    would stand in the other road going straight on. Pure."""
+    import portals
+    import roadmesh
+    if not TWIN_EVEN:
+        return twins
+    out = []
+    for i, j, mid, w in twins:
+        mid = np.asarray(mid, np.float64)
+        for at in (0, -1) if len(mid) >= 2 else ():
+            ends = []                       # per part: (m its floor goes on past the shared line, its points there, ...)
+            for k in (i, j):
+                fid, spec, xy, z, _lon = parts[k]
+                p = np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)]
+                e = 0 if dnp.hypot(*(p[0, :2] - mid[at, :2])) <= dnp.hypot(*(p[-1, :2] - mid[at, :2])) else -1
+                p = p if e == 0 else p[::-1]            # (from its mouth in)
+                s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p[:, :2], axis=0).T))]
+                sd = np.linspace(0.0, s[-1], max(int(s[-1] / 0.5), 1) + 1)
+                pd = np.c_[dnp.interp(sd, s, p[:, 0]), dnp.interp(sd, s, p[:, 1])]
+                far = float(sd[int(np.argmin(dnp.hypot(pd[:, 0] - mid[at, 0], pd[:, 1] - mid[at, 1])))])
+                ends.append((far, p, s, bool(mouth(fid)[e]), spec.width / 2 + roadmesh.TUNNEL_SHOULDER))
+            a, b = sorted(ends, key=lambda q: -q[0])            # (a: comes out farther)
+            if not (a[3] and b[3] and TWIN_OVERHANG_MIN_M < a[0] <= TWIN_EVEN_M and b[0] <= TWIN_OVERHANG_MIN_M):
+                continue
+            pa, sa, pb, sb = a[1], a[2], b[1], b[2]
+            n = int(np.searchsorted(sb, 0.5))
+            if n >= len(pb) or abs(pa[0, 2] - pb[0, 2]) > TWIN_DZ_M:
+                continue
+            t = pb[0, :2] - pb[n, :2]
+            t = t / float(dnp.hypot(*t))
+            d = pa[0, :2] - pb[0, :2]
+            beside = abs(float(d[0] * t[1] - d[1] * t[0]))
+            if beside >= a[4] + portals.FACE_SIDE_MIN + portals.ROAD_GAP + b[4] - roadmesh.TUNNEL_SHOULDER:
+                continue                    # (room for its own portal)
+            q = np.r_[a[0], sa[(sa > 0.0) & (sa < a[0])][::-1], 0.0]
+            on = np.c_[tuple(dnp.interp(q, sa, pa[:, c]) for c in range(3))]
+            on = on[1:] + (mid[at] - on[0])
+            mid = np.r_[mid, on] if at else np.r_[on[::-1], mid]
+        out.append((i, j, mid, w))
+    return out
+
+
 def tube_groups(parts, subsea):
     """(rows, twins) of the tunnel parts ([(fid, spec, xy, z, lon)]) that one tube is built round: rows of three or more
     side-by-side solved underwater bores (bore_rows: [(members, line (k, 3), width)]) and of the rest the pairs side by
@@ -17239,6 +17295,10 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     # (UNDERWATER_BOX, t1g: rows of three or more side-by-side solved underwater bores, one tube round each row; the
     # rest paired as before)
     rows, twins = tube_groups(parts, subsea)
+    dry = [t for t in twins if str(parts[t[0]][0]).split("#")[0] not in subsea]
+    if dry and TWIN_OVERHANG:
+        ev = iter(even_mouths(parts, dry, getattr(tunnels, "mouth", None) or (lambda fid: (True, True))))
+        twins = [t if str(parts[t[0]][0]).split("#")[0] in subsea else next(ev) for t in twins]
     in_row = {n for members, _l, _w in rows for n in members}
     twinned = {k for i, j, _, _ in twins for k in (i, j)} | in_row
     jobs = []                                   # (fid, its ends, [(look, width, line)])

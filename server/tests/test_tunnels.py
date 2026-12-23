@@ -482,6 +482,31 @@ class TwinTunnels(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertTrue(np.allclose(runs[0][[0, -1], :2], [[0.0, 9.5], [-40.0, 9.5]]), runs[0])
 
+    def test_twins_mouths_a_step_apart_share_one_portal(self):
+        # (TWIN_EVEN, the Monitor-Merrimac tunnel's north end, 2026-12-23: one bore 2 m farther out than the other,
+        # 13 m beside it: its own 2 m tube's headwall stood in the other's outer lane)
+        sp = Spec(14.0, "paved", False, "motorway")
+
+        def tubes(step, gap=13.0, mouths=None):
+            a = ("a", sp, np.array([[0.0, 0.0], [200.0, 0.0]]), np.array([10.0, 9.0]), 0.0)
+            b = ("b", sp, np.array([[200.0, gap], [-step, gap]]), np.array([9.0, 10.0]), 0.0)
+            T = types.SimpleNamespace(parts=lambda cells, box: [a, b])
+            if mouths:
+                T.mouth = lambda fid: mouths[fid]
+            return [c for c in roads._tunnel_chunks(T, [], (-60.0, -30.0, 240.0, 40.0))
+                    if c.get("tunnel") and not c.get("no_tube")]
+
+        for step in (2.5, 8.0):
+            one, = tubes(step)
+            n = np.asarray(one["n"], np.float64)
+            self.assertAlmostEqual(float(n[:, 0].min()), -step, places=2)       # (to the farther mouth, straight on)
+            self.assertTrue(np.allclose(n[:, 1], 6.5, atol=0.01), n)
+            self.assertEqual(list(one["portal"]), [True, True])
+        self.assertEqual(len(tubes(30.0)), 2, "far past the other's mouth: a tube of its own")
+        self.assertEqual(len(tubes(8.0, mouths={"a": (False, True), "b": (True, True)})), 2, "the other goes on inside")
+        with mock.patch.object(roads, "TWIN_EVEN", False):
+            self.assertEqual(len(tubes(8.0)), 2, "as before")
+
     def test_unequal_twins_tube_reaches_both_outer_edges(self):
         # (TWIN_SPAN, the Ted Williams Tunnel, 2026-12-21: a 30 m wide carriageway and a 13 m ramp 1.5 m off its line
         # got a 23 m tube round them, 7 m of the wider's lanes outside it)
