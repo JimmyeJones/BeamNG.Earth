@@ -874,15 +874,9 @@ def _opposite_cuts(mids, vecs, half, targets, args, shared, tl_all, tr_all, to_e
         tr_all[a:at] = np.maximum(tr_all[a:at], np.where(far, xr, 0.0))
 
 
-def _hangs(mid, u, z, depth, near, far, others):
-    """Per row of a deck's line mid (k, 2) (u: the unit vector to the side, z: its height, depth: m of slab and girders)
-    how far out (m from the line, between near and far, (k,)) its concrete may reach before it hangs less than
+def _hung(p, z, depth, others):
+    """Which of the points p (n, 2) of a deck at heights z hang, depth m of slab and girders below them, less than
     TRIM_TO_EDGE_CLEAR_M over one of the surfaces others [(line, half widths, heights)]. Pure."""
-    n = max(1, int(np.ceil(float((far - near).max()) / 0.25)))
-    f = np.arange(1, n + 1) / n
-    off = near[:, None] + (far - near)[:, None] * f[None]                  # (k, n)
-    p = (mid[:, None] + u[:, None] * off[..., None]).reshape(-1, 2)
-    zz = np.repeat(z, n)
     hung = np.zeros(len(p), bool)
     lo, hi = p.min(0), p.max(0)
     for line, half, zo in others:
@@ -896,9 +890,30 @@ def _hangs(mid, u, z, depth, near, far, others):
             rel = p - line[j]
             t = (rel[:, 0] * d[j, 0] + rel[:, 1] * d[j, 1]) / l2[j]
             side = np.abs(rel[:, 0] * d[j, 1] - rel[:, 1] * d[j, 0]) / np.sqrt(l2[j])
-            gap = zz - (zo[j] + t * (zo[j + 1] - zo[j]))
+            gap = z - (zo[j] + t * (zo[j + 1] - zo[j]))
             hung |= (t >= 0.0) & (t <= 1.0) & (side < half[j] + t * (half[j + 1] - half[j])) \
                 & (gap > TRIM_TO_EDGE_LOW_M) & (gap < depth + TRIM_TO_EDGE_CLEAR_M)
+    return hung
+
+
+def _ground_lines(ground):
+    """The ground carriageways as _hung's surfaces: [(line, half widths, heights)]."""
+    out = []
+    for (left, right, _v, _m, _layer, z), _c in _ground_carriageways(ground):
+        left, right = np.asarray(left)[:, :2], np.asarray(right)[:, :2]
+        out.append(((left + right) / 2, dnp.hypot(*(left - right).T) / 2, np.asarray(z, np.float64)))
+    return out
+
+
+def _hangs(mid, u, z, depth, near, far, others):
+    """Per row of a deck's line mid (k, 2) (u: the unit vector to the side, z: its height, depth: m of slab and girders)
+    how far out (m from the line, between near and far, (k,)) its concrete may reach before it hangs less than
+    TRIM_TO_EDGE_CLEAR_M over one of the surfaces others [(line, half widths, heights)]. Pure."""
+    n = max(1, int(np.ceil(float((far - near).max()) / 0.25)))
+    f = np.arange(1, n + 1) / n
+    off = near[:, None] + (far - near)[:, None] * f[None]                  # (k, n)
+    p = (mid[:, None] + u[:, None] * off[..., None]).reshape(-1, 2)
+    hung = _hung(p, np.repeat(z, n), depth, others)
     hung = hung.reshape(len(mid), n)
     first = np.where(hung.any(1), hung.argmax(1), n)
     return near + (far - near) * first / n
@@ -920,10 +935,7 @@ def _past_halfway(mids, half, lefts, rights, zs, oid, targets, depths, cuts, hal
             if not len(i):
                 continue
             if roads_ is None:
-                roads_ = []
-                for (left, right, _v, _m, _layer, z), _c in _ground_carriageways(ground):
-                    left, right = np.asarray(left)[:, :2], np.asarray(right)[:, :2]
-                    roads_.append(((left + right) / 2, dnp.hypot(*(left - right).T) / 2, np.asarray(z, np.float64)))
+                roads_ = _ground_lines(ground)
             others = [(mids[o], half[o], zs[o]) for o in range(len(mids)) if oid[o] != oid[t] and len(mids[o]) > 1] + roads_
             u = (lefts[t] - rights[t])[i] * sgn / np.maximum(2.0 * half[t][i], 1e-9)[:, None]
             near = np.maximum(half[t][i] - was[a:at][i], 0.0) + PARAPET_W
@@ -1213,6 +1225,10 @@ GORE_TAPER_ON = os.environ.get("BNE_GORE_TAPER", "on") != "off"
 GORE_TAPER = 12.0
 GORE_TAPER_M = 22.0
 GORE_TAPER_MIN_M = 0.15     # m: a smaller step needs none
+# A deck coming down to the level of a street beside it gives its lanes back where the two are level, not where it is still
+# TRIM_DZ[0] over them: 2.5 m of a deck's corner stood 0.2 to 0.7 m high in a small street in Richmond, in one tile grid
+# or another (37.537665, -77.428707, 2026-12-23). BNE_GORE_LEVEL=off: from TRIM_DZ[0]
+GORE_LEVEL_M = 0.1 if os.environ.get("BNE_GORE_LEVEL", "on") != "off" else TRIM_DZ[0]
 
 
 def _gore_clamp(rb, chunks, ground=(), context=()):
@@ -1275,7 +1291,8 @@ def _gore_clamp(rb, chunks, ground=(), context=()):
         keep_out = near_edge - PARAPET_W - TRIM_GAP_M
         over = zd[:, None] - zg
         clear = float(c.get("dd") or 0.0) + GORE_CLEAR_M if GORE_CLEAR_M is not None and c.get("dd") else np.inf
-        beside = (along >= TRIM_ALONG_COS) & (f >= 0.0) & (f <= 1.0) & (dz >= TRIM_DZ[0]) & np.isfinite(w) \
+        beside = (along >= TRIM_ALONG_COS) & (f >= 0.0) & (f <= 1.0) & np.isfinite(w) \
+            & (dz >= np.where(over > 0.0, GORE_LEVEL_M, TRIM_DZ[0])) \
             & (keep_out >= GORE_MIN_HW_M)
         use = beside & (dz <= TRIM_DZ[1]) & ~(over >= clear)
         got = []
@@ -2562,9 +2579,11 @@ DECK_SIDE = "bne_bridge_concrete"  # the slab, girders, parapets, piers and tunn
 GIRDER_D = 1.0          # m of girders under the slab
 GIRDER_W = 0.6          # m wide each
 GIRDER_EVERY = 3.0      # m between girders across the deck
-# The girders keep to the deck where it is cut back beside another: placed by its usual width, the outer ones of a 31 m deck
-# in Houston hung past the slab's edge, a beam 1.4 m over the lane of the ramp beside it (29.726690, -95.467385,
-# 2026-12-23). BNE_GIRDERS_IN=off: as before
+# The girders end where the deck is cut back past them beside another (not moved in: that lowers the deck over whoever is
+# under it): placed by its usual width, the outer ones of a 31 m deck in Houston hung past the slab's edge, a beam 1.4 m
+# over the lane of the ramp beside it (29.726690, -95.467385, 2026-12-23). They also end where they would hang less than
+# TRIM_TO_EDGE_CLEAR_M over a road: a cut moves the deck's middle and its girders with it, 3.0 -> 2.0 m over a shoulder in
+# Pittsburgh (40.439391, -80.008350). BNE_GIRDERS_IN=off: as before
 GIRDERS_IN_ON = os.environ.get("BNE_GIRDERS_IN", "on") != "off"
 PARAPET_W = 0.45        # m: the slab reaches this far past the road's edge, a parapet on it ...
 PARAPET_H = 0.84        # ... this high over the road (a jersey barrier's: JERSEY_H)
@@ -2789,6 +2808,7 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     if DECK_TOP not in mats:
         mats.append(DECK_TOP)
     top = mats.index(DECK_TOP)
+    under = under_decks = None      # (the surfaces a cut deck's girders may not hang low over: _hung)
     medians = _slab_medians(rb, context)
     tops = {}               # slab depth -> the indices of its pieces' tops in P (_slabs_from_tops)
     for n, (r, c) in enumerate(rb):
@@ -2831,23 +2851,40 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
         # girders under the slab
         hw = dnp.hypot(lat[:, 0], lat[:, 1]) / 2
         half = float(np.median(hw))
-        room = np.where(hw < half - 0.05, np.maximum(hw - 0.6, 0.0), np.inf)[:, None] if GIRDERS_IN_ON else np.inf
+        room = np.where(hw < half - 0.05, hw - GIRDER_W / 2, np.inf) if GIRDERS_IN_ON else np.full(k, np.inf)
+        cut = GIRDERS_IN_ON and float(hw.max() - hw.min()) > 0.05
         ng = max(2, int(round(2 * half / GIRDER_EVERY)))
         for off in np.linspace(-(half - 0.6), half - 0.6, ng):
-            mid = (left + right) / 2 + u * np.clip(off, -room, room)
+            mid = (left + right) / 2 + u * off
             gl, gr = mid + u * GIRDER_W / 2, mid - u * GIRDER_W / 2
+            keep = abs(off) <= room
+            if cut:                 # (its middle moved with the cut, and the girders with it: none low over a road there)
+                if under is None:
+                    under = _ground_lines([*chunks, *ground])
+                    under_decks = [(q.get("fid"), ((np.asarray(a)[:, :2] + np.asarray(b)[:, :2]) / 2,
+                                                   dnp.hypot(*(np.asarray(a) - np.asarray(b))[:, :2].T) / 2,
+                                                   np.asarray(h, np.float64)))
+                                   for (a, b, _v, _m, _l, h), q in [*rb, *ctx] if h is not None and len(h) > 1]
+                others = under + [s for fid, s in under_decks if fid is None or fid != c.get("fid")]
+                keep &= ~(_hung(gl[:, :2], z, dd, others) | _hung(gr[:, :2], z, dd, others))
+            on = np.r_[False, keep, False]
+            runs = np.flatnonzero(on[1:] != on[:-1]).reshape(-1, 2)
             glz = active_field.at(gl) if active_field is not None else z
             grz = active_field.at(gr) if active_field is not None else z
             if bk is not None:
                 glz, grz = tilted(left, right, z, bk, gl), tilted(left, right, z, bk, gr)
             GL, GR = np.c_[gl, glz - slab] - origin, np.c_[gr, grz - slab] - origin
             GLb, GRb = GL - [0, 0, gird], GR - [0, 0, gird]
-            if shells.ON:
-                # Close the girder along its rows so the shell writer only caps its two short ends.
-                quads(GL, GR, 0.0, 0.05, v, v, side, np.array([0.0, 0.0, 1.0]))
-            quads(GL, GLb, 0.0, 0.1, v, v, side, out_l)
-            quads(GR, GRb, 0.0, 0.1, v, v, side, -out_l)
-            quads(GLb, GRb, 0.0, 0.05, v, v, side, np.array([0.0, 0.0, -1.0]))
+            for a, b in runs.tolist():
+                if b - a < 2:
+                    continue
+                q = slice(a, b)
+                if shells.ON:
+                    # Close the girder along its rows so the shell writer only caps its two short ends.
+                    quads(GL[q], GR[q], 0.0, 0.05, v[q], v[q], side, np.array([0.0, 0.0, 1.0]))
+                quads(GL[q], GLb[q], 0.0, 0.1, v[q], v[q], side, out_l[q])
+                quads(GR[q], GRb[q], 0.0, 0.1, v[q], v[q], side, -out_l[q])
+                quads(GLb[q], GRb[q], 0.0, 0.05, v[q], v[q], side, np.array([0.0, 0.0, -1.0]))
         # (roadshape, BNE_ROADSHAPE=decks: a shaped deck's buried ends, a skirt over its approach)
         for e in (0, -1):
             ov = c.get("ov0" if e == 0 else "ov1")

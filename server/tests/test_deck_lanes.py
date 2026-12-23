@@ -51,6 +51,26 @@ class GoreTaperTest(unittest.TestCase):
         self.assertAlmostEqual(float(a[-1]), float(b[0]))
 
 
+class GoreLevelTest(unittest.TestCase):
+    """A deck coming down to a street beside it got its whole width back where it was still 0.3 m over the street's lanes:
+    a corner of 2.5 m in the street (Richmond, 37.537665, -77.428707)."""
+
+    def highest_corner(self):
+        x = np.arange(0.0, 101.0, 2.0)
+        z = 21.0 - 0.02 * x                                                       # (level with the street at x = 50)
+        d = deck("a", 11.7, np.c_[x, np.zeros(len(x)), z].tolist())
+        road = {"m": "x", "w": 5.1, "tl": 11.0, "p": 10, "n": [[-20.0, -6.5, 20.0], [120.0, -6.5, 20.0]]}
+        y = np.asarray(roadmesh._gore_clamp([d], [], [road], [d])[0][0][1])[:, 1]
+        inside = (y < -4.1) & (z > 20.0)            # (the deck's edge in the street's lanes, over them)
+        self.assertGreater(float(y[0]), -4.0)       # (kept off them at 1 m)
+        return float((z - 20.0)[inside].max())
+
+    def test_given_back_where_level(self):
+        self.assertLess(self.highest_corner(), 0.11)
+        with mock.patch.object(roadmesh, "GORE_LEVEL_M", roadmesh.TRIM_DZ[0]):
+            self.assertGreater(self.highest_corner(), 0.25)
+
+
 class TrimToEdgeTest(unittest.TestCase):
     """The Zakim Bridge's approach: a 22 m deck beside a 10 m one, 16 m apart and 0.9 m apart in height, was cut to
     halfway between their lines, 3 m into its own lane, with nothing in the place."""
@@ -113,6 +133,27 @@ class GirdersInTest(unittest.TestCase):
         with mock.patch.object(roadmesh, "GIRDERS_IN_ON", False):
             edge, girder = self.low()
             self.assertLess(girder, edge - 1.0)
+
+
+class GirdersClearTest(unittest.TestCase):
+    """A deck's cut moved its middle, and a girder with it 1 m lower over a road's shoulder (Pittsburgh)."""
+
+    def low(self, road_z):
+        x = np.arange(0.0, 101.0, 4.0)
+        a = deck("a", 30.0, np.c_[x, np.zeros(len(x)), np.full(len(x), 22.0)].tolist())[1]
+        n = x[x <= 40.0]
+        b = deck("b", 13.0, np.c_[n, np.full(len(n), -14.0), np.full(len(n), 20.0)].tolist())[1]
+        road = {"m": "x", "w": 8.0, "tl": 11.0, "p": 10, "n": [[-20.0, 8.0, road_z], [120.0, 8.0, road_z]]}
+        with mock.patch.object(roadmesh.shells, "ON", False):
+            pts = np.asarray(roadmesh.deck([a], (0.0, 0.0, 0.0), context=[b], ground=[road])[0], np.float64)
+        over = pts[(pts[:, 1] > 4.5) & (pts[:, 1] < 11.5)]
+        return float(over[:, 2].min()) if len(over) else np.inf
+
+    def test_none_low_over_a_road(self):
+        self.assertGreater(self.low(18.0), 21.0)            # (4 m under the deck: the slab alone)
+        self.assertLess(self.low(10.0), 20.9)               # (12 m under it: girders as ever)
+        with mock.patch.object(roadmesh, "GIRDERS_IN_ON", False):
+            self.assertLess(self.low(18.0), 20.9)
 
 
 class PadBesideTest(unittest.TestCase):
