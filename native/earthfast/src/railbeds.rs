@@ -75,11 +75,18 @@ fn smooth(xy: &[[f64; 2]], zb: &[f64], steps: usize, max_cut: f64, pin: f64) -> 
         .collect()
 }
 
-/// railprofile._on_line: (distance, arc along xy) of xy's point nearest p.
-fn on_line(p: [f64; 2], xy: &[[f64; 2]], s: &[f64]) -> (f64, f64) {
+/// railprofile._on_line: (distance, arc along xy) of xy's point nearest p, where that lies within join_m (else some
+/// distance of join_m or more, infinity among them: the caller takes neither). A segment whose box is further than
+/// join_m from p (and a margin over any rounding) is passed by before its hypot: a yard's window asks 300 parts' ends
+/// against 300 parts' lines. A NaN compares false and is measured, as before.
+fn on_line(p: [f64; 2], xy: &[[f64; 2]], s: &[f64], join_m: f64) -> (f64, f64) {
+    let m = join_m + 0.01;
     let (mut best, mut k, mut tk) = (f64::NAN, usize::MAX, 0.0f64);
     for j in 0..xy.len() - 1 {
         let (a, b) = (xy[j], xy[j + 1]);
+        if (0..2).any(|c| (a[c] < p[c] - m && b[c] < p[c] - m) || (a[c] > p[c] + m && b[c] > p[c] + m)) {
+            continue;
+        }
         let ab = [b[0] - a[0], b[1] - a[1]];
         let num = (p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1];
         let den = nmax(ab[0] * ab[0] + ab[1] * ab[1], 1e-12);
@@ -91,6 +98,9 @@ fn on_line(p: [f64; 2], xy: &[[f64; 2]], s: &[f64]) -> (f64, f64) {
             k = j;
             tk = t;
         }
+    }
+    if k == usize::MAX {
+        return (f64::INFINITY, 0.0);
     }
     (best, s[k] + tk * (s[k + 1] - s[k]))
 }
@@ -236,7 +246,7 @@ pub fn rail_join_beds<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off:
                         continue;
                     }
                     let aq = &arcs[q];
-                    let (d, at) = on_line(pt, parts.xy(q), aq);
+                    let (d, at) = on_line(pt, parts.xy(q), aq, join_m);
                     if d < join_m && interior_m < at && at < aq[aq.len() - 1] - interior_m
                         && best.is_none_or(|b| d < b.0) {
                         best = Some((d, interp(at, aq, zb(q))));
