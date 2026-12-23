@@ -8610,6 +8610,75 @@ class _Planner:
                             portals[(str(sub), tuple(np.round(pxy[at], 3)))] = bool(is_mouth)
         return out
 
+    def stages_ahead(self, key):
+        """The map cells whose road stages cell key's tunnels will be graded by, nearest key first, key itself left out:
+        those at the loose ends of the networks its plans take in (the parts _tunnel_sections and _approach_profiles
+        take), from the map alone. Planning asks for them one after another, each only once the network before it is
+        solved; made ahead by other processes they are read (blockworker.stages_first, _road_stage's shared stages). A
+        guess that is wrong costs a stage made for nothing, or one made when it is asked for as before: never another
+        plan."""
+        import pools
+        import xproc
+        own = self._clip_box(key, TUNNEL_OWN_MARGIN_M)
+        if own is None:
+            return []
+        lids = roadsmod.ROAD_LID_ON and roadsmod.LID_APPROACH_ON
+        near = self._clip_box(key, roadsmod.LID_APPROACH_M)
+        box = self._clip_box(key, APPROACH_REACH_M if roadsmod.UNDERWATER_BOX else roadsmod.LID_APPROACH_M)
+        around = [key]
+        if lids or roadsmod.UNDERWATER_BOX:
+            la, lo, _ = self.frame.enu_to_geodetic(np.array([box[0], box[2], box[2], box[0]]),
+                                                   np.array([box[1], box[1], box[3], box[3]]), np.zeros(4))
+            around += [c for c in sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)),
+                                                                 float(np.max(lo))), key=str) if str(c) != str(key)]
+
+        def reaches(e_, n_, b):
+            return not (e_.max() < b[0] or e_.min() > b[2] or n_.max() < b[1] or n_.min() > b[3])
+        cs = self._tunnel_chains()
+        seen, cells = set(), {}
+        for ck in around:
+            try:
+                feats = self.md.cell(ck, layers=("roads",), kind="demand").layers.get("roads")
+            except Exception as e:      # (only the head start is lost)
+                log.debug("grading: stages ahead of %s: roads of %s: %s: %s", key, ck, type(e).__name__, e)
+                continue
+            for i in range(len(feats) if feats is not None else 0):
+                if not any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i)) \
+                        or not self._feature_near(feats, i, box if around[1:] else own):
+                    continue
+                if roadsmod.tunnel_specs(feats)[i] is None:
+                    continue
+                for j, ring in roadsmod._keyed(roadsmod.TunnelProfiles.keys_of, roadsmod.tunnel_parts, feats, i):
+                    k = (str(feats.ids[i]), j)
+                    if len(ring) < 2 or k in seen:
+                        continue
+                    xproc.check_cancel()
+                    r = np.asarray(ring, np.float64)
+                    e_, n_, _ = self.frame.geodetic_to_enu(r[:, 1], r[:, 0], 0.0)
+                    e_, n_ = np.asarray(e_), np.asarray(n_)
+                    try:
+                        st = cs.store_at(float(ring[0][1]), float(ring[0][0]))
+                        if not (ck == key and reaches(e_, n_, own)):       # (no section of its own: its approach only)
+                            if not reaches(e_, n_, box):
+                                continue
+                            portal = lids and any(near[0] <= e_[q] <= near[2] and near[1] <= n_[q] <= near[3]
+                                                  for q in (0, -1))
+                            if not portal and not (roadsmod.UNDERWATER_BOX and st.drowned(k, ring)):
+                                continue
+                        comp, ends = st.portals_ahead(k, ring)
+                    except pools.Abandoned:
+                        raise
+                    except Exception as e:
+                        log.debug("grading: stages ahead of %s: tunnel %s: %s: %s", key, k, type(e).__name__, e)
+                        continue
+                    seen.update(comp)
+                    for la, lo in ends:
+                        for c in self._keys(np.array([la]), np.array([lo]), PORTAL_REACH_M):
+                            cells.setdefault(str(c), c)
+        cells.pop(str(key), None)
+        return sorted(cells.values(), key=lambda c: (max(abs(int(c[1]) - int(key[1])), abs(int(c[2]) - int(key[2]))),
+                                                     str(c)))
+
     def _approach_profiles(self, key, dry=None):
         """(t1j, subsea.ONE_PROFILE) [(xy (n, 2) in this frame from the portal outward, its solved heights in the
         plans' datum, its cut under the road's own surface there (<= 0))] of the underwater networks' approaches near cell key: of every tunnel part within

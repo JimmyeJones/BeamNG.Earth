@@ -721,6 +721,48 @@ class FirstCellsTest(unittest.TestCase):
             worker.shared.release(key)
         self.assertEqual(md.calls, 0)
 
+    def test_the_stages_the_cells_ask_for_are_made_ahead(self):
+        """stages_first: the further cells' stages (stages_ahead), but the first cells' own and those another process
+        has made or is making; at the terrain blocks' priority; given up once a teleport left the place."""
+        import json
+        import mapcells
+        import pools
+        import xproc
+        a, b, c, d, e = (mapcells.CellKey(14, x, 1) for x in range(1, 6))
+        needs, made, ranks = {a: [b, c, d], b: [d, e]}, [], []
+        pl = SimpleNamespace(stages_ahead=lambda k: needs[k],
+                             _road_stage=lambda k: (made.append(k), ranks.append(xproc._rank("demand"))))
+        g = SimpleNamespace(store=SimpleNamespace(planner_of_cell=lambda k: pl),
+                            shared=SimpleNamespace(has=lambda k: False, stage_there=lambda k: k == c or k in made))
+        old, blockworker._s, pri = getattr(blockworker, "_s", None), SimpleNamespace(anchor=lambda *a: (g, None)), \
+            xproc.PRIORITY
+        xproc.PRIORITY = 3
+        try:
+            self.assertEqual(blockworker.stages_first(7, LAT, LON, [tuple(a), tuple(b)], 1, self.dir), 2)
+            self.assertEqual(made, [d, e], "the second cell's first; the first cells' own left to their planners")
+            self.assertEqual(ranks, [(1, 0)] * 2)
+            self.assertEqual(blockworker._FIRST[0], 0)
+            made.clear()
+            whole = pl._road_stage
+
+            def no_heights(k):
+                if k == d:
+                    raise OSError("no height tile")
+                whole(k)
+            pl._road_stage = no_heights
+            self.assertEqual(blockworker.stages_first(7, LAT, LON, [tuple(a), tuple(b)], 1, self.dir), 1)
+            self.assertEqual(made, [e], "one that fails does not keep the others from being made")
+            pl._road_stage = whole
+            with open(os.path.join(self.dir, blockworker.ABANDONED_FILE), "w") as f:
+                json.dump([7], f)
+            made.clear()
+            with self.assertRaises(pools.Abandoned):
+                blockworker.stages_first(7, LAT, LON, [tuple(a), tuple(b)], 0, self.dir)
+            self.assertEqual((made, blockworker._FIRST[0]), ([], 0))
+        finally:
+            blockworker._s, xproc.PRIORITY = old, pri
+            xproc.set_cancel(None)
+
     def test_the_warm_loop_stands_by(self):
         """No cell is planned ahead beside a first block's cell in the same process (one interpreter lock)."""
         g = SimpleNamespace(planned=lambda k: False, shared=None)
@@ -758,9 +800,15 @@ class FirstCellsTest(unittest.TestCase):
             self.assertEqual(earthd.Server.plan_first(s, anchor, 0.0, 0.0), 4)
             self.assertEqual(req.jobs, [], "the block's own process is left to the provisional block")
             self.assertEqual([j[1][3] for j in pre.jobs], keys[:2], "the prefetch lane's processes first")
-            self.assertEqual([j[1][3] for j in road.jobs], keys[2:], "then the road tiles'")
+            self.assertEqual([j[1][3] for j in road.jobs[:2]], keys[2:], "then the road tiles'")
             self.assertTrue(all(j[0] is blockworker.plan_first and j[1][:3] == (5, LAT, LON) and j[1][4] == self.dir
-                                for j in pre.jobs + road.jobs))
+                                for j in pre.jobs + road.jobs[:2]))
+            # (the stages those cells will ask for: a process still idle, one left; from the last cell on)
+            self.assertEqual(road.jobs[2:], [(blockworker.stages_first, (5, LAT, LON, keys, 3, self.dir))])
+            road5 = Pool(5)
+            _, s = self.server([(req, None), (pre, None)], road5)
+            self.assertEqual(earthd.Server.plan_first(s, anchor, 0.0, 0.0), 4)
+            self.assertEqual([j[1][4] for j in road5.jobs[2:]], [3, 1], "two at most, each from another cell")
             # (a lean layout: one block process for both lanes, two road processes; the rest stays the block's)
             one, road2 = Pool(1), Pool(2)
             _, s = self.server([(one, None), (one, None)], road2)

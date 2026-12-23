@@ -112,6 +112,32 @@ class BehindTest(unittest.TestCase):
         self.assertEqual(t.progress(near_m=300.0), (2, 2), "within 300 m: all done")
 
 
+class FirstRoadsDueTest(unittest.TestCase):
+    """Server.first_roads_due (the gravity download waits while it is true), with the real road tile tracker."""
+
+    def due(self, sent=(), mapdata=True, **conn):
+        import roads
+        t = roads.GeoTracker()
+        t.car, t.car_m = {(1, 1), (2, 2), (3, 3)}, {(1, 1): 50.0, (2, 2): 250.0, (3, 3): 600.0}
+        t.sent, t.skins = set(sent), set(sent)
+        c = types.SimpleNamespace(**{"active": 7, "roads": t, "refining": set(), **conn})
+        return earthd.Server.first_roads_due(types.SimpleNamespace(connections={1: c}.values(), mapdata=mapdata))
+
+    def test_the_roads_near_the_car(self):
+        near = [(1, 1), (2, 2)]
+        self.assertTrue(self.due(near[:1]))
+        self.assertFalse(self.due(near), "the tile 600 m away is not waited for")
+        self.assertFalse(self.due(mapdata=None), "no map data: no roads to wait for")
+
+    def test_the_place_and_its_ground(self):
+        near = [(1, 1), (2, 2)]
+        self.assertTrue(self.due(near, teleport_pending=True))
+        self.assertTrue(self.due(near, preparing_aid=8))
+        self.assertTrue(self.due(near, refining={(7, 0.0, 0.0)}))
+        self.assertFalse(self.due(near, refining={(6, 0.0, 0.0)}), "the left place's")
+        self.assertFalse(self.due(active=None), "nowhere yet")
+
+
 class FarLimitTest(unittest.TestCase):
     """Server.far_limit: every far process with the 3D map or a teleport's loading boost (the player waits), the
     driving few with the catch-up boost (the player drives: the near world is behind, not the far one)."""

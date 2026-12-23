@@ -856,6 +856,8 @@ PROVISIONAL_ELSEWHERE = os.environ.get("BNGE_PROV_HERE") != "1"   # a teleport's
 # lane's block process, not on this process's threads (Server.plan_elsewhere; BNE_PLAN_ELSEWHERE=off: here, as before)
 PLAN_ELSEWHERE = os.environ.get("BNE_PLAN_ELSEWHERE", "on") != "off"
 FIRST_FANOUT = os.environ.get("BNE_FIRST_FANOUT", "on") != "off"   # (Server.plan_first; off: the block's process plans them)
+FIRST_HELPERS = 2           # processes besides the first block's cells' own that make the further road stages those cells
+                            # will ask for (blockworker.stages_first), of those still idle, one always left for others
 FIRST_FANOUT_CPUS = 8       # threads the server's processes may run on (server_threads) for plan_first to hand cells out
 WARM_SPLIT = os.environ.get("BNE_WARM_SPLIT", "on") != "off"     # (Server.warm_roads; off: both lanes plan ahead)
 PLAN_ELSEWHERE_S = 120.0    # s a cell's plans are waited for from there before they are made here after all
@@ -1875,6 +1877,8 @@ class Server:
         self.liveaudio = liveaudiomod.LiveAudio()
         # Real gravity at the player (gravity.py): a gravitymod.Provider, or None (--gravity off)
         self.gravity = gravity
+        if gravity is not None:         # (its 74 MB once the first roads are in, not beside their downloads)
+            gravity.hold = self.first_roads_due
         # On-screen data credits (credits.py): a creditsmod.Credits, or None (--credits off; Server()'s default)
         self.credits = credits
         self.surface = surface      # surface.Surface: ground models under the physics block (--surface on)
@@ -4771,8 +4775,11 @@ class Server:
         # (not more at once than half of those threads: the provisional block and the far field start now too)
         room = max(1, cpus // 2)
         n = sent = 0
+        idle = []                   # (the processes no cell was handed to)
         for pool, procs in lanes:
-            for _ in range(procs):
+            for i in range(procs):
+                if n >= len(keys) or n >= room:
+                    idle += [pool] * (procs - i)
                 if n >= len(keys) or n >= room:
                     break
                 k = keys[n]
@@ -4784,11 +4791,41 @@ class Server:
                     sent += 1
                 except Exception as e:      # (the block's process plans it)
                     log.debug("first block's cell %s not handed out: %s: %s", k, type(e).__name__, e)
+        # (and the road stages those cells ask other cells for at the end of their planning, made meanwhile)
+        helpers = min(FIRST_HELPERS, max(0, len(idle) - 1), room - n) if sent and plancachemod.STAGE_ON else 0
+        cells = [(int(k[0]), int(k[1]), int(k[2])) for k in keys]
+        for i in range(helpers):
+            try:
+                fut = idle[i].submit(blockworker.stages_first, anchor.id, anchor.lat, anchor.lon, cells,
+                                     len(cells) - 1 - i * len(cells) // helpers, self.out_dir)
+                fut.add_done_callback(lambda f: f.cancelled() or f.exception())
+            except Exception as e:      # (the cells' planners make them)
+                log.debug("first block's stages not handed out: %s: %s", type(e).__name__, e)
         # (n: the cells tried, the return as before; sent: the submissions that went through. A worker can still skip a
         # cell another process planned or is planning: blockworker.plan_first)
         log.info("anchor %d: first block's cells: %d of %d attempted, %d handed to worker processes (gate open, cpus %d, "
                  "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
+
+    def first_roads_due(self):
+        """Does a player wait for a new place's ground and first road tiles now (a teleport asked for, a place being
+        prepared, the ground under the car not final, or a road tile within CATCHUP_ROADS_M of it still to come)? From
+        any thread (a look at the connections, nothing changed): what can come later holds its download meanwhile
+        (gravity.Provider.hold)."""
+        for c in list(self.connections):
+            if getattr(c, "teleport_pending", False) or getattr(c, "preparing_aid", None) is not None:
+                return True
+            aid = getattr(c, "active", None)
+            if aid is None:
+                continue
+            if any(k[0] == aid for k in list(getattr(c, "refining", ()))):
+                return True
+            roads = getattr(c, "roads", None)
+            if roads is not None and self.mapdata is not None:
+                done, want = roads.progress(near_m=CATCHUP_ROADS_M)
+                if done < want:
+                    return True
+        return False
 
     def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
         """Queue the road plans of the cells the physics block will cover along the player's straight path

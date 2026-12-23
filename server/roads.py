@@ -12707,6 +12707,32 @@ class TunnelProfiles(BridgeProfiles):
         self._tls.read = frozenset(loaded)
         return comp
 
+    def portals_ahead(self, key, ring):
+        """(keys of its parts, [(lat, lon)] of its loose ends) of the network of tunnel part key (lon / lat ring): what
+        its solve asks the graded ground at, from the map alone (the cells read and the network found as _chain_solve
+        does; no elevation read, nothing solved or published). ((), []) when the part is in none of its cells."""
+        pool, ground, loaded = {}, {}, set()
+        for p in (ring if self.CANON_LOAD else (ring[0], ring[-1])):
+            ck = mapcells.cell_of(float(p[1]), float(p[0]))
+            if str(ck) not in loaded:
+                loaded.add(str(ck))
+                self._load(ck, pool, ground)
+        if key not in pool:
+            return (), []
+        comp = self._resolve(key, pool, ground, loaded)
+        ends = {}
+        for k in comp:
+            xy = np.asarray(pool[k][1], np.float64)[:, :2]
+            if len(xy) >= 2:
+                for p in (xy[0], xy[-1]):
+                    ends.setdefault((round(float(p[0]), 1), round(float(p[1]), 1)), []).append(p)
+        loose = [v[0] for _, v in sorted(ends.items()) if len(v) == 1]     # (a joint of two parts: no portal)
+        if not loose:
+            return tuple(comp), []
+        xy = np.asarray(loose, np.float64)
+        la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        return tuple(comp), [(float(a), float(b)) for a, b in zip(np.asarray(la), np.asarray(lo))]
+
     def _canon_key(self, key):
         # (its own lock, never held while another is taken: callers hold self.lock, grading's _tunnel_sections)
         with _ALIAS_LOCK:

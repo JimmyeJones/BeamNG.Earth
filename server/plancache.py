@@ -731,6 +731,14 @@ class PlanCache:
                 self._stage_tokens[tuple(int(v) for v in key)] = token
         return None, st == ef.STAGE_MINE
 
+    def stage_there(self, key):
+        """Is cell key's road stage made, or being made, by a process of this run (a look: nothing claimed or read)?"""
+        ef = _stage_ef()
+        if ef is None:
+            return False
+        path = self._stage_path(key)
+        return os.path.exists(path) or bool(ef.stage_busy(path))
+
     def stage_release(self, key):
         ef = _stage_ef()
         with self._lock:
