@@ -105,7 +105,10 @@ def work_cache():
     finally:
         if fd is not None:
             os.close(fd)
-        _remove(tmp)
+        try:
+            _remove(tmp)
+        except OSError as e:            # (Windows: a file or folder still held; its owner file stays, the next run removes it)
+            print(f"geotile copy not removed whole, left for the next run: {tmp} ({e})", flush=True)
 
 
 def _adopt_legacy_mapterhorn(dem_dir):
