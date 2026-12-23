@@ -861,6 +861,9 @@ FIRST_HELPERS = 2           # processes besides the first block's cells' own tha
 FIRST_FANOUT_CPUS = 8       # threads the server's processes may run on (server_threads) for plan_first to hand cells out
 WARM_SPLIT = os.environ.get("BNE_WARM_SPLIT", "on") != "off"     # (Server.warm_roads; off: both lanes plan ahead)
 PLAN_ELSEWHERE_S = 120.0    # s a cell's plans are waited for from there before they are made here after all
+# s before a provisional block's graded one is built again after its worker process died (Connection.graded_block: that
+# many tries more); the second past pools.RESPAWN_S, within which a broken pool is not made again
+GRADED_AGAIN_S = (1.0, poolsmod.RESPAWN_S + 2.0)
 LANE_REQUEST, LANE_PREFETCH = 0, 1     # Server.block_pools: the blocks the mod asks for / the prefetch
 # A block whose deck seat was built from stand-in inputs (seatComplete False) is built again later (Server._hm_done,
 # Connection.roads_refresh): SEAT_RETRY_S after the first such build, 2 ** SEAT_RETRY_SHIFT (4) times longer after each
@@ -12636,6 +12639,28 @@ class Connection:
         log.info("anchor %d: in a tunnel at (%.0f, %.0f), its floor %.1f under the ground %.1f", anchor.id, e, n, z, gz)
         self.send({"type": "tunnel_floor", "anchorId": anchor.id, "floorZ": z, "x": round(e, 3), "y": round(n, 3)})
 
+    async def graded_block(self, anchor, cx, cy, job=None):
+        """The graded block a provisional one stands in for (job: its build when one runs already), built again when
+        its worker process died: at most len(GRADED_AGAIN_S) times, after those waits, and not for a place left
+        (pools.Abandoned). Nothing else asks for it: the ungraded ground stayed for the session (2026-12-23). A block
+        whose worker dies every time is given up on: raises, the player told once."""
+        key = (anchor.id, cx, cy)
+        for wait in (*GRADED_AGAIN_S, None):
+            try:
+                return await (self.s.terrain(anchor, cx, cy) if job is None else asyncio.shield(job))
+            except poolsmod.BrokenProcessPool as e:
+                if wait is None:
+                    if not self.__dict__.get("graded_told"):
+                        self.graded_told = True
+                        self.status("The ground here could not be finished: roads may not lie flat on it. Teleporting "
+                                    "here again builds it anew.")
+                    raise
+                log.warning("graded block %s: its worker process died (%s): built again in %.0f s", key, e, wait)
+            job = None
+            await asyncio.sleep(wait)
+            if self.closing or self.s.anchors.get(anchor.id) is not anchor or Server.is_abandoned(self.s, anchor.id):
+                raise poolsmod.Abandoned(f"block {key}: its place was left")
+
     async def refine_first(self, anchor, cx, cy, provisional, t0):
         """The graded first block (roads levelled, tunnels, the sea floor) in place of the provisional one: built as
         any block, sent as terrain_refresh (the mod swaps it in while that block is still its own). The provisional
@@ -12644,7 +12669,7 @@ class Connection:
         info = None
         self.refining.add(key)              # (the loading line's ground: send_progress)
         try:
-            info = await self.s.terrain(anchor, cx, cy)
+            info = await self.graded_block(anchor, cx, cy)
         except poolsmod.Abandoned:
             log.info("graded first block %s dropped: a teleport left it", key)
             return
@@ -12784,7 +12809,7 @@ class Connection:
         key = (anchor.id, cx, cy)
         info = None
         try:
-            info = await asyncio.shield(job)
+            info = await self.graded_block(anchor, cx, cy, job)
         except poolsmod.Abandoned:
             log.info("graded block %s not built (no longer wanted): the provisional one stays", key)
             return
