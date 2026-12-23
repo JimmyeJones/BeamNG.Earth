@@ -119,6 +119,36 @@ class PlanCacheTest(unittest.TestCase):
         alone.store.clear_memory()
         self.assertTrue(alone.store.planners, "no run folder to read them from: kept")
 
+    def test_a_shed_while_threads_plan(self):
+        """Plans let go while other threads plan and read the same cells (a worker's planning threads): the same
+        heights, no thread left waiting."""
+        f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        want = self.grader(FakeMD(f), shared=False).apply(la, lo, np.zeros(50))
+        a = self.grader(FakeMD(f))
+        out, stop = [], threading.Event()
+
+        def plan():
+            for _ in range(6):
+                out.append(a.apply(la, lo, np.zeros(50)))
+        ts = [threading.Thread(target=plan, daemon=True) for _ in range(4)]
+
+        def shed():
+            while not stop.wait(0.002):
+                a.store.clear_memory()
+                a.clear_memory()
+        s = threading.Thread(target=shed, daemon=True)
+        for t in (s, *ts):
+            t.start()
+        for t in ts:
+            t.join(240)
+        stop.set()
+        s.join(60)
+        self.assertEqual([t.is_alive() for t in ts], [False] * 4, "a thread still waits")
+        self.assertEqual(len(out), 24)
+        for z in out:
+            np.testing.assert_array_equal(z, want)
+
     def test_has(self):
         """PlanCache.has: a cell's plans on disk, this run's or (a later run) the revisit cache's; nothing read."""
         f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
