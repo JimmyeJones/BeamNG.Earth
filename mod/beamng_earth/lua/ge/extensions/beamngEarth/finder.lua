@@ -234,6 +234,14 @@ function M.onQuickAccessLoaded()
     table.insert(entries, { title = i18n.t('navigation.nearestStation', nil, 'Nearest station'), icon = 'fuelPump', uniqueID = 'beamngEarthNearestStation',
       desc = i18n.t('navigation.nearestStationHelp', nil, 'Route the GPS to the nearest gas station (an EV charger for an electric car)'),
       onSelect = function() M.nearest() return { 'hide' } end })
+    -- Autodrive (gps.lua): the stock AI ring's "Drive Route" sends the cars nearby, not the player's own
+    local g = gps()
+    local on = g.autodrive and g.autodrive()
+    table.insert(entries, { title = on and i18n.t('map.autodriveStop', nil, 'Stop driving by itself')
+        or i18n.t('navigation.autodriveRadial', nil, 'Autodrive to the GPS destination'),
+      icon = 'AIMicrochip', uniqueID = 'beamngEarthAutodrive',
+      desc = i18n.t('navigation.autodriveRadialHelp', nil, 'Your car drives itself along the GPS route set on the BeamNG.Earth map'),
+      onSelect = function() g.toggleAutodrive() return { 'hide' } end })
   end })
 end
 M.onExtensionLoaded = function() M.onQuickAccessLoaded() end

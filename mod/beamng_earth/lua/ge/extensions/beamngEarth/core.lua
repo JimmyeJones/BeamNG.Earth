@@ -2830,8 +2830,12 @@ M.autodriveReady = function()
   local g = st.guard
   -- An overdue prefetch may wait while usable ground remains. Brake before
   -- its warning becomes a whole-game edge pause; a healthy moving block keeps following normally.
+  -- (nor while the deck guard has the car at a bridge that has not loaded: the AI pushing on there got the car put on
+  -- the route ahead, on the missing bridge, by its no-progress recovery)
   return serverHealthy(true) and not (g.pausedByUs or g.mode == 'hold' or (g.mode == 'warn' and M._blockLate()))
+    and not M._deckguard.waiting(st.deck)
 end
+M.roadLoadedAt = function(x, y) return roads.deckAt(x, y) ~= 'missing' end     -- (gps.lua's recovery)
 M.mpStatus = function() return mpanchor.status() end -- console: beamngEarth_core.mpStatus()
 
 -- The collidable area of the block in use (the anchor's, else the level-start flat block), or nil.
@@ -2947,7 +2951,11 @@ function M._deckGuardStep(dtReal, dtSim)
     return
   end
   c.clock, c.dtReal, c.dtSim, c.pl, c.anchorId = st.clock, dtReal, dtSim or dtReal, st.player, st.anchorId
+  c.force = gps.autodrive()           -- (the AI never drives into the gap, whatever the setting)
+  local gaveUp = g.stats.giveUps
   local ok, err = pcall(M._deckguard.update, g, c)
+  -- (it lets go of a bridge that never came: going on is the player's choice, not the AI's)
+  if c.force and g.stats.giveUps ~= gaveUp then gps.endAutodrive('bridge') end
   if not ok then
     M._deckFailed = true
     pcall(M._deckguard.release, g, c.hold)
@@ -4229,6 +4237,7 @@ M.onFilesChanged = onFilesChanged
 
 local function onExtensionUnloaded()
   pcall(require('beamngEarth/ground').setLevel, false)     -- (the stock terrain query back)
+  pcall(gps.setAutodrive, false)      -- (nobody left to steer it)
   M._trafficvisuals.reset()
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
@@ -4298,6 +4307,7 @@ teleportTo = function(lat, lon, name, kind, heading)
     loadprogress.start(st.clock)        -- the bar says "Loading" from now (loadprogress.lua)
     parking.onTeleport()
     navgraph.onTeleport()
+    gps.onTeleport()
     M._trafficvisuals.onTeleport()
     do local ok, err = pcall(farcars.onTeleport) if not ok then log('W', 'beamngEarth', 'far cars: ' .. tostring(err)) end end
     pcall(mpsession.onTeleport)      -- (BeamMP: the camera is ours to put at the target, commitTeleport)
@@ -5005,11 +5015,15 @@ M.onVehicleMapmgrUpdate = function(id) gps.onVehicleMapmgrUpdate(id) end
 M.onAiRouteDone = function(id) gps.onAiRouteDone(id) end
 M.onVehicleSwitched = function(oldId, newId, player)
   if st.inOurLevel then navgraph.onVehicleSwitched(oldId, newId, player) end
+  gps.onVehicleSwitched(oldId, newId, player)
 end
+M.onAiModeChange = function(id, mode) if st.inOurLevel then gps.onAiModeChange(id, mode) end end
+-- (the input action and the radial menu's entry)
+function M.toggleAutodrive() if st.inOurLevel then return gps.toggleAutodrive() end end
 -- (vehicles spawned / removed, traffic's pooled ones shown / hidden: a slow frame's context in the anonymous summary;
 -- GitHub #594, freezes as traffic despawns)
-M.onVehicleSpawned = function(id) M._psum.mod.note('spawn'); M._carplace.spawned(id) end
-M.onVehicleDestroyed = function() M._psum.mod.note('despawn') end
+M.onVehicleSpawned = function(id) M._psum.mod.note('spawn'); gps.onVehicleGone(id); M._carplace.spawned(id) end
+M.onVehicleDestroyed = function(id) M._psum.mod.note('despawn'); gps.onVehicleGone(id) end
 M.onVehicleActiveChanged = function(_, active) M._psum.mod.note(active and 'spawn' or 'despawn') end
 M.onClientEndMission = onClientEndMission
 M.onExit = function() notePlayerPos(true); if st.inOurLevel then pcall(trees.saveShapes, true) end end           -- the game closing (a crash or a kill: the last periodic one)

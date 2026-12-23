@@ -39,6 +39,14 @@
 "title": "beamngEarth.controls.nearestStation.title",
 "desc": "beamngEarth.controls.nearestStation.desc"
 },
+"beamngEarth_autodriveToggle": {
+"cat": "gameplay",
+"order": 98,
+"ctx": "tlua",
+"onDown": "if beamngEarth_core and beamngEarth_core.toggleAutodrive then beamngEarth_core.toggleAutodrive() end",
+"title": "beamngEarth.controls.autodriveToggle.title",
+"desc": "beamngEarth.controls.autodriveToggle.desc"
+},
 "beamngEarth_mapToggle": {
 "cat": "gameplay",
 "order": 99,
