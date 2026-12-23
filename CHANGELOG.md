@@ -35,6 +35,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- A viaduct no longer shoots up and down where one short part of it has a wrong survey height: the decks beside that part now keep their own heights instead of being pulled to it (Houston, the busway viaduct: up to 27 m and back within about 50 m, with a 1 m wall across all lanes). Measured offline, not yet tested in the game. BNE_OBS_STEEP_JOINT=off turns it off.
 - Rebuilt interchanges: a ramp newer than the height survey no longer lies on the streets it crosses or in a trench under the ground beside it. The survey had read the street from before the ramp was built; such a ramp now takes the height worked out from the map (Houston's I-610 / I-69: walls and slabs on the lanes of four ramps and the roads under them). Road plans are made again once. Measured offline, not yet tested in the game. BNE_OBS_ROAD=off turns it off.
 - AI cars and Autodrive should no longer run onto the curb where a road goes on narrower after a junction, for example from four lanes to two on Williamson Road in Roanoke. They now move in before the junction instead of in the middle of it. Not tested in the game yet.
 - Windows: a damaged saved file for the distant pictures' colours is now deleted and made again. Before, it could not be removed, so the distant ground over it failed or was worked out again on every visit.

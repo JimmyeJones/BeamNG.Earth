@@ -10740,6 +10740,54 @@ def _crossed_level(lines, raws, zs, levels, covered):
     return stale
 
 
+# (_observed: a measured part left out for OBS_MAX_GRADE sets no joint's height. A busway under Houston's I-69 is mapped in
+# parts; one of 14 m read 27 m, something over it, its solve 16 m: left out as 60 % steep, its joint kept the 27 m and
+# the parts on both sides climbed to it and fell again, 15.5 to 27.1 to 17.5 m within 50 m, 29.72669, -95.46105, 2026-12-23.
+# Only a reading OBS_STEEP_JOINT_M off its solve at a joint where every other part's own reading is as far off it: at Seattle
+# and Portland one there read the same, and lost 1-2 m to the survey without it. BNE_OBS_STEEP_JOINT=off: the joint keeps it)
+OBS_STEEP_JOINT_M = 5.0
+OBS_STEEP_JOINT_NEAR_M = 20.0
+OBS_STEEP_JOINT_ON = os.environ.get("BNE_OBS_STEEP_JOINT", "on") != "off"
+
+
+def _alone_at_joint(lines, raws, obs, zs, ends):
+    """{part} of the measured parts (obs, not None) that stand OBS_STEEP_JOINT_M or more off their solve zs at a joint
+    where other parts' own readings (raws, whether taken or not) are as far off theirs, every one of them. ends: per part
+    its (start, end) nodes. A reading counts within OBS_STEEP_JOINT_NEAR_M of the joint, less OBS_MAX_GRADE of the way.
+    Pure."""
+    at = {}
+    for i, (ln, r) in enumerate(zip(lines, raws)):
+        if r is None or not np.isfinite(r).any():
+            continue
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(ln, np.float64)[:, :2], axis=0).T))]
+        ok = np.flatnonzero(np.isfinite(r))
+        for nd, k, far in ((ends[i][0], ok[0], s[ok[0]]), (ends[i][1], ok[-1], s[-1] - s[ok[-1]])):
+            if far <= OBS_STEEP_JOINT_NEAR_M:
+                at.setdefault(nd, []).append((i, float(r[k]), OBS_MAX_GRADE * float(far)))
+    out = set()
+    for i, (o, z) in enumerate(zip(obs, zs)):
+        if o is None or not len(z):
+            continue
+        for nd, e in ((ends[i][0], 0), (ends[i][1], -1)):
+            mine = [(h, g) for j, h, g in at.get(nd, ()) if j == i]
+            others = [(h, g) for j, h, g in at.get(nd, ()) if j != i]
+            if mine and others and abs(float(o[e]) - float(z[e])) > OBS_STEEP_JOINT_M \
+                    and all(abs(h - mine[0][0]) - g - mine[0][1] > OBS_STEEP_JOINT_M for h, g in others):
+                out.add(i)
+    return out
+
+
+def _blend_grade(s, z):
+    """The steepest grade of a deck's heights z at arcs s, over 2 m steps. Pure."""
+    if len(s) < 2 or not s[-1] > 0:
+        return 0.0
+    t = np.r_[np.arange(0.0, s[-1], 2.0), s[-1]]
+    t = t[np.r_[True, np.diff(t) > 0.25]]
+    if len(t) < 2:
+        return 0.0
+    return float((np.abs(np.diff(dnp.interp(t, s, z))) / np.maximum(np.diff(t), 0.5)).max())
+
+
 # (_observed: ... nor was a deck measured level with a public road it crosses, mapped on the ground under it: the lidar saw the
 # street. The rule for a deck lying on the ground (OBS_NO_DECK_M) asks it of the whole deck, and a ramp of the same Houston
 # interchange, bc06d6f1, also crosses a cut 7 m deep: it lay on two streets at their height, then in a trench 1.5-2.7 m
@@ -12066,24 +12114,57 @@ class BridgeProfiles:
         if all(o is None for o in obs):
             return zs
         measured = self.__dict__.setdefault("_obs_tl", threading.local()).__dict__.setdefault("measured", set())
-        target = {}
-        for node in deg:
-            if deg[node] == 1:
-                continue
-            # (an end under a deck of a higher level is no measurement: its height there is the nearest one the lidar
-            # saw past that deck, carried along flat. The Fort Pitt Bridge's lower deck met the tunnel approach under
-            # the upper deck's fork 4 m off at the upper's measured 246 m: the lower ends 0.36 m under the upper's,
-            # 9.6 m solved; each slab cut to half its width over the last 55 m, and outbound cars fell 27 m into the
-            # river, 2026-12-21)
-            got = [(o[0] if a == node else o[-1]) for o, h, (a, b) in zip(obs, hid, ends)
-                   if o is not None and node in (a, b) and not (h[0] if a == node else h[-1])]
-            if got:
-                target[node] = float(np.mean(got))
-                if OBS_FLOOR_JOINT_ON:
-                    target[node] = float(_joint_floor(target[node], [
-                        (float(z[at]), float(o[at])) for o, z, e in zip(obs, zs, ends) if o is not None and len(z)
-                        for at, nd in ((0, e[0]), (-1, e[1])) if nd == node]))
         import fast
+
+        def joints():
+            """{node: height} the joints between parts take from the measurements."""
+            target = {}
+            for node in deg:
+                if deg[node] == 1:
+                    continue
+                # (an end under a deck of a higher level is no measurement: its height there is the nearest one the lidar
+                # saw past that deck, carried along flat. The Fort Pitt Bridge's lower deck met the tunnel approach under
+                # the upper deck's fork 4 m off at the upper's measured 246 m: the lower ends 0.36 m under the upper's,
+                # 9.6 m solved; each slab cut to half its width over the last 55 m, and outbound cars fell 27 m into the
+                # river, 2026-12-21)
+                got = [(o[0] if a == node else o[-1]) for o, h, (a, b) in zip(obs, hid, ends)
+                       if o is not None and node in (a, b) and not (h[0] if a == node else h[-1])]
+                if got:
+                    target[node] = float(np.mean(got))
+                    if OBS_FLOOR_JOINT_ON:
+                        target[node] = float(_joint_floor(target[node], [
+                            (float(z[at]), float(o[at])) for o, z, e in zip(obs, zs, ends) if o is not None and len(z)
+                            for at, nd in ((0, e[0]), (-1, e[1])) if nd == node]))
+            return target
+        target = joints()
+        if OBS_STEEP_JOINT_ON:
+            # (a measured part too steep for OBS_MAX_GRADE is none, and its ends say nothing of its joints either: the
+            # steepest left out first, the joints made again, for it may be what makes the parts beside it steep)
+            grades = {}
+            alone = _alone_at_joint(lines, raws, obs, zs, ends)
+
+            def steep(i):
+                o, z, (a, b) = obs[i], np.asarray(zs[i], np.float64), ends[i]
+                if o is None or i not in alone or len(z) < 2 or not np.isfinite(z).all():
+                    return 0.0
+                t0 = float(z[0] if deg[a] == 1 else target.get(a, z[0]))
+                t1 = float(z[-1] if deg[b] == 1 else target.get(b, z[-1]))
+                if (i, t0, t1) not in grades:
+                    xy = np.asarray(lines[i], np.float64)[:, :2]
+                    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+                    grades[i, t0, t1] = _blend_grade(s, np.asarray(fast._ef.deck_blend(
+                        s, np.ascontiguousarray(o), t0, t1, OBS_BLEND_DG, OBS_BLEND_MIN_M, 0.5), np.float64))
+                return grades[i, t0, t1]
+            while True:
+                g = [steep(i) for i in range(len(obs))]
+                i = int(np.argmax(g))
+                if g[i] <= OBS_MAX_GRADE:
+                    break
+                log.debug("observed deck %s: %.0f %% after the blend, no measurement of its joints", comp[i], 100 * g[i])
+                obs[i] = None
+                target = joints()
+            if all(o is None for o in obs):
+                return zs
         out = []
         for k, (ln, z, o, (a, b)) in enumerate(zip(lines, zs, obs, ends)):
             z = np.asarray(z, np.float64)
@@ -12103,12 +12184,9 @@ class BridgeProfiles:
             # (every part, however short: a 4 m deck of three points skipped this, and a measurement 5 m over its ends
             # stood its middle up as a tent across the road, GitHub #1066 at Fauskevag, 68.6619 N 16.5691 E)
             if o is not None and len(s) >= 2 and s[-1] > 0:
-                t = np.r_[np.arange(0.0, s[-1], 2.0), s[-1]]
-                t = t[np.r_[True, np.diff(t) > 0.25]]
-                step = dnp.interp(t, s, zz)
-                g = np.abs(np.diff(step)) / np.maximum(np.diff(t), 0.5) if len(step) > 1 else np.zeros(1)
-                if len(g) and float(g.max()) > OBS_MAX_GRADE:
-                    log.debug("observed deck %s: %.0f %% after the blend, the solve kept", comp[k], 100 * g.max())
+                g = _blend_grade(s, zz)
+                if g > OBS_MAX_GRADE:
+                    log.debug("observed deck %s: %.0f %% after the blend, the solve kept", comp[k], 100 * g)
                     zz = np.asarray(fast._ef.deck_blend(s, np.ascontiguousarray(z), float(t0), float(t1), OBS_BLEND_DG,
                                                         OBS_BLEND_MIN_M, 0.5), np.float64)
                 else:
