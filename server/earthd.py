@@ -922,6 +922,8 @@ STANDIN_AHEAD = int(os.environ.get("BNGE_STANDIN_AHEAD", "3"))
 # BNE_PREFETCH_PROCS sets it.
 PREFETCH_PROCS_CPUS = 12
 PREFETCH_PROCS_GB = 24.0
+# Server.start_workers: the worker processes started as the game begins to load our level (off: by their first jobs)
+START_WORKERS = os.environ.get("BNGE_START_WORKERS", "on").lower() not in ("off", "0", "false", "no")
 
 
 def server_threads():
@@ -5101,6 +5103,30 @@ class Server:
             except OSError:
                 pass
             return False
+
+    def start_workers(self):
+        """The worker processes a teleport needs, started while the game loads our level (the mod's 'level_loading'):
+        each takes 2-9 s to its first job, and on a small machine all were started by the level start's teleport itself,
+        the player waiting for them; a desktop's second prefetch process came a minute later still, with a block
+        waiting for it (2026-12-23). The same processes as before, sooner; none in the menu or on another map. In a
+        thread of its own (making a process waits for the system)."""
+        pools = []
+        for p in [bp[0] for bp in self.block_pools] + [self.road_pool, self.far_pool, getattr(self, "photo_pool", None)]:
+            if hasattr(p, "prestart") and not any(p is q for q in pools):
+                pools.append(p)
+        if not (START_WORKERS and pools):
+            return None
+
+        def run():
+            t0 = time.monotonic()
+            try:
+                n = sum(bool(p.prestart()) for p in pools)
+                log.info("level loading: %d of %d worker pools started (%.1f s)", n, len(pools), time.monotonic() - t0)
+            except Exception as e:      # (the head start alone; a pool being shut down)
+                log.info("level loading: worker processes not started: %s: %s", type(e).__name__, e)
+        t = threading.Thread(target=run, name="start-workers", daemon=True)
+        t.start()
+        return t
 
     def is_abandoned(self, aid):
         """Did a teleport leave anchor aid (abandoned: its queued work is not wanted)?"""
@@ -11848,6 +11874,8 @@ class Connection:
             _perf(self.s).on_setup(msg.get("setup"))      # the machine and settings, once a connection
         elif kind == "perf_summary":            # ... and a 5-minute window of frame times, scene and world generation
             _perf(self.s).on_summary(msg.get("summary"))
+        elif kind == "level_loading":           # our level begins to load: its teleport comes at the end of that
+            self.s.start_workers()
         elif kind == "world_reset":             # the mod's level started again after another one (the level took
             self.release_legacy_terrain()
             self.forget_world()                 # every tile): all sent again
