@@ -41,6 +41,8 @@ NO_OUTPUT = {
     "BNGE_FACTS_LOG": "a log line per cell's facts",
     "BNGE_DEC_STATS": "tq557 D3 S10: the decision archive's counters as a log line (decisions, mapdata's decode "
                       "counts, railtags' token counts); nothing made, kept or keyed reads it",
+    "BNGE_SEG_HITS_MEMO": "railways' memo of _seg_hits, keyed by the exact bytes of both lines: "
+                          "the same lists on or off",
     "BNGE_RAIL_JOIN_MEMO": "railprofile's memo of the pure rail_join_beds kernel, keyed by every argument byte: "
                            "the same bytes on or off",
     "BNGE_HANDOVER_DUMP": "a probe's JSON of the deck ends' hand-over beside the exact deck (BNE_ROADSYS=structures)",
@@ -190,8 +192,10 @@ ENV_INVENTORY = {
     "BNGE_BAKE_FETCH": (ROUTE, "earthd: the data repo's packs fetched or not (where inputs come from, keyed by them)"),
     "BNGE_BLOCKCACHE": (ROUTE, "this cache itself on or off"),
     "BNGE_BLOCKCACHE_MB": (ROUTE, "this cache's disk budget (set by earthd from the cache cap)"),
+    "BNGE_BLOCK_RAISE": (ROUTE, "budget: more block processes while the server's CPUs are idle (scheduling)"),
     "BNGE_BLOCK_NOTE_LOG": (ROUTE, "a log line of what a place's note is keyed by"),
     "BNGE_BUDGET": (ROUTE, "budget: the memory tier forced (process counts and caches)"),
+    "BNGE_SEG_HITS_MEMO": (ROUTE, "railways: _seg_hits' answers kept by the lines' bytes (the same lists)"),
     "BNGE_CACHE_DIR": (ROUTE, "the cache folder (launcher sets it)"),
     "BNGE_CACHE_WALK_DELAY_S": (ROUTE, "cache: when the eviction walk starts"),
     "BNGE_CATCHUP_LEND": (ROUTE, "earthd: the game's cores lent while catching up (scheduling)"),

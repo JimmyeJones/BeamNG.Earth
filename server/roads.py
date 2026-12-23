@@ -4684,7 +4684,7 @@ def _ctx_index(f):
         for x in ks:
             con.setdefault(int(x), set()).add(cid)
     nm = f.attrs.get("name")
-    ids = [str(x) for x in f.ids.tolist()]
+    ids = [str(x) for x in np.asarray(f.ids, object).tolist()]
     ow = np.asarray(_rule_cols(f.rules.get("oneway"), n)[0], bool) if n else np.zeros(0, bool)
     name = [str(v).strip().lower() if v is not None else "" for v in nm] if nm is not None else [""] * n
     named = {}                  # (name, class): its features
