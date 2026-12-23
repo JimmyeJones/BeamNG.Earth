@@ -43,6 +43,7 @@ import mapcells
 import mapgeom
 import racedig
 import roadmesh
+import tubejoins
 import roadsurf
 import roadsmooth
 import roadshape
@@ -13183,6 +13184,8 @@ class TunnelProfiles(BridgeProfiles):
         for a, b in jends.values():
             jdeg[a] = jdeg.get(a, 0) + 1
             jdeg[b] = jdeg.get(b, 0) + 1
+        lower = getattr(self._tls, "lower", None)
+        shut = {}
         dry = [k for k in comp if k not in underwater_floors]
         pins = self._chain_pins(dry, pool, ground) if len(dry) == len(comp) else {}
         # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
@@ -13292,11 +13295,16 @@ class TunnelProfiles(BridgeProfiles):
             if not underwater:
                 floor = self._observed_floor(k, pool, xy, s, floor, secs,
                                              tuple(jdeg.get(e, 0) > 1 for e in jends.get(k, (None, None))))
+            if lower is not None and k in lower:    # (tubejoins.lowered: down to the tunnel it merges with)
+                floor = floor - lower[k]
             cover = (g if gc is None else gc) - floor
             if lid is not None:
                 cover = np.fmax(cover, lid - floor)
             log.debug("tunnel %s: sections %s over %.0f m", k, secs, s[-1])
             subs, lids = {}, {}
+            shut[k] = np.zeros(len(s), bool)
+            for a, b, kd in secs:
+                shut[k][a:b + 1] |= kd > 0
             for n, (a, b, kd) in enumerate(secs):
                 if kd == 0:
                     subs[n] = (0, None, None, None, None)
@@ -13387,6 +13395,24 @@ class TunnelProfiles(BridgeProfiles):
                                    bool(underwater and uw_box and not (olds.get(k) is not None
                                                                        and np.asarray(olds[k], bool).all())))
             out.append(floor)
+        if tubejoins.ON and lower is None and not underwater_floors and len(comp) > 1:
+            keys = [k for k in comp if k in shut]
+            tips = np.array([q for lns in (ground or {}).values() for ln in lns if len(ln) >= 2
+                             for q in np.asarray(ln, np.float64).reshape(-1, 2)[[0, -1]]] or [(np.inf, np.inf)])
+            # (an end inside the hill keeps its height where a road on the ground is mapped on from it)
+            free = lambda k, e: bool(np.isfinite(pins.get(k, (np.nan, np.nan))[e]) and dnp.hypot(  # noqa: E731
+                *(tips - np.asarray(pool[k][1], np.float64)[-e, :2]).T).min() > CHAIN_PORTAL_M)
+            got = tubejoins.lowered([
+                {"xy": np.asarray(pool[k][1], np.float64)[:, :2], "z": z, "shut": shut[k], "w": pool[k][0].width,
+                 "level": pool[k][3], "ends": jends[k], "free": (free(k, 0), free(k, 1))}
+                for k, z in zip(comp, out) if k in shut])
+            got = {k: v for k, v in zip(keys, got) if len(v) and float(v.max()) > 0.02}
+            if got:
+                self._tls.lower = got
+                try:
+                    return self._solve(comp, pool, ground)
+                finally:
+                    self._tls.lower = None
         if uw_box and self._lanes_in_box(comp, pool, underwater_floors, out, ground, appr_rows):
             # (t1k: a public road's lane inside the box's clear space, under its roof: the network as without the box)
             self._tls.no_box = True
@@ -16537,7 +16563,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
         for q, shared, w, original, run in _shell_lines(parts, members, line, width, ref,
                                                         shell_lanes if wet else None, height, transitions):
             fid, spec = parts[q][:2]
-            look = {**TUNNEL, "tunnel": True, "tube_only": True}
+            look = {**TUNNEL, "tunnel": True, "tube_only": True, "_of": tuple(members) if shared else (q,)}
             if shared and row:
                 look["row"] = True
             if TWIN_TAPER and shared and not row and not wet:
@@ -16567,13 +16593,13 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
             pts_q = np.c_[np.asarray(parts[q][2], np.float64)[:, :2], np.asarray(parts[q][3], np.float64)]
             for run in twin_overhangs(pts_q, [mid for i, j, mid, _w in twins if q in (i, j)]):
                 jobs.append((fid, (pts_q[0, :2], pts_q[-1, :2]),
-                             [({**TUNNEL, "tunnel": True, "tube_only": True}, spec.width, run)], spec))
+                             [({**TUNNEL, "tunnel": True, "tube_only": True, "_of": (q,)}, spec.width, run)], spec))
     for n, (fid, spec, xy, z, lon) in enumerate(parts):
         pts = np.c_[xy, z]
         # A covered road needs its own colliding floor even when its mapped surface normally belongs to the
         # terrain paint (rock/grass). That paint lies on the hill/seabed above the bore, never inside it.
         look = _deck_look(spec)
-        lines = [] if look is None else [({**look, "deck": True, "tunnel": True, "no_tube": n in twinned,
+        lines = [] if look is None else [({**look, "deck": True, "tunnel": True, "no_tube": n in twinned, "_of": (n,),
                                            **({"twin_floor": True, "uw_cover": True} if str(fid).split("#")[0] in subsea
                                               else {})},
                                           spec.width, pts)]
@@ -16582,6 +16608,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 lines.append((look, w, line))
         jobs.append((fid, (pts[0, :2], pts[-1, :2]), lines, spec))
     joints = _floor_joints(parts) if UNDERWATER_BOX else {}
+    joins = _tube_joins(tunnels, parts, opened, jobs, cells) if tubejoins.ON else {}
     for fid, ends, lines, spec in jobs:
         length = max((float(dnp.hypot(*np.diff(np.asarray(ln)[:, :2], axis=0).T).sum()) for _, _, ln in lines
                       if len(ln) >= 2), default=0.0)
@@ -16669,12 +16696,103 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                                                  (dnp.hypot(*(p - ends[1])) < 0.5 and m1))
                             ch["portal"] = [isp(c[at, :2]) and not stopped for at, stopped
                                             in zip((0, -1), ch.get("shell_stop", (False, False)))]
+                            if id(line) in joins and not look.get("no_tube"):
+                                _join_chunk(ch, c, line, *joins[id(line)])
                         out.append(ch)
     out.extend(rampmerges.chunks(layouts, exact, fixed=True))
     import portals                  # (the ground round each mouth: its headwall, wing walls and the tube's cover)
     import sys
     out = portals.fit(sys.modules[__name__], tunnels, cells, out, parts)
     return roadmarkings.paint(out)
+
+
+def _tube_joins(tunnels, parts, opened, jobs, cells=()):
+    """(tubejoins) {id of a tube's line in jobs: ([the tubes and open sections it is opened to], (its start is a
+    junction, its end is one))} of the tubes jobs builds, those that join none left out."""
+    tubes, ids = [], []
+    for fid, _ends, lines, spec in jobs:
+        for look, w, line in lines:
+            if look.get("tunnel") and not look.get("no_tube") and len(line) >= 2:
+                th = tunnels.height(fid) if getattr(tunnels, "height", None) is not None else roadmesh.TUNNEL_H
+                tubes.append({"line": np.asarray(line, np.float64)[:, :3], "w": float(w), "h": float(th), "open": False,
+                              "of": look["_of"], "concrete": spec.cls in CONCRETE_WALL_CLASSES})
+                ids.append(id(line))
+    own = [np.c_[np.asarray(p[2], np.float64)[:, :2], np.asarray(p[3], np.float64)] for p in parts]
+    for _fid, spec, xy, z, _lon in opened:
+        if len(xy) >= 2 and np.isfinite(z).all():
+            own.append(np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)])
+            tubes.append({"line": own[-1], "w": float(spec.width), "h": roadmesh.TUNNEL_H, "open": True,
+                          "of": (len(own) - 1,), "concrete": False})
+    for xyz, w in _tunnel_approaches(tunnels, cells, own) if len(parts) + len(opened) > 1 else ():
+        own.append(xyz)
+        tubes.append({"line": xyz, "w": w, "h": roadmesh.TUNNEL_H, "open": True, "of": (len(own) - 1,), "concrete": False})
+    got = tubejoins.plan(tubes, own, roadmesh.TUNNEL_SHOULDER)
+    return {i: ([tubes[j] for j in sorted(js)], cap) for i, (js, cap) in zip(ids, got) if js}
+
+
+def _tunnel_approaches(tunnels, cells, parts):
+    """(tubejoins) [(line (k, 3) on the ground, width)] of the ground roads out of the tunnels' mouths where they come
+    beside another of the parts [(k, 3)] (Pittsburgh's 072c4cb5 comes out 14 m before 858a0fad beside it: that one's
+    wall ran along its lanes)."""
+    ground = getattr(tunnels, "_ground", None)
+    reach = tubejoins.APPROACH_M + 30.0
+    if ground is None or not any(len(a) >= 2 and len(b) >= 2 and n != m and
+                                 float(_line_near(a[[0, -1], :2], b[:, :2])[0].min()) < reach
+                                 for n, a in enumerate(parts) for m, b in enumerate(parts)):
+        return []           # (no other tunnel near a mouth: the ground roads are not asked for)
+    roads_, seen = [], set()
+    for feats in cells:
+        if feats is None or len(feats) == 0:
+            continue
+        for i, sp in enumerate(road_specs(feats)):
+            if sp is None or sp.kind not in BUILT or sp.cls in NON_PUBLIC_UNDER:
+                continue
+            for ring in ground_parts(feats, i):
+                e, n = mapgeom.enu_xy(feats, tunnels.frame, ring)
+                xy = np.c_[e, n]
+                key = (str(feats.ids[i]), *np.round(xy[[0, -1]], 1).ravel().tolist()) if len(xy) >= 2 else None
+                if key is not None and key not in seen:
+                    seen.add(key)
+                    roads_.append((sp.width / 2, xy))
+    out = []
+    try:
+        mouths = [np.abs(np.asarray(ground(p[[0, -1], :2]), np.float64) - p[[0, -1], 2]) < tubejoins.MOUTH_DZ_M
+                  if len(p) >= 2 else (False, False) for p in parts]
+    except Exception:                       # (no ground at hand: the tubes as they were)
+        return []
+    for n, half, xy in tubejoins.approaches(parts, roads_, mouths):
+        for m, ln in enumerate(parts):
+            if m == n:
+                continue
+            d = _line_near(xy, ln[:, :2])[0]
+            if float(d.min()) < half + 10.0:
+                try:
+                    z = np.asarray(ground(xy), np.float64)
+                except Exception:       # (no ground at hand: the tube as it was)
+                    return []
+                if np.isfinite(z).all():
+                    out.append((np.c_[xy, z], 2 * half))
+                break
+    return out
+
+
+def _join_chunk(ch, c, line, others, cap):
+    """(tubejoins) Tube chunk ch (its points c, a run of line) with "joins", the tubes and open sections beside it that
+    it is opened to, and "cap", which of its ends is a junction's (closed where no other tube goes on)."""
+    r = ch["w"] / 2 + roadmesh.TUNNEL_SHOULDER
+    box = (*(c[:, :2].min(0) - r), *(c[:, :2].max(0) + r))
+    out = []
+    for o in others:
+        ln = densify(simplify(o["line"], ztol=SIMPLIFY_Z_M))
+        got = tubejoins.near(ln, box)
+        if got is not None:
+            out.append({"n": got[0].tolist(), "end": list(got[1]), "w": o["w"], "h": o["h"], "open": o["open"],
+                        "solo": len(o["of"]) == 1,      # (one road's floor, not a pair's shared tube)
+                        "concrete": o["concrete"]})
+    if out:
+        ch["joins"] = out
+        ch["cap"] = [bool(on and dnp.hypot(*(c[at, :2] - np.asarray(line)[at, :2])) < 1e-3)
+                     for on, at in zip(cap, (0, -1))]
 
 
 FLOOR_JOINT_M = 1e-3        # m: two tunnel floors' ends this near are one joint (_floor_joints)

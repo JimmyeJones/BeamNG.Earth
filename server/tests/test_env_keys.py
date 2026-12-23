@@ -34,7 +34,7 @@ OUTPUT_MODULES = (
     "decisions", "l0roads", "sidewalks", "guardrails", "tunnellids", "subsea", "deckspans", "railroadseam",
     "junctions", "roadcorners", "medians", "medianbarriers", "railprofile", "railbridges", "portals", "germanroads",
     "franceroads", "europewalks", "roadsurf", "lidarz", "pmtiles", "hrdem", "lidarbc", "mtarchive", "polardem",
-    "bdtopo", "blockworker", "specs", "tapers", "experimental")
+    "bdtopo", "blockworker", "specs", "tapers", "experimental", "tubejoins")
 
 # BNGE_* reads of those modules that change no output, and why.
 NO_OUTPUT = {
