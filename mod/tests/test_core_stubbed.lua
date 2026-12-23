@@ -833,7 +833,26 @@ do
   gps.update = before
   T.check(seen and st.player and st.player.camera and not seen.camera and math.abs(seen.lat - lat) < 1e-4,
     '... each frame, while the world follows the view')
+  -- the car in its own frame, with that frame's origin (BeamMP: the car's packets are in it; the add-ons' pose)
+  local a, q = core._carFrame()
+  T.check(a == carAnchor and q.x == veh.pos.x and math.abs(q.lat - lat) < 1e-7, "the car's own frame")
+  local ms, bm = require('beamngEarth/mpsession'), require('beamngEarth/beammp')
+  local up, ins, isc, got = ms.update, bm.inSession, net and net.isConnected, nil
+  ms.update = function(_, an, pl) got = { an, pl } end
+  bm.inSession = function() return true end
+  st.anchor = require('beamngEarth/geodesy').newAnchor(lat + 1, lon)
+  core._updateBeamMP(0.05)
+  ms.update, bm.inSession = up, ins
+  local mpa = require('beamngEarth/mpanchor')
+  mpa.announceOwn(carAnchor.lat, carAnchor.lon)
+  core._announceAnchor()
+  T.check(mpa.own() == carAnchor.lat, 'BeamMP: our origin stays the car\'s, their cars are placed by it')
+  T.check(got and got[1] == carAnchor and got[2] and math.abs(got[2].lat - lat) < 1e-7,
+    "BeamMP: the others are told the car's place and origin, not the map's")
+  st.anchor = carAnchor
   core._leaveViewFrame()
+  a, q = core._carFrame()
+  T.check(a == st.anchor and q == st.player, 'no view frame: the anchor and the player as they are')
   core._setViewHidden = hidden
   st.viewFrame, st.anchor, st.cam = was[1], was[2], was[3]
 end

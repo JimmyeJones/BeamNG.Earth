@@ -173,4 +173,15 @@ core_trailerRespawn = nil
 
 fc.reset()
 T.check(#fc.list() == 0 and next(files) == nil, 'reset: forgotten, the state files deleted')
+do    -- the 3D map's view frame: the world's anchor is elsewhere, the cars are still in their own
+  for id in pairs(vehicles) do if id ~= player.id then vehicles[id]:delete() end end
+  local view = setmetatable({ ox = 500000, oy = 0 }, { __index = anchor })
+  coreState.anchor = view
+  beamngEarth_core._carFrame = function() return anchor end
+  newCar(fc.UNLOAD_M + 500, 0)
+  for _ = 1, 14 do tick(1); writeSaves() end
+  T.check(#fc.list() == 1 and fc.list()[1].lon < 100000, "view frame: a far car's place from its own frame")
+  beamngEarth_core._carFrame, coreState.anchor = nil, anchor
+  fc.reset()
+end
 T.done('test_farcars')
