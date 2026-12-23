@@ -828,7 +828,13 @@ def stages_first(aid, lat, lon, keys, start, out_dir):
                         xproc.check_cancel()
                         if c in cells or g.shared.has(c) or there(c):
                             continue
-                        g.store.planner_of_cell(c)._road_stage(c)
+                        try:
+                            g.store.planner_of_cell(c)._road_stage(c)
+                        except Exception as e:      # (the cell that asks for it makes it; the others are made here)
+                            if type(e).__name__ == "Abandoned":
+                                raise
+                            log.debug("first block's stage of %s not made ahead: %s: %s", c, type(e).__name__, e)
+                            continue
                         made += 1
         finally:
             _FIRST[0] -= 1

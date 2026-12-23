@@ -742,6 +742,17 @@ class FirstCellsTest(unittest.TestCase):
             self.assertEqual(made, [d, e], "the second cell's first; the first cells' own left to their planners")
             self.assertEqual(ranks, [(1, 0)] * 2)
             self.assertEqual(blockworker._FIRST[0], 0)
+            made.clear()
+            whole = pl._road_stage
+
+            def no_heights(k):
+                if k == d:
+                    raise OSError("no height tile")
+                whole(k)
+            pl._road_stage = no_heights
+            self.assertEqual(blockworker.stages_first(7, LAT, LON, [tuple(a), tuple(b)], 1, self.dir), 1)
+            self.assertEqual(made, [e], "one that fails does not keep the others from being made")
+            pl._road_stage = whole
             with open(os.path.join(self.dir, blockworker.ABANDONED_FILE), "w") as f:
                 json.dump([7], f)
             made.clear()
