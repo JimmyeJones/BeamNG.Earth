@@ -5247,104 +5247,6 @@ def _nameless_motorway_room(ctx, own, i, me, sp, p, a, m, pts, dirs, lv_i):
     return min(sp.width, max(w, MW_NAMELESS_LANE_M * (li or 2) + MW_NAMELESS_EDGE_M))
 
 
-# Two one-way motorway or trunk decks (ramps too) drawn into each other: their lines run side by side so near that their
-# lanes at their classes' widths meet (_lanes_reach), with room for the lanes alone. The FDR Drive's ramps at the Brooklyn Bridge (40.7088, -74.0007), one lane
-# each, 5.5 m apart and drawn 8.3 m wide, one climbing and one falling; the Zakim Bridge's approach (42.3755, -71.0735),
-# two lanes and one, 5.6 m apart, 13.7 and 10 m: the one's edge stood a wall in the other's lane. The shoulders take the
-# difference: each its lanes' share of twice the gap less DUAL_MIN_MEDIAN_M, never under its lanes' MW_LANE_M and
-# MW_EDGE_M a side (the lanes move onto its line with them, painted and driven: lane_layout, driving_offset). Beside each
-# other: DECK_ROOM_N samples in a row, both on a bridge, the gap the same within DECK_ROOM_SPREAD_M (a gore opens), of
-# DECK_ROOM_SHARE of its own samples on a bridge at least (a long deck is not narrowed for a short stretch); nearer than
-# their lanes alone are wide, one runs over the other (as _motorway_rooms). A mapped width stands, a road without a
-# mapped lane count is kept, and all is read from every cell near it (_context_layers): the same in every copy.
-# BNE_DECK_ROOMS=off: none
-DECK_ROOM_ON = os.environ.get("BNE_DECK_ROOMS", "on").lower() not in ("off", "0", "false")
-DECK_ROOM_N = 5
-DECK_ROOM_SPREAD_M = 1.5
-DECK_ROOM_SHARE = 1.0 / 3.0
-
-
-def _lanes_reach(sp, cls, link, lanes):
-    """m from its line to the outer edge of a one-way deck's lanes on its wider side, at its class's width (sp: any
-    Spec, for the fields the layout does not read here). Pure."""
-    s = sp._replace(cls=cls, link=link, lanes=lanes, oneway=True, median=None,
-                    width=carriageway(cls, "paved", False, None, True, lanes, link=link))
-    drive, n = lane_layout(s)
-    return max(outer_lane_mid(s)) + 0.5 * drive / max(n, 1)
-
-
-def _deck_room_gap(gaps, rows, lo, hi):
-    """(the median gap, its samples) of the longest run of samples rows (a road's, in order) lo <= gap < hi, no two of
-    them more than DECK_ROOM_SPREAD_M apart; (None, 0): none of DECK_ROOM_N. Pure."""
-    best = (0, 0.0)
-    i, n = 0, len(rows)
-    for j in range(n):
-        if not lo <= gaps[j] < hi:
-            i = j + 1
-            continue
-        if j > i and rows[j] != rows[j - 1] + 1:
-            i = j
-        while max(gaps[i:j + 1]) - min(gaps[i:j + 1]) > DECK_ROOM_SPREAD_M:
-            i += 1
-        best = max(best, (j + 1 - i, -float(np.median(gaps[i:j + 1]))))
-    return (-best[1], best[0]) if best[0] >= DECK_ROOM_N else (None, 0)
-
-
-def _deck_rooms(feats, out):
-    """out (_bridge_specs' list) with the room shared between decks drawn into each other (a new list where one is)."""
-    if not DECK_ROOM_ON or not len(feats):
-        return out
-    cand = [i for i, sp in enumerate(out) if sp is not None and sp.cls in ("motorway", "trunk") and sp.oneway]
-    if not cand:
-        return out
-    own = _ctx_index(feats)
-    ll = np.asarray(feats.lonlat, np.float64)
-    got = None
-    for i in cand:
-        sp, me = out[i], own["ids"][i]
-        a = ll[slice(*_feat_span(feats, i))]
-        ctx = _context_layers(feats, i, MW_ROOM_M) if len(a) >= 2 else None
-        if ctx is None or _ctx_mapped_width(ctx, me):
-            continue
-        li = _ctx_lanes(ctx, me)
-        if not np.isfinite(li) or li < 1:
-            continue
-        li = int(li)
-        m = np.array([111320.0 * dmath.cos(math.radians(float(np.mean(a[:, 1])))), 110540.0])
-        p = (a - a[0]) * m
-        pts, dirs, frac = _mw_samples(p)
-        up = _level_at(own, i, frac) > 0
-        if int(up.sum()) < DECK_ROOM_N:
-            continue
-        lo_b, hi_b = p.min(axis=0) - MW_ROOM_M, p.max(axis=0) + MW_ROOM_M
-        width, reach = sp.width, _lanes_reach(sp, sp.cls, bool(sp.link), li)
-        for f, k in _ctx_feats(ctx, me):
-            ix = _ctx_index(f)
-            cls = ix["cls"][k].removesuffix("_link")
-            if cls not in ("motorway", "trunk") or not ix["ow"][k]:
-                continue
-            q = (np.asarray(f.lonlat, np.float64)[slice(*_feat_span(f, k))] - a[0]) * m
-            if len(q) < 2 or np.any(q.max(axis=0) < lo_b) or np.any(q.min(axis=0) > hi_b):
-                continue
-            gaps, rows, at_k = _mw_beside(pts, dirs, q)
-            both = up[rows] & (_level_at(ix, k, at_k) > 0)
-            if int(both.sum()) < DECK_ROOM_N:
-                continue
-            link = bool(ix["link"][k]) or ix["cls"][k].endswith("_link")
-            lk = _ctx_lanes(ctx, ix["ids"][k])
-            lk = int(lk) if np.isfinite(lk) and lk >= 1 else (1 if link else 2)
-            gap, n = _deck_room_gap(gaps[both].tolist(), rows[both].tolist(), 0.5 * MW_LANE_M * (li + lk),
-                                    reach + _lanes_reach(sp, cls, link, lk))
-            if gap is None or n < DECK_ROOM_SHARE * int(up.sum()):
-                continue
-            width = min(width, max(_mw_floor(li), 2.0 * (gap - DUAL_MIN_MEDIAN_M) * li / (li + lk)))
-        if width < sp.width - 1e-9:
-            if got is None:
-                got = list(out)
-            got[i] = sp._replace(width=float(width))
-    return out if got is None else got
-
-
 def _motorway_rooms(feats, out):
     """out (_road_specs' list) with MW_ROOM_ON's room shared between a lone named motorway carriageway and one beside
     it, and between a nameless one and the other side's (_nameless_motorway_room; a new list where one changed)."""
@@ -6509,8 +6411,7 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
                                    _flow_fn(feats, inp), _spec_prm())
     out = _specs_of(d, inp, _marking_states(feats))
     import germanroads          # (Germany's surveyed widths on decks and in tunnels too: a 6.5 m Kreisstraße's
-    out = germanroads.adjust_specs(feats, out)      # bridge stayed at its class's 8 m, stepping at both ends)
-    return _deck_rooms(feats, out) if want == "bridge" else out
+    return germanroads.adjust_specs(feats, out)     # bridge stayed at its class's 8 m, stepping at both ends)
 
 
 def _has_kind(lv, elig, want, n):
