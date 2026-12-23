@@ -332,6 +332,7 @@ class Areas:
         self.fast_id = None             # the area running fast (fast mode, above), or None
         self.pinned_bytes = None
         self.pin_at = -1e18
+        self.pin_lock = threading.Lock()        # (count_pinned: one count at a time)
         self.sent_at = 0.0
         self._thread = None
         self._load()
@@ -942,15 +943,23 @@ class Areas:
         cache = self.s.cache
         if cache is None or not getattr(cache, "ready", False):
             return
-        if not self.areas:
-            self.pinned_bytes = None
-            cache.pinned_bytes = None
-            return
-        items = cache.sizes()
-        mask = self.pinned([k for k, _ in items])
-        self.pinned_bytes = sum(b for (_, b), p in zip(items, mask) if p)
-        cache.pinned_bytes = self.pinned_bytes
-        self.pin_at = time.monotonic()
+        with self.pin_lock:
+            asked = self.pin_at
+            if not self.areas:
+                self.pinned_bytes = None
+                cache.pinned_bytes = None
+                return
+            # (said before the areas are read: one added or removed while this counts asks for the next count, which
+            # saying it at the end undid)
+            self.pin_at = time.monotonic()
+            try:
+                items = cache.sizes()
+                mask = self.pinned([k for k, _ in items])
+            except Exception:
+                self.pin_at = asked
+                raise
+            self.pinned_bytes = sum(b for (_, b), p in zip(items, mask) if p)
+            cache.pinned_bytes = self.pinned_bytes
 
     # --- the download thread --------------------------------------------------------------------------
     def start(self):

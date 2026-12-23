@@ -1951,11 +1951,12 @@ class _Holder:
 
 
 def _read(path):
-    """path's text, or None when it is not there yet."""
+    """path's text, or None when it is not there yet (Windows: nor while the rename that makes it is under way, a
+    PermissionError; one that stays is a wait that runs out)."""
     try:
         with open(path, encoding="utf-8") as f:
             return f.read()
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         return None
 
 

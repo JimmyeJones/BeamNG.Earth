@@ -140,8 +140,17 @@ class LaneTaperScenarios(unittest.TestCase):
         self.assertEqual(list(roads.road_tapers(chain([10.0, 10.2]))), [(), ()], "under TAPER_MIN_DW: as before")
         f = chain([10.0], extra=[([(0.0, 0.0), (0.0, 200.0)], "primary")])      # a side road from its end, at 90 deg
         self.assertEqual(roads.road_tapers(f)[0], (), "a junction's arm is not a continuation")
-        f = chain([10.0, 16.0], extra=[([(0.0, 0.0), (0.0, 200.0)], "residential")])
-        self.assertEqual(list(roads.road_tapers(f))[:2], [(), ()], "across a junction: as real streets, no taper")
+        # a side street joining where the road goes straight on: the two pieces taper as at a plain joint, the side
+        # street keeps its width (dd3fdbbe7, kernel 740; the width jumped across the T before: Tanyard Road, 2026-12-21)
+        side = ([(0.0, 0.0), (0.0, 200.0)], "residential")
+        f = chain([10.0, 16.0], extra=[side])
+        plain = list(roads.road_tapers(chain([10.0, 16.0])))
+        self.assertTrue(plain[0] and plain[1])
+        self.assertEqual(list(roads.road_tapers(f)), plain + [()], "past a side street: as with none there")
+        f = chain([10.0, 16.0], bridged=[1], extra=[side])
+        self.assertEqual(list(roads.road_tapers(f))[:2], [(), ()], "a deck's end at a junction: no taper")
+        f = chain([10.0, 16.0], extra=[([(0.0, 0.0), (200.0, 20.0)], "primary")])
+        self.assertEqual(list(roads.road_tapers(f)), [(), (), ()], "a fork: no one road goes on, no taper")
         f = chain([10.0, 16.0], classes=["primary", "secondary"])
         self.assertEqual(roads.road_tapers(f)[0], (), "another class: a junction, not the same road")
 
