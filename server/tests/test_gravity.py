@@ -22,6 +22,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import gc
 from decimal import Decimal, getcontext
 from pathlib import Path
 
@@ -524,6 +525,8 @@ class DerivedTablesTest(unittest.TestCase):
                                               np.array(sorted(a.items()), dtype=object),
                                               np.asarray(b, float) if not isinstance(b, dict) else
                                               np.array(sorted(b.items()), dtype=object))
+            del mapped, a, b        # (Windows: a mapped file cannot be removed, the folder's end)
+            gc.collect()
 
     def test_bad_folder(self):
         import tempfile
