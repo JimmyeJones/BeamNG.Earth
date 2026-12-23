@@ -1,12 +1,14 @@
 //! Rail tile assembly. The profile and crossing providers are shared with the terrain grader.
-//! Read ground in the same batches, keep original part indices across retries, and publish
+//! Read ground for the whole tile at once (a call's cost is mostly its own, not its points'), keep original part indices across retries, and publish
 //! furniture and crossing ownership only after accepting the mesh.
+mod feet;
 mod furniture;
 mod mesh;
 mod obstacles;
 mod profile;
 mod sections;
 use crate::busstation::{array, points, rows, Point};
+use feet::{feet, Foot, FootLines};
 use mesh::{at, RailMesh};
 use numpy::IntoPyArray;
 use pyo3::{
@@ -15,7 +17,7 @@ use pyo3::{
     types::{PyDict, PyFrozenSet, PyList, PySlice, PyTuple},
 };
 use sections::{thin_rows, Run};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 type Obj<'p> = Bound<'p, PyAny>;
 type List<'p> = Bound<'p, PyList>;
 type Bounds = [f64; 4];
@@ -144,61 +146,22 @@ fn cross_heights<'p>(py: Python<'p>, cr: &Obj<'p>, ground: &Obj<'p>) -> PyResult
     }
     Ok(out)
 }
-struct Foot {
-    width: Vec<f64>,
-    z: Vec<f64>,
-}
-fn feet<'p>(
-    py: Python<'p>,
-    rw: &Bound<'p, PyModule>,
-    p: &[Point],
-    u: &[Point],
-    top: &[f64],
-    others: &Obj<'p>,
-    crossers: &Obj<'p>,
-    ground: &Obj<'p>,
-) -> PyResult<Vec<Foot>> {
-    let near = 1.8 + 1.5 * (0.3 + 0.4);
-    let mut feet = vec![];
-    for sg in [1., -1.] {
-        let pts: Vec<_> = (0..p.len()).map(|i| p[i] + u[i] * sg * near).collect();
-        let mut z = heights(py, ground, &pts)?;
-        let width: Vec<_> = top
-            .iter()
-            .zip(&z)
-            .map(|(t, z)| (1.8 + 1.5 * ((t - z).max(0.) + 0.4)).min(6.))
-            .collect();
-        let far: Vec<_> = (0..p.len()).filter(|&i| width[i] > near + 0.5).collect();
-        if !far.is_empty() {
-            let pts: Vec<_> = far.iter().map(|&i| p[i] + u[i] * sg * width[i]).collect();
-            for (i, value) in far.into_iter().zip(heights(py, ground, &pts)?) {
-                z[i] = value;
-            }
-        }
-        feet.push(Foot { width, z });
-    }
-    let xy = array(py, p);
-    for (foot, sg) in feet.iter_mut().zip([1., -1.]) {
-        let sd: Vec<_> = u.iter().map(|u| *u * sg).collect();
-        let lim: Vec<f64> = rw
-            .call_method1(
-                "_foot_limits",
-                (
-                    &xy,
-                    array(py, &sd),
-                    foot.width.clone().into_pyarray(py),
-                    others,
-                    crossers,
-                ),
-            )?
-            .extract()?;
-        if lim.iter().zip(&foot.width).any(|(a, b)| a < b) {
-            let pts: Vec<_> = (0..p.len()).map(|i| p[i] + sd[i] * lim[i]).collect();
-            foot.z = heights(py, ground, &pts)?;
-            foot.width = lim;
-        }
-    }
-    Ok(feet)
+/// A part as it is drawn: its line, bed and sides, whatever the mesh's budget then does with them (`Tile::emit`).
+struct Part<'p> {
+    n: usize,
+    kind: String,
+    class: String,
+    fid: String,
+    xy: Obj<'p>,
+    zb: Obj<'p>,
+    p: Vec<Point>,
+    u: Vec<Point>,
+    s: Vec<f64>,
+    top: Vec<f64>,
+    inside: Vec<bool>,
+    sw: Vec<bool>,
+    blk: Vec<bool>,
+    slopes: Vec<Foot>,
 }
 struct Tile<'p> {
     rw: Bound<'p, PyModule>,
@@ -232,18 +195,136 @@ impl<'p> Tile<'p> {
         }
         Ok(self.obstacles.as_ref().unwrap().clone())
     }
-    fn draw(&mut self, n: usize, mut sw: Vec<bool>, gone: bool) -> PyResult<()> {
-        let py = self.rw.py();
-        let rail = self.rails.get_item(n)?;
-        let (fid, class, kind, mut xy): (String, String, String, Obj) = rail.extract()?;
-        let (mut zb, zg): (Obj, Obj) = self.prof.get_item(n)?.extract()?;
-        let mut p = points(xy.extract()?)?;
-        let mut inside: Vec<_> = p.iter().map(|&p| contains(self.clip, p)).collect();
+    /// Part n's line, bed and crossing mask; None where nothing of it is drawn.
+    fn start(&self, n: usize, sw: Vec<bool>, gone: bool) -> PyResult<Option<Part<'p>>> {
+        let (fid, class, kind, xy): (String, String, String, Obj) =
+            self.rails.get_item(n)?.extract()?;
+        let zb = self.prof.get_item(n)?.get_item(0)?;
+        let p = points(xy.extract()?)?;
+        let inside: Vec<_> = p.iter().map(|&p| contains(self.clip, p)).collect();
         if gone || !inside.contains(&true) {
-            return Ok(());
+            return Ok(None);
         }
-        let (mut u, mut s) = line_axes(&p);
-        let w: usize = self.worn.call_method1("get", (&fid, 0))?.extract()?;
+        let (u, s) = line_axes(&p);
+        let top: Vec<_> = zb.extract::<Vec<f64>>()?.iter().map(|z| z + 0.3).collect();
+        if top.len() != p.len() || sw.len() != p.len() {
+            return Err(PyValueError::new_err(
+                "rail profile length differs from geometry",
+            ));
+        }
+        let blk: Vec<bool> = if kind == "ground" {
+            match self.runs.as_ref().map(|r| r.get_item(n)).transpose()? {
+                Some(r) if r.is_none() => vec![false; p.len()],
+                Some(r) => r.get_item("blk")?.extract()?,
+                None => self
+                    .rw
+                    .call_method1("_blocked", (&xy, &zb, &self.crossers))?
+                    .extract()?,
+            }
+        } else {
+            vec![false; p.len()]
+        };
+        if blk.len() != p.len() {
+            return Err(PyValueError::new_err(
+                "crossing mask length differs from rail",
+            ));
+        }
+        Ok(Some(Part { n, kind, class, fid, xy, zb, p, u, s, top, inside, sw, blk, slopes: vec![] }))
+    }
+    /// The part's bed flush with the roads it crosses (road: the ground at its blocked points), and the exact edges of
+    /// those crossings among its points.
+    fn flush(&self, d: &mut Part<'p>, road: &[f64]) -> PyResult<()> {
+        let py = self.rw.py();
+        d.zb = self.rw.call_method1(
+            "_flush",
+            (
+                d.s.clone().into_pyarray(py),
+                &d.zb,
+                d.blk.clone().into_pyarray(py),
+                road.to_vec().into_pyarray(py),
+            ),
+        )?;
+        self.finals.set_item(d.n, &d.zb)?;
+        d.top = d.zb.extract::<Vec<f64>>()?.iter().map(|z| z + 0.3).collect();
+        let rr = self.runs.as_ref().map(|r| r.get_item(d.n)).transpose()?;
+        if let Some(r) = rr.filter(|r| !r.is_none()) {
+            let (new_xy, new_z, new_blk, src): (Obj, Obj, Vec<bool>, Vec<isize>) = self
+                .rw
+                .call_method1("_insert_edges", (&d.xy, &d.zb, r))?
+                .extract()?;
+            d.xy = new_xy;
+            d.p = points(d.xy.extract()?)?;
+            d.blk = new_blk;
+            if src.len() != d.s.len() {
+                let (mut normals, arc) = line_axes(&d.p);
+                let mut last = 0;
+                let mut mask = vec![];
+                for (i, k) in src.into_iter().enumerate() {
+                    if k >= 0 {
+                        let k = k as usize;
+                        normals[i] = d.u[k];
+                        last = last.max(k);
+                    }
+                    mask.push(d.sw[last]);
+                }
+                d.sw = mask;
+                d.u = normals;
+                d.s = arc;
+                d.top = new_z
+                    .extract::<Vec<f64>>()?
+                    .iter()
+                    .map(|z| z + 0.3)
+                    .collect();
+                d.inside = d.p.iter().map(|&p| contains(self.clip, p)).collect();
+            }
+        }
+        Ok(())
+    }
+    /// The drawn parts, their beds flushed and their ballast's sides laid: the ground asked once for every part's
+    /// crossings and once each for the sides' near, far and clipped feet. Per part and side it was ~950 calls in one of
+    /// Norfolk's Lambert's Point tiles, each paying for the graded ground's whole plan set again (13 ms).
+    fn parts(&self, switch: &Obj<'p>, carried: &[bool]) -> PyResult<Vec<Part<'p>>> {
+        let py = self.rw.py();
+        let mut out = vec![];
+        for (i, &gone) in carried.iter().enumerate() {
+            out.extend(self.start(i, switch.get_item(i)?.extract()?, gone)?);
+        }
+        let mut q = vec![];
+        for d in &out {
+            q.extend(d.p.iter().zip(&d.blk).filter(|(_, b)| **b).map(|(p, _)| *p));
+        }
+        if !q.is_empty() {
+            let z = heights(py, &self.ground, &q)?;
+            let mut k = 0;
+            for d in &mut out {
+                let m = d.blk.iter().filter(|b| **b).count();
+                if m > 0 {
+                    self.flush(d, &z[k..k + m])?;
+                    k += m;
+                }
+            }
+        }
+        // (a side is clipped at every road's edge and every other track's, not at its own feature's other parts)
+        let mut ids: BTreeMap<String, usize> = BTreeMap::new();
+        let mut lines = vec![];
+        for c in self.crossers.try_iter()? {
+            let c = c?;
+            lines.push((points(c.get_item(0)?.extract()?)?, c.get_item(1)?.extract::<f64>()? + 0.5, None));
+        }
+        for r in self.rails.iter() {
+            let k = ids.len();
+            let id = *ids.entry(r.get_item(0)?.extract()?).or_insert(k);
+            lines.push((points(r.get_item(3)?.extract()?)?, 2.4 + 1., Some(id)));
+        }
+        let mut ground: Vec<_> = out.iter_mut().filter(|d| d.kind == "ground").collect();
+        feet(py, &mut ground, &lines, &ids, &self.ground)?;
+        Ok(out)
+    }
+    fn emit(&mut self, d: &Part<'p>) -> PyResult<()> {
+        let py = self.rw.py();
+        let Part { n, kind, class, fid, xy, p, u, s, top, inside, sw, blk, slopes, .. } = d;
+        let zg = self.prof.get_item(*n)?.get_item(1)?;
+        let w: usize = self.worn.call_method1("get", (fid, 0))?.extract()?;
         let rw = self.rw.clone();
         let mat = |name: &str| -> PyResult<String> { rw.getattr(name)?.get_item(w)?.extract() };
         let ballast = self.mesh.borrow_mut().mat(&mat("BALLAST_WORN")?);
@@ -252,103 +333,14 @@ impl<'p> Tile<'p> {
             .gauges
             .call_method1(
                 "get",
-                (&fid, self.rw.call_method1("gauge", (&class, &self.style))?),
+                (fid, self.rw.call_method1("gauge", (class, &self.style))?),
             )?
             .extract::<f64>()?
             / 2.
             + 0.07 / 2.;
-        let mut top: Vec<_> = zb.extract::<Vec<f64>>()?.iter().map(|z| z + 0.3).collect();
-        if top.len() != p.len() || sw.len() != p.len() {
-            return Err(PyValueError::new_err(
-                "rail profile length differs from geometry",
-            ));
-        }
-        let mut cut: Vec<_> = inside.iter().map(|x| !x).collect();
-        let mut slopes = vec![];
-        if kind == "ground" {
-            let rr = self.runs.as_ref().map(|r| r.get_item(n)).transpose()?;
-            let mut blk: Vec<bool> = match &rr {
-                Some(r) if r.is_none() => vec![false; p.len()],
-                Some(r) => r.get_item("blk")?.extract()?,
-                None => self
-                    .rw
-                    .call_method1("_blocked", (&xy, &zb, &self.crossers))?
-                    .extract()?,
-            };
-            if blk.len() != p.len() {
-                return Err(PyValueError::new_err(
-                    "crossing mask length differs from rail",
-                ));
-            }
-            if blk.contains(&true) {
-                let q = xy.get_item(blk.clone().into_pyarray(py))?;
-                let z = self.ground.call1((q,))?;
-                let z = py
-                    .import("numpy")?
-                    .call_method1("asarray", (z, "float64"))?;
-                zb = self.rw.call_method1(
-                    "_flush",
-                    (
-                        s.clone().into_pyarray(py),
-                        &zb,
-                        blk.clone().into_pyarray(py),
-                        z,
-                    ),
-                )?;
-                self.finals.set_item(n, &zb)?;
-                top = zb.extract::<Vec<f64>>()?.iter().map(|z| z + 0.3).collect();
-                if let Some(r) = rr.filter(|r| !r.is_none()) {
-                    let (new_xy, new_z, new_blk, src): (Obj, Obj, Vec<bool>, Vec<isize>) = self
-                        .rw
-                        .call_method1("_insert_edges", (&xy, &zb, r))?
-                        .extract()?;
-                    xy = new_xy;
-                    p = points(xy.extract()?)?;
-                    blk = new_blk;
-                    if src.len() != s.len() {
-                        let (mut normals, arc) = line_axes(&p);
-                        let mut last = 0;
-                        let mut mask = vec![];
-                        for (i, k) in src.into_iter().enumerate() {
-                            if k >= 0 {
-                                let k = k as usize;
-                                normals[i] = u[k];
-                                last = last.max(k);
-                            }
-                            mask.push(sw[last]);
-                        }
-                        sw = mask;
-                        u = normals;
-                        s = arc;
-                        top = new_z
-                            .extract::<Vec<f64>>()?
-                            .iter()
-                            .map(|z| z + 0.3)
-                            .collect();
-                        inside = p.iter().map(|&p| contains(self.clip, p)).collect();
-                    }
-                }
-            }
-            cut = inside.iter().zip(blk).map(|(i, b)| b || !i).collect();
-            let others = PyList::empty(py);
-            for r in self.rails.iter() {
-                if !r.get_item(0)?.eq(&fid)? {
-                    others.append((r.get_item(0)?, r.get_item(3)?))?;
-                }
-            }
-            slopes = feet(
-                py,
-                &self.rw,
-                &p,
-                &u,
-                &top,
-                &others,
-                &self.crossers,
-                &self.ground,
-            )?;
-        }
+        let cut: Vec<_> = inside.iter().zip(blk).map(|(i, b)| *b || !i).collect();
         let sa = s.clone().into_pyarray(py);
-        let ua = array(py, &u);
+        let ua = array(py, u);
         let ta = top.clone().into_pyarray(py);
         let tram = class == "tram";
         for (i, j) in runs(&cut) {
@@ -413,7 +405,7 @@ impl<'p> Tile<'p> {
                     py,
                     [
                         sa.as_any(),
-                        &xy,
+                        xy,
                         ua.as_any(),
                         ta.as_any(),
                         &zg,
@@ -438,7 +430,7 @@ impl<'p> Tile<'p> {
                 let gone = self.rw.getattr("SLEEPERS_GONE")?.get_item(w)?;
                 let sp = self
                     .rw
-                    .call_method1("_sleepers", (&sa, &xy, &ua, &ta, i, j, gone))?;
+                    .call_method1("_sleepers", (&sa, xy, &ua, &ta, i, j, gone))?;
                 if !sp.is_none() {
                     self.small.append((
                         sp,
@@ -453,7 +445,7 @@ impl<'p> Tile<'p> {
         // counted against TILE_VERTS_MAX: a fifth of a yard's vertices, its shortest tracks left out for them,
         // Roanoke's Shaffers Crossing yard 26-55 % of three tiles' track, 2026-12-22)
         if !tram && self.rw.getattr("RAIL_COLLIDE")?.is_truthy()? {
-            let mask: Vec<_> = inside.iter().zip(sw).map(|(i, s)| !i || s).collect();
+            let mask: Vec<_> = inside.iter().zip(sw).map(|(i, s)| !i || *s).collect();
             for (i, j) in runs(&mask) {
                 let k = i..=j;
                 let run = Run {
@@ -488,6 +480,14 @@ fn pack<'p>(mesh: Obj<'p>, decks: List<'p>, both: bool) -> PyResult<Obj<'p>> {
         Ok(mesh)
     }
 }
+/// An empty tile mesh with its first materials, and the concrete's index.
+fn new_mesh(py: Python<'_>, bounds: Bounds) -> PyResult<(Bound<'_, RailMesh>, i64)> {
+    let mut mesh = RailMesh::new([bounds[0], bounds[1], 0.]);
+    mesh.mat("bne_rail_ballast");
+    let concrete = mesh.mat("bne_bridge_concrete");
+    mesh.mat("bne_rail_steel");
+    Ok((Bound::new(py, mesh)?, concrete))
+}
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 fn rail_tile_mesh<'p>(
@@ -517,90 +517,94 @@ fn rail_tile_mesh<'p>(
     let row_thin = rw.getattr("ROW_THIN").map(|v| v.is_truthy().unwrap_or(false)).unwrap_or(false);
     let mut thin_all = false;
     let mut rec = records;
+    // (all of this the same whichever tracks a pass leaves out: read once, not once a pass)
+    let bbox = roads.call_method1("tile_bbox", (&tx, &ty))?;
+    let bounds: Bounds = bbox.extract()?;
+    let ex = expanded(bounds, roads.getattr("OVERLAP")?.extract()?);
+    let clip = expanded(ex, 2.);
+    let fit = rw.getattr("RAIL_ROAD_FIT")?.is_truthy()?;
+    let (tunnels, worn, gauges, mut rails) = if fit {
+        if rec.is_none() {
+            rec = rw.call_method1(
+                "crossing_records",
+                (
+                    &frame, &tx, &ty, &cells, &ground, &style, &far, &load, &elev,
+                ),
+            )?;
+        }
+        ground = rec.get_item("ground")?;
+        (
+            rec.get_item("tunnels")?,
+            rec.get_item("worn")?,
+            rec.get_item("gauges")?,
+            rec.get_item("rails")?,
+        )
+    } else {
+        let tunnels = rw.call_method1("road_underpasses", (&frame, &cells, &bbox))?;
+        ground = rw.call_method1("_mixed", (&ground, &far, &bbox))?;
+        let worn = PyDict::new(py);
+        let gauges = PyDict::new(py);
+        let kw = PyDict::new(py);
+        kw.set_item("clip", true)?;
+        kw.set_item("worn", &worn)?;
+        kw.set_item("gauges", &gauges)?;
+        kw.set_item("underpasses", &tunnels)?;
+        let rails = rw.call_method("parts", (&frame, &cells, &bbox), Some(&kw))?;
+        (tunnels, worn.into_any(), gauges.into_any(), rails)
+    };
+    let walk = PyList::empty(py);
+    let bridges = if rw.getattr("FOOTBRIDGES_ON")?.is_truthy()? {
+        fb.call_method1("parts", (&frame, &cells, &bbox))?
+    } else {
+        PyList::empty(py).into_any()
+    };
+    let mut hit = false;
+    for r in rails.try_iter()? {
+        if bbox_hits(&r?.get_item(3)?, clip)? {
+            hit = true;
+            break;
+        }
+    }
+    if !hit {
+        rails = PyList::empty(py).into_any();
+    }
+    for b in bridges.try_iter()? {
+        let b = b?;
+        let xy = b.get_item(1)?;
+        if bbox_hits(&xy, clip)? && !covered(&under, &xy)? {
+            walk.append(b)?;
+        }
+    }
+    let decks = PyList::empty(py);
+    if rails.len()? == 0 && walk.is_empty() {
+        return pack(py.None().into_bound(py), decks, both);
+    }
+    let (all_prof, all_runs) = if rails.len()? == 0 {
+        (PyList::empty(py).into_any(), None)
+    } else if fit {
+        (rec.get_item("prof")?, Some(rec.get_item("runs")?))
+    } else {
+        let coarse = rw.call_method1("coarse_underpasses", (&frame, &cells, &bbox, &rails))?;
+        let args = (&frame, &rails, &ground, (&tunnels).add(coarse)?, &load, &elev);
+        (rw.call_method1("_beds", args)?, None)
+    };
+    let all_rails = rails;
+    let roads_near = if fit && rec.get_item("rails")?.len()? > 0 {
+        rec.get_item("all_cr")?
+    } else {
+        rw.call_method1("crossings", (&frame, &cells, &bbox, 50.))?
+    };
     loop {
-        let bbox = roads.call_method1("tile_bbox", (&tx, &ty))?;
-        let bounds: Bounds = bbox.extract()?;
-        let ex = expanded(bounds, roads.getattr("OVERLAP")?.extract()?);
-        let clip = expanded(ex, 2.);
-        let fit = rw.getattr("RAIL_ROAD_FIT")?.is_truthy()?;
-        let (tunnels, worn, gauges, mut rails) = if fit {
-            if rec.is_none() {
-                rec = rw.call_method1(
-                    "crossing_records",
-                    (
-                        &frame, &tx, &ty, &cells, &ground, &style, &far, &load, &elev,
-                    ),
-                )?;
-            }
-            ground = rec.get_item("ground")?;
-            (
-                rec.get_item("tunnels")?,
-                rec.get_item("worn")?,
-                rec.get_item("gauges")?,
-                rec.get_item("rails")?,
-            )
-        } else {
-            let tunnels = rw.call_method1("road_underpasses", (&frame, &cells, &bbox))?;
-            ground = rw.call_method1("_mixed", (&ground, &far, &bbox))?;
-            let worn = PyDict::new(py);
-            let gauges = PyDict::new(py);
-            let kw = PyDict::new(py);
-            kw.set_item("clip", true)?;
-            kw.set_item("worn", &worn)?;
-            kw.set_item("gauges", &gauges)?;
-            kw.set_item("underpasses", &tunnels)?;
-            let rails = rw.call_method("parts", (&frame, &cells, &bbox), Some(&kw))?;
-            (tunnels, worn.into_any(), gauges.into_any(), rails)
-        };
-        let walk = PyList::empty(py);
-        let bridges = if rw.getattr("FOOTBRIDGES_ON")?.is_truthy()? {
-            fb.call_method1("parts", (&frame, &cells, &bbox))?
-        } else {
-            PyList::empty(py).into_any()
-        };
-        let mut hit = false;
-        for r in rails.try_iter()? {
-            if bbox_hits(&r?.get_item(3)?, clip)? {
-                hit = true;
-                break;
-            }
-        }
-        if !hit {
-            rails = PyList::empty(py).into_any();
-        }
-        for b in bridges.try_iter()? {
-            let b = b?;
-            let xy = b.get_item(1)?;
-            if bbox_hits(&xy, clip)? && !covered(&under, &xy)? {
-                walk.append(b)?;
-            }
-        }
         let decks = PyList::empty(py);
-        if rails.len()? == 0 && walk.is_empty() {
-            return pack(py.None().into_bound(py), decks, both);
-        }
         let mut keep = Vec::new();
-        for i in 0..rails.len()? {
+        for i in 0..all_rails.len()? {
             if !skip.contains(&i) && !drop.contains(i)? {
                 keep.push(i);
             }
         }
-        let (prof, runs) = if rails.len()? == 0 {
-            (PyList::empty(py), None)
-        } else if fit {
-            (
-                subset(&rec.get_item("prof")?, &keep)?,
-                Some(subset(&rec.get_item("runs")?, &keep)?),
-            )
-        } else {
-            let coarse = rw.call_method1("coarse_underpasses", (&frame, &cells, &bbox, &rails))?;
-            let p = rw.call_method1(
-                "_beds",
-                (&frame, &rails, &ground, tunnels.add(coarse)?, &load, &elev),
-            )?;
-            (subset(&p, &keep)?, None)
-        };
-        let rails = subset(&rails, &keep)?;
+        let prof = subset(&all_prof, &keep)?;
+        let runs = all_runs.as_ref().map(|r| subset(r, &keep)).transpose()?;
+        let rails = subset(&all_rails, &keep)?;
         let mut carried = vec![];
         let mut ground_lines = vec![];
         for (r, p) in rails.iter().zip(prof.iter()) {
@@ -643,12 +647,12 @@ fn rail_tile_mesh<'p>(
         let true_cross = rw.getattr("TRUE_CROSSERS_ON")?.is_truthy()?;
         let (all_cr, cr, crossers) = if fit && rec.get_item("rails")?.len()? > 0 {
             (
-                rec.get_item("all_cr")?,
+                roads_near.clone(),
                 rec.get_item("cr")?,
                 rec.get_item("crossers")?,
             )
         } else {
-            let all = rw.call_method1("crossings", (&frame, &cells, &bbox, 50.))?;
+            let all = roads_near.clone();
             let cr = if true_cross {
                 rw.call_method1("true_crossers", (ground_lines, &all))?
             } else {
@@ -668,23 +672,19 @@ fn rail_tile_mesh<'p>(
             crossers.clone()
         };
         let switch = rw.call_method1("_switch_masks", (&rails,))?;
-        let mut mesh = RailMesh::new([bounds[0], bounds[1], 0.]);
-        mesh.mat("bne_rail_ballast");
-        let concrete = mesh.mat("bne_bridge_concrete");
-        mesh.mat("bne_rail_steel");
-        let mesh = Bound::new(py, mesh)?;
         let finals = PyList::new(
             py,
             prof.iter()
                 .map(|p| p.get_item(0))
                 .collect::<PyResult<Vec<_>>>()?,
         )?;
+        let (mesh, concrete) = new_mesh(py, bounds)?;
         let mut tile = Tile {
             rw: rw.clone(),
             frame: frame.clone(),
             cells: cells.clone(),
             bbox: bbox.clone(),
-            mesh: mesh.clone(),
+            mesh,
             ground: ground.clone(),
             rails: rails.clone(),
             prof,
@@ -701,64 +701,73 @@ fn rail_tile_mesh<'p>(
             stone: py.import("railxing")?.getattr("ENABLED")?.is_truthy()?,
             thin: thin_all,
         };
-        for (i, gone) in carried.into_iter().enumerate() {
-            tile.draw(i, switch.get_item(i)?.extract()?, gone)?;
-        }
-        let props = if rw.getattr("STATION_FURNITURE_ON")?.is_truthy()? {
-            let cut = if fit {
-                rec.get_item("cut")?
-            } else {
-                py.None().into_bound(py)
-            };
-            furniture::tile(py, &tile, ex, &all_cr, &cut, !furniture.is_none())?
-        } else {
-            PyList::empty(py).into_any()
-        };
-        if !walk.is_empty() {
-            tile.obstacles()?;
-        }
-        fb.call_method1(
-            "add",
-            (
-                &mesh,
-                &walk,
-                &ground,
-                walk_cr,
-                ex,
-                concrete,
-                &tile.small,
-                tile.obstacles,
-            ),
-        )?;
+        let drawn = tile.parts(&switch, &carried)?;
         let budget: usize = rw.getattr("TILE_VERTS_MAX")?.extract()?;
-        let mut small = Vec::new();
-        for t in tile.small.iter() {
-            let size = t.get_item(2)?.extract::<f64>()?;
-            small.push((size, t));
-        }
-        small.sort_by(|a, b| b.0.total_cmp(&a.0));
-        // (the sleepers past the room are thinned evenly over every track left, a sleeper every `step`: they were
-        // drawn whole in order until the room ran out, the rest of a yard's tracks bare from mid-run on; piers and the
-        // rest as before. BNE_RAIL_SLEEPER_THIN=off (railways.SLEEPER_THIN): as before)
-        let thin = rw
-            .getattr("SLEEPER_THIN")
-            .map(|v| v.is_truthy().unwrap_or(false))
-            .unwrap_or(false);
-        let mut sleepers_left = 0usize;
-        let mut kinds = Vec::with_capacity(small.len());
-        for (_, entry) in small.iter() {
-            let mi: i64 = entry.get_item(3)?.extract()?;
-            let sleeper = thin && mesh.borrow().is_sleeper(mi);
-            let n = entry.get_item(0)?.get_item(0)?.len()?;
-            if sleeper {
-                sleepers_left += n;
+        // (drawn whole, then again with its straight rows merged where that is over the budget: the same parts)
+        let (small, kinds, mut sleepers_left, props) = loop {
+            for d in &drawn {
+                tile.emit(d)?;
             }
-            kinds.push((sleeper, n));
-        }
-        if row_thin && !thin_all && mesh.borrow().nv() + 8 * kinds.iter().map(|k| k.1).sum::<usize>() > budget {
-            thin_all = true;
-            continue;
-        }
+            let props = if rw.getattr("STATION_FURNITURE_ON")?.is_truthy()? {
+                let cut = if fit {
+                    rec.get_item("cut")?
+                } else {
+                    py.None().into_bound(py)
+                };
+                furniture::tile(py, &tile, ex, &all_cr, &cut, !furniture.is_none())?
+            } else {
+                PyList::empty(py).into_any()
+            };
+            if !walk.is_empty() {
+                tile.obstacles()?;
+            }
+            fb.call_method1(
+                "add",
+                (
+                    &tile.mesh,
+                    &walk,
+                    &ground,
+                    &walk_cr,
+                    ex,
+                    tile.concrete,
+                    &tile.small,
+                    &tile.obstacles,
+                ),
+            )?;
+            let mut small = Vec::new();
+            for t in tile.small.iter() {
+                let size = t.get_item(2)?.extract::<f64>()?;
+                small.push((size, t));
+            }
+            small.sort_by(|a, b| b.0.total_cmp(&a.0));
+            // (the sleepers past the room are thinned evenly over every track left, a sleeper every `step`: they were
+            // drawn whole in order until the room ran out, the rest of a yard's tracks bare from mid-run on; piers and the
+            // rest as before. BNE_RAIL_SLEEPER_THIN=off (railways.SLEEPER_THIN): as before)
+            let thin = rw
+                .getattr("SLEEPER_THIN")
+                .map(|v| v.is_truthy().unwrap_or(false))
+                .unwrap_or(false);
+            let mut sleepers_left = 0usize;
+            let mut kinds = Vec::with_capacity(small.len());
+            for (_, entry) in small.iter() {
+                let mi: i64 = entry.get_item(3)?.extract()?;
+                let sleeper = thin && tile.mesh.borrow().is_sleeper(mi);
+                let n = entry.get_item(0)?.get_item(0)?.len()?;
+                if sleeper {
+                    sleepers_left += n;
+                }
+                kinds.push((sleeper, n));
+            }
+            if row_thin && !thin_all && tile.mesh.borrow().nv() + 8 * kinds.iter().map(|k| k.1).sum::<usize>() > budget {
+                thin_all = true;
+                tile.thin = true;
+                (tile.mesh, tile.concrete) = new_mesh(py, bounds)?;
+                tile.small = PyList::empty(py);
+                continue;
+            }
+            break (small, kinds, sleepers_left, props);
+        };
+        let mesh = tile.mesh.clone();
         for ((_, entry), (sleeper, len)) in small.into_iter().zip(kinds) {
             let room = budget.saturating_sub(mesh.borrow().nv()) / 8;
             if room == 0 {

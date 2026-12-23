@@ -233,7 +233,14 @@ def _beds(frame, rails, ground, underpasses, load=None, elev=None, raw=None):
         if new is None:
             return old
         return [(np.where(np.isfinite(z), z, zb), zg) for z, (zb, zg) in zip(new, old)]
-    return [(z, np.asarray(ground(xy), np.float64)) for z, (_f, _c, _k, xy) in zip(new, rails)]
+    return list(zip(new, _ground_of(ground, rails)))
+
+
+def _ground_of(ground, rails):
+    """[z (n,)]: ground's heights along each part of rails, asked in one call (a call's cost is mostly its own: a yard
+    tile's 250 parts one by one were ~4 of its 26 s, Norfolk's Lambert's Point, 2026-12-22)."""
+    z = np.asarray(ground(np.concatenate([xy for *_x, xy in rails])), np.float64)
+    return np.split(z, np.cumsum([len(xy) for *_x, xy in rails])[:-1])
 
 
 def grade_plans(frame, cells, box, elev, load=None):
@@ -1515,15 +1522,17 @@ def _road_envelope(xy, z):
     n = len(z)
     if n < 2:
         return z
-    ds = dnp.hypot(*np.diff(np.asarray(xy, np.float64)[:, :2], axis=0).T) * CROSSER_GRADE
-    out = z.copy()
-    for order in (range(1, n), range(n - 2, -1, -1)):
-        for i in order:
-            j = i - 1 if order.step == 1 else i + 1
-            drop = ds[i - 1] if order.step == 1 else ds[i]
-            if np.isfinite(out[j]) and np.isfinite(out[i]) and out[j] - drop > out[i]:
-                out[i] = out[j] - drop
-    return out
+    # (Python floats, not numpy's elements one by one: the same doubles, ~10x quicker)
+    ds = (dnp.hypot(*np.diff(np.asarray(xy, np.float64)[:, :2], axis=0).T) * CROSSER_GRADE).tolist()
+    out = z.tolist()
+    ok = np.isfinite(z).tolist()
+    for i in range(1, n):
+        if ok[i - 1] and ok[i] and out[i - 1] - ds[i - 1] > out[i]:
+            out[i] = out[i - 1] - ds[i - 1]
+    for i in range(n - 2, -1, -1):
+        if ok[i + 1] and ok[i] and out[i + 1] - ds[i] > out[i]:
+            out[i] = out[i + 1] - ds[i]
+    return np.array(out, np.float64)
 
 
 def _blocked(xy, z, crossers):
@@ -1700,6 +1709,7 @@ def _beds_fit(frame, rails, ground, nat, underpasses, load=None, elev=None, trus
         return window()
     old = None
     out = []
+    zgs = _ground_of(ground, rails)
     for n, (z, (_f, c, kind, xy)) in enumerate(zip(new, rails)):
         z = np.asarray(z, np.float64)
         ok = np.isfinite(z)
@@ -1710,7 +1720,7 @@ def _beds_fit(frame, rails, ground, nat, underpasses, load=None, elev=None, trus
                 z = np.asarray(old[n][0], np.float64)
             else:
                 z, ok = _fill_gaps(xy, z, nat, with_trust=True)
-        out.append((z, np.asarray(ground(xy), np.float64)))
+        out.append((z, zgs[n]))
         if trust is not None:
             trust.append(ok)
     return out
