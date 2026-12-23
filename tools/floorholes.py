@@ -22,6 +22,7 @@ CELL_M = 0.25
 BELOW_M = 2.0           # m under a road's floor another surface is taken for its floor (a step, not a hole)
 ABOVE_M = 1.0           # ... or over it (more: the ceiling of a tube below)
 BANK_M = 2.5            # ... the terrain: a bank in the lane is roadhits.py's to say
+SLACK_M = 0.5           # --before: a floor this near those limits was none either (a step that grew by a few cm)
 EDGE_M = 0.1            # m inside the drawn carriageway's edge
 MIN_M2 = 0.15           # smaller: a crack between two meshes' rounded corners
 
@@ -128,8 +129,9 @@ def holes(scan, least=MIN_M2, before=None):
     return sorted(out, key=lambda h: -h[1])
 
 
-def open_cells(scan):
-    """({(kind, road): its cells (k,) without a floor}, cells in a row, x0, y0) of a recording. Pure."""
+def open_cells(scan, slack=0.0):
+    """({(kind, road): its cells (k,) without a floor}, cells in a row, x0, y0) of a recording; slack: m the floor must
+    lie nearer than BELOW_M / ABOVE_M. Pure."""
     xs, ys, gz, cut = (np.asarray(v) for v in scan["terrain"][:4])
     step = float(xs[1] - xs[0])
     per = int(round(step / CELL_M))
@@ -164,7 +166,7 @@ def open_cells(scan):
     out = {}
     for r, at, z in lanes:
         g = ground(at)
-        ok = between(cells, zs, at, z - BELOW_M, z + ABOVE_M) | (g >= z - BELOW_M) & (g <= z + BANK_M)
+        ok = between(cells, zs, at, z - BELOW_M + slack, z + ABOVE_M - slack) | (g >= z - BELOW_M + slack) & (g <= z + BANK_M)
         key = "lane", f"{r['kind']} {r['id']}"
         out[key] = np.union1d(out.get(key, np.zeros(0, np.int64)), at[~ok])
     at = np.flatnonzero(fine.ravel())
@@ -190,7 +192,7 @@ def main():
     def load(p):
         with open(p, "rb") as f:
             return pickle.load(f)           # (our own recordings only)
-    old = open_cells(load(args.before)) if args.before else None
+    old = open_cells(load(args.before), SLACK_M) if args.before else None
     left = 0
     for p in args.scans:
         scan = load(p)
