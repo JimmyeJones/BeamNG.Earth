@@ -208,6 +208,7 @@
   "hud.roadCondition.wet": "Chaussée mouillée",
   "hud.roadCondition.wetIce": "Glace mouillée",
   "hud.userFolderMismatch": "BeamNG.Earth écrit le monde dans un autre dossier utilisateur BeamNG que celui du jeu ; la carte ne peut donc pas se charger. Fermez le jeu et BeamNG.Earth, puis redémarrez BeamNG.Earth : il utilisera le dossier du jeu ({folder}).",
+  "hud.userFolderUnsaved": "BeamNG.Earth écrit le monde dans un autre dossier utilisateur BeamNG que celui du jeu ; la carte ne peut donc pas se charger, et le dossier du jeu ({folder}) n’a pas pu être enregistré dans ses paramètres. Vérifiez que le disque n’est pas plein et que BeamNG.Earth peut écrire ses paramètres, puis redémarrez le jeu et BeamNG.Earth.",
   "hud.window.dev": "Outils de développement",
   "hud.window.devOff": "Outils de développement désactivés",
   "hud.window.expanded": "Fenêtre complète",

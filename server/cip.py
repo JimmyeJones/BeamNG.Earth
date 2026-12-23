@@ -246,7 +246,8 @@ class Reader(bnwt.Reader):
         self._heads = {}                    # cell -> its tile's section names (has_section)
 
     def _resolve(self, kind):
-        """The build in use (BNE_V2_CIP_BUILD, else latest.json of the release), or Unavailable."""
+        """The build in use (BNE_V2_CIP_BUILD, else latest.json of the release, else, without a network, the one on
+        disk), or Unavailable."""
         if self.build:
             return self.build
         down = self._down
@@ -263,10 +264,29 @@ class Reader(bnwt.Reader):
             got = json.loads(b)
             build = str(got["build"])
         except Exception as e:      # (any: the sources as before)
-            self._down = time.monotonic()
-            raise bnwt.Unavailable(f"{rel}: {type(e).__name__}: {e}") from e
+            build = self._kept_build()
+            if build is None:
+                self._down = time.monotonic()
+                raise bnwt.Unavailable(f"{rel}: {type(e).__name__}: {e}") from e
+            log.info("cip: %s not read (%s: %s): build %s, on disk already", rel, type(e).__name__, e, build)
         self.build = build
         return build
+
+    def _kept_build(self):
+        """The build of this release whose index was read last and is on disk, or None. Only latest.json names the
+        build, and it is not kept: without this an offline session threw away every cell it had (visited places without
+        roads and buildings once anything was built again)."""
+        kept = []
+        try:
+            root = os.path.join(self.root, self.release)
+            for d in os.listdir(root):
+                try:
+                    kept.append((os.path.getmtime(os.path.join(root, d, ARCHIVE, "index.json")), d))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        return max(kept)[1] if kept else None
 
     def archive(self, name=ARCHIVE):
         with self._lock:

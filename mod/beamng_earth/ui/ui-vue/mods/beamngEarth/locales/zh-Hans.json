@@ -206,6 +206,7 @@
   "hud.roadCondition.wet": "湿滑路面",
   "hud.roadCondition.wetIce": "湿冰",
   "hud.userFolderMismatch": "BeamNG.Earth 正在将世界写入与游戏不同的 BeamNG 用户文件夹，因此地图无法加载。请关闭游戏和 BeamNG.Earth，然后重新启动 BeamNG.Earth：它将使用游戏的文件夹（{folder}）。",
+  "hud.userFolderUnsaved": "BeamNG.Earth 正在将世界写入与游戏不同的 BeamNG 用户文件夹，因此地图无法加载，并且无法将游戏的文件夹（{folder}）保存到设置中。请检查磁盘是否已满以及 BeamNG.Earth 是否可以写入其设置，然后重新启动游戏和 BeamNG.Earth。",
   "hud.window.dev": "开发工具",
   "hud.window.devOff": "开发工具已关闭",
   "hud.window.expanded": "完整窗口",

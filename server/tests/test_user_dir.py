@@ -3,6 +3,7 @@ folder, never found the world's files: the car on a flat plane, "loading terrain
 import os
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -51,6 +52,20 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(sent[0]["type"], "user_dir_mismatch")
         self.assertEqual(os.path.normpath(sent[0]["game"]), os.path.normpath(self.theirs))
         self.assertEqual(os.path.normpath(apppaths.saved_user_dir()), os.path.normpath(self.theirs))
+
+    def test_a_folder_that_cannot_be_saved_is_said(self):
+        """Nothing saved (a full drive, a read-only settings folder): the player must not be told that starting again
+        is enough; each later game is told the same."""
+        with mock.patch.object(apppaths, "save_app_settings", side_effect=PermissionError("read-only")), \
+                self.assertLogs("earthd", "INFO") as logs:
+            sent = self.check(self.theirs)
+            self.assertEqual((sent[0]["type"], sent[0].get("unsaved")), ("user_dir_mismatch", True))
+            srv = types.SimpleNamespace(user_dir=self.ours)
+            self.assertEqual([earthd.Server.other_game(srv, self.theirs) for _ in range(2)], ["unsaved"] * 2)
+        self.assertNotIn("the next start uses the game's folder", "\n".join(logs.output))
+        self.assertIsNone(apppaths.saved_user_dir())
+        self.assertNotIn("unsaved", self.check(self.theirs)[0])
+        self.assertEqual(earthd.Server.other_game(srv, self.theirs), "moved")
 
     def test_a_folder_we_cannot_see_is_not_judged(self):
         """Proton's C:/users/steamuser/..., a Flatpak sandbox's home: not the host's paths."""

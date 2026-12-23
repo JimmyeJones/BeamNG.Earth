@@ -208,6 +208,7 @@
   "hud.roadCondition.wet": "Calzada mojada",
   "hud.roadCondition.wetIce": "Hielo mojado",
   "hud.userFolderMismatch": "BeamNG.Earth está escribiendo el mundo en otra carpeta de usuario de BeamNG que la del juego, así que el mapa no puede cargarse. Cierra el juego y BeamNG.Earth, y vuelve a iniciar BeamNG.Earth: usará la carpeta del juego ({folder}).",
+  "hud.userFolderUnsaved": "BeamNG.Earth está escribiendo el mundo en otra carpeta de usuario de BeamNG que la del juego, así que el mapa no puede cargarse, y no pudo guardar la carpeta del juego ({folder}) en su configuración. Comprueba que la unidad no esté llena y que BeamNG.Earth pueda escribir su configuración, y vuelve a iniciar el juego y BeamNG.Earth.",
   "hud.window.dev": "Herramientas de desarrollo",
   "hud.window.devOff": "Herramientas de desarrollo desactivadas",
   "hud.window.expanded": "Ventana completa",

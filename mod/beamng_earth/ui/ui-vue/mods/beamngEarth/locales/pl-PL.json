@@ -209,6 +209,7 @@
   "hud.roadCondition.wet": "Mokra nawierzchnia",
   "hud.roadCondition.wetIce": "Mokry lód",
   "hud.userFolderMismatch": "BeamNG.Earth zapisuje świat w innym folderze użytkownika BeamNG niż ten, którego używa gra, dlatego mapa nie może się wczytać. Zamknij grę i BeamNG.Earth, a potem uruchom BeamNG.Earth ponownie: użyje wtedy folderu gry ({folder}).",
+  "hud.userFolderUnsaved": "BeamNG.Earth zapisuje świat w innym folderze użytkownika BeamNG niż ten, którego używa gra, dlatego mapa nie może się wczytać. Nie udało się też zapisać folderu gry ({folder}) w ustawieniach. Sprawdź, czy dysk nie jest pełny i czy BeamNG.Earth może zapisywać ustawienia, a potem uruchom ponownie grę i BeamNG.Earth.",
   "hud.window.dev": "Narzędzia deweloperskie",
   "hud.window.devOff": "Wyłącz narzędzia deweloperskie",
   "hud.window.expanded": "Pełne okno",

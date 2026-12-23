@@ -1831,13 +1831,19 @@ local function onMessage(msg)
   elseif t == 'user_dir_mismatch' then  -- the server writes its files where this game does not look (GitHub #770)
     st.userDirMismatch = msg
     log('E', 'beamngEarth', 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses '
-      .. tostring(msg.game) .. ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)')
+      .. tostring(msg.game) .. (msg.unsaved and ', and could not save the game\'s folder for its next start'
+        or ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)'))
     local i18n = require('beamngEarth/i18n')   -- (literal: BBCode in the game's message list)
+    local folder = tostring(msg.game)
     guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning',
-      msg = i18n.literal(i18n.t('hud.userFolderMismatch', { folder = tostring(msg.game) },
+      msg = i18n.literal(msg.unsaved and i18n.t('hud.userFolderUnsaved', { folder = folder },
+        'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map cannot load, '
+        .. 'and it could not save the game\'s folder (' .. folder .. ') in its settings. Check that the drive is not full '
+        .. 'and that BeamNG.Earth may write its settings, then start the game and BeamNG.Earth again.')
+        or i18n.t('hud.userFolderMismatch', { folder = folder },
         'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
         .. 'cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
-        .. '(' .. tostring(msg.game) .. ').')) })
+        .. '(' .. folder .. ').')) })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
     st.loadProgress = msg
   elseif t == 'share_info' then        -- BeamMP shared generation v2: our share code and weight (mpsession poses)

@@ -263,9 +263,12 @@ local function askFolder(msg)
   if foreign.id ~= msg.id then foreign = { id = msg.id, since = clock } end
   if asked then
     if msg.folder == 'same' then foreign = {}; return false end   -- (our file is being written, or was emptied away)
+    -- ('unsaved': as 'moved', but the server could not save our folder: starting it again would not help)
+    local unsaved = msg.folder == 'unsaved'
     foreign.verdict = msg.folder == 'moved' and 'moved' or 'other'
-    if foreign.verdict == 'moved' then
-      events[#events + 1] = { type = 'user_dir_mismatch', game = userPath(), server = "another game folder" }
+    if foreign.verdict == 'moved' or unsaved then
+      events[#events + 1] = { type = 'user_dir_mismatch', game = userPath(), server = "another game folder",
+        unsaved = unsaved or nil }
     end
     return false
   end

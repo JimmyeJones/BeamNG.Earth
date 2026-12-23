@@ -206,6 +206,7 @@
   "hud.roadCondition.wet": "濡れた路面",
   "hud.roadCondition.wetIce": "濡れた氷",
   "hud.userFolderMismatch": "BeamNG.Earth がゲームとは別の BeamNG ユーザーフォルダーにワールドを書き込んでいるため、マップを読み込めません。ゲームと BeamNG.Earth を終了してから、BeamNG.Earth を起動し直してください。ゲームのフォルダー（{folder}）が使われます。",
+  "hud.userFolderUnsaved": "BeamNG.Earth がゲームとは別の BeamNG ユーザーフォルダーにワールドを書き込んでいるため、マップを読み込めません。また、ゲームのフォルダー（{folder}）を設定に保存できませんでした。ドライブに空きがあること、BeamNG.Earth が設定を書き込めることを確認してから、ゲームと BeamNG.Earth を起動し直してください。",
   "hud.window.dev": "開発ツール",
   "hud.window.devOff": "開発ツール無効",
   "hud.window.expanded": "ウィンドウ全体",

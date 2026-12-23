@@ -208,6 +208,7 @@
   "hud.roadCondition.wet": "Piso molhado",
   "hud.roadCondition.wetIce": "Gelo molhado",
   "hud.userFolderMismatch": "O BeamNG.Earth está gravando o mundo em uma pasta de usuário do BeamNG diferente da usada pelo jogo, por isso o mapa não pode ser carregado. Feche o jogo e o BeamNG.Earth e abra o BeamNG.Earth novamente: ele usará a pasta do jogo ({folder}).",
+  "hud.userFolderUnsaved": "O BeamNG.Earth está gravando o mundo em uma pasta de usuário do BeamNG diferente da usada pelo jogo, por isso o mapa não pode ser carregado, e não foi possível salvar a pasta do jogo ({folder}) nas configurações. Verifique se a unidade não está cheia e se o BeamNG.Earth pode gravar suas configurações e abra o jogo e o BeamNG.Earth novamente.",
   "hud.window.dev": "Ferramentas de desenvolvimento",
   "hud.window.devOff": "Ferramentas de desenvolvimento desativadas",
   "hud.window.expanded": "Janela completa",

@@ -1794,6 +1794,18 @@ T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click
 core._resetKeepingConnection()
 T.check(core._state().userDirMismatch ~= nil and core.restartState(rMine, rOrder).restartable == false,
   'restart: a level transition on a live connection keeps the user-folder mismatch')
+do -- the server could not save the game's folder: the message must not promise that starting again helps
+  local said, oldGh = {}, rawget(_G, 'guihooks')
+  guihooks = { trigger = function(name, data)
+    if name == 'Message' and type(data) == 'table' and data.category == 'bngEarthUserDir' then said[#said + 1] = data.msg end
+  end }
+  serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b', unsaved = true })
+  serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b' })
+  for _ = 1, 60 do if #said < 2 then core.onUpdate(0.05, 0.05) end end
+  guihooks = oldGh
+  T.check(#said == 2 and said[1]:find('could not save', 1, true) and not said[1]:find('it will use', 1, true)
+    and said[2]:find('it will use the game\'s folder', 1, true), 'user folder: an unsaved one is said so')
+end
 core.reconnect()                              -- (the connection drops: the mismatch was that connection's)
 T.check(core._state().userDirMismatch == nil, 'restart: a disconnect forgets the user-folder mismatch')
 for _ = 1, 3 do core.onUpdate(0.05, 0.05) end

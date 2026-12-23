@@ -207,6 +207,7 @@
   "hud.roadCondition.wet": "Wet road",
   "hud.roadCondition.wetIce": "Wet ice",
   "hud.userFolderMismatch": "BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game's folder ({folder}).",
+  "hud.userFolderUnsaved": "BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map cannot load, and it could not save the game's folder ({folder}) in its settings. Check that the drive is not full and that BeamNG.Earth may write its settings, then start the game and BeamNG.Earth again.",
   "hud.window.dev": "Dev tools",
   "hud.window.devOff": "Dev tools off",
   "hud.window.expanded": "Full window",

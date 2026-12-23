@@ -185,6 +185,25 @@ class Archive(unittest.TestCase):
         self.assertIsNone(cip.layer_arrays(r, mapcells.CellKey(14, 1, 1), "roads.9"))   # (outside its coverage)
         self.assertEqual(cip.side_json(r, "t:rail", KEY), {"ways": []})
 
+    def test_the_cells_on_disk_serve_without_a_network(self):
+        """latest.json alone names the build and is not kept: offline, every cell a place's visit had fetched was
+        thrown away ("no CIP build known") and the place had no roads once anything was built again."""
+        import netfetch
+        a = sample_arrays()
+        release, build = self._build({KEY: {"m:roads.9": a}})
+        raw = os.path.join(self.tmp, "cache", "mapdata", "raw")
+
+        def offline():
+            return cip.Reader(raw, netfetch.Fetcher(offline=True), release, base="https://tiles.example.org")
+        self.assertIsNone(cip.layer_arrays(offline(), KEY, "roads.9"))      # (never fetched)
+        online = cip.Reader(raw, netfetch.Fetcher(offline=True), release, base=os.path.join(self.tmp, "out"))
+        self.assertIsNotNone(cip.layer_arrays(online, KEY, "roads.9"))
+        os.makedirs(os.path.join(raw, "cip", release, "0" * 16, cip.ARCHIVE))       # (a build without its index)
+        r = offline()
+        got = cip.layer_arrays(r, KEY, "roads.9")
+        self.assertEqual(r.build, build)
+        self.assertEqual(got["lonlat"].tobytes(), a["lonlat"].tobytes())
+
     def test_builder_packs_lidar_from_roadz_path(self):
         import netfetch
         import roads
