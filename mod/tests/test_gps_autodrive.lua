@@ -10,6 +10,7 @@ local savedClock, savedNav = os.clock, package.loaded['beamngEarth/navgraph']
 
 local function fixture(path, y, radius, configure)
   local G = dofile(dir .. '/../beamng_earth/lua/ge/extensions/beamngEarth/gps.lua')
+  G.JUMP_M = math.huge      -- (this fixture moves the car by hand; the teleport check: test_autodrive_own.lua)
   local f = { gps = G, now = 0, serial = 1, drives = {}, extensions = {}, modes = {}, arrows = 0, requests = 0,
     healthy = true, speed = 20, x = 40, y = y or 2, z = 0, path = path or { 'j', 's', 't' } }
   local function node(x, y, links) return { pos = { x = x, y = y, z = 0 }, links = links, radius = radius } end
@@ -300,6 +301,12 @@ do
   T.check(recoveries > 0 and f.gps.autodrive() and f.gps.status().off == 40,
     'an unreachable loaded route 40 m away retains recovery despite being inside the reroute threshold')
   T.check(#f.drives == 0, 'recovery does not hand the AI a disconnected path or a destination-nearest fallback')
+  recoveries = 0
+  f = parallel(true)
+  local asked = 0
+  beamngEarth_core.roadLoadedAt = function() asked = asked + 1 return false end
+  for _ = 1, 350 do f:step() end
+  T.check(recoveries == 0 and asked > 0, 'no recovery onto a road that has not loaded')
   recoveries = 0
   f = parallel(true, 20, true)
   for _ = 1, 350 do f:step() end

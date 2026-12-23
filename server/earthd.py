@@ -4117,7 +4117,9 @@ class Server:
         guardrail_decks = []
         rail_decks = []                 # railways.tile_mesh fills these in below (fences.py stands walls on them)
         try:
-            deck_parts = list(anchor.bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
+            deck_parts = roadsmod.drawn_parts(
+                list(anchor.bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10))),
+                anchor.frame, cells, urban, self.road_widths, self.left_hand(anchor))
             deck_parts = buildingsmod.bridge_stub_parts(_bridge_fps, deck_parts)
             guardrail_decks = [{"n": np.column_stack((xy, z)), "w": spec.width}
                                for _fid, spec, xy, z, _lon in deck_parts]
@@ -4807,6 +4809,26 @@ class Server:
         log.info("anchor %d: first block's cells: %d of %d attempted, %d handed to worker processes (gate open, cpus %d, "
                  "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
+
+    def first_reads(self, anchor, cx, cy):
+        """The elevation tiles and land cover the road plans of a teleport's first block's cells will read, fetched
+        ahead in a thread of its own (firstreads.run) until the place is left. The thread, or None (no grading,
+        --offline)."""
+        if not self.grading or self.mapdata is None or getattr(self.net, "offline_flag", False):
+            return None
+        import firstreads
+        half = self.layout.block * heightmap.SQUARE / 2
+
+        def run():
+            try:
+                firstreads.run(self.mapdata, self.dem, blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, half),
+                               gradingmod.PROFILE_ZOOM, lambda: self.is_abandoned(anchor.id),
+                               cover=self.surface is not None)
+            except Exception as e:      # (the head start alone)
+                log.debug("anchor %d: first reads: %s: %s", anchor.id, type(e).__name__, e)
+        t = threading.Thread(target=run, name="first-reads", daemon=True)
+        t.start()
+        return t
 
     def first_roads_due(self):
         """Does a player wait for a new place's ground and first road tiles now (a teleport asked for, a place being
@@ -12488,6 +12510,8 @@ class Connection:
                 log.warning("anchor %d: coarse far field ahead: %s: %s", anchor.id, type(e).__name__, e)
         # (the map data the first block's grading and the road tiles will ask for, fetched meanwhile)
         asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.warm_place, anchor, cx, cy)
+        if teleport:        # (and what the plans of its first cells read one after another otherwise)
+            self.s.first_reads(anchor, cx, cy)
         if teleport:        # (and the shared decision archives' blocks there: the planning reads them from the disk)
             asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.decisions_prefetch, lat, lon)
         self.status(f"Building terrain at {lat:.5f}, {lon:.5f}...")
@@ -14636,7 +14660,7 @@ async def main_async(args, restart=None):
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
                                 logging.getLogger().level, airports_run, args.sea == "on", NICE_FAR,
-                                roadsmod.ROADS_IN_GROUND))
+                                roadsmod.ROADS_IN_GROUND, False, "off", args.surface == "on"))
         # the processes beyond the driving ones (the 3D map, the loading boost: Server.far_limit) only while used
         # (pools.ElasticPool; BNGE_FAR_ELASTIC=off: all of them for the session, as from 1.9.0 to 1.9.1)
         far_pool = (poolsmod.ElasticPool("far tile", far_base, far_n - far_base, **far_kw)

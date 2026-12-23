@@ -77,6 +77,12 @@ M.AUTO_AGGRESSION = 0.3
 -- server restarts drove off the loaded world and wrecked the car, 2026-10-14) and goes on when it is back; a car
 -- damaged this much ends the autodrive.
 M.AUTO_DAMAGE = 20000
+-- Autodrive belongs to the one car it was started on (autoId; the player's own, simhold.own: never another player's the
+-- camera is on in BeamMP). It ends, the controls the player's again, when they take over (the vehicle's autodrive.lua
+-- sees it), pick another AI mode in the game's AI app, change, leave or delete the car, teleport (M.onTeleport, or the
+-- car found farther than JUMP_M, and what its speed explains, from where the last check saw it) or end the level.
+M.JUMP_M = 60
+M.WAIT_TELL_S = 4         -- held this long (the road under the car or ahead not loaded): a message says so, once a hold
 
 local dest = nil        -- { lat, lon, name }
 local vias = {}         -- { { lat, lon, name }... } the waypoints still ahead, in order (M.setRoute)
@@ -127,6 +133,9 @@ local routedTo = nil    -- the node id (or 'final') the current arrows go to
 local lastCheck = -math.huge
 local info = nil        -- { dist, bearing, remaining, eta } at the last check
 local auto = false      -- autodrive on
+local autoId = nil      -- ... the id of the car it was started on
+local autoSeen = nil    -- { lat, lon, speed, at }: that car at the last check (JUMP_M)
+local blockedAt = nil   -- os.clock() since the AI is held (WAIT_TELL_S); false: told
 local autoPath = nil    -- the node ids last given to the AI
 local autoRoadPath = nil -- the same path including its rear endpoint, for underfoot edge continuity
 local surfaceGap = false
@@ -311,10 +320,13 @@ function M.compass(dx, dy)
   return math.floor((math.deg(math.atan2(dx, dy)) + 360) % 360 + 0.5) % 360
 end
 
+-- (the player's own only: in BeamMP the camera may be on another player's car)
 local function playerVeh()
   local get = rawget(_G, 'getPlayerVehicle')
-  return get and get(0) or nil
+  local veh = get and get(0) or nil
+  return veh and require('beamngEarth/simhold').own(veh) and veh or nil
 end
+local function idOf(veh) return veh and veh.getId and veh:getId() or nil end
 
 local function requestRoute(player)
   local c = core()
@@ -835,6 +847,7 @@ end
 
 local function holdAutodrive(veh)
   if not autoBlocked then
+    blockedAt = os.clock()
     veh:queueLuaCommand('if beamngEarth_autodrive then (beamngEarth_autodrive.hold or beamngEarth_autodrive.stop)() else ai.setMode("stop") end')
   end
   autoBlocked, autoForce, routedTo = true, true, nil
@@ -1210,11 +1223,13 @@ local function setArrows(key, target, tail, nodes, projections)
   end
 end
 
--- brake is used only for arrival; an ordinary toggle hands control straight back to the player.
-function M.setAutodrive(on, brake)
+-- brake is used only for arrival (and a car left behind); an ordinary toggle hands control straight back to the player.
+-- quiet: the car's AI is off already (or the car gone), nothing is sent.
+function M.setAutodrive(on, brake, quiet)
   on = on and true or false
   if on == auto then return auto end
   surfaceGap=false
+  autoSeen, blockedAt = nil, nil
   auto = on
   autoFinished = nil
   autoPath, autoRoadPath, autoSerial, stillSince, paused, pathWait = nil, nil, nil, nil, false, nil
@@ -1222,15 +1237,131 @@ function M.setAutodrive(on, brake)
   signalWaitAt, signalWaitSince = nil, nil
   progRemaining, progAt, stuckTries = nil, nil, 0
   if on then
+    autoId = idOf(playerVeh())
     routedTo = nil                       -- the arrows (and the AI's path) set again at the next check
     lastCheck = -math.huge
   else
-    local veh = playerVeh()
-    if veh then veh:queueLuaCommand(M.aiCommand(nil, nil, brake)) end
+    -- the car it was started on, also when the player is in another by now
+    local get = autoId and rawget(_G, 'getObjectByID')
+    local veh
+    if get then veh = get(autoId) else veh = playerVeh() end
+    autoId = nil
+    if veh and not quiet then veh:queueLuaCommand(M.aiCommand(nil, nil, brake)) end
   end
   return auto
 end
 function M.autodrive() return auto end
+
+local function tell(key, params, text)
+  if ui_message then pcall(ui_message, i18n.t(key, params, text), 6, 'beamngEarthGps') end
+end
+
+-- Why Autodrive ended by itself: its message, and what the car is told (brake: to a stop, then the player's; quiet: nothing).
+local ENDS = {
+  player = { 'navigation.autodrivePlayer', 'Autodrive off: you are driving', quiet = true },
+  mode = { 'navigation.autodriveMode', 'Autodrive off: another AI mode was chosen', quiet = true },
+  gone = { 'navigation.autodriveCar', 'Autodrive off: the car was changed', quiet = true },
+  car = { 'navigation.autodriveCar', 'Autodrive off: the car was changed', brake = true },
+  teleport = { 'navigation.autodriveTeleport', 'Autodrive off: the car was moved' },
+  bridge = { 'navigation.autodriveBridge', 'Autodrive off: the bridge ahead has not loaded', brake = true },
+}
+function M.endAutodrive(why)
+  local e = ENDS[why]
+  if not auto or not e then return false end
+  M.setAutodrive(false, e.brake, e.quiet)
+  tell(e[1], nil, e[2])
+  return true
+end
+
+-- The player's own start (the maps' button, the radial menu, a key, "Manual" in the game's AI app): says where the car
+-- drives to, or what is missing. Returns whether Autodrive is on.
+function M.startAutodrive()
+  if auto then return true end
+  if not dest then
+    tell('navigation.autodriveNeedsDestination', nil, 'Autodrive needs a GPS destination: set one on the BeamNG.Earth map')
+    return false
+  end
+  if not playerVeh() then
+    tell('navigation.autodriveNeedsCar', nil, 'Autodrive needs a car of your own')
+    return false
+  end
+  M.setAutodrive(true)
+  local to = chained and vias[1] or dest
+  tell('navigation.autodriveOn', { name = to.name or i18n.t('navigation.destination', nil, 'destination') },
+    'Autodrive: driving to ' .. (to.name or 'destination') .. '. Brake, accelerate or steer to take over.')
+  return auto
+end
+function M.toggleAutodrive()
+  if not auto then return M.startAutodrive() end
+  M.setAutodrive(false)
+  tell('navigation.autodriveOff', nil, 'Autodrive off')
+  return false
+end
+
+-- The game's AI app (Vehicle AI, mode "Manual") has a "Target: Map" list of the road graph's node names, read once when
+-- the app opens: empty here (our graph comes later and is another one every few hundred metres), and none of its nodes
+-- would be the GPS destination. So "Manual" with no target of its own drives to the GPS destination: the vehicle looks
+-- whether the AI got one from somebody else (another mod's path) and asks back (onAiNeedsTarget) when it did not.
+function M.onAiModeChange(id, mode)
+  if auto or mode ~= 'manual' then return end
+  local veh = playerVeh()
+  if not veh or idOf(veh) ~= id then return end
+  veh:queueLuaCommand('if not beamngEarth_autodrive then extensions.load("beamngEarth_autodrive") end; '
+    .. 'beamngEarth_autodrive.askTarget()')
+end
+function M.onAiNeedsTarget(id)
+  if auto or idOf(playerVeh()) ~= id then return end
+  M.startAutodrive()
+end
+
+-- From the car (autodrive.lua): the player took over ('player') or picked another AI mode ('mode'). A path sent before
+-- this arrived may have started the AI again: the car is told once more (a no-op when it is off).
+function M.onAiEnded(id, why)
+  if auto and id ~= autoId then return end
+  M.endAutodrive(why)
+  local veh = playerVeh()
+  if veh and idOf(veh) == id then
+    veh:queueLuaCommand('if beamngEarth_autodrive then beamngEarth_autodrive.released() end')
+  end
+end
+
+-- The game's hooks (core.lua): the player in another car (or on foot), the car deleted, or replaced / reloaded in place.
+function M.onVehicleSwitched(_, new, player)
+  if auto and autoId and (player == nil or player == 0) and new ~= autoId then M.endAutodrive('car') end
+end
+function M.onVehicleGone(id)
+  if auto and id == autoId then M.endAutodrive('gone') end
+end
+function M.onTeleport() M.endAutodrive('teleport') end
+
+-- Pure: was the car moved (not driven) between two checks: `moved` m in `dt` s at no more than `speed` m/s?
+function M.jumped(moved, dt, speed)
+  return moved > M.JUMP_M + 1.5 * math.max(0, dt) * math.max(0, speed)
+end
+
+-- Each check: still the car Autodrive was started on, and where it drove to? In degrees: the origin may have moved.
+local function watchCar(player, now)
+  local id = idOf(playerVeh())
+  if autoId and id ~= autoId then M.endAutodrive('car') return end
+  autoId = autoId or id
+  local v, was = math.sqrt((player.vx or 0) ^ 2 + (player.vy or 0) ^ 2), autoSeen
+  if player.lat and player.lon and autoId then
+    autoSeen = { lat = player.lat, lon = player.lon, speed = v, at = now }
+    if was then
+      local dy = (player.lat - was.lat) * 111320
+      local dx = (player.lon - was.lon) * 111320 * math.cos(math.rad(player.lat))
+      if M.jumped(math.sqrt(dx * dx + dy * dy), now - was.at, math.max(v, was.speed)) then
+        M.endAutodrive('teleport')
+        return
+      end
+    end
+  end
+  if not autoBlocked then blockedAt = nil
+  elseif blockedAt and now - blockedAt >= M.WAIT_TELL_S then
+    blockedAt = false
+    tell('navigation.autodriveWaits', nil, 'Autodrive waits: no loaded road under the car or ahead yet')
+  end
+end
 
 local function approach(distance)
   if not auto or paused then return end
@@ -1391,6 +1522,9 @@ recoverAhead = function(e, nodes, i, t)
   local d, z, bp = M.recoverPick(M.edgeSegments(nodes), rx, ry, hx, hy, x, y, e.x[k + 1] - e.x[k], e.y[k + 1] - e.y[k],
     p.z, s - (e.cum[i] + t * (e.cum[i + 1] - e.cum[i])))
   if not bp or d > M.ON_GRAPH_M then return false end
+  -- (never where the road tile has not come: a bridge there is not built yet, only the ground or water under it)
+  local c = core()
+  if c and c.roadLoadedAt and not c.roadLoadedAt(bp.x, bp.y) then return false end
   local hl = math.sqrt(bp.dx * bp.dx + bp.dy * bp.dy)
   if hl < 1e-6 then return false end
   local half = veh:getSpawnWorldOOBB():getHalfExtents()
@@ -1409,6 +1543,7 @@ recoverAhead = function(e, nodes, i, t)
   end
   local ok = pcall(spawn.safeTeleport, veh, pos, quatFromDir(vec3(bp.dx / hl, bp.dy / hl, 0), vec3(0, 0, 1)), nil, nil,
     false, true, true)
+  autoSeen = nil          -- (our own move: not a teleport of the player's, watchCar)
   if ok then log('I', 'beamngEarth', string.format('autodrive: no progress, the car put on the route ahead at (%.0f, %.0f)',
     pos.x, pos.y)) end
   return ok
@@ -1462,6 +1597,7 @@ local function step(anchor, player)
   local now = os.clock()
   if now - lastCheck < M.CHECK_S then return end
   lastCheck = now
+  if auto then watchCar(player, now) end
   local physicsRunning = not be or ((not be.getPhysicsRunning or be:getPhysicsRunning())
     and (not be.getEnabled or be:getEnabled()))
   if not physicsRunning then
@@ -1640,7 +1776,9 @@ function M.update(anchor, player)
 end
 
 -- The level ended: the arrows went with it (the destination and its route stay for the next level start).
+-- Autodrive does not outlive it: the next level's car is the player's.
 function M.reset()
+  if auto then pcall(M.setAutodrive, false) end
   signalWaitAt, signalWaitSince = nil, nil
   surfaceGap=false
   routedTo, info, lastCheck, enu, progress, progressS = nil, nil, -math.huge, nil, 1, nil

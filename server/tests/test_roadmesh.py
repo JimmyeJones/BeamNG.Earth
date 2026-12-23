@@ -350,8 +350,9 @@ class TrimOverlapsTest(unittest.TestCase):
         main = self.ribbon(10.0, 9.4, 95.0, "main")
         ramp = self.ribbon(0.0, 5.8, 92.6, "ramp")
         (m, _), (r, _) = roadmesh.trim_overlaps([main, ramp])
-        np.testing.assert_allclose(m[1][:, 1], 5.0 + roadmesh.TRIM_GAP_M)     # the mainline's right edge
-        np.testing.assert_allclose(r[0][:, 1], 5.0 - roadmesh.TRIM_GAP_M)     # the ramp's left edge
+        # (halfway between their nearest lanes' middles, 4.7 m and 2.9 m off their lines: roadmesh.TRIM_LANES_ON)
+        np.testing.assert_allclose(m[1][:, 1], 4.1 + roadmesh.TRIM_GAP_M)     # the mainline's right edge
+        np.testing.assert_allclose(r[0][:, 1], 4.1 - roadmesh.TRIM_GAP_M)     # the ramp's left edge
         np.testing.assert_allclose(m[0][:, 1], 19.4)                            # the far edges as they were
         np.testing.assert_allclose(r[1][:, 1], -5.8)
 
@@ -361,8 +362,9 @@ class TrimOverlapsTest(unittest.TestCase):
         main, ramp = self.ribbon(10., 9.4, 95., "main"), self.ribbon(0., 5.8, 92.6, "ramp")
         extents = [(r[:2] + (None, None, None, r[5]), c) for r, c in (main, ramp)]
         (m, _), (r, _) = roadmesh.trim_overlaps(extents)
-        np.testing.assert_allclose(m[1][:, 1], 5. + roadmesh.TRIM_GAP_M)
-        np.testing.assert_allclose(r[0][:, 1], 5. - roadmesh.TRIM_GAP_M)
+        np.testing.assert_allclose(m[1][:, 1], 4.1 + roadmesh.TRIM_GAP_M)
+        np.testing.assert_allclose(r[0][:, 1], 4.1 - roadmesh.TRIM_GAP_M)
+
     def test_a_deck_going_on_from_another_is_not_cut_past_its_end(self):
         """A 22 m deck climbing 3.4 % to a joint where an 18 m deck goes on from it, level: the far deck's very end is
         the nearest point of it to the near deck's last 20 m, where the square-ended slab is not. The clamped distance
@@ -544,9 +546,9 @@ class DeckWalkTest(unittest.TestCase):
         self.assertTrue(owner)
         walks = self.triangles(self.skin(local, context=ctx, clip=box), roads.DECK_WALK["m"])
         self.assert_walks_supported(walks, roadmesh.deck(owner, self.origin, context=ctx))
-        # Halfway from the offset deck centre (y=1.5) to the upper deck at y=12.
+        # From the offset deck (y=1.5) to the upper deck's edge (y=12 - 5), not halfway to its line (kernel 870).
         self.assertAlmostEqual(walks[:, :, 1].min(), 5.)
-        self.assertAlmostEqual(walks[:, :, 1].max(), 6.75 - roadmesh.TRIM_GAP_M + roadmesh.PARAPET_W)
+        self.assertAlmostEqual(walks[:, :, 1].max(), 7. + roadmesh.PARAPET_W)
 
     def test_negative_median_reach(self):
         deck, walk, _ = self.roadway("owner", 0., 10.)
@@ -582,7 +584,7 @@ class DeckWalkTest(unittest.TestCase):
         chunks = self.roadway("low", 0., 10.) + self.roadway("high", 12., 13.)
         chunks.extend(dict(c, rs_hide=True) for c in self.roadway("hidden", 6., 11.))
         with patch.multiple(self.roadsys, MODE="surface", STRUCTURES=True, SURFACE=True, HEIGHTS=True):
-            self.assertEqual(self.digest(self.skin(chunks)), "a902a5209de5febeb9c1ceff473780f8271b065bb74de30b9cd5a7f22fd8a004")
+            self.assertEqual(self.digest(self.skin(chunks)), "e354341bb0c1b20e53cae5fc631ace906396700577070bef34b5ddb971ff212a")
             self.assertEqual(self.digest(roadmesh.deck(chunks, self.origin), collider=True), "cfaa6569d15165bf53a5d87652eaafb33e29e65e08cd9b9c7dfe0e5703dbbf87")
 
 

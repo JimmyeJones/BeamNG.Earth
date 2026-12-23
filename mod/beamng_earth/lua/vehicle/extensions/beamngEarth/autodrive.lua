@@ -4,6 +4,42 @@ local M = {}
 local lastPath, lastMap, lastVersion, lastSpeed, lastAggression
 local lastBypass=false
 
+-- Who drives (updateGFX, every SAMPLE_S and only while the AI drives for us or holds the car): the player taking over, or
+-- another AI mode picked in the game's AI app, ends Autodrive at once, here, and GE is told (gps.lua onAiEnded).
+M.SAMPLE_S = 0.1
+M.PEDAL = 0.15          -- a pedal pressed past this (from under it: one held since before the start does not count)
+M.STEER = 0.3           -- the steering moved this much within a sample: a key or a stick. Not a slower move: the AI's own
+                        -- steering turns a force feedback wheel, which reports that as input
+M.ASK_S = 0.5           -- the AI without a target this long after "manual" was picked: it has none (askTarget)
+local want = nil        -- the AI mode we set: 'manual' (driving), 'stop' (held), nil (not ours)
+local since, asking = 0, nil
+local seen = {}         -- the player's inputs at the last sample
+
+-- What the player's own devices last sent (stock input.lua keeps it by source; the AI's is under 'ai').
+local function playerInput(name)
+  local l = input and input.lastInputs and input.lastInputs['local']
+  return l and tonumber(l[name]) or 0
+end
+local INPUTS = { 'throttle', 'brake', 'parkingbrake', 'steering' }
+local function look(into)
+  for _, k in ipairs(INPUTS) do into[k] = playerInput(k) end
+  return into
+end
+
+-- Pure: the input the player took over with between two samples, or nil.
+function M.takeover(was, now)
+  for i = 1, 3 do
+    local k = INPUTS[i]
+    if now[k] > M.PEDAL and was[k] <= M.PEDAL then return k end
+  end
+  if math.abs(now.steering) >= M.STEER and math.abs(now.steering - was.steering) >= M.STEER then return 'steering' end
+end
+
+local function mine(mode)
+  if want == nil then look(seen); since = 0 end
+  want = mode
+end
+
 local function resetPath()
   lastPath, lastMap, lastVersion, lastSpeed, lastAggression = nil, nil, nil, nil, nil
   if beamngEarth_staticObstacles then beamngEarth_staticObstacles.reset() end
@@ -16,6 +52,66 @@ function M.reset()
 end
 M.onReset = M.reset
 M.onExtensionUnloaded = M.reset
+
+-- The controls the player's again. The AI's last command zeroed them, and a key held down sends nothing new: what the
+-- player holds is sent again (the parking brake only when they took over with it).
+local function giveBack(how)
+  M.reset()
+  want = nil
+  ai.setMode('disabled')
+  if not (input and input.event) then return end
+  for _, k in ipairs(INPUTS) do
+    local v = playerInput(k)
+    if v ~= 0 and (k ~= 'parkingbrake' or how == k) then
+      input.event(k, v, math.abs(v) == 1 and (FILTER_KBD or 0) or (FILTER_PAD or 1))
+    end
+  end
+end
+
+local function ended(why)
+  obj:queueGameEngineLua(string.format("require('beamngEarth/gps').onAiEnded(%d,%q)", obj:getId(), why))
+end
+
+-- GE's answer to onAiEnded: a path it had sent before it knew started the AI again.
+function M.released() if want then giveBack() end end
+
+-- "Manual" was picked for this car (gps.lua onAiModeChange): has the AI a target? It writes the controls when it has.
+function M.askTarget()
+  if want or ai.mode ~= 'manual' then return end
+  if input and input.lastInputs then input.lastInputs.ai = nil end
+  asking = M.ASK_S
+end
+
+function M.updateGFX(dt)
+  if not want and not asking then return end
+  if asking then
+    asking = asking - dt
+    if want or ai.mode ~= 'manual' or ai.manualTargetName or (input and input.lastInputs and input.lastInputs.ai) then
+      asking = nil
+    elseif asking <= 0 then
+      asking = nil
+      obj:queueGameEngineLua(string.format("require('beamngEarth/gps').onAiNeedsTarget(%d)", obj:getId()))
+    end
+    if not want then return end
+  end
+  since = since + dt
+  if since < M.SAMPLE_S then return end
+  since = 0
+  local now = look({})
+  local how = M.takeover(seen, now)
+  seen = now
+  if how then
+    giveBack(how)
+    ended('player')
+  elseif want == 'manual' and ai.mode ~= 'manual'
+      or want == 'stop' and ai.mode ~= 'stop' and ai.mode ~= 'disabled' and ai.mode ~= 'manual' then
+    M.reset()             -- (their mode stays)
+    want = nil
+    ended('mode')
+  elseif want == 'stop' and ai.mode == 'manual' then
+    ai.setMode('stop')    -- ("Manual" picked while held: still held, the path comes when there is a road)
+  end
+end
 
 -- A remaining suffix of the old path followed by new nodes. setPath appends ONLY when its first node is the
 -- old path's last node. Identical remaining paths need no command; forks, loops and shorter endpoints restart.
@@ -59,6 +155,7 @@ end
 
 function M.stop(mode)
   M.reset()
+  want = nil
   ai.setMode(mode or 'stop')
 end
 
@@ -69,6 +166,7 @@ function M.hold()
   if beamngEarth_oncomingPass then beamngEarth_oncomingPass.suspend() end
   if beamngEarth_maneuverClearance then beamngEarth_maneuverClearance.suspend() end
   ai.setMode('stop')
+  mine('stop')
 end
 
 -- GE plans from the vehicle reference point; the stock AI drives from obj:getFrontPosition(). A queued restart
@@ -110,6 +208,7 @@ end
 
 function M.arrive()
   M.reset()
+  want = nil
   -- Discard the finished target so stop mode cannot turn back toward it after an overshoot. Entering
   -- manual also enables the stock update callback if an earlier local-path stop already disabled it.
   ai.setMode('manual')
@@ -156,6 +255,7 @@ function M.drive(ids, version, force, speed, aggression)
   if beamngEarth_staticObstacles then beamngEarth_staticObstacles.bindPath(lastPath,md,action=='start') end
   if beamngEarth_oncomingPass then beamngEarth_oncomingPass.bindPath(md,action=='start') end
   lastBypass=bypass
+  mine('manual')
   return action
 end
 

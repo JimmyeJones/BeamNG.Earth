@@ -480,6 +480,59 @@ def _open_floor_of(store, fid, points):
     return False
 
 
+# The AI's lanes at a merge or split where the road tiles draw them: moved aside with the paint and the deck
+# (roads.lane_shifts), with nodes near enough along the easing to follow it. On the map's line they ran up to 3 m, on a
+# ramp 10 m, beside the drawn lanes, along or through the parapet between two decks (Leverett Circle Connector, 42.37764,
+# -71.07570, 2026-12-23). BNE_AI_LANE_SHIFTS=off: the map's line
+LANE_SHIFTS_ON = os.environ.get("BNE_AI_LANE_SHIFTS", "on") != "off"
+SHIFT_NODE_M = 0.75         # m of shift between two nodes at most ...
+SHIFT_NODE_GAP_M = 12.0     # ... no nearer each other than this
+# A ramp starts aside of its joint, whose node is on the wide road's line: it goes over to its own drawn lanes along
+# SHIFT_ENTER_RATIO m a metre, within SHIFT_ENTER_M (the two decks are one surface there)
+SHIFT_ENTER_RATIO = 5.0
+SHIFT_ENTER_M = (15.0, 60.0)
+
+
+def _with_shifts(marks, full, s, p, rows, frame, fid, link=False):
+    """(full, xy, shift) of a road's nodes with those it needs to follow its shifts (rows: roads.lane_shifts): one in each
+    gap where the shift there leaves the straight line between the gap's ends most, SHIFT_NODE_M / 2 or more. marks gets
+    their names; full: the nodes' arcs, s, p: the road's arcs and points; link: a ramp (SHIFT_ENTER_M)."""
+    def at(arcs):
+        q = np.stack([dnp.interp(arcs, s, p[:, 0]), dnp.interp(arcs, s, p[:, 1])], 1)
+        la, lo, _ = frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
+        got = roads.shift_at(rows, lo, la)
+        return np.zeros(len(q)) if got is None else np.asarray(got, np.float64)
+    L = float(s[-1])
+    ends = np.abs(at(np.array([0.0, L]))) * SHIFT_ENTER_RATIO if link else (0.0, 0.0)
+
+    def drawn(arcs):
+        arcs = np.asarray(arcs, np.float64)
+        v = at(arcs)
+        for enter, d in zip(ends, (arcs, L - arcs)):
+            if enter > SHIFT_NODE_M * SHIFT_ENTER_RATIO:
+                t = np.clip(d / min(max(float(enter), SHIFT_ENTER_M[0]), SHIFT_ENTER_M[1]), 0.0, 1.0)
+                v = v * t * t * (3.0 - 2.0 * t)
+        return v
+    grid = np.unique(np.round(np.arange(0.0, L, SHIFT_NODE_GAP_M / 2.0), 2))
+    sh = drawn(grid)
+    out = []
+    todo = list(zip(full[:-1], full[1:]))[::-1]
+    while todo:
+        a, b = todo.pop()
+        m = np.flatnonzero((grid > a + SHIFT_NODE_GAP_M / 2.0) & (grid < b - SHIFT_NODE_GAP_M / 2.0))
+        if b - a >= 2 * SHIFT_NODE_GAP_M and len(m):
+            va, vb = drawn([a, b])
+            off = np.abs(sh[m] - (va + (vb - va) * (grid[m] - a) / (b - a)))
+            if float(off.max()) > SHIFT_NODE_M / 2.0:
+                c = float(grid[m[int(off.argmax())]])
+                marks[c] = f"s{fid}_{int(round(c * 10))}j"
+                todo += [(c, b), (a, c)]
+                continue
+        out.append(a)
+    out.append(full[-1])
+    return out, np.stack([dnp.interp(out, s, p[:, 0]), dnp.interp(out, s, p[:, 1])], 1), drawn(out)
+
+
 def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks=None, tunnels=None, widths=None, left_hand=False,
           mph=True, signals=None, country=None, priority=None, de_on=False, de_routes=(), open_tunnels=None):
     """{"nodes": {name: [x, y, z, radius]}, "edges": [[in, out, oneway, lanes_out, lanes_in, speed m/s,
@@ -660,12 +713,20 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                         full.append(sj)
             full.append(order[-1])
             xy = np.stack([dnp.interp(full, s, p[:, 0]), dnp.interp(full, s, p[:, 1])], 1)
+            joint = None
+            if LANE_SHIFTS_ON:          # (... and at a merge or split, where its lanes are drawn aside)
+                rows = roads.joint_desc(copies.get(fid, [(feats, i)]),
+                                        lambda f: roads.lane_shifts(f, urban_fn, widths, left_hand))
+                if rows:
+                    full, xy, joint = _with_shifts(marks, full, s, p, rows, frame, fid, spec.link)
             deck_xy = xy.copy()
             if placement.on:            # (the AI's lanes where the road tiles draw a placed carriageway's)
                 la_, lo_, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
                 psh = placement.shift(feats, i, lo_, la_, spec, fid)
                 if psh is not None:
-                    xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], psh)[:, :2]
+                    joint = psh if joint is None else np.asarray(joint, np.float64) + psh
+            if joint is not None:
+                xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], joint)[:, :2]
             offset = roads.driving_offset(spec)
             if abs(offset) > 1e-6:
                 xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], offset)[:, :2]

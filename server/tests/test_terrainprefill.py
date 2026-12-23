@@ -310,9 +310,9 @@ class ServerWetReadyTest(unittest.TestCase):
         self.assertEqual(len(c.sent), 1, "once")
 
     def test_loop_set_before_connections(self):
-        text = (ROOT / "server" / "earthd.py").read_text()
+        text = (ROOT / "server" / "earthd.py").read_text(encoding="utf-8")
         i_loop = text.index("server.loop = loop")
-        i_serve = text.index("srv = await protocol.start_server(")
+        i_serve = text.index("srv, server.server_id = await serverport.listen(")      # (it calls protocol.start_server: c036e4d4a)
         self.assertLess(i_loop, i_serve, "the loop registered before the server accepts connections")
 
 

@@ -171,6 +171,13 @@ def _say_unusable(why):
     log.warning("lock files: %s: they stay beside their work in the cache", why)
 
 
+def _own_dir(e):
+    """Is os.scandir's entry e a folder and no link to one? A Windows junction (mklink /J, made without the right
+    symbolic links need) is one: is_dir(follow_symlinks=False) is True for it, so prune_local looked through a
+    junction named as a shard and removed files outside the local folder."""
+    return e.is_dir(follow_symlinks=False) and not getattr(e, "is_junction", lambda: False)()
+
+
 def _usable_why(d):
     """(d, None) with d (made when missing) when every file take() makes there can be made, else None, said loudly: a file made and
     removed in d, in its GUARDS folder and in every shard folder already there, and every guard file there opened for
@@ -184,7 +191,7 @@ def _usable_why(d):
         _probe(guards)
         for e in os.scandir(d):
             if _SHARD_NAME.match(e.name):
-                if not e.is_dir(follow_symlinks=False):
+                if not _own_dir(e):
                     raise OSError(f"{e.path} is not a folder")
                 _probe(e.path)
         for e in os.scandir(guards):
@@ -631,7 +638,7 @@ def prune_local(max_age_s=LOCAL_KEEP_S):
     if d is None:
         return n
     try:
-        shards = [e for e in os.scandir(d) if _SHARD_NAME.match(e.name) and e.is_dir(follow_symlinks=False)]
+        shards = [e for e in os.scandir(d) if _SHARD_NAME.match(e.name) and _own_dir(e)]
     except OSError:
         return n
     for s in shards:

@@ -3982,6 +3982,29 @@ class CanopyTest(unittest.TestCase):
         self.assertAlmostEqual(bld.plan(ring, {"class": "carport"}, 0, 39.2, -76.6).height, bld.CANOPY_H["carport"])
         self.assertAlmostEqual(bld.plan(ring, {"class": "roof", "height": 7.0}, 0, 39.2, -76.6).height, 7.0)
 
+    def test_a_guessed_height_of_a_shelter_is_no_tree(self):
+        ring = np.array([[0, 0], [10, 0], [10, 7], [0, 7]], float)
+        ml = {"class": "shelter", "height": 12.4, "height_src": "Microsoft ML Buildings"}
+        self.assertAlmostEqual(bld.plan(ring, ml, 0, 37.52, -77.47).height, bld.CANOPY_H["shelter"])
+        self.assertAlmostEqual(bld.plan(ring, {**ml, "height": 3.9}, 0, 37.52, -77.47).height, 3.9)
+        self.assertAlmostEqual(bld.plan(ring, {**ml, "height_src": ""}, 0, 37.52, -77.47).height, 12.4, msg="mapped")
+
+    def test_a_park_pavilion_is_an_open_roof(self):
+        # (37.15988,-79.66385: 385 m2, three storeys with windows)
+        ring = np.array([[0, 0], [27.5, 0], [27.5, 14], [0, 14]], float)
+        s = bld.plan(ring, {"class": "pavilion"}, 0, 37.1599, -79.6638)
+        self.assertIn(s.cls, bld.CANOPY_CLASSES)
+        self.assertEqual((s.floors, s.roof), (1, "flat"))
+        self.assertAlmostEqual(s.height, bld.CANOPY_H[bld.OPEN_PAVILION])
+        P = np.asarray(bld.collision_mesh([(s, 0.0, 0.0)])[0], np.float64).reshape(-1, 3)
+        mid = P[(P[:, 2] > 0.5) & (P[:, 2] < 1.5)]
+        posts = bld.canopy_posts(ring)
+        for p in mid:
+            self.assertLess(np.hypot(*(posts - p[:2]).T).min(), bld.CANOPY_POST_HALF_M * 1.5 + 1e-6)
+        # a sports pavilion in England, one with mapped storeys and a hall keep their walls
+        for at, r, la, lo in (({}, ring, 51.5, -0.1), ({"num_floors": 2}, ring, 37.16, -79.66), ({}, ring * 3, 37.16, -79.66)):
+            self.assertNotIn(bld.plan(r, {"class": "pavilion", **at}, 0, la, lo).cls, bld.CANOPY_CLASSES)
+
 
 class TileRoofAttrsTest(unittest.TestCase):
     def test_the_maps_ridge_orientation_reaches_plan(self):

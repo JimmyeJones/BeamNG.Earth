@@ -770,7 +770,7 @@ STEEL_LEG_MAX = 3.0         # m: a frame's legs at most this thick (a quarter of
 STEEL_BAY_M = 14.0          # m between a frame's bracing levels
 STEEL_TOP_SHARE = 0.85      # cross beams over the decks only from this share of the height up
 SHED_CLASSES = {"shed", "garage", "garages", "carport", "roof", "hut", "cabin", "barn", "farm_auxiliary",
-                "greenhouse", "service", "storage_tank", "toilets", "kiosk", "parking", "shelter"}
+                "greenhouse", "service", "storage_tank", "toilets", "kiosk", "parking", "shelter", "open_pavilion"}
 # A grain elevator (the plains' small towns: Strasburg, CO by I-70 had two 8-storey brick apartment blocks with windows
 # in the farmland): a tall slender footprint of no class (or a silo's) in a US small town, plain concrete
 # A pyramid (Giza's, GitHub #47: drawn as 66-140 m boxes with windows): a pyramidal roof mapped as (nearly) the whole
@@ -1231,6 +1231,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     _, _, hl, hw = oriented_box(ring)
     box_fill = area / max(4 * hl * hw, 1e-6)
     cls = (attrs.get("class") or "").lower()
+    if cls == "pavilion" and is_open_pavilion(attrs, area, lat, lon):
+        cls = OPEN_PAVILION
     name = str(attrs.get("name") or "").lower()
     terminal = any(w in name for w in ("terminal", "concourse"))
     # a building part (tile_buildings passes the building's top with each): judged as a piece of its building, not by
@@ -1410,7 +1412,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if church:
         floor_h = 7.5
     # (a big shed is a barn; a row of garages, a carport or a canopy is not)
-    barn = cls in BARN_CLASSES or (shed and area >= 150 and cls not in ("garage", "garages", "carport", "roof", "shelter"))
+    barn = cls in BARN_CLASSES or (shed and area >= 150 and cls not in ("garage", "garages", "carport", "roof", "shelter",
+                                                                                OPEN_PAVILION))
     if barn:
         floor_h = 5.5 if area >= 150 else 3.5          # one tall storey; the gable above it
     if h is None and nf is None:
@@ -1859,7 +1862,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             hm = float(attrs.get("height"))
         except (TypeError, ValueError):
             hm = float("nan")
-        h = hm if math.isfinite(hm) and 2.0 <= hm <= 30.0 else CANOPY_H.get(cls, 3.0)
+        guessed = str(attrs.get("height_src") or "") in MEAN_HEIGHT_SOURCES     # (not the map's: a tree over it)
+        top = CANOPY_GUESS_MAX_M if guessed and cls != "roof" else 30.0
+        h = hm if math.isfinite(hm) and 2.0 <= hm <= top else CANOPY_H.get(cls, 3.0)
         nf, floor_h = 1, h
     mobile_pitch = None
     if mobile and not (part or garage or cls in CANOPY_CLASSES):
@@ -2437,13 +2442,28 @@ def _door_steps(m, spec, ring, floor, ground, start, mat_idx):
 # Open structures (research 2026-11-10: OSM's building=roof, 2.6 M worldwide, carports and shelters were walled sheds
 # in front of fuel pumps, platforms and parking): a roof slab CANOPY_SLAB_M thick at the top on posts, the posts at
 # the corners and every CANOPY_POST_GAP_M along the edges, CANOPY_POST_IN_M inside; collision the same (driven under).
-CANOPY_CLASSES = {"roof", "carport", "shelter"}
-CANOPY_H = {"roof": 4.5, "carport": 2.6, "shelter": 2.8}    # m: its top without a mapped height
+# A park's picnic pavilion too (building=pavilion in the US and Canada: Smith Mountain Lake's and Richmond's parks were
+# closed houses with windows, up to three storeys, 2026-12-23): plan() calls it OPEN_PAVILION. Elsewhere the tag is
+# mostly a sports ground's changing rooms: a building, as is one with mapped storeys or a hall's size.
+OPEN_PAVILION = "open_pavilion"
+OPEN_PAVILION_MAX_M2 = 1200.0
+CANOPY_CLASSES = {"roof", "carport", "shelter", OPEN_PAVILION}
+CANOPY_H = {"roof": 4.5, "carport": 2.6, "shelter": 2.8, OPEN_PAVILION: 3.6}    # m: its top without a mapped height
+CANOPY_GUESS_MAX_M = 6.0    # m: a shelter's, carport's or pavilion's ML or lidar height over this is a tree's (12.4 m)
 CANOPY_SLAB_M = 0.35
 CANOPY_POST_HALF_M = 0.14
 CANOPY_POST_GAP_M = 8.0
 CANOPY_POST_IN_M = 0.45
 CANOPY_POSTS_MAX = 48
+
+
+def is_open_pavilion(attrs, area, lat, lon):
+    """Is a building=pavilion of area m2 at lat, lon a roof on posts (OPEN_PAVILION)? Pure."""
+    if lat is None or lon is None or not (24.0 <= lat <= 72.0 and -170.0 <= lon <= -52.0):
+        return False
+    nf = attrs.get("num_floors")
+    return area <= OPEN_PAVILION_MAX_M2 and attrs.get("building_height") is None \
+        and not (nf is not None and np.isfinite(nf) and nf > 1)
 
 
 def canopy_posts(ring):

@@ -2072,6 +2072,36 @@ class TunnelReachTest(unittest.TestCase):
         self.assertAlmostEqual(b, was, places=6)
         (_, b, _), = self._ranges([ramp, main, street], cls, [flags[0], flags[2]])
         self.assertLess(b, 0.46 - 0.02)
+        # the ramp's last 24 m of tunnel a feature of its own, drawn either way: kept from the joint on, no gap in it
+        # (from its mouth's end, it left 3 m open where the two pieces meet)
+        out = [(-40.0, 7.0), (200.0, 0.0)]
+        for flip in (False, True):
+            lines = [out[::-1] if flip else out, ramp[:2], main, street]
+            got = self._ranges(lines, cls[:1] + cls,
+                               [(0, "is_tunnel", 0.9, 1.0) if flip else (0, "is_tunnel", 0.0, 0.1),
+                                (1, "is_tunnel", 0.0, 1.0), (2, "is_tunnel", 0.0, 0.35), (3, "is_bridge", 0.4, 0.51)])
+            (a, b, k), = got
+            self.assertEqual(k, "tunnel")
+            self.assertAlmostEqual(b if flip else a, 1.0 if flip else 0.0, places=6)
+            self.assertGreater(b - a, 0.06)
+
+    def test_the_portal_rule_makes_a_cell_s_specs_once(self):
+        # (made while a download is short they are not kept: once a rule, not three times a tunnel)
+        ramp, main = [(-200.0, 60.0), (-40.0, 7.0), (200.0, 0.0)], [(-200.0, 0.0), (200.0, 0.0)]
+        lines, flags = [], []
+        for dy in (0.0, 600.0):
+            n = len(lines)
+            lines += [[(x, y + dy) for x, y in ln] for ln in (ramp, main, [(-30.0, -100.0), (-30.0, 2.0), (-30.0, 100.0)])]
+            flags += [(n, "is_tunnel", 0.0, 0.46), (n + 1, "is_tunnel", 0.0, 0.35), (n + 2, "is_bridge", 0.4, 0.51)]
+        f = features(lines, ["motorway", "motorway", "secondary"] * 2, flags=flags)
+        raw = roads._raw_memo(f)
+        idx = list(range(len(f)))
+        rows = roads._level_steps(f, idx, [raw[i] for i in idx], roads._STEP_SKEW | roads._STEP_GAPS)
+        with mock.patch.object(roads, "_road_specs_kept", wraps=roads._road_specs_kept) as made:
+            out = roads._portals_under_streets(f, idx, raw, rows)
+        self.assertGreater(out[0][0][1], rows[0][0][1])
+        self.assertGreater(out[3][0][1], rows[3][0][1])
+        self.assertLessEqual(made.call_count, 1 + 1)        # (_structure_widths asks for its own)
 
     def test_a_road_away_from_the_portal_or_joined_there_moves_nothing(self):
         for other in ([(60.0, -100.0), (60.0, 100.0)],     # 40 m outside the portal

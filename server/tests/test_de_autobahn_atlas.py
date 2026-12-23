@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "server"))
 
 import deautobahnfont  # noqa: E402
+from onwindows import lf  # noqa: E402
 from tools import package  # noqa: E402
 
 SCENERY = "levels/beamng_earth/art/shapes/beamngEarth/de_autobahn/"
@@ -117,7 +118,7 @@ class MaterialsTest(unittest.TestCase):
             self.assertIn(SCENERY + name, client)
 
     def test_shared_atlas_untouched(self):
-        self.assertEqual(hashlib.sha256((ROOT / "server/data/sign_font.json").read_bytes()).hexdigest(),
+        self.assertEqual(hashlib.sha256(lf((ROOT / "server/data/sign_font.json").read_bytes())).hexdigest(),
                          SHARED_ATLAS_SHA)
 
 

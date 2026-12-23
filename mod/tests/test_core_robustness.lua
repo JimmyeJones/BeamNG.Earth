@@ -401,6 +401,24 @@ do
   T.check(core.autodriveReady(), 'a healthy following block does not create unnecessary warning braking')
   g.mode, g.healthy = mode, healthy
 end
+do    -- a bridge that has not loaded: the AI waits with the deck guard, and is off when the guard gives the bridge up
+  local gps, dg = require('beamngEarth/gps'), core._deckguard
+  local update, held = dg.update, st().deck.held
+  st().deck.held = true
+  T.check(not core.autodriveReady(), 'held before a missing bridge: Autodrive holds the car too')
+  st().deck.held = held
+  local forced
+  dg.update = function(g, ctx) forced = ctx.force end
+  core._deckGuardStep(0.05, 0.05)
+  T.check(forced == false, 'Autodrive off: the setting decides whether the car is slowed before bridges')
+  gps.setAutodrive(true)
+  core._deckGuardStep(0.05, 0.05)
+  T.check(forced == true and gps.autodrive(), 'Autodrive on: guarded whatever the setting')
+  dg.update = function(g) g.stats.giveUps = g.stats.giveUps + 1 end
+  core._deckGuardStep(0.05, 0.05)
+  T.check(not gps.autodrive(), 'the guard gives the bridge up: Autodrive off, the car stays before it')
+  dg.update = update
+end
 -- a terrain_error: held for ERROR_HOLD_S
 veh.vel = vec3(0, 0, 0)
 b = st().block

@@ -25,6 +25,7 @@ import bnwtunit  # noqa: E402
 import fast  # noqa: E402
 import netfetch  # noqa: E402
 import overture  # noqa: E402
+from onwindows import posix  # noqa: E402
 
 HAVE = getattr(fast._ef, "VERSION", 0) >= bnwt.NATIVE
 _spec = importlib.util.spec_from_file_location(
@@ -69,7 +70,7 @@ class NumberedStac:
 
 
 def tree(root):
-    return sorted(os.path.relpath(os.path.join(d, f), root) for d, _s, fs in os.walk(root) for f in fs)
+    return sorted(posix(os.path.relpath(os.path.join(d, f), root)) for d, _s, fs in os.walk(root) for f in fs)
 
 
 class StacFilesTest(unittest.TestCase):

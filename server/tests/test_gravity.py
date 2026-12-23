@@ -22,6 +22,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import gc
 from decimal import Decimal, getcontext
 from pathlib import Path
 
@@ -548,6 +549,27 @@ class DerivedTablesTest(unittest.TestCase):
                                               np.array(sorted(a.items()), dtype=object),
                                               np.asarray(b, float) if not isinstance(b, dict) else
                                               np.array(sorted(b.items()), dtype=object))
+            del mapped, a, b        # (Windows: a mapped file cannot be removed, the folder's end)
+            gc.collect()
+
+    def test_saved_again_while_mapped(self):
+        """Two servers at their first start both build the tables: the second one's save leaves the folder whole (on
+        Windows the first one's mapped files cannot be removed: only the rest went, and the folder was no model)."""
+        import tempfile
+        m = G.GravityModel.from_npz(FIXTURE)
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, "model")
+            G._save_derived(m, d)
+            first = G._load_derived(d)
+            self.assertIsInstance(first.coef, np.memmap)
+            G._save_derived(m, d)
+            again = G._load_derived(d)
+            left = os.listdir(tmp)
+            whole = again is not None and np.array_equal(again.coef, m.coef)
+            del first, again        # (Windows: a mapped file cannot be removed, the folder's end)
+            gc.collect()
+            self.assertTrue(whole, "the folder is a whole model")
+            self.assertEqual(left, ["model"], "nothing of the second save left")
 
     def test_bad_folder(self):
         import tempfile

@@ -82,6 +82,57 @@ class AirfieldPadsTest(unittest.TestCase):
         self.assertNotIn("apron", surface.PARKING_CLASSES)       # (parking.lot_rings: no stall lines on an apron)
 
 
+class DoubledRunwayTest(unittest.TestCase):
+    """A runway both in the runway table and on the map: one strip of asphalt, the markings' axis its middle."""
+
+    @staticmethod
+    def pad(x0, x1, y, half=9.0):
+        q = ll([(x0, y - half), (x1, y - half), (x1, y + half), (x0, y + half)])
+        return q[:, 1], q[:, 0]
+
+    def surface(self, feats, pads):
+        class MD:
+            def has(self, key, layer):
+                return True
+
+            def cell(self, key, layers=(), kind=None):
+                class C:
+                    pass
+                c = C()
+                c.layers = {"infrastructure": feats}
+                return c
+        s = surface.Surface.__new__(surface.Surface)
+        s.md, s.extra_pads = MD(), pads
+        return s
+
+    def test_the_asphalt_is_centred_on_the_tables_axis(self):
+        f = infra([("rw", mapgeom.LINE, [(-60, 3.9), (80, 1.4)], "runway", "paved", {"aeroway": "runway"}),
+                   ("other", mapgeom.LINE, [(-80, 60), (80, 60)], "runway", "paved", {"aeroway": "runway"}),
+                   ("taxi", mapgeom.LINE, [(-80, -40), (80, -40)], "taxiway", "", {"aeroway": "taxiway"})])
+        la, lo, g = grid()
+        pads = [self.pad(-90, 90, 0)]
+        s = self.surface(f, lambda la_, lo_: pads)
+        lots = s.lots(la[::50, ::50], lo[::50, ::50])
+        out = surface.paint_lots(np.full(la.shape, surface.GRASS, np.uint8), la, lo, lots)
+        out = surface.paint_pads(out, la, lo, pads)
+        for x in (-40, 0, 40):
+            j = int(np.argmin(np.abs(g - x)))
+            ys = g[::-1][(out[:, j] == surface.ASPHALT) & (np.abs(g[::-1]) < 25)]
+            self.assertAlmostEqual(float(ys.min() + ys.max()) / 2, 0.0, delta=0.6, msg=f"x = {x}")
+        self.assertEqual(at(out, g, 0, 60), surface.ASPHALT, "a runway the table lacks stays paved")
+        self.assertEqual(at(out, g, 0, -40), surface.ASPHALT, "the taxiway")
+        self.assertIs(s.lots(la[::50, ::50], lo[::50, ::50])[0], lots[0], "kept on the cell's features")
+
+    def test_without_the_table_the_maps_line_stays(self):
+        f = infra([("rw", mapgeom.LINE, [(-60, 3.9), (80, 1.4)], "runway", "paved", {"aeroway": "runway"})])
+        la, lo, _ = grid()
+
+        def broken(la_, lo_):
+            raise OSError("no table")
+        for pads in (None, lambda a, b: [], lambda a, b: [self.pad(-90, -30, 0)], broken):
+            self.assertIs(self.surface(f, pads).lots(la[::50, ::50], lo[::50, ::50])[0], f)
+
+
 class HangarTest(unittest.TestCase):
     def test_unclassed_footprints_by_an_apron_are_hangars(self):
         import geodesy

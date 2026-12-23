@@ -28,6 +28,7 @@ import genground as gg  # noqa: E402
 import revisit  # noqa: E402
 import revisitpack  # noqa: E402
 import surface as surfacemod  # noqa: E402
+from onwindows import posix  # noqa: E402
 from test_rule_k import _Cache, _ServerCase  # noqa: E402
 
 RING = (np.array([40.0, 40.001, 40.001]), np.array([-77.0, -77.0, -77.001]))
@@ -451,7 +452,7 @@ class SidecarSitesTest(unittest.TestCase):
                     if ext not in exts:
                         continue
                     path = os.path.join(dp, fn)
-                    rel = os.path.relpath(path, root)
+                    rel = posix(os.path.relpath(path, root))
                     where = None
                     with open(path, encoding="utf-8", errors="replace") as f:
                         for line in f:

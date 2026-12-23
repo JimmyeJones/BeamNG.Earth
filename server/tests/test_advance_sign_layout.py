@@ -4,7 +4,9 @@ import json,sys,unittest
 from unittest.mock import patch
 import numpy as np
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parent)]
+from PIL import features
 import exitsigns
+import onwindows
 
 
 def sign(distance='1 MILE',routes=('M 71',),names=('Durand','Corunna'),side=1):
@@ -118,8 +120,22 @@ class AdvanceLayoutTest(unittest.TestCase):
         root=Path(__file__).resolve().parents[2]
         sys.path.insert(0,str(root/'tools'))
         import build_sign_glyphs
-        image,meta=build_sign_glyphs.build()
         committed=json.loads((root/'server'/exitsigns.GLYPHS).read_text(encoding='utf-8'))
+        chars=[chr(c) for c in sorted(onwindows.font_chars(build_sign_glyphs.FONT)) if chr(c).isprintable() and c!=0xAD]
+        self.assertEqual(sorted(committed['glyphs']),chars)
+        try:
+            self.assertEqual(build_sign_glyphs.chars(build_sign_glyphs.FONT),chars)
+        except ModuleNotFoundError:     # (fontTools, a build tool: not in requirements.txt)
+            pass
+        with patch.object(build_sign_glyphs,'chars',lambda path:chars):
+            image,meta=build_sign_glyphs.build()
+        self.assertEqual({k:v for k,v in meta.items() if k!='glyphs'},{k:v for k,v in committed.items() if k!='glyphs'})
+        if not features.check('raqm'):
+            for ch,g in committed['glyphs'].items():
+                self.assertLessEqual(abs(meta['glyphs'][ch]['advance']-g['advance']),2.,ch)
+                self.assertLessEqual(max(abs(a-b) for a,b in zip(meta['glyphs'][ch]['bbox'],g['bbox'])),1,ch)
+            self.skipTest('Pillow without Raqm (its Windows wheels need a fribidi.dll) sets glyphs on whole pixels: the '
+                          'characters and their sizes (within 1-2 px) agree, the exact metrics and atlas not checked')
         self.assertEqual(json.loads(json.dumps(meta,ensure_ascii=False)),committed)
         import mod_textures_dds      # (the mod ships the atlas as DDS, BC4: the same within its error)
         self.assertGreater(mod_textures_dds.texture_psnr(image,mod_textures_dds.shipped(build_sign_glyphs.ATLAS)),40.)

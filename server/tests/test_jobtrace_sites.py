@@ -631,7 +631,12 @@ class StacksTest(Traced):
         account lookup (expanduser, pwd), the repository's paths still relative; any other absolute path (a home
         folder then, another mount, the system's Python) as <abs>/…/ and its last two names, never whole."""
         import os
-        import pwd
+        import types
+        try:
+            import pwd
+        except ImportError:         # (Windows: no pwd; one that says so if it is asked)
+            pwd = types.ModuleType("pwd")
+            pwd.getpwuid = pwd.getpwnam = None
 
         def no(*a, **k):
             raise AssertionError("account lookup")
@@ -642,7 +647,7 @@ class StacksTest(Traced):
         env = {k: v for k, v in os.environ.items() if k != "HOME"}
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(jobtrace, "_roots", []), \
                 mock.patch.object(os.path, "expanduser", no), mock.patch.object(pwd, "getpwuid", no), \
-                mock.patch.object(pwd, "getpwnam", no):
+                mock.patch.object(pwd, "getpwnam", no), mock.patch.dict(sys.modules, pwd=pwd):
             out = jobtrace.stacks_more(capped)
             red = jobtrace._redact_path()
             self.assertIn('File "server/tests/test_jobtrace_sites.py", line', out)

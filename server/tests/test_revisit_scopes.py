@@ -308,6 +308,80 @@ class LidarRuleMemoTest(unittest.TestCase):
             roads._cell_memo(g, "_x", lambda: ["again"])
         self.assertTrue(b.complete)
 
+    def test_a_cell_product_made_on_a_failed_read_is_made_once_and_stays_short(self):
+        # (a whole cell's specs were made again at every rail node and tunnel part while its lidar was not in: Boston's
+        # Fort Point Channel had no end in 50 minutes, 2026-12-23)
+        import roads
+        from test_roads import features
+        f = features([[(0, 0), (100, 0)]], ["residential"])
+        made = []
+
+        def make():
+            made.append(1)
+            revisit.fault(here=True)
+            return ["made"]
+        for _ in range(3):
+            with revisit.scope() as b:
+                self.assertEqual(roads._cell_memo(f, "_x", make), ["made"])
+            self.assertFalse(b.complete, "read short, and not told")
+        self.assertEqual(len(made), 1)
+        g = features([[(0, 0), (100, 0)]], ["residential"])         # (the layer decoded again: made anew, clean)
+        with revisit.scope() as b:
+            self.assertEqual(roads._cell_memo(g, "_x", lambda: ["clean"]), ["clean"])
+        self.assertTrue(b.complete)
+
+
+class CallSetsTest(unittest.TestCase):
+    """grading._call_sets: a short road stage's merged plans made once while a cell's tunnels are planned."""
+    key = (14, 3, 4)
+
+    def planner(self):
+        import numpy as np
+        import grading
+        g = grading._Planner.__new__(grading._Planner)
+        g.lock = threading.Lock()
+        g.cells, g.short, g.stage_short = {}, set(), {self.key}
+        g._road_stages = {self.key: "stage"}
+
+        class P:
+            xy = np.array([[1.0, 0.0]])
+
+        def road_plans(k):
+            g._stage_read(k)
+            return [("w1", P())]
+        g._cell_road_plans = road_plans
+        return g
+
+    def test_a_short_set_is_merged_once_and_every_reader_is_short(self):
+        from unittest import mock
+        import grading
+        g, merged = self.planner(), []
+        with mock.patch.object(grading, "merge_plan_set", lambda plans: merged.append(1) or tuple(plans)):
+            with grading._call_sets():
+                for _ in range(3):
+                    n0 = revisit.thread_faults()
+                    with revisit.scope() as b:
+                        with grading._call_sets():      # (roads_ground_points' own, inside a cell's)
+                            g._plan_set([self.key], True)
+                    self.assertFalse(b.complete, "a set made short read as complete")
+                    self.assertGreater(revisit.thread_faults(), n0)
+            self.assertEqual(len(merged), 1)
+            g._plan_set([self.key], True)               # (past it: kept nowhere, as before)
+            self.assertEqual(len(merged), 2)
+        self.assertFalse(g.__dict__.get("_plan_sets"))
+        self.assertIsNone(grading._CALL_SETS.sets)
+
+    def test_another_thread_and_another_planner_have_their_own(self):
+        from unittest import mock
+        import grading
+        g, h, merged = self.planner(), self.planner(), []
+        with mock.patch.object(grading, "merge_plan_set", lambda plans: merged.append(1) or tuple(plans)):
+            with grading._call_sets():
+                g._plan_set([self.key], True)
+                h._plan_set([self.key], True)
+                in_thread(lambda: g._plan_set([self.key], True))
+        self.assertEqual(len(merged), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

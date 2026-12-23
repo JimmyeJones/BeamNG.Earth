@@ -17,6 +17,7 @@ import grading  # noqa: E402
 import mapcells  # noqa: E402
 import plancache  # noqa: E402
 import xproc  # noqa: E402
+from onwindows import read_replaced  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
 
@@ -2009,16 +2010,6 @@ class _Holder:
             self.p.stdout.close()
 
 
-def _read(path):
-    """path's text, or None when it is not there yet (Windows: nor while the rename that makes it is under way, a
-    PermissionError; one that stays is a wait that runs out)."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except (FileNotFoundError, PermissionError):
-        return None
-
-
 class LockTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -2150,7 +2141,7 @@ class LockTest(unittest.TestCase):
                      result, result, result, self.lock)
         h = _Holder(code)
         h.go = lambda: open(go, "w").close()
-        return h, (lambda: _read(result))
+        return h, (lambda: read_replaced(result))
 
     @staticmethod
     def finish_after(h, ready, after_s, when=lambda: True):
@@ -2516,10 +2507,17 @@ class LockTest(unittest.TestCase):
 
     def test_waiter_reads_the_holders_urgency_once(self):
         self.assertTrue(xproc.take(self.lock, "demand"))
-        with mock.patch.object(xproc, "_holder_at", wraps=xproc._holder_at) as lu:    # (once's: the lock mapped once)
+        read, real = [], xproc._holder_at
+
+        def holder_at(lock):
+            read.append(os.stat(lock).st_mtime_ns)
+            return real(lock)
+        with mock.patch.object(xproc, "_holder_at", holder_at):    # (once's: the lock mapped once)
             got, mine = xproc.once(self.lock, lambda: None, 0.3, "demand")
         self.assertEqual((got, mine), (None, False), "waited out wait_s")
-        self.assertEqual(lu.call_count, 1)
+        # (once a time of the lock file: this process's heartbeat may touch it in between, HEARTBEAT_S)
+        self.assertIn(len(read), (1, 2))
+        self.assertEqual(len(set(read)), len(read), "read again at a later poll, the lock untouched")
         xproc.release(self.lock)
 
 
@@ -2577,12 +2575,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 230 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 45
+        """PLANS_FORMAT 230 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 48
         stay, and cells keep the very key dev gave them (literals made on dev d8f3237ec's plancache, the format marker
         pinned: plans_switches_key reads BNE_*); the runway's cells the dev formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (230, 45))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (230, 48))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))
