@@ -350,8 +350,9 @@ class TrimOverlapsTest(unittest.TestCase):
         main = self.ribbon(10.0, 9.4, 95.0, "main")
         ramp = self.ribbon(0.0, 5.8, 92.6, "ramp")
         (m, _), (r, _) = roadmesh.trim_overlaps([main, ramp])
-        np.testing.assert_allclose(m[1][:, 1], 5.0 + roadmesh.TRIM_GAP_M)     # the mainline's right edge
-        np.testing.assert_allclose(r[0][:, 1], 5.0 - roadmesh.TRIM_GAP_M)     # the ramp's left edge
+        # (halfway between their nearest lanes' middles, 4.7 m and 2.9 m off their lines: roadmesh.TRIM_LANES_ON)
+        np.testing.assert_allclose(m[1][:, 1], 4.1 + roadmesh.TRIM_GAP_M)     # the mainline's right edge
+        np.testing.assert_allclose(r[0][:, 1], 4.1 - roadmesh.TRIM_GAP_M)     # the ramp's left edge
         np.testing.assert_allclose(m[0][:, 1], 19.4)                            # the far edges as they were
         np.testing.assert_allclose(r[1][:, 1], -5.8)
 
@@ -361,8 +362,9 @@ class TrimOverlapsTest(unittest.TestCase):
         main, ramp = self.ribbon(10., 9.4, 95., "main"), self.ribbon(0., 5.8, 92.6, "ramp")
         extents = [(r[:2] + (None, None, None, r[5]), c) for r, c in (main, ramp)]
         (m, _), (r, _) = roadmesh.trim_overlaps(extents)
-        np.testing.assert_allclose(m[1][:, 1], 5. + roadmesh.TRIM_GAP_M)
-        np.testing.assert_allclose(r[0][:, 1], 5. - roadmesh.TRIM_GAP_M)
+        np.testing.assert_allclose(m[1][:, 1], 4.1 + roadmesh.TRIM_GAP_M)
+        np.testing.assert_allclose(r[0][:, 1], 4.1 - roadmesh.TRIM_GAP_M)
+
     def test_a_deck_going_on_from_another_is_not_cut_past_its_end(self):
         """A 22 m deck climbing 3.4 % to a joint where an 18 m deck goes on from it, level: the far deck's very end is
         the nearest point of it to the near deck's last 20 m, where the square-ended slab is not. The clamped distance
@@ -582,7 +584,7 @@ class DeckWalkTest(unittest.TestCase):
         chunks = self.roadway("low", 0., 10.) + self.roadway("high", 12., 13.)
         chunks.extend(dict(c, rs_hide=True) for c in self.roadway("hidden", 6., 11.))
         with patch.multiple(self.roadsys, MODE="surface", STRUCTURES=True, SURFACE=True, HEIGHTS=True):
-            self.assertEqual(self.digest(self.skin(chunks)), "1d5655861e5abe645bfbea1b8396056254c75e60d5026b54986e085eef1f6f50")
+            self.assertEqual(self.digest(self.skin(chunks)), "d22e9ad4ff84a6994b2af7bcd767e99080e6e2b02ed1f2e628724f6c1f096821")
             self.assertEqual(self.digest(roadmesh.deck(chunks, self.origin), collider=True), "cfaa6569d15165bf53a5d87652eaafb33e29e65e08cd9b9c7dfe0e5703dbbf87")
 
 

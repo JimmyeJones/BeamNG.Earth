@@ -29,6 +29,9 @@ fn amax(v: impl Iterator<Item = f64>) -> f64 {
     v.fold(f64::NEG_INFINITY, nmax)
 }
 
+/// m: decks of one way's traffic under TRIM_DZ low apart are not cut this near an end of both (deck_trim_overlaps)
+const SAME_END_M: f64 = 5.0;
+
 type Trim<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 
 /// roadmesh.trim_overlaps' cuts: the ribbons (left, right (N, 2) and z (N,) one after another, off (R + 1)), each
@@ -41,8 +44,13 @@ type Trim<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 /// target's left and right cut per point, one after another (before the 0.9 half-width cap). (790) clear (R,): the most
 /// a ribbon may lie over another it is cut against: its slab's depth and a car's height; further, a car fits under it
 /// and neither is cut (a 1.4 m deep bridge 3.3-4.1 m over Houston's ramp 8a7f1709 cut 2.2 m off the ramp's side).
+/// (905) lane (R, 2): how far left and right of its line a ribbon's outermost lanes' middles lie (below 0: its one lane
+/// lies wholly on the other side): two decks are cut halfway between their nearest lanes' middles, not their centre
+/// lines (roadmesh.TRIM_LANES_ON). way (R,): +1 / -1 a ribbon's traffic
+/// along / against its rows, 0 two-way: with a ninth value in params, decks of one way's traffic are cut from that far
+/// apart in height on, with no gap under TRIM_DZ low (roadmesh.TRIM_SAME_DZ).
 #[pyfunction]
-#[pyo3(signature = (left, right, z, off, owner, group, in_shared, targets, params, clear=None))]
+#[pyo3(signature = (left, right, z, off, owner, group, in_shared, targets, params, clear=None, lane=None, way=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn deck_trim_overlaps<'py>(
     py: Python<'py>,
@@ -56,14 +64,16 @@ pub fn deck_trim_overlaps<'py>(
     targets: PyReadonlyArray1<'py, i64>,
     params: PyReadonlyArray1<'py, f64>,
     clear: Option<PyReadonlyArray1<'py, f64>>,
+    lane: Option<PyReadonlyArray2<'py, f64>>,
+    way: Option<PyReadonlyArray1<'py, i64>>,
 ) -> PyResult<Trim<'py>> {
     let bad = |m: &str| pyo3::exceptions::PyValueError::new_err(format!("deck_trim_overlaps: {m}"));
     let (l, r, z, off) = (left.as_array(), right.as_array(), z.as_array(), off.as_array());
     let (owner, group, in_shared, targets) = (owner.as_array(), group.as_array(), in_shared.as_array(),
                                               targets.as_array());
     let pr = params.as_slice().map_err(|_| bad("params must be contiguous"))?;
-    if !(4..=8).contains(&pr.len()) {
-        return Err(bad("params needs 4 to 8 values"));
+    if !(4..=9).contains(&pr.len()) {
+        return Err(bad("params needs 4 to 9 values"));
     }
     let (dz_lo, dz_hi, gap, shared) = (pr[0], pr[1], pr[2], pr[3] != 0.0);
     let along_cos = if pr.len() >= 5 { pr[4] } else { f64::NEG_INFINITY };
@@ -92,6 +102,12 @@ pub fn deck_trim_overlaps<'py>(
     if clear.as_ref().is_some_and(|c| c.len() != nr) {
         return Err(bad("clear needs one value a ribbon"));
     }
+    let lane = lane.as_ref().map(|c| c.as_array());
+    let way = way.as_ref().map(|c| c.as_array());
+    if lane.as_ref().is_some_and(|c| c.nrows() != nr || c.ncols() != 2) || way.as_ref().is_some_and(|c| c.len() != nr) {
+        return Err(bad("lane needs two values a ribbon, way one"));
+    }
+    let same_lo = if pr.len() >= 9 { pr[8] } else { f64::INFINITY };
     for k in 0..nr {
         if off[k] < 0 || off[k + 1] < off[k] || off[k + 1] as usize > np_ {
             return Err(bad("bad off"));
@@ -183,7 +199,21 @@ pub fn deck_trim_overlaps<'py>(
                     let zo = oz[j] + bt * (oz[j1] - oz[j]);
                     let wo = ohw[j] + bt * (ohw[j1] - ohw[j]);
                     let dz = (zo - z[a0 + i]).abs();
-                    let hit = best < h[i] + wo && dz >= dz_lo && dz < dz_hi && best > 1e-3;
+                    // (one way's traffic on both: from same_lo apart on)
+                    let low = dz < dz_lo && dz >= same_lo && way.as_ref().is_some_and(|w| {
+                        let d = segs[j].1;
+                        w[own] * w[o] != 0 && (d[0] * u[i][1] - d[1] * u[i][0]) * (w[own] * w[o]) as f64 > 0.0
+                    });
+                    // (not where both begin or end, SAME_END_M: a deck going on from the other's end, its rows square to
+                    // its own line, was cut beside the last metres of that one, a wedge open between them for the 10 m
+                    // to the next row: 47.57105, -122.35808, West Seattle)
+                    let low = low && {
+                        let len = segs[j].2.sqrt();
+                        let end = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).dhypot(a[1] - b[1]) <= SAME_END_M;
+                        !(((j == 0 && bt * len <= SAME_END_M) || (j + 1 == segs.len() && (1.0 - bt) * len <= SAME_END_M))
+                            && (end(*p, m[0]) || end(*p, m[n - 1])))
+                    };
+                    let hit = best < h[i] + wo && (dz >= dz_lo || low) && dz < dz_hi && best > 1e-3;
                     if !hit {
                         continue;
                     }
@@ -202,10 +232,27 @@ pub fn deck_trim_overlaps<'py>(
                     }
                     // (534 coplanar mode: the cut line inside both footprints, at least to the other's near edge: a
                     // narrow deck's edge short of the midpoint left a gap to the wide one's, Codex review of P3d)
-                    let keep = if past_end { nmax(best / 2.0, best - wo) }
-                        else if to_edge { nmax(best / 2.0 - gap, best - wo) } else { best / 2.0 - gap };
-                    let cut = nmax(h[i] - keep, 0.0);
+                    // (905: the seam halfway between the two nearest lanes' middles; lanes lying into each other: their
+                    // lines' distance shared as the lanes need it)
                     let on_left = (bq[0] - p[0]) * u[i][0] + (bq[1] - p[1]) * u[i][1] > 0.0;
+                    let seam = match &lane {
+                        Some(l) if !past_end => {
+                            let d = segs[j].1;
+                            let its_left = d[0] * (p[1] - bq[1]) - d[1] * (p[0] - bq[0]) > 0.0;
+                            let (a, b) = (l[[own, usize::from(!on_left)]], l[[o, usize::from(!its_left)]]);
+                            if best >= a + b {
+                                nmin(nmax(a + (best - a - b) / 2.0, 0.0), best)
+                            } else {
+                                let (a, b) = (nmax(a, 0.0), nmax(b, 0.0));
+                                best * a / (a + b)
+                            }
+                        }
+                        _ => best / 2.0,
+                    };
+                    let gap = if low { 0.0 } else { gap };
+                    let keep = if past_end { nmax(seam, best - wo) }
+                        else if to_edge { nmax(seam - gap, best - wo) } else { seam - gap };
+                    let cut = nmax(h[i] - keep, 0.0);
                     if on_left {
                         tl[i] = nmax(tl[i], cut);
                     } else {

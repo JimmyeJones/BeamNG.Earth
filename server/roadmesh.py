@@ -441,6 +441,16 @@ TRIM_OPPOSITE_ON = os.environ.get("BNE_TRIM_OPPOSITE", "on") != "off"
 # place: holes 0.7 to 3.5 m wide and 18 m deep on the Zakim Bridge's approach (42.375357, -71.073198, 2026-12-22).
 # BNE_TRIM_TO_EDGE=off: halfway, whatever the widths
 TRIM_TO_EDGE_ON = os.environ.get("BNE_TRIM_TO_EDGE", "on") != "off"
+# ... and halfway between the nearest lanes' middles, not the centre lines (earthfast 905; a deck chunk's "lm": how far its
+# outermost lanes' middles lie left and right of its line): a one-lane ramp 5.6 m beside a two-lane road took half of that, and its
+# parapet stood 0.5 to 1 m from the middle of the road's left lane for 60 m (Leverett Circle Connector, 42.37764,
+# -71.07570, 2026-12-23). BNE_TRIM_LANES=off: halfway between the lines
+TRIM_LANES_ON = os.environ.get("BNE_TRIM_LANES", "on") != "off"
+# ... and decks of one way's traffic from this far apart in height, not only from TRIM_DZ[0], with no gap: under 0.3 m both
+# kept their whole slabs, the higher one's side a kerb along the lower one's lanes and, where the cut began, right across
+# them (the ramp by the West Seattle Bridge, 0.35 m, 47.57140, -122.36308, 2026-12-23). (Nearer than this the step is one a
+# tyre rolls over, and there is no telling which is the higher one.) BNE_TRIM_SAME=off: from TRIM_DZ[0]
+TRIM_SAME_DZ = 0.04 if os.environ.get("BNE_TRIM_SAME", "on") != "off" else None
 
 
 def _coplanar_decks():
@@ -858,6 +868,69 @@ def _opposite_cuts(mids, vecs, half, targets, args, shared, tl_all, tr_all):
         tr_all[a:at] = np.maximum(tr_all[a:at], np.where(far, xr, 0.0))
 
 
+# Where that cut begins only because the other deck, beside it all along, has come within the clearance, the edge narrows
+# to it along a taper (as a deck's beside a ground road, GORE_TAPER), not in one row: US 1 in Boston lost 4 m of its
+# outer lanes at once over the ramp under it, its railing turning right across them (42.371831, -71.069619; 2026-12-23).
+# BNE_TRIM_TAPER=off: in one row
+TRIM_TAPER_ON = os.environ.get("BNE_TRIM_TAPER", "on") != "off"
+
+
+def _trim_tapers(args, params, more, targets, keep_edges, tl, tr):
+    """tl, tr (the kernel's cuts of the targets' rows, m) with the tapers (TRIM_TAPER_ON), of the context's decks too
+    (the same in every tile: GORE_TAPER_M is within the decks around it). args / params / more: the kernel call's."""
+    import fast
+    lefts, rights, zs, pos = args[:4]
+    every = np.arange(len(pos) - 1, dtype=np.int64)
+    cut = np.c_[fast._ef.deck_trim_overlaps(*args[:-1], every, params, **more)]
+    if not (cut > GORE_TAPER_MIN_M).any():
+        return tl, tr
+    wide = params.copy()
+    wide[1] = 1e6               # (whatever the height between them: is a deck beside this one here?)
+    far = dict(more, clear=np.full(len(pos) - 1, 1e6)) if "clear" in more else more
+    beside = np.c_[fast._ef.deck_trim_overlaps(*args[:-1], every, wide, **far)]
+    mid, lat = (lefts + rights) * 0.5, lefts - rights
+    full = dnp.hypot(lat[:, 0], lat[:, 1])
+    u, hwd = lat / np.maximum(full, 1e-9)[:, None], full * 0.5
+    starts = []
+    for n in every.tolist():
+        if keep_edges[n]:
+            continue
+        a, b = int(pos[n]), int(pos[n + 1])
+        for k, sgn in ((0, 1.0), (1, -1.0)):
+            on = cut[a:b, k] > GORE_TAPER_MIN_M
+            for i in (a + np.flatnonzero(on[:-1] != on[1:])).tolist():
+                i, o = (i, i + 1) if cut[i, k] > GORE_TAPER_MIN_M else (i + 1, i)       # (the row cut, the one not)
+                if beside[o, k] <= GORE_TAPER_MIN_M:
+                    continue            # (no deck beside it there, or one at its level: a surface goes on from the edge)
+                back = (mid[o] - mid[i]) / max(float(dnp.hypot(*(mid[o] - mid[i]))), 1e-9)
+                c = min(float(cut[i, k]), 0.9 * float(hwd[i]))
+                starts.append((sgn, u[i], mid[i], back, float(hwd[i]) - c, zs[i], max(1.0 / GORE_TAPER, c / GORE_TAPER_M)))
+    if not starts:
+        return tl, tr
+    tl, tr = np.array(tl, np.float64), np.array(tr, np.float64)
+    at = 0
+    for t in targets:
+        a, b = int(pos[t]), int(pos[t + 1])
+        here = slice(at, at + b - a)
+        at += b - a
+        for sgn, su, q, back, k, zq, slope in starts:
+            rel = mid[a:b] - q
+            d = rel[:, 0] * back[0] + rel[:, 1] * back[1]
+            on = (d >= 0.0) & (d <= GORE_TAPER_M)
+            if not on.any():
+                continue
+            same = u[a:b, 0] * su[0] + u[a:b, 1] * su[1]
+            on &= (np.abs(same) >= TRIM_ALONG_COS) & (np.abs(zs[a:b] - zq) <= PARAPET_COVER_DZ + 0.1 * d)
+            # (its own line, or that of the part going on from it: another deck beside that one has its line elsewhere)
+            if not on.any() or np.abs((rel * su).sum(1)[on & (d == d[on].min())]).max() > 1.0:
+                continue
+            want = hwd[a:b] - np.maximum(k + d * slope, 0.1 * hwd[a:b])
+            for s2, out in ((1.0, tl), (-1.0, tr)):
+                hit = on & (np.where(same > 0.0, sgn, -sgn) == s2)
+                out[here] = np.maximum(out[here], np.where(hit, want, 0.0))
+    return tl, tr
+
+
 def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     """The deck ribbons rb ([(ribbon, chunk)]: ribbons()' (left, right, v, m, layer, z) of "fixed" decks) with each
     edge pulled in where another deck (rb's or the context's, the decks around the tile: the same trim in every tile)
@@ -870,12 +943,12 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     if not rb:
         return rb
     import fast
-    fast.require(870 if TRIM_TO_EDGE_ON else 790 if TRIM_CLEAR_ON else 536 if coplanar else (709 if TRIM_PAST_END_ON else 373),
+    fast.require(905 if TRIM_LANES_ON or TRIM_SAME_DZ is not None else 870 if TRIM_TO_EDGE_ON else 790 if TRIM_CLEAR_ON else 536 if coplanar else (709 if TRIM_PAST_END_ON else 373),
                  "deck_trim_coplanar" if coplanar else "deck_trim_overlaps")
     # (the cuts are native: earthfast deck_trim_overlaps, meshtrim.rs; each deck against every other deck near it was
     # a numpy round of a few rows, hundreds a tile)
     owners, groups, lefts, rights, zs, lens, own_in, targets = {}, {}, [], [], [], [], [], []
-    oid, gid, sh, bks, pes, vecs, depths = [], [], [], [], [], [], []
+    oid, gid, sh, bks, pes, vecs, depths, lanes, ways, keeps = [], [], [], [], [], [], [], [], [], []
     for n, ((left, right, v, m, layer, z), c) in enumerate(list(rb) + list(context)):
         # Paint on the higher carriageway of a divided road can run above the neighbouring
         # carriageway. Only physical surfaces own an edge that can trim another surface.
@@ -902,16 +975,31 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
         vecs.append(_travel_vec(lefts[-1], rights[-1], c.get("tdir", 0) if c.get("deck") and not c.get("tunnel") else 0))
         zs.append(np.asarray(z, np.float64).reshape(-1))
         depths.append(float(c.get("dd") or (DECK_DEPTH + GIRDER_D)))
+        lanes.append(c.get("lm"))
+        ways.append(int(c.get("way", c.get("tdir")) or 0) if (c.get("deck") or "way" in c) and not c.get("tunnel") else 0)
         lens.append(len(lefts[-1]))
+        keeps.append(bool(c.get("keep_edges")))
     if not targets:
         return list(rb)
     args = (np.ascontiguousarray(np.concatenate(lefts)), np.ascontiguousarray(np.concatenate(rights)),
             np.ascontiguousarray(np.concatenate(zs)), np.r_[0, np.cumsum(lens)].astype(np.int64),
             np.array(oid, np.int64), np.array(gid, np.int64), np.array(sh, bool), np.array(targets, np.int64))
-    tl_all, tr_all = fast._ef.deck_trim_overlaps(*args, np.array(
+    more = {}
+    if TRIM_CLEAR_ON:
+        more["clear"] = np.array(depths, np.float64) + TRIM_CLEAR_M
+    if TRIM_LANES_ON:       # (a deck without its lanes at hand: a quarter of its width off its line, as two lanes' are)
+        more["lane"] = np.array([[float(dnp.hypot(*(a - b).T).max()) / 4] * 2 if q is None else [float(q[0]), float(q[1])]
+                                 for q, a, b in zip(lanes, lefts, rights)], np.float64)
+    same = TRIM_SAME_DZ is not None and TRIM_PAST_END_ON and TRIM_TO_EDGE_ON
+    if same:
+        more["way"] = np.array(ways, np.int64)
+    params = np.array(
         [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS]
-        + ([0.0, 1.0] + ([1.0] if TRIM_TO_EDGE_ON else []) if TRIM_PAST_END_ON else []), np.float64),
-        *((np.array(depths, np.float64) + TRIM_CLEAR_M,) if TRIM_CLEAR_ON else ()))
+        + ([0.0, 1.0] + ([1.0] if TRIM_TO_EDGE_ON else []) if TRIM_PAST_END_ON else [])
+        + ([TRIM_SAME_DZ] if same else []), np.float64)
+    tl_all, tr_all = fast._ef.deck_trim_overlaps(*args, params, **more)
+    if TRIM_TAPER_ON:
+        tl_all, tr_all = _trim_tapers(args, params, more, targets, keeps, tl_all, tr_all)
     opc = None
     if TRIM_OPPOSITE_ON and TRIM_PAST_END_ON:
         dz_cut = np.c_[tl_all, tr_all]
@@ -3060,6 +3148,13 @@ MEDIAN_ALONG_M = 1.2    # ... or m (its edge points' spacing)
 MEDIAN_INSIDE_M = 0.3   # m: and no further inside this deck's edge
 
 
+# Two decks of opposite traffic lying into each other end at a median barrier in the overlap's middle, each on the edge
+# that faces the other. An edge facing away counted the other deck's edge too where that came within MEDIAN_JOIN_M of it:
+# SR 99's 8 m southbound deck in Seattle, 6 m under the northbound's edge, lost 1 m along its outer side for 30 m, and the
+# parapet stood 0.65 m from the middle of its right lane (47.57165, -122.33949, 2026-12-23). BNE_MEDIAN_SIDE=off: as before
+MEDIAN_SIDE_ON = os.environ.get("BNE_MEDIAN_SIDE", "on") != "off"
+
+
 def _median_gaps(rb, context=(), skip=()):
     """Per deck ribbon (left, right, opposite left, opposite right): the gap (m) from each edge point to the nearest
     edge of another deck within MEDIAN_JOIN_M at about its height (PARAPET_COVER_DZ), else 0: a median between two
@@ -3071,13 +3166,15 @@ def _median_gaps(rb, context=(), skip=()):
     for n, ((left, right, v, m, layer, z), c) in enumerate(rb):
         key = c.get("fid", ("own", n))
         tv = _travel_vec(left, right, c.get("tdir", 0))
-        edges.append((key, np.c_[left, z], tv))
-        edges.append((key, np.c_[right, z], tv))
+        mid = (np.asarray(left)[:, :2] + np.asarray(right)[:, :2]) / 2
+        edges.append((key, np.c_[left, z], tv, mid))
+        edges.append((key, np.c_[right, z], tv, mid))
     for k, ((left, right, v, m, layer, z), c) in enumerate(context):
         key = c.get("fid", ("ctx", k))
         tv = _travel_vec(left, right, c.get("tdir", 0))
-        edges.append((key, np.c_[left, z], tv))
-        edges.append((key, np.c_[right, z], tv))
+        mid = (np.asarray(left)[:, :2] + np.asarray(right)[:, :2]) / 2
+        edges.append((key, np.c_[left, z], tv, mid))
+        edges.append((key, np.c_[right, z], tv, mid))
     out = []
     for n, ((left, right, v, m, layer, z), c) in enumerate(rb):
         if n in skip:
@@ -3094,7 +3191,7 @@ def _median_gaps(rb, context=(), skip=()):
             tan = np.gradient(E[:, :2], axis=0) if len(E) > 1 else np.zeros((len(E), 2))
             tan = tan / np.maximum(dnp.hypot(tan[:, 0], tan[:, 1]), 1e-9)[:, None]
             out_ = out_ / np.maximum(dnp.hypot(out_[:, 0], out_[:, 1]), 1e-9)[:, None]
-            for owner, O, tv in edges:
+            for owner, O, tv, mid in edges:
                 if owner == own or not len(O):
                     continue
                 # (only near ones: a cheap box test first)
@@ -3118,9 +3215,14 @@ def _median_gaps(rb, context=(), skip=()):
                 ends = np.zeros(len(E), bool)
                 ends[[0, -1]] = (j[[0, -1]] == 0) | (j[[0, -1]] == len(O) - 1)
                 against = (mine * tv[j]).sum(1) < -0.5
-                # (opposite traffic over each other's slab still gets its median barrier between them)
+                # (opposite traffic over each other's slab still gets its median barrier between them, on the edge
+                # facing the other: MEDIAN_SIDE_ON)
+                if MEDIAN_SIDE_ON:
+                    inner = against & (((mid[j] - (left + right)[:, :2] / 2) * out_).sum(1) > 0.0)
+                else:
+                    inner = against
                 hit = ((d < MEDIAN_JOIN_M) & ((g == 0) | (d < g)) & (along <= np.maximum(MEDIAN_ALONG * d, MEDIAN_ALONG_M))
-                       & (((rel * out_).sum(1) > -MEDIAN_INSIDE_M) | against) & ~ends)
+                       & (((rel * out_).sum(1) > -MEDIAN_INSIDE_M) | inner) & ~ends)
                 g = np.where(hit, np.maximum(d, 1e-3), g)
                 opp = np.where(hit, against, opp)
                 over = np.where(hit, (rel * out_).sum(1) < 0.0, over)     # (its edge over this slab: _opposite)

@@ -135,6 +135,182 @@ class PadBesideTest(unittest.TestCase):
         np.testing.assert_array_equal(a, b)
 
 
+class TrimLanesTest(unittest.TestCase):
+    """A one-lane ramp's deck beside a two-lane road's, their lines 5.6 m apart (Leverett Circle Connector, Boston): cut
+    halfway between the lines, the parapet stood in the road's left lane."""
+
+    def seam(self, gap=5.6, dz=0.9, lm=((2.0, 2.0), (0.0, 0.0)), w=(13.7, 10.0), way=(1, 1)):
+        """m each deck keeps of the way to the other: a (y 0), b (y -gap)."""
+        rb = [deck(f, v, [[0.0, y, z], [40.0, y, z], [80.0, y, z]], lm=m, tdir=t)
+              for f, v, y, z, m, t in (("a", w[0], 0.0, 20.0 + dz, lm[0], way[0]), ("b", w[1], -gap, 20.0, lm[1], way[1]))]
+        (a, _), (b, _) = roadmesh.trim_overlaps(rb)
+        k = len(a[1]) // 2
+        return -float(a[1][k, 1]), float(b[0][k, 1]) + gap
+
+    def test_halfway_between_the_nearest_lanes(self):
+        a, b = self.seam()
+        self.assertAlmostEqual(a, 3.75, delta=0.01)
+        self.assertAlmostEqual(b, 1.75, delta=0.01)         # (each 1.8 m from its lane's middle, less the gap)
+        with mock.patch.object(roadmesh, "TRIM_LANES_ON", False):
+            self.assertAlmostEqual(self.seam()[0], 2.75, delta=0.01)
+
+    def test_lanes_into_each_other_share_the_room(self):
+        a, b = self.seam(gap=4.0, lm=((6.0, 6.0), (2.0, 2.0)))
+        self.assertAlmostEqual(a, 2.95, delta=0.01)
+        self.assertAlmostEqual(b, 0.95, delta=0.01)
+
+    def test_no_kerb_under_the_least_height(self):
+        a, b = self.seam(dz=0.2)
+        self.assertAlmostEqual(a, 3.8, delta=0.01)
+        self.assertAlmostEqual(a + b, 5.6, delta=1e-6)      # (no gap between them)
+        self.assertAlmostEqual(self.seam(dz=0.02)[0], 6.85, delta=0.01)
+        self.assertAlmostEqual(self.seam(dz=0.2, way=(1, 0))[0], 6.85, delta=0.01)      # (two-way: as before)
+        with mock.patch.object(roadmesh, "TRIM_SAME_DZ", None):
+            self.assertAlmostEqual(self.seam(dz=0.2)[0], 6.85, delta=0.01)
+
+    def test_outermost_lanes_middle(self):
+        spec = roads.Spec(14.0, "paved", False, "motorway", True, lanes=2)
+        w, n = roads.lane_layout(spec)
+        self.assertEqual(n, 2)
+        off = roads.driving_offset(spec)
+        self.assertGreater(off, 0.5)            # (the inner shoulder narrower than the outer one)
+        left, right = roads.outer_lane_mid(spec)
+        self.assertAlmostEqual(left, w / 4 + off, delta=1e-3)
+        self.assertAlmostEqual(right, w / 4 - off, delta=1e-3)
+        left, right = roads.outer_lane_mid(spec._replace(lanes=1))
+        self.assertGreater(left, 0.0)
+        self.assertAlmostEqual(left, -right)
+        street = roads.outer_lane_mid(roads.Spec(7.0, "paved", True, "secondary", False, lanes=2))
+        self.assertAlmostEqual(street[0], street[1])
+
+    def test_the_lanes_off_the_middle_of_their_deck(self):
+        """Both roads' lanes lie toward their left edge: the seam on a's right lies nearer a than on its left."""
+        off = ((2.9, 1.1), (0.9, -0.9))
+        a, _b = self.seam(lm=off)                           # (b's left lane middle 0.9 m toward a)
+        self.assertAlmostEqual(a + roadmesh.TRIM_GAP_M, 1.1 + (5.6 - 2.0) / 2, delta=0.01)
+        rb = [deck(f, v, [[x, y, z] for x in q], lm=m, tdir=1) for f, v, y, z, m, q in (
+            ("a", 13.7, 0.0, 20.9, off[0], (0.0, 40.0, 80.0)), ("b", 10.0, 5.6, 20.0, off[1], (0.0, 40.0, 80.0)))]
+        (l, _), _b = roadmesh.trim_overlaps(rb)             # (b on a's left now, its right side facing it)
+        self.assertAlmostEqual(float(l[0][1, 1]) + roadmesh.TRIM_GAP_M, 2.9 + (5.6 - 2.9 + 0.9) / 2, delta=0.01)
+
+
+class TrimTaperTest(unittest.TestCase):
+    """US 1 in Boston lost 4 m of its outer lanes in one row where the ramp under it had climbed into its clearance."""
+
+    def cut(self, split=None):
+        """(x, m cut off the upper deck's near edge) of a level deck beside a ramp climbing 5 % under its edge."""
+        x = np.arange(0.0, 121.0, 2.0)
+        up = [[q, 0.0, 20.0] for q in x]
+        low = deck("low", 8.0, [[q, 9.0, 14.0 + 0.05 * q] for q in x], tdir=1, lm=(0.0, 0.0))
+        if split is None:
+            rb = [deck("up", 16.0, up, tdir=1, lm=(5.4, 5.4))]
+        else:
+            rb = [deck("up", 16.0, up[:split + 1], tdir=1, lm=(5.4, 5.4)), deck("up", 16.0, up[split:], tdir=1, lm=(5.4, 5.4))]
+        got = roadmesh.trim_overlaps(rb, [low])
+        q = {round(float(a), 6): 8.0 - float(b) for r, _c in got for a, b in r[0][:, :2]}
+        return np.array(sorted(q)), np.array([q[a] for a in sorted(q)])
+
+    def test_the_edge_comes_in_along_a_taper(self):
+        x, c = self.cut()
+        self.assertGreater(c.max(), 0.8)
+        self.assertEqual(float(c[0]), 0.0)
+        n = x < 110.0           # (then both are at one height, one surface)
+        self.assertLess(float(np.abs(np.diff(c[n]) / np.diff(x[n])).max()), 0.13)
+        with mock.patch.object(roadmesh, "TRIM_TAPER_ON", False):
+            _x, old = self.cut()
+        self.assertGreater(float(np.abs(np.diff(old)).max()), 0.8)
+        self.assertTrue((c >= old - 1e-9).all())        # (never less than the cut)
+
+    def test_across_a_joint_and_from_the_tile_beside(self):
+        x, c = self.cut()
+        start = int(np.flatnonzero(c >= c.max() - 1e-9)[0])
+        np.testing.assert_allclose(self.cut(start // 2)[1], c, atol=1e-9)
+
+
+class SameWayEndTest(unittest.TestCase):
+    def test_a_deck_going_on_from_a_ramps_end_keeps_its_edge(self):
+        """The West Seattle Bridge, 47.57105, -122.35808: a 22 m deck goes on from a ramp's end 7 m beside its line,
+        climbing; its second row reached back over the ramp's last metre and was cut there, a wedge open to the next."""
+        ramp = deck("ramp", 8.3, [[-40.0, -7.0, 20.0], [-5.0, -7.3, 20.0], [0.0, -7.35, 20.0]], tdir=1, lm=(0.0, 0.0))
+        a = np.deg2rad(-5.0)
+        t = np.array([np.cos(a), np.sin(a)])
+        on = deck("on", 22.0, [[*(np.array([0.3, 0.0]) + q * t), 20.0 + 0.1 * q] for q in (0.0, 2.0, 12.0, 40.0)],
+                  tdir=1, lm=(6.0, 6.0))
+        (r, _c), (o, _d) = roadmesh.trim_overlaps([ramp, on])
+        np.testing.assert_allclose(o[1][:, :2], on[0][1][:, :2])
+        np.testing.assert_allclose(r[1][:, :2], ramp[0][1][:, :2])
+
+
+class MedianSideTest(unittest.TestCase):
+    """SR 99 in Seattle: an 8 m deck lying 6 m under the edge of the 18 m one of the other direction lost 1 m along its
+    outer edge too, its parapet 0.65 m from the lane's middle."""
+
+    def reach(self):
+        """(left, right) m the slab of the 8 m deck reaches past its road, half way along (roads._deck_reach)."""
+        x = np.arange(-120.0, 121.0, 10.0)
+        s = roads.Spec(8.0, "paved", False, "motorway", True, lanes=2)
+        a = np.c_[x, np.zeros(len(x)), np.full(len(x), 20.2)]
+        b = np.c_[x, np.full(len(x), 7.0), np.full(len(x), 20.25)][::-1]       # (the other way's, on its left)
+        decks = [("a", s, a, 0.0), ("b", s._replace(width=18.0, lanes=4), b, 0.0)]
+        st = roads._deck_reach(decks, {0: a, 1: b}, None, None, {}, (-60.0, -60.0, 60.0, 60.0))[0]
+        k = int(np.abs(st[:, 0] - 120.0).argmin())
+        return float(st[k, 1]), float(st[k, 2])
+
+    def test_the_edge_away_from_the_other_deck_keeps_its_place(self):
+        self.assertAlmostEqual(self.reach()[1], roadmesh.PARAPET_W, delta=1e-6)
+        with mock.patch.object(roadmesh, "MEDIAN_SIDE_ON", False):
+            self.assertLess(self.reach()[1], -0.5)
+
+    def test_the_chunks_own_gaps_alike(self):
+        def gaps():
+            rb = [deck(f, w, [[q, y, 20.0] for q in x], tdir=t) for f, w, y, t, x in (
+                ("a", 8.0, 0.0, 1, (0.0, 20.0, 40.0)), ("b", 14.0, 9.2, -1, (0.0, 20.0, 40.0)))]
+            return roadmesh._median_gaps(rb)[0]
+        self.assertGreater(float(gaps()[0][1]), 0.0)        # (its left edge faces the other's)
+        rb = [deck("a", 8.0, [[q, 0.0, 20.0] for q in (0.0, 20.0, 40.0)], tdir=1),
+              deck("b", 18.0, [[q, 7.0, 20.0] for q in (0.0, 20.0, 40.0)], tdir=-1)]
+        self.assertEqual(float(roadmesh._median_gaps(rb)[0][1][1]), 0.0)
+        with mock.patch.object(roadmesh, "MEDIAN_SIDE_ON", False):
+            self.assertGreater(float(roadmesh._median_gaps(rb)[0][1][1]), 0.0)
+
+
+class ShiftAlongTest(unittest.TestCase):
+    """A loop ramp's shift at one joint measured as the crow flies moved its other end, back beside it, as far (the loop
+    off the West Seattle Bridge onto SR 99: 10.3 m)."""
+    LAT = 47.5
+
+    def loop(self, off=15.0, r=60.0):
+        t = np.linspace(0.0, 1.5 * np.pi, 40)
+        x = np.r_[0.0, 100.0 + r * np.sin(t), 100.0 - r - np.arange(1, 9) * 5.0]
+        y = np.r_[0.0, r - r * np.cos(t), np.full(8, r)]
+        x, y = np.r_[x, off], np.r_[y, off]
+        k = 111320.0 * np.cos(np.radians(self.LAT))
+        return x / k, self.LAT + y / 110540.0, np.r_[0.0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
+
+    def feats(self, lon, lat):
+        return SimpleNamespace(lonlat=np.c_[lon, lat], coord_off=np.array([0, len(lon)]), ring_off=np.array([0, 1]),
+                               part_off=np.array([0, 1]))
+
+    def test_only_the_joints_own_end_moves(self):
+        lon, lat, s = self.loop()
+        row = (float(lon[0]), float(lat[0]), 10.0, 160.0)
+        self.assertGreater(roads.shift_at((row,), lon, lat)[-1], 9.0)       # (as the crow flies)
+        along = roads._shift_along(self.feats(lon, lat), 0, row)
+        self.assertEqual(along[:4], row)
+        got = roads.shift_at((along,), lon, lat)
+        self.assertAlmostEqual(float(got[0]), 10.0, places=6)
+        np.testing.assert_array_equal(got[s >= 160.0], 0.0)
+        # the same for a part of it, and either way round
+        np.testing.assert_allclose(roads.shift_at((along,), lon[3:9], lat[3:9]), got[3:9], atol=1e-9)
+        np.testing.assert_allclose(roads.shift_at((along,), lon[::-1], lat[::-1])[::-1], got, atol=1e-9)
+
+    def test_a_ramp_going_away_as_before(self):
+        lon = np.linspace(0.0, 0.01, 12)
+        lat = self.LAT + 0.1 * lon
+        row = (float(lon[0]), float(lat[0]), 3.0, 120.0)
+        self.assertIs(roads._shift_along(self.feats(lon, lat), 0, row), row)
+
+
 class TwinEndsTest(unittest.TestCase):
     """Two roads leaving two decks that lie on each other, planned 2.7 m apart in height (Prague, 50.04009, 14.48254)."""
 

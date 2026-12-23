@@ -4095,7 +4095,9 @@ class Server:
         guardrail_decks = []
         rail_decks = []                 # railways.tile_mesh fills these in below (fences.py stands walls on them)
         try:
-            deck_parts = list(anchor.bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
+            deck_parts = roadsmod.drawn_parts(
+                list(anchor.bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10))),
+                anchor.frame, cells, urban, self.road_widths, self.left_hand(anchor))
             deck_parts = buildingsmod.bridge_stub_parts(_bridge_fps, deck_parts)
             guardrail_decks = [{"n": np.column_stack((xy, z)), "w": spec.width}
                                for _fid, spec, xy, z, _lon in deck_parts]
