@@ -8497,7 +8497,8 @@ class _Planner:
         floor and the sections the road tiles draw and the terrain blocks cut their holes for): kind 0 an open road at
         z, 1 a low arch, 2 a full tunnel; z the plans' (the terrain's datum: the floor less ROAD_LIFT, which apply
         adds). portals ({(fid, an end's xy rounded): is a portal}): filled for the covered sections' ends
-        (_mouth_plans); lids: the sections made for the roads over them (roads.TunnelProfiles.lids). A part left out by the networks (under water, GitHub #128) has none."""
+        (_mouth_plans); lids: the sections made for the roads over them (roads.TunnelProfiles.lids). A part
+        left out by the networks (under water, GitHub #128) has none."""
         import geotiles
         import pools
         import xproc

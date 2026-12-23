@@ -1056,7 +1056,7 @@ class RoadLidTest(unittest.TestCase):
     CLS = "service"
     NEED = roads.TUNNEL_LOW_H + roads.BORE_FIT_M
 
-    def lids(self, crossings, cls=None, n=61, kinds=None):
+    def lids(self, crossings, cls=None, n=61, kinds=None, cover=3.0, dip=True):
         """_road_lids of a level 240 m tunnel along +x with crossings [(x, half width, height, fid)] over it."""
         s = np.arange(n) * 4.0
         xy = np.c_[s, np.zeros(n)]
@@ -1067,7 +1067,7 @@ class RoadLidTest(unittest.TestCase):
             [min(crossings, key=lambda c: abs(c[0] - p[0]))[2] for p in np.asarray(pts)], np.float64)
         spec = types.SimpleNamespace(cls=cls or self.CLS, width=6.0)
         kinds = np.zeros(n, np.int64) if kinds is None else kinds
-        return s, tp._road_lids(("t.1", 0), xy, s, np.zeros(n), kinds, np.full(n, 3.0), spec, ground)
+        return s, tp._road_lids(("t.1", 0), xy, s, np.zeros(n), kinds, np.full(n, cover), spec, ground, dip=dip)
 
     def test_a_road_with_room_roofs_the_tunnel_under_it_and_its_approaches_stay_open(self):
         s, (floor, kinds, lid, arcs) = self.lids([(120.0, 4.0, 7.0, "r")])
@@ -1110,6 +1110,22 @@ class RoadLidTest(unittest.TestCase):
         # (a street at the tunnel's level 24 m on: the floor there never goes down for the road over it)
         s, (floor, _k, _l, _a) = self.lids([(120.0, 4.0, 3.0, "r"), (150.0, 4.0, 0.2, "low")])
         self.assertGreaterEqual(float(floor[np.abs(s - 150.0) <= 3.0].min()), -1e-9)
+
+    def test_an_underwater_tunnel_s_floor_stays(self):
+        _s, (floor, kinds, lid, _a) = self.lids([(120.0, 4.0, 3.0, "r")], dip=False)
+        np.testing.assert_array_equal(floor, 0.0)
+        self.assertTrue((kinds == 0).all())
+        self.assertIsNone(lid)
+
+    def test_no_slit_between_two_streets_where_the_ground_covers_the_tube(self):
+        # (Boston's Sumner Tunnel, 7 m under the North End, open for want of TUNNEL_COVER)
+        two = [(80.0, 4.0, 7.0, "r"), (160.0, 4.0, 7.0, "q")]
+        s, (_f, kinds, _l, _a) = self.lids(two, cover=7.0)
+        between = (s >= 73.0) & (s <= 167.0)
+        self.assertTrue((kinds[between] == 1).all())
+        self.assertTrue((kinds[(s < 60.0) | (s > 180.0)] == 0).all(), "past the outer streets as before")
+        _s, (_f, kinds, _l, _a) = self.lids(two, cover=3.0)
+        self.assertTrue((kinds[(s >= 100.0) & (s <= 140.0)] == 0).all(), "too little ground: open between them")
 
     def test_covered_sections_stay_as_they_are(self):
         kinds = np.full(61, 2, np.int64)
