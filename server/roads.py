@@ -21601,6 +21601,15 @@ class GeoTracker:
         if self.__dict__.get("short_due"):
             self._forget_left_shorts(now)
 
+    def end_short_wait(self, aid, k):
+        """What tile k was built short of is there now (the late work): its wait ended, its next pose builds it again.
+        True when it was waiting. Any thread: one dict entry; a failure's cooldown stays."""
+        due = self.__dict__.get("short_due", {}).get(k)
+        if aid != self.aid or due is None or self.retry.get(k) != due:
+            return False
+        self.retry[k] = self.short_due[k] = 0.0
+        return True
+
     def _forget_left_shorts(self, now):
         """The short-build state (shorts, short_due) of a tile left without a drop: the native scheduler drops only sent
         tiles (_drop_tile), so a tile built short and never sent (a local swap's short result) or taken out of sent by

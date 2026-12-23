@@ -783,6 +783,7 @@ ROAD_TILE_TIMEOUT_S = float(os.environ.get("BNGE_ROAD_TILE_TIMEOUT", "") or 300.
 # there (blockworker._geo_content reads the revisit cache first), and a short result is never kept, so which pool runs
 # it enters no key and no kept byte.
 LIVE_LATE = os.environ.get("BNGE_LIVE_LATE") == "1"
+_SHORT_REBUILDS_LOCK = threading.Lock()     # (Server.short_rebuilds: the pool's threads end jobs, the tiles' start them)
 # s past ROAD_TILE_TIMEOUT_S a road process's job may run before its pool's watchdog restarts the processes (pools
 # hung_s): the road tiles' own wait recycles first; this catches jobs whose waiters have no timeout (GitHub #1058)
 ROAD_HUNG_EXTRA_S = 60.0
@@ -3608,17 +3609,28 @@ class Server:
             # process's memory replays a short plan for the skin and exact deck, which a swap withholds, so the swap
             # could only time out and roll back; a late process starts each job from the disk (late_job). Codex
             # r294-livelate P2 #1)
-            pool = None
+            # (and a tile the late work has made whole, one at a time: late_finish)
+            pool = Server.late_finish(self, gx, gy, pool)
         if pool is not None:
             job = functools.partial(blockworker.retry_live, job)
         pool = pool or self.road_pool
-        fut = pool.submit(
-            job, aid, anchor.lat, anchor.lon, anchor.zooms[0], gx, gy, gzoom, self.out_dir,
-            self.vfs_dir, self.sidewalks, DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
-            self.buildings, lh, mph, self.anchor_q(anchor) if skin else None, self.gas_stations, buried, lamps,
-            country, content, skin, exact, Server.pole_profile(self), designsmod.enabled(self.dej_on),
-            Server.towns_enabled(self), Server.wear_arg(self, (gx, gy), local_skin=local_skin, delivery=True),
-            *((deck_follow,) if deck_follow else ()))
+        again = pool is self.road_pool and (gx, gy) in pending     # (a short tile's rebuild: late_idle)
+        try:
+            fut = pool.submit(
+                job, aid, anchor.lat, anchor.lon, anchor.zooms[0], gx, gy, gzoom, self.out_dir,
+                self.vfs_dir, self.sidewalks, DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
+                self.buildings, lh, mph, self.anchor_q(anchor) if skin else None, self.gas_stations, buried, lamps,
+                country, content, skin, exact, Server.pole_profile(self), designsmod.enabled(self.dej_on),
+                Server.towns_enabled(self), Server.wear_arg(self, (gx, gy), local_skin=local_skin, delivery=True),
+                *((deck_follow,) if deck_follow else ()))
+        except BaseException:
+            if pool is not self.road_pool:
+                Server.late_finished(self, anchor, (gx, gy))
+            raise
+        if again:
+            Server.count_short_rebuild(self, fut)
+        elif pool is not self.road_pool:
+            fut.add_done_callback(lambda _f: Server.late_finished(self, anchor, (gx, gy)))
         t0, waited = time.perf_counter(), []
         try:
             res = poolsmod.result_running(fut, ROAD_TILE_TIMEOUT_S, waited, abandon=lambda: Server.is_abandoned(self, aid)
@@ -3758,16 +3770,76 @@ class Server:
         import roadz
         self.late_pool = pool
         self.late = latework.LateWork(self.late_build, self.late_kept, Server.late_cells, roadz.PROVIDER,
-                                      getattr(pool, "workers", 1), self.late_scan, self.late_idle)
+                                      getattr(pool, "workers", 1), self.late_scan, self.late_idle,
+                                      self.late_made)
         self.late.start()
+
+    def late_finish(self, gx, gy, pool):
+        """The late pool for short geotile (gx, gy)'s rebuild when the late work has made its content whole and no
+        other such rebuild is there; else None (the road pool). A road process keeps the plans it made short for its
+        life, so a tile's skin and exact parts came out short there at every try, every 2 min for the whole session,
+        with its content long whole. One at a time: it can wait behind a late job, holding one of the tracker's
+        BUILD_PER_POSE slots (tq294: four such waits starved the tiles the mod lacked)."""
+        late = getattr(self, "late", None)
+        if pool is None or ("g", gx, gy) not in getattr(late, "made", ()):
+            return None
+        with _SHORT_REBUILDS_LOCK:
+            if getattr(self, "late_finishing", None) is not None:
+                return None
+            self.late_finishing = (gx, gy)
+        return pool
+
+    def late_finished(self, anchor, k):
+        """The rebuild late_finish sent to the late pool has ended (any thread): the next tile's turn."""
+        with _SHORT_REBUILDS_LOCK:
+            if getattr(self, "late_finishing", None) != k:
+                return                      # (a swap's or LIVE_LATE's rebuild)
+            self.late_finishing = None
+        Server.late_wake(self, anchor, k)
+
+    def late_made(self, item):
+        """LateWork has item's complete copy: its tile, when short, rebuilt now rather than when its wait is over."""
+        if item[0] == "g":
+            for anchor in list(self.anchors.values()):
+                Server.late_wake(self, anchor)
+
+    def late_wake(self, anchor, but=None):
+        """End the wait of the first of anchor's short geotiles the late work has made whole (but: not this one, just
+        built), when none is being rebuilt in the late pool. Once per tile: one that comes out short even so waits its
+        own time again."""
+        made = getattr(getattr(self, "late", None), "made", ())
+        if getattr(self, "late_finishing", None) is not None:
+            return
+        woken = anchor.__dict__.setdefault("late_woken", set())
+        for k in list(getattr(anchor, "short_geo", None) or ()):
+            if k != but and k not in woken and ("g", *k) in made and any([
+                    c.roads.end_short_wait(anchor.id, k) for c in list(self.connections)
+                    if hasattr(getattr(c, "roads", None), "end_short_wait")]):
+                woken.add(k)
+                return
+
+    def count_short_rebuild(self, fut):
+        """Count road job fut, the rebuild of a tile built short, in short_rebuilds until it is done (late_idle)."""
+        with _SHORT_REBUILDS_LOCK:
+            self.short_rebuilds = getattr(self, "short_rebuilds", 0) + 1
+
+        def done(_f):
+            with _SHORT_REBUILDS_LOCK:
+                self.short_rebuilds -= 1
+        fut.add_done_callback(done)
 
     def late_idle(self):
         """Room for the late work: no anchor's first block building, the road processes not all busy (a cold visit's
-        36 road tiles round the car took 129 -> 171 s with the late builds beside them, Manhattan 2026-11-13)."""
+        36 road tiles round the car took 129 -> 171 s with the late builds beside them, Manhattan 2026-11-13). None
+        while a first block is building: no late build then at all (LateWork._turn)."""
         if self.anchors_preparing:
-            return False
+            return None
         rp = self.road_pool
-        return rp is None or getattr(rp, "inflight", 0) < getattr(rp, "workers", 1)
+        # (the rebuilds of tiles built short left out: in a road process they come out short again until the late work
+        # has made what they lack, and they never end, so counted here they kept it from ever starting; Roanoke
+        # 2026-12-23: 18 min, not one late build)
+        busy = getattr(rp, "inflight", 0) - getattr(self, "short_rebuilds", 0)
+        return rp is None or busy < getattr(rp, "workers", 1)
 
     @staticmethod
     def late_cells(item):

@@ -1552,10 +1552,15 @@ class RoadZ:
             staging.replace_cached(tmp, p)
         return d
 
+    def _map_roads(self, key):
+        """Cell key's roads layer as the lidar's inputs read it (mapdata.cell_for_lidar; a stub without it: cell)."""
+        read = getattr(self.md, "cell_for_lidar", None) or self.md.cell
+        return read(key, layers=("roads",), kind="demand").layers.get("roads")
+
     def _bridges(self, key):
         """[(lonlat (k, 2), half width)] of the cell's road bridge parts within CLIP_PAD_M of its box."""
         import roads
-        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads") if self.md else None
+        feats = self._map_roads(key) if self.md else None
         if feats is None or not len(feats):
             return []
         lon0, lat0, lon1, lat1 = key.bounds()
@@ -1583,7 +1588,7 @@ class RoadZ:
         import roads
         if not roads.LIDAR_GAPS_ON or not self.md:
             return []
-        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+        feats = self._map_roads(key)
         if feats is None or not len(feats):
             return []
         lon0, lat0, lon1, lat1 = key.bounds()

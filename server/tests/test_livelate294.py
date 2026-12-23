@@ -117,6 +117,54 @@ class RoutingTableTest(unittest.TestCase):
                 else:
                     self.assertIs(fn, blockworker.roads_geo)    # (exactly a first build's job)
 
+    def test_a_tile_the_late_work_made_whole_finishes_there(self):
+        """Its content kept, a short tile's rebuild goes to the late pool (a road process replays its short plans for
+        the skin for its whole life), one at a time; ended, the next such tile's wait is ended, once each."""
+        other = (KEY[0] + 1, KEY[1])
+        late, lw = _Pool("late"), _Late()
+        lw.made = set()
+        s = _server(late_pool=late, short=[KEY, other], late=lw)
+        s.anchors[1].id = 1
+        self.assertIs(_run(s), s.road_pool)         # (nothing made for it yet)
+        lw.made |= {("g", *KEY), ("g", *other)}
+        ended = []
+
+        class Tracker:
+            def end_short_wait(self, aid, k):
+                ended.append((aid, k))
+                return True
+        s.connections = [types.SimpleNamespace(roads=Tracker())]
+        self.assertIs(_run(s), late)
+        self.assertEqual(ended, [])
+        self.assertIs(_run(s, other), s.road_pool, "one at a time")
+        fut = s.late_finishing
+        self.assertEqual(fut, KEY)
+        earthd.Server.late_finished(s, s.anchors[1], KEY)
+        self.assertIsNone(s.late_finishing)
+        self.assertEqual(ended, [(1, other)], "the next one now")
+        for _ in range(3):
+            earthd.Server.late_made(s, ("g", *KEY))
+        self.assertEqual(ended, [(1, other), (1, KEY)], "each woken once")
+
+    def test_a_failed_submit_frees_the_late_pool(self):
+        late, lw = _Pool("late"), _Late()
+        lw.made = {("g", *KEY)}
+        late.submit = mock.Mock(side_effect=RuntimeError("closed"))
+        s = _server(late_pool=late, short=[KEY], late=lw)
+        s.anchors[1].id = 1
+        with self.assertRaises(RuntimeError):
+            _run(s)
+        self.assertIsNone(s.late_finishing)
+
+    def test_end_short_wait(self):
+        import roads
+        tr = roads.GeoTracker()
+        tr.aid, tr.retry, tr.short_due = 1, {KEY: 50.0, (9, 9): 70.0}, {KEY: 50.0, (9, 9): 60.0}
+        self.assertFalse(tr.end_short_wait(2, KEY), "another anchor's")
+        self.assertFalse(tr.end_short_wait(1, (9, 9)), "a failure's cooldown stays")
+        self.assertTrue(tr.end_short_wait(1, KEY))
+        self.assertEqual(tr.retry[KEY], 0.0)
+
     def test_default_is_off(self):
         self.assertFalse(earthd.LIVE_LATE)      # (the suite runs without BNGE_LIVE_LATE)
 

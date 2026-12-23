@@ -326,6 +326,88 @@ class LateIdleTest(unittest.TestCase):
             LateWorkTest.run_until(self, lw, lambda: built)
         self.assertEqual(built, [("g", 1, 1)])
 
+    def test_never_starved_one_at_a_time(self):
+        """No room for LATE_STARVE_S at a stretch: one item is built all the same, the next that much later."""
+        at = []
+        lw = latework.LateWork(lambda k: at.append(time.monotonic()) or True, lambda k: False, lambda k: [], None,
+                               workers=2, idle=lambda: False)
+        with mock.patch.object(latework, "LATE_POLL_S", 0.02), \
+                mock.patch.object(latework, "LATE_STARVE_S", 0.4, create=True):
+            t0 = time.monotonic()
+            for gx in (1, 2):
+                lw.note(gx, 1)
+            LateWorkTest.run_until(self, lw, lambda: len(at) == 2)
+        self.assertEqual(len(at), 2, "the late work starved")
+        self.assertGreater(at[0] - t0, 0.35)
+        self.assertGreater(at[1] - at[0], 0.35, "one at a time")
+
+    def test_never_beside_a_first_block(self):
+        built = []
+        lw = latework.LateWork(lambda k: built.append(k) or True, lambda k: False, lambda k: [], None,
+                               idle=lambda: None)
+        with mock.patch.object(latework, "LATE_POLL_S", 0.02), \
+                mock.patch.object(latework, "LATE_STARVE_S", 0.05, create=True):
+            lw.note(1, 1)
+            LateWorkTest.run_until(self, lw, lambda: built, 0.4)
+        self.assertEqual(built, [])
+
+    def test_short_rebuilds_leave_room(self):
+        """The rebuilds of short tiles fill the road processes for good: not counted, the late work that ends them
+        gets its turn; first builds are counted."""
+        import types
+        from concurrent.futures import Future
+        import earthd
+        s = types.SimpleNamespace(anchors_preparing={}, road_pool=types.SimpleNamespace(inflight=4, workers=4))
+        self.assertFalse(earthd.Server.late_idle(s), "four first builds: no room")
+        fut = Future()
+        earthd.Server.count_short_rebuild(s, fut)
+        self.assertTrue(earthd.Server.late_idle(s), "one of them a short tile's rebuild")
+        fut.set_result(None)
+        self.assertFalse(earthd.Server.late_idle(s), "it is done: counted no longer")
+        s.anchors_preparing[1] = object()
+        self.assertIsNone(earthd.Server.late_idle(s))
+
+
+class LidarInputsTest(unittest.TestCase):
+    """The lidar's read of a cell whose roads layer waits for that very lidar (_lidar_rule) is whole."""
+
+    def test_a_layer_on_the_rule_does_not_make_its_lidar_short(self):
+        import mapdata
+        key = mapcells.CellKey(14, 1, 2)
+        feats = types_ns(_lidar_rule=True)
+
+        class MD(mapdata.MapData):
+            def __init__(self):
+                pass
+
+            def _cell_submit(self, key, layers, kind):
+                return key, mapdata.CellData(key, key.bounds(), key.center(), None, {}), \
+                    {"roads": (feats, None, 0)}, [], layers
+
+        with tempfile.TemporaryDirectory() as d:
+            rz = roadz.RoadZ(d, object())
+            rz.md = MD()
+            rz.enabled = rz.lidar = True
+            reads = []
+
+            def lidar(key, **kw):
+                reads.append(rz._map_roads(key) if hasattr(rz, "_map_roads")
+                             else rz.md.cell(key, layers=("roads",), kind="demand").layers["roads"])
+                return roadz.Lines.build([], corrected=True)
+            with mock.patch.object(rz, "_lidar", lidar), \
+                    mock.patch.object(roadz, "sources_at", lambda la, lo, li: ["lidar"]), revisit.scope():
+                self.assertEqual(rz._pf_read(key), (True, False), "short for good: the layer waits for this read")
+            self.assertIs(reads[0], feats)
+            # (every other taker of the layer is still short of the lidar)
+            with revisit.scope() as b:
+                rz.md.cell(key, layers=("roads",))
+            self.assertTrue(b.lidar)
+
+
+def types_ns(**kw):
+    import types
+    return types.SimpleNamespace(**kw)
+
 
 class ServerGlueTest(unittest.TestCase):
     """earthd.Server's late glue: the run's short plan cells found, an item's cells round it."""
