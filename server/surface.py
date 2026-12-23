@@ -1445,6 +1445,53 @@ def airfield_pads(feats_list):
     return out
 
 
+RUNWAY_DOUBLED_SHARE = 0.8      # a mapped runway line this much inside the runway table's pads is the same runway
+
+
+def without_doubled_runways(feats, pads):
+    """feats without the paved runway lines that lie in the runway table's pads [(lat (4,), lon (4,))] (Surface.
+    extra_pads; RUNWAY_DOUBLED_SHARE of the line): the markings lie on the table's axis, and the map's line, a few
+    metres beside it, widened the asphalt on one side only (W91, 2026-12-21: the line 1.4-3.9 m off the axis, the
+    centreline off the middle by up to 1.8 m). Kept on feats per set of pads: the same object back each time."""
+    if feats is None or not pads or len(feats) == 0 or feats.attrs.get("class") is None:
+        return feats
+    rows = np.flatnonzero((feats.attrs["class"].astype(str) == "runway") & (np.asarray(feats.kind) == mapgeom.LINE))
+    if not len(rows):
+        return feats
+    key = tuple(sorted((float(la[0]), float(lo[0]), float(la[2]), float(lo[2])) for la, lo in pads))
+    got = feats.__dict__.get("_undoubled")
+    if got is None or got[0] != key:
+        keep = np.ones(len(feats), bool)
+        for i in rows:
+            keep[i] = _share_in_pads(feats.parts(i), pads) < RUNWAY_DOUBLED_SHARE
+        got = feats.__dict__["_undoubled"] = (key, feats if keep.all() else mapgeom.take(feats, keep))
+    return got[1]
+
+
+def _share_in_pads(parts, pads):
+    """The share of a line feature's length (points every ~10 m) inside the convex pads."""
+    la, lo = [], []
+    for part in parts:
+        for ln in part:
+            ln = np.asarray(ln, np.float64)
+            for a, b in zip(ln[:-1], ln[1:]):
+                kx = 111320.0 * dmath.cos(math.radians(float(a[1])))
+                m = float(dnp.hypot((b[0] - a[0]) * kx, (b[1] - a[1]) * 110574.0))
+                n = max(1, int(m / 10.0))
+                t = (np.arange(n) + 0.5) / n
+                lo.append(a[0] + (b[0] - a[0]) * t)
+                la.append(a[1] + (b[1] - a[1]) * t)
+    if not la:
+        return 0.0
+    la, lo = np.concatenate(la), np.concatenate(lo)
+    inside = np.zeros(len(la), bool)
+    for pla, plo in pads:
+        cross = [(plo[(k + 1) % len(plo)] - plo[k]) * (la - pla[k]) - (pla[(k + 1) % len(pla)] - pla[k]) * (lo - plo[k])
+                 for k in range(len(pla))]
+        inside |= np.all([c >= 0 for c in cross], axis=0) | np.all([c <= 0 for c in cross], axis=0)
+    return float(inside.mean())
+
+
 def _airfield_pads_of(feats):
     import parking
     cls = feats.attrs["class"].astype(str)
@@ -2271,10 +2318,17 @@ class Surface:
 
     def lots(self, lat, lon):
         """The "infrastructure" and "land_use" Features of the cells around the points that are cached
-        (parking lots, squares: paint_lots); never waits (missing cells are fetched in the background)."""
+        (parking lots, squares: paint_lots); never waits (missing cells are fetched in the background). The runway
+        lines the runway table paves already are left out (without_doubled_runways)."""
         lat = np.asarray(lat, np.float64)
         lon = np.asarray(lon, np.float64)
         out = []
+        try:
+            runways = self.extra_pads(lat, lon) if self.extra_pads is not None else []
+        except Exception as e:      # (fuel_pads' rule: the map's lines rather than no runway; not kept, rule K)
+            log.debug("surface: runway pads: %s: %s", type(e).__name__, e)
+            revisit.fault(here=True)
+            runways = []
         for key in mapcells.cells_for_points(lat, lon):
             for layer in ("infrastructure", "land_use"):
                 if not self.md.has(key, layer):
@@ -2282,7 +2336,8 @@ class Surface:
                     revisit.fault()         # (left out: nothing built now is kept)
                     continue
                 try:
-                    out.append(self.md.cell(key, layers=(layer,), kind="background").layers.get(layer))
+                    f = self.md.cell(key, layers=(layer,), kind="background").layers.get(layer)
+                    out.append(without_doubled_runways(f, runways) if layer == "infrastructure" else f)
                 except Exception as e:      # an unreadable cache file: like a missing one
                     log.debug("surface: %s of %s: %s: %s", layer, key, type(e).__name__, e)
         return out

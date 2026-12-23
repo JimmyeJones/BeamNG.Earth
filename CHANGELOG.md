@@ -33,6 +33,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Runway centrelines at small airfields are in the middle of the asphalt again. Where the map also has the runway, a few metres beside the position in the airport data, the asphalt was widened on one side only (up to 3.5 m at Smith Mountain Lake Airport). Not tested in the game yet.
 - Picnic pavilions in parks in the US and Canada are now open roofs on posts that you can drive under. Before, they were closed houses with windows, some three storeys tall. Bus shelters and carports whose only height is a guess from an aerial photo no longer end up as tall as the tree above them. A shelter the map does not label as one is still drawn as a small shed. Not tested in the game yet.
 - With BeamMP installed but no session joined, the mod took your own car for another player's. The guard before a bridge that is not loaded yet, the soft slow-down before unloaded ground and the placing in a lane after a teleport did nothing; they should now work there as they do without BeamMP. (Not yet tested in the game.)
 - BeamMP: a car held before a bridge that is not loaded yet should no longer lose its gravity while it stands on solid ground. (Not yet tested in the game.)
