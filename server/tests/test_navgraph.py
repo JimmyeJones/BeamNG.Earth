@@ -455,6 +455,57 @@ class GraphTest(unittest.TestCase):
         navgraph.portal_taper(n2, e2 + tube, {id(e) for e in tube}, {"n5"})
         self.assertTrue(all(len(e) == 8 for e in e2))
 
+    def test_a_road_narrows_before_the_junction_it_leaves_narrower(self):
+        """Four lanes go on as two across a junction (Williamson Road, Roanoke): the AI's half width is the narrow road's
+        at the junction and the wide one's NARROWING_LEAD_M before it, over as many edges as that takes."""
+        W, N, L = 6.6, 3.3, navgraph.NARROWING_LEAD_M
+        nodes = {nm: [x, y, 0.0, W] for nm, x, y in (("a", -100.0, 0.0), ("b", -L / 2, 0.0), ("j", 0.0, 0.0),
+                                                     ("n", 50.0, 5.0), ("s", 0.0, -60.0))}
+
+        def edges(narrow=N, ow=0, more=()):
+            return [["a", "b", 0, 2, 2, 15.0, 1.0, W], ["b", "j", 0, 2, 2, 15.0, 1.0, W],
+                    ["j", "n", ow, 1, 1, 15.0, 1.0, narrow], ["s", "j", 0, 1, 1, 10.0, 0.8, 4.75], *more]
+
+        def r(e):
+            return e[7], (e[8] if len(e) > 8 else e[7])
+        e = edges()
+        navgraph.narrowing_taper(nodes, e)
+        self.assertEqual(r(e[1]), (4.95, N))
+        self.assertEqual(r(e[0])[1], 4.95, "goes on over the next edge")
+        self.assertEqual(r(e[0])[0], W)
+        self.assertEqual([r(x) for x in e[2:]], [(N, N), (4.75, 4.75)], "the narrow road and the side street stay")
+        self.assertEqual(nodes["j"][3], W)
+        # the graph's direction does not matter
+        e = edges()
+        e[1][:2] = ["j", "b"]
+        navgraph.narrowing_taper(nodes, e)
+        self.assertEqual(r(e[1]), (N, 4.95))
+        # as wide, or a split: nothing changes
+        for same in (edges(W), edges(6.3), edges(ow=1), edges(more=[["j", "m", 0, 1, 1, 15.0, 1.0, N]])):
+            navgraph.narrowing_taper({**nodes, "m": [50.0, -10.0, 0.0, N]}, same)
+            self.assertTrue(all(len(x) == 8 for x in same))
+        # onto a service way: nothing
+        e = edges()
+        e[2][6] = navgraph.DRIVE["service"][0]
+        navgraph.narrowing_taper(nodes, e)
+        self.assertTrue(all(len(x) == 8 for x in e))
+
+    def test_the_built_graph_narrows_before_a_narrower_road(self):
+        f = features([[(-200, 0), (0, 0)], [(0, 0), (200, 0)], [(0, 0), (0, -200)]], ["primary", "primary", "residential"])
+        f.attrs["osm_lanes"] = np.array([4.0, 2.0, 2.0])
+        f.attrs["lane_count"] = np.array([4.0, 2.0, 2.0])
+        f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "J", 1.0, 1.0), (1, "J", 0.0, 0.0), (1, "B", 1.0, 1.0),
+                                       (2, "J", 0.0, 0.0), (2, "C", 1.0, 1.0)])
+        g = navgraph.build(FRAME, [f], flat, (0.0, 0.0))
+
+        def at_j(e):
+            return e[7] if e[0] == "cJ" else (e[8] if len(e) > 8 and e[8] is not None else e[7])
+        west = [e for e in g["edges"] if "cJ" in e[:2] and min(g["nodes"][n][0] for n in e[:2]) < -1]
+        east = [e for e in g["edges"] if "cJ" in e[:2] and max(g["nodes"][n][0] for n in e[:2]) > 1]
+        self.assertEqual((len(west), len(east)), (1, 1))
+        self.assertGreater(max(e[7] for e in g["edges"]), at_j(east[0]) + 1.0, "the west road is the wider one")
+        self.assertAlmostEqual(at_j(west[0]), at_j(east[0]), delta=0.02)
+
     def test_nodes_on_a_bridge_take_its_deck(self):
         f = features([[(0, 0), (200, 0)]], ["primary"])
         f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "B", 1.0, 1.0)])

@@ -1446,6 +1446,11 @@ class Dem:
                         nxt.append(p)
             todo = list(dict.fromkeys(nxt))
 
+    def raw_ahead(self, keys):
+        """The raw tiles keys not on disk yet read from the archives onto it, undecoded, as tiles() would when asked
+        (_archive_batch: its locks, its host limits): firstreads. Without the archives none are."""
+        self._archive_batch(list(keys), "demand")
+
     def _caller(self):
         """The module that asked for the tiles this thread reads now (a pool task: the one that queued it)."""
         c = getattr(self._local, "caller", None)

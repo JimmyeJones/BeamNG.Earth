@@ -5,6 +5,7 @@ keeps its global tiles at a commit: after a stock map and back, the roads and bu
 import os
 import sys
 import unittest
+import unittest.mock
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -43,6 +44,30 @@ class WorldResetTest(unittest.TestCase):
         f = conn.far
         self.assertEqual((f.shown, f.sent, conn.desired, f.groups, f.queue, f.qi), ({}, {}, {}, [], [], 0))
         self.assertEqual((conn.refined, conn.node_changed, f.failed), (set(), {}, set()))
+
+
+class LevelLoadingTest(unittest.TestCase):
+    """'level_loading': the worker processes started while our level loads, each pool once (Server.start_workers)."""
+
+    def test_every_pool_once(self):
+        asked = []
+        pool = lambda name: SimpleNamespace(prestart=lambda: asked.append(name) or True)    # noqa: E731
+        block, road, far = pool("block"), pool("road"), pool("far")
+        # (a small machine: one block process for both lanes; the v2 host's pools have no prestart)
+        s = SimpleNamespace(block_pools=[(block, None), (block, None)], road_pool=road, far_pool=far, photo_pool=None)
+        earthd.Server.start_workers(s).join(10)
+        self.assertEqual(asked, ["block", "road", "far"])
+        with unittest.mock.patch.object(earthd, "START_WORKERS", False):
+            self.assertIsNone(earthd.Server.start_workers(s))
+        s = SimpleNamespace(block_pools=[], road_pool=object(), far_pool=None)
+        self.assertIsNone(earthd.Server.start_workers(s))
+        self.assertEqual(len(asked), 3)
+
+    def test_the_message_starts_them(self):
+        calls = []
+        conn = SimpleNamespace(closing=False, lease=object(), s=SimpleNamespace(start_workers=lambda: calls.append(1)))
+        earthd.Connection.dispatch(conn, {"type": "level_loading"})
+        self.assertEqual(calls, [1])
 
 
 if __name__ == "__main__":

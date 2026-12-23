@@ -12,7 +12,6 @@ import hashlib
 import io
 import itertools
 import json
-import zipfile
 import logging
 import os
 import re
@@ -20,6 +19,7 @@ import threading
 import time
 
 import joinwit
+import staging
 import numpy as np
 
 import fast
@@ -312,7 +312,7 @@ class Shards:
                     data = raw.read()
                 got = json.loads(gzip.decompress(data).decode("utf-8"))
                 tok = _token(data)      # (the bytes decoded: no other read of the file between)
-            except (OSError, ValueError):
+            except staging.DAMAGED:     # (cut short: EOFError; fetched again below, and written over)
                 got = None
         if got is None:
             if time.time() - self.shard_down.get((x, y), 0.0) < SHARD_RETRY_S:
@@ -795,7 +795,7 @@ def _load_idx(path, toks=None):
             else:                       # (a token not of this payload, or not of this form: never trusted)
                 log.debug("%s: its kept token does not vouch for its payload: identity unknown", path)
                 toks.append(None)
-    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:    # (EOFError: empty, BadZipFile: cut short)
+    except staging.DAMAGED as e:
         log.debug("%s: %s", path, e)
         return None
     if not isinstance(got, dict) or not isinstance(w.tags, list) or len(w.ids) != len(w.idx):

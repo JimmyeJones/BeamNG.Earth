@@ -8,7 +8,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -18,15 +17,15 @@ import credits  # noqa: E402
 import ecoregion  # noqa: E402
 import leaftype  # noqa: E402
 import treegenus  # noqa: E402
+import onwindows  # noqa: E402
 from tools import build_app  # noqa: E402
 
 FILES = ("ecoregions_2017_0p05.png", "ecoregions_2017.json", "leaftype_2019.png", "treegenus_2020.npz")
 
 
 def _bundled():
-    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_app.subprocess, "run") as run:
-        build_app.pyinstaller(tmp, "icon.ico", onefile=True, ver="0.0.0")
-    command = run.call_args.args[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        command = onwindows.bundle_command(build_app, tmp)
     return [os.path.realpath(command[i + 1].split(build_app.SEP, 1)[0])
             for i, a in enumerate(command[:-1]) if a == "--add-data"]
 

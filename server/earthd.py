@@ -922,6 +922,8 @@ STANDIN_AHEAD = int(os.environ.get("BNGE_STANDIN_AHEAD", "3"))
 # BNE_PREFETCH_PROCS sets it.
 PREFETCH_PROCS_CPUS = 12
 PREFETCH_PROCS_GB = 24.0
+# Server.start_workers: the worker processes started as the game begins to load our level (off: by their first jobs)
+START_WORKERS = os.environ.get("BNGE_START_WORKERS", "on").lower() not in ("off", "0", "false", "no")
 
 
 def server_threads():
@@ -3946,6 +3948,7 @@ class Server:
             items, _custom = buildingsmod.road_tile_items(anchor.frame, tx, ty, self.mapdata, elev,
                                                  decks=blockworker._tile_decks(anchor.bridges, cells, tx, ty)
                                                  + blockworker._tile_decks(anchor.tunnels, cells, tx, ty), skip=skip,
+                                                 open_floors=blockworker._tile_open_floors(anchor.tunnels, cells, tx, ty),
                                                  cache_dir=os.path.dirname(self.out_dir), urban_fn=urban,
                                                  widths=self.road_widths, left_hand=self.left_hand(anchor))
             _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
@@ -4809,6 +4812,26 @@ class Server:
                  "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
 
+    def first_reads(self, anchor, cx, cy):
+        """The elevation tiles and land cover the road plans of a teleport's first block's cells will read, fetched
+        ahead in a thread of its own (firstreads.run) until the place is left. The thread, or None (no grading,
+        --offline)."""
+        if not self.grading or self.mapdata is None or getattr(self.net, "offline_flag", False):
+            return None
+        import firstreads
+        half = self.layout.block * heightmap.SQUARE / 2
+
+        def run():
+            try:
+                firstreads.run(self.mapdata, self.dem, blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, half),
+                               gradingmod.PROFILE_ZOOM, lambda: self.is_abandoned(anchor.id),
+                               cover=self.surface is not None)
+            except Exception as e:      # (the head start alone)
+                log.debug("anchor %d: first reads: %s: %s", anchor.id, type(e).__name__, e)
+        t = threading.Thread(target=run, name="first-reads", daemon=True)
+        t.start()
+        return t
+
     def first_roads_due(self):
         """Does a player wait for a new place's ground and first road tiles now (a teleport asked for, a place being
         prepared, the ground under the car not final, or a road tile within CATCHUP_ROADS_M of it still to come)? From
@@ -5081,6 +5104,30 @@ class Server:
             except OSError:
                 pass
             return False
+
+    def start_workers(self):
+        """The worker processes a teleport needs, started while the game loads our level (the mod's 'level_loading'):
+        each takes 2-9 s to its first job, and on a small machine all were started by the level start's teleport itself,
+        the player waiting for them; a desktop's second prefetch process came a minute later still, with a block
+        waiting for it (2026-12-23). The same processes as before, sooner; none in the menu or on another map. In a
+        thread of its own (making a process waits for the system)."""
+        pools = []
+        for p in [bp[0] for bp in self.block_pools] + [self.road_pool, self.far_pool, getattr(self, "photo_pool", None)]:
+            if hasattr(p, "prestart") and not any(p is q for q in pools):
+                pools.append(p)
+        if not (START_WORKERS and pools):
+            return None
+
+        def run():
+            t0 = time.monotonic()
+            try:
+                n = sum(bool(p.prestart()) for p in pools)
+                log.info("level loading: %d of %d worker pools started (%.1f s)", n, len(pools), time.monotonic() - t0)
+            except Exception as e:      # (the head start alone; a pool being shut down)
+                log.info("level loading: worker processes not started: %s: %s", type(e).__name__, e)
+        t = threading.Thread(target=run, name="start-workers", daemon=True)
+        t.start()
+        return t
 
     def is_abandoned(self, aid):
         """Did a teleport leave anchor aid (abandoned: its queued work is not wanted)?"""
@@ -11828,6 +11875,8 @@ class Connection:
             _perf(self.s).on_setup(msg.get("setup"))      # the machine and settings, once a connection
         elif kind == "perf_summary":            # ... and a 5-minute window of frame times, scene and world generation
             _perf(self.s).on_summary(msg.get("summary"))
+        elif kind == "level_loading":           # our level begins to load: its teleport comes at the end of that
+            self.s.start_workers()
         elif kind == "world_reset":             # the mod's level started again after another one (the level took
             self.release_legacy_terrain()
             self.forget_world()                 # every tile): all sent again
@@ -12489,6 +12538,8 @@ class Connection:
                 log.warning("anchor %d: coarse far field ahead: %s: %s", anchor.id, type(e).__name__, e)
         # (the map data the first block's grading and the road tiles will ask for, fetched meanwhile)
         asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.warm_place, anchor, cx, cy)
+        if teleport:        # (and what the plans of its first cells read one after another otherwise)
+            self.s.first_reads(anchor, cx, cy)
         if teleport:        # (and the shared decision archives' blocks there: the planning reads them from the disk)
             asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.decisions_prefetch, lat, lon)
         self.status(f"Building terrain at {lat:.5f}, {lon:.5f}...")
@@ -14637,7 +14688,7 @@ async def main_async(args, restart=None):
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
                                 logging.getLogger().level, airports_run, args.sea == "on", NICE_FAR,
-                                roadsmod.ROADS_IN_GROUND))
+                                roadsmod.ROADS_IN_GROUND, False, "off", args.surface == "on"))
         # the processes beyond the driving ones (the 3D map, the loading boost: Server.far_limit) only while used
         # (pools.ElasticPool; BNGE_FAR_ELASTIC=off: all of them for the session, as from 1.9.0 to 1.9.1)
         far_pool = (poolsmod.ElasticPool("far tile", far_base, far_n - far_base, **far_kw)

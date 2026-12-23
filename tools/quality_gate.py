@@ -31,6 +31,34 @@ MODULES = (
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
     "test_check_locales_tool", "test_i18n_readable",
     "test_species",
+    # The areas merged since dev.144 that nothing above covered (2026-12-23: a merge broke test_paintlist unseen)
+    # decks, bridges
+    "test_decks_measured", "test_deck_lanes", "test_deckjoins", "test_shallow_decks", "test_deck_seam_review",
+    "test_apart_joins", "test_bridge_scenarios", "test_bridgeprofile", "test_hold_abut", "test_approaches",
+    # tunnels
+    "test_tubejoins", "test_portal_stub", "test_subsea_final",
+    # roads as planned, drawn and painted
+    "test_roads", "test_roadmesh", "test_paintlist", "test_road_classification", "test_roundabouts",
+    "test_navgraph", "test_markings", "test_guardrails", "test_medians", "test_roadhits_tool",
+    # railways
+    "test_railways", "test_railprofile", "test_railtags", "test_rail_embankment",
+    # buildings and what stands beside the road
+    "test_buildings", "test_batter", "test_town_layouts", "test_worldprops", "test_towersource",
+    # water's edge, car parks, airfields, ground
+    "test_seacarve", "test_seaislands", "test_docks", "test_gravity", "test_aprons", "test_lotlevel",
+    "test_lots_refresh", "test_areas", "test_parking", "test_airfield", "test_surface",
+    # files: damaged, shared between processes, replaced on Windows
+    "test_damaged_files", "test_xproc_local", "test_staging", "test_blockcache", "test_overture_release",
+    "test_geo_test_cache",
+    # builds: order, waits, given up, memory
+    "test_blockworker", "test_worker_end", "test_worker_waits", "test_quickthread", "test_standin_ahead",
+    "test_firstreads", "test_admit", "test_abandon", "test_catchup", "test_halo_reads", "test_quick_once",
+    "test_warm_queue", "test_gen_seam", "test_env_keys", "test_memwatch", "test_shed", "test_serverlog",
+    "test_netstate", "test_short_recovery", "test_far_owner_races", "test_retex", "test_maptiles",
+    # the mod's own Lua beside the server's rules, and what the app is packed with
+    "test_modsim", "test_geotiles", "test_weather", "test_drive_tool", "test_m4_probes_tool", "test_tail_trace",
+    "test_ui_lua_calls", "test_gameinstall", "test_apppaths", "test_app_data", "test_sign_packaging",
+    "test_species_maps_sources",
 )
 
 
@@ -61,8 +89,8 @@ def main():
         [sys.executable, "tools/run_tests.py", *MODULES, "--par", str(args.par),
          "--timeout", str(args.timeout), "--logs", "build/quality-tests"],
         [sys.executable, "tools/run_lua_tests.py"],
-        ["node", "--test", "mod/tests/test_mapmath.mjs", "server/tests/test_mapmath.mjs", "mod/tests/test_ui_lifecycle.mjs",
-         "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs", "mod/tests/test_i18n.mjs"],
+        ["node", "--test", *(p.relative_to(ROOT).as_posix() for folder in ("mod/tests", "server/tests")
+                             for p in sorted((ROOT / folder).glob("test_*.mjs")))],
         ["cargo", "test", "--locked", "--manifest-path", "native/serverlist/Cargo.toml"],
         [sys.executable, "tools/package.py", "--beammp", "--out", "build/quality-packages"],
     ]

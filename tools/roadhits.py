@@ -237,6 +237,7 @@ def built(lat, lon, R, cache, offline=False):
     import geodesy
     import heightmap
     import mapcells
+    import revisit
     import roadmesh
     import roads
     import sidewalks
@@ -287,6 +288,7 @@ def built(lat, lon, R, cache, offline=False):
     feats = [cd.layers.get("roads") for cd in mapcells.load_cells(
         s.md, mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max())), ("roads",))]
     out = []
+    b = revisit.begin()                 # (the lines of the roads, decks and tunnels: one build)
 
     def add(kind, rid, cls, xy, z, half, shift=None, spec=None):
         xy, z = np.asarray(xy, float)[:, :2], np.asarray(z, float)
@@ -309,6 +311,7 @@ def built(lat, lon, R, cache, offline=False):
     for part in list(tun.parts(feats, (-W, -W, W, W))) + list(tun.open_parts(feats, (-W, -W, W, W))):
         fid, spec, xy, z = part[:4]
         add("tunnel", fid, spec.cls, xy, z, spec.width / 2.0)
+    revisit.end(b)
     T = roads.TILE
     q = heightmap.Q_DEFAULT
     m = math.ceil(R / T)
@@ -317,8 +320,9 @@ def built(lat, lon, R, cache, offline=False):
             x0, y0, x1, y1 = roads.tile_bbox(tx, ty)[:4]
             if math.hypot(max(x0, -x1, 0.0), max(y0, -y1, 0.0)) > R:
                 continue
-            B = bw._tile_parts(lambda *a, **k: None, fr, (tx, ty), 16, g, False, False, True, False, 0.0, None, "US",
-                               None, (aid, lat, lon), (lat, lon))
+            with revisit.scope():       # (a build of its own, as the server's)
+                B = bw._tile_parts(lambda *a, **k: None, fr, (tx, ty), 16, g, False, False, True, False, 0.0, None,
+                                   "US", None, (aid, lat, lon), (lat, lon))
             b = sidewalks.Builder((x0, y0, 0.0), collision=True,
                                   ground=lambda x, y: roadmesh.drawn_ground(fr, B.drawn, np.c_[x, y], q))
             for wk in B.walks or ():

@@ -119,6 +119,34 @@ class PlanTest(unittest.TestCase):
                         "the sea beside it keeps its water")
         self.assertLessEqual(len(tiles), seatiles.SEA_MAX_TILES)
 
+    def test_a_motorways_cut_below_the_sea_is_dry_to_its_edges(self):
+        # The rule for a tunnel's approach cut below the sea on an island (the Chesapeake Bay Bridge-Tunnel, the
+        # Monitor-Merrimac tunnel's south portal, 2026-12-23): no water tile over any part of its carriageway, however
+        # the road lies to the tiles' lattice and wherever in the shore's tile it runs; the sea past it keeps its water
+        f = geodesy.EnuFrame(36.95, -76.4)
+        half, over = 7.0, 0.5                                                    # (sea.lua: TILE_OVERLAP_M / 2)
+        for turn in (0.0, 30.0, 45.0, 90.0):
+            c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+            for at in np.arange(448.0, 464.0, 1.3):
+                def across(la, lo):                                              # m from the road's middle, to the sea
+                    e, n, _u = f.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+                    return np.asarray(e) * c + np.asarray(n) * s - at
+                sea = lambda la, lo, z=None: across(la, lo) > half + 1.0         # noqa: E731
+                ground = lambda la, lo, z: np.where(sea(la, lo), -10.0, 0.0)     # noqa: E731
+                cut = lambda la, lo: np.full(np.shape(la), -3.0)                 # noqa: E731
+                t = np.linspace(-100.0, 100.0, 40)
+                la, lo, _h = f.enu_to_geodetic(at * c - t * s, at * s + t * c, np.zeros(len(t)))
+                road = [np.c_[lo, la]]
+                tiles = seatiles.plan(f, 0.0, 0.0, sea, ground_at=ground,
+                                      low_roads_xy=seatiles.low_roads(f, 0.0, 0.0, road, cut, sea))
+                for q in np.arange(-90.0, 91.0, 3.0):
+                    for w in (-half, 0.0, half):
+                        x, y = (at + w) * c - q * s, (at + w) * s + q * c
+                        self.assertFalse([t_ for t_ in tiles if abs(x - t_.x) <= t_.size / 2 + over
+                                          and abs(y - t_.y) <= t_.size / 2 + over], (turn, at, q, w))
+                x, y = (at + 60.0) * c, (at + 60.0) * s
+                self.assertTrue([t_ for t_ in tiles if abs(x - t_.x) <= t_.size / 2 and abs(y - t_.y) <= t_.size / 2])
+
     def test_a_road_at_the_seas_level_on_an_island_is_not_flooded(self):
         # The Chesapeake Bay Bridge-Tunnel's portal islands: the DEM flattens them to 0 m, their roads graded 0.0 m;
         # the island is land in the map, but no lower than the sea, so the 2048 m tile round it was kept at 0 m over

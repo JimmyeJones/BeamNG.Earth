@@ -16,7 +16,6 @@
 Both must produce the same trace as the ports, frame by frame. Skipped without luajit."""
 import math
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,8 +26,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import modsim  # noqa: E402
 import farfield as ff  # noqa: E402
+import luajit  # noqa: E402
 
-LUAJIT = shutil.which("luajit")
+LUAJIT = luajit.CMD
 HERE = Path(__file__).resolve().parent
 TRACE = HERE / "lua" / "modsim_trace.lua"
 FAR_TRACE = HERE / "lua" / "farfield_trace.lua"
@@ -376,7 +376,7 @@ def _python_far_trace(lines, final, far, gov, out, keys, cam, wall, frame, folde
 @unittest.skipIf(LUAJIT is None, "luajit not installed")
 class ModSimTest(unittest.TestCase):
     def test_ports_match_lua(self):
-        res = subprocess.run([LUAJIT, str(TRACE), str(modsim.MOD_DIR.parent), str(FRAMES), str(SEED)],
+        res = subprocess.run([*LUAJIT, str(TRACE), str(modsim.MOD_DIR.parent), str(FRAMES), str(SEED)],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(res.returncode, 0, res.stderr)
         lua = [ln.split() for ln in res.stdout.splitlines()]
@@ -409,7 +409,7 @@ class ModSimTest(unittest.TestCase):
         self.assertNotEqual([b[3:9] for b in m1k], [b[3:9] for b in py if b[0] == "M" and b[1] == 2048])
 
     def test_edgeguard_port_matches_lua(self):
-        res = subprocess.run([LUAJIT, str(EDGE_TRACE), str(modsim.MOD_DIR.parent), "4000", str(SEED)],
+        res = subprocess.run([*LUAJIT, str(EDGE_TRACE), str(modsim.MOD_DIR.parent), "4000", str(SEED)],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(res.returncode, 0, res.stderr)
         lua = res.stdout.splitlines()
@@ -428,7 +428,7 @@ class ModSimTest(unittest.TestCase):
     def test_edgeguard_port_matches_lua_grace(self):
         """The stallfix edge rules (tq187) the same in the port: resumes by hand with RESUME_REACT_S and the 3-sample
         braking exemption, EDGE_STOP_M and creep pauses (a pause even in a grace), inGrace by distance driven and box."""
-        res = subprocess.run([LUAJIT, str(EDGE_TRACE), str(modsim.MOD_DIR.parent), "40000", str(SEED), "grace"],
+        res = subprocess.run([*LUAJIT, str(EDGE_TRACE), str(modsim.MOD_DIR.parent), "40000", str(SEED), "grace"],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(res.returncode, 0, res.stderr)
         lua = res.stdout.splitlines()
@@ -469,7 +469,7 @@ class ModSimTest(unittest.TestCase):
             path = os.path.join(tmp, "far.script")
             with open(path, "w") as f:
                 f.write("\n".join(lines) + "\n")
-            res = subprocess.run([LUAJIT, str(FAR_TRACE), str(modsim.MOD_DIR.parent), str(MOD_TESTS), path],
+            res = subprocess.run([*LUAJIT, str(FAR_TRACE), str(modsim.MOD_DIR.parent), str(MOD_TESTS), path],
                                  capture_output=True, text=True, timeout=120)
         self.assertEqual(res.returncode, 0, res.stderr)
         lua = res.stdout.splitlines()

@@ -361,6 +361,21 @@ class SubseaInfeasibleTest(unittest.TestCase):
         self.assertLessEqual(float((z - ground(x)).max()), 1.0)
         self.assertLessEqual(float((z - ground(x))[(x > 260.0) & (x < 780.0)].max()), -subsea.COVER + 0.05)
 
+    def test_no_last_resort_builds_a_tunnel_up_in_the_air(self):
+        # (Hong Kong's Central-Wan Chai Bypass: a portal on an elevation 45 m up beside ground near the sea: with no
+        # bound over dry ground its floor came out 30 m up in the air)
+        n = 321
+        line = np.c_[np.linspace(0.0, 1280.0, n), np.zeros(n)]
+        pool = {("f", 1): (types.SimpleNamespace(width=14.0), line, None, 0, n)}
+        ground = lambda x: np.where(x < 1.0, 45.0, np.where(x < 476.0, 3.0, np.where(x < 950.0, -4.4, 3.0)))
+        wet = lambda x: (x > 476.0) & (x < 950.0)
+        got, _ = self.solve(_bore_owner({self.cell}, ground, wet), pool)
+        self.assertIs(got, subsea.LEFT_OUT)
+        loose = subsea.LAST_STAGES[:-1] + (subsea.LAST_STAGES[-1][:3] + (np.inf,) + subsea.LAST_STAGES[-1][4:],)
+        with mock.patch.object(subsea, "LAST_STAGES", loose):       # (what the bound is for)
+            got, _ = self.solve(_bore_owner({self.cell}, ground, wet), pool)
+        self.assertGreater(float((got[0][("f", 1)] - ground(line[:, 0]))[1:].max()), 20.0)
+
     def test_a_solved_network_is_none_of_the_last_resort(self):
         pool = _bore(1000.0)
         wet = lambda x: (x > 300.0) & (x < 700.0)

@@ -1103,6 +1103,16 @@ do
   local gps = require('beamngEarth/gps')
   gps.clear()
   local st0 = settings.uiMapState()
+  do    -- the 3D map far from the car: the player's mark (and its "to my car") is the car, not the place looked at
+    local saved = rawget(_G, 'beamngEarth_core')
+    beamngEarth_core = { _state = function() return { player = { lat = 50, lon = 8, speed = 0, camera = true } } end,
+      _gpsPlayer = function() return { lat = 37, lon = -80, speed = 0 } end }
+    local s = settings.uiMapState()
+    T.check(s.player and s.player.lat == 37 and s.player.lon == -80, "the maps' player is the car")
+    local la, lo = require('beamngEarth/places').here()
+    T.check(la == 37 and lo == -80, '"Save this place" saves the car\'s')
+    beamngEarth_core = saved
+  end
   T.check(st0.gps == nil and type(st0.gpsRev) == 'number' and st0.gpsRev == gps.stopsRev(),
     'no destination: the poll still has the revision')
   local r = settings.uiMapRoute({ { 1, 1, 'A' }, { 2, 2, 'B' }, { 3, 3, 'Home' } }, st0.gpsRev)

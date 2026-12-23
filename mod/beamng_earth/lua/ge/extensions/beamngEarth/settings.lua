@@ -1280,7 +1280,7 @@ local function playerHeading()
   -- from true north (the map's up): the frame's +y is north only at the anchor
   local core = ext('beamngEarth_core')
   local st = core and core._state and core._state() or nil
-  local a = st and st.anchor
+  local a = st and (core._carFrame and core._carFrame() or st.anchor)
   if a and a.northAt then
     local okP, p = pcall(function() return veh:getPosition() end)
     local okN, nx, ny = pcall(a.northAt, a, okP and p and p.x or 0, okP and p and p.y or 0)
@@ -1375,7 +1375,7 @@ function M.uiMapState()
   mapPolledAt = os.clock()
   local core = ext('beamngEarth_core')
   local st = core and core._state and core._state() or nil
-  local pl = st and st.player
+  local pl = st and (core._gpsPlayer and core._gpsPlayer() or st.player)    -- (the car's, not the 3D map's view)
   local ok, ps = pcall(places.uiState)
   if not ok then ps = { places = {}, recent = {} } end
   return {

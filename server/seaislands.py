@@ -15,11 +15,13 @@ is: a measured marsh or beach holds a height over DEM_MAX_M somewhere, the mainl
 land carrying a tunnel's end is looked at. The island is lifted to ABOVE_M over the sea, rising from its shore over
 EDGE_M (the rock armour's slope): z = max(z, SEA_E + lift).
 
-The road plans' ground (apply's portals=True: blockworker.plan_elev, earthd.Server._plan_elev) has the lift fall to
-nothing round every tunnel end on the island over PORTAL_M (smoothstep; the least of the island's edge and its portals'),
-and the tunnels' own raw ground none of it (blockworker.ground's islands=False): the bore leaves its portal at the
-height the DEM gave it, as before, the approach road comes down to it from the island's top, and the grading cuts that
-road into the island like the real U-section, the terrain and the buildings beside it on the island's top. (The tunnel
+The road plans' ground (apply's portals=True: blockworker.plan_elev, earthd.Server._plan_elev) comes down from the
+island's top to PORTAL_Z_M at every tunnel end on it, at APPROACH_GRADE, in a strip along the approach only (_portal),
+and the tunnels' own raw ground has none of the lift (blockworker.ground's islands=False) but their portals at that same
+height (portal_z: subsea's pins): the grading cuts the road into the island like the real U-section, the terrain and the
+buildings beside it on the island's top. (Until 2026-12-23 the portals were left at the DEM's 0 m, which nobody measured:
+half the island's length fell 5 m, and the bore had to get from 0 m under the bed right past the shore: 6.7-8 % at the
+Chesapeake Bay Bridge-Tunnel's four portals, whose real grades are 4 % at most.) (The tunnel
 solved on the lifted island: its floor had to leave a 5 m portal 60 m from the island's end and get under the bed, no
 solve, the Monitor-Merrimac's bores left out whole; with its portal as before, the road plans on the full lift met it
 in a 5 m step, the approach not regraded to a subsea portal in the default road mode; the terrain ramped down too, the
@@ -53,7 +55,15 @@ DEM_MAX_M = 1.0         # m: land whose DEM is no higher than this everywhere wa
 SEA_TOL_M = 0.01        # m: water at this level of SEA_E is the sea
 ABOVE_M = 5.0           # m over the sea the island stands (roads.WATER_CAUSEWAY_CLEAR: its bridges land at grade)
 EDGE_M = 10.0           # m in from the shore where it reaches ABOVE_M (smoothstep: the armour's slope)
-PORTAL_M = 150.0        # m from a tunnel end on it where it reaches ABOVE_M (smoothstep: at most 1.5 * 5 / 150 = 5 %)
+PORTAL_Z_M = -3.0       # m over the sea a tunnel's road lies at its portal on such an island: an estimate as ABOVE_M is.
+                        # From the island's top at the steepest grade the real one has (4 %) the approach reaches it in
+                        # ~220 m, about the room the islands have, and the bore gets under the bed at 4-4.5 %
+APPROACH_GRADE = .04    # the approach's grade from there up to the island's top ...
+APPROACH_CURVE_M = 40.0 # ... easing out over its last m (a crest curve, K 10 m per %)
+APPROACH_HALF_M = 8.0   # m either side of the line out of the portal the approach's strip reaches ...
+APPROACH_SPREAD = 0.03  # ... and as much more per m out (a road that bends a little)
+APPROACH_IN_M = 6.0     # m inside the portal the strip starts (the road's end between two nodes): a road crossing over
+                        # the tunnel further in stays on the island's top
 DONE_KEPT = 4096        # cells whose seeds were looked at, kept
 WINDOWS_KEPT = 4        # seeds' windows kept (3 x TILE_NODES square, ~3 MB each)
 SHORT_RETRY_S = 20.0    # s a look that read something short is answered "short" before it is made again (_short_look)
@@ -70,17 +80,34 @@ def _smooth(x):
     return x * x * (3.0 - 2.0 * x)
 
 
-def _portal(grid, r0, c0, ni, nj):
-    """The padded lift grid of the island at global node (r0, c0) with no more lift round the tunnel end at global
-    node (ni, nj) than PORTAL_M's ramp: the least of the two, so the portals' order does not matter."""
+def _approach(d):
+    """The road's height over the sea d m out of a portal: PORTAL_Z_M, up at APPROACH_GRADE, easing onto ABOVE_M."""
+    d = np.maximum(np.asarray(d, np.float64), 0.0)
+    z = PORTAL_Z_M + APPROACH_GRADE * d
+    top = (ABOVE_M - PORTAL_Z_M) / APPROACH_GRADE + APPROACH_CURVE_M / 2.0      # (where it lies on ABOVE_M)
+    x = np.clip(top - d, 0.0, APPROACH_CURVE_M)
+    return np.where(d > top - APPROACH_CURVE_M, ABOVE_M - APPROACH_GRADE * x * x / (2.0 * APPROACH_CURVE_M), z)
+
+
+def _portal(grid, r0, c0, ni, nj, way=None):
+    """The padded lift grid of the island at global node (r0, c0) with no more lift than the approach (_approach) to the
+    tunnel end at global node (ni, nj): along way, the unit vector (columns, rows) out of the tunnel there (None: all
+    round it). The least of the two, so the portals' order does not matter; under the sea near the portal (< 0)."""
     import seacarve
     h, w = grid.shape
     mid_my = (r0 - 1 + (h - 1) / 2.0) * NODE_PX
     mlat, _ = seacarve._lonlat(np.array([0.0]), np.array([mid_my]))
     node_m = NODE_PX * 2 * math.pi * 6378137.0 / (256 << seacarve.PX_ZOOM) * dmath.cos(math.radians(float(mlat[0])))
     jj, ii = np.mgrid[0:h, 0:w]
-    d = dnp.hypot((ii + (c0 - 1) - ni).astype(np.float64), (jj + (r0 - 1) - nj).astype(np.float64)) * node_m
-    return np.minimum(grid, ABOVE_M * _smooth(d / PORTAL_M))
+    x = (ii + (c0 - 1) - ni).astype(np.float64) * node_m
+    y = (jj + (r0 - 1) - nj).astype(np.float64) * node_m
+    if way is None:
+        on, d = grid > 0, dnp.hypot(x, y)
+    else:
+        d = x * way[0] + y * way[1]
+        on = (grid > 0) & (d >= -APPROACH_IN_M) & (np.abs(x * way[1] - y * way[0])
+                                                   <= APPROACH_HALF_M + APPROACH_SPREAD * np.maximum(d, 0.0))
+    return np.where(on, np.minimum(grid, _approach(d)), grid)
 
 
 class Islands:
@@ -99,8 +126,8 @@ class Islands:
                                         # the lift with its portals' ramps: _portal)
 
     def apply(self, la, lo, z, portals=False):
-        """z at the points (la, lo) with the islands lifted in: max(z, SEA_E + lift); portals: the lift falling to
-        nothing round the tunnels' ends on them (the road plans' ground)."""
+        """z at the points (la, lo) with the islands lifted in: max(z, SEA_E + lift); portals: with the approaches down
+        to the tunnels' ends on them (the road plans' ground; there the approach's own height, over or under z)."""
         if not ON or self.carver is None or getattr(self.carver, "md", None) is None \
                 or getattr(self.carver, "dem", None) is None:
             return z
@@ -123,9 +150,9 @@ class Islands:
             return z
         fx, fy = mx / NODE_PX, my / NODE_PX
         lift = np.zeros(fx.shape, np.float64)
+        down = np.full(fx.shape, np.nan)        # (portals: the approach's height, where one lies under the island's top)
         for r0, c0, full, ramped in isl:
-            grid = ramped if portals else full
-            h, w = grid.shape
+            h, w = full.shape
             # (the padded grid's node (0, 0) is global node (r0 - 1, c0 - 1))
             gx, gy = fx - (c0 - 1), fy - (r0 - 1)
             sel = (gx >= 0) & (gy >= 0) & (gx <= w - 1) & (gy <= h - 1)
@@ -135,13 +162,38 @@ class Islands:
             i0 = np.minimum(np.floor(x).astype(np.int64), w - 2)
             j0 = np.minimum(np.floor(y).astype(np.int64), h - 2)
             tx, ty = x - i0, y - j0
-            v = ((grid[j0, i0] * (1 - tx) + grid[j0, i0 + 1] * tx) * (1 - ty)
-                 + (grid[j0 + 1, i0] * (1 - tx) + grid[j0 + 1, i0 + 1] * tx) * ty)
+
+            def at(grid):
+                return ((grid[j0, i0] * (1 - tx) + grid[j0, i0 + 1] * tx) * (1 - ty)
+                        + (grid[j0 + 1, i0] * (1 - tx) + grid[j0 + 1, i0 + 1] * tx) * ty)
+            v = at(full)
             lift[sel] = np.maximum(lift[sel], v)
+            if portals:
+                low = at(ramped)
+                down[sel] = np.where(low < v - 1e-9, low, down[sel])
         if not (lift > 0).any():
             return z
         top = np.where(lift > 0, seacarve.SEA_E + lift, -np.inf).reshape(la.shape)    # (off the islands: as it was)
-        return np.maximum(np.asarray(z, np.float64), top)
+        out = np.maximum(np.asarray(z, np.float64), top)
+        if portals:
+            down = down.reshape(la.shape)
+            out = np.where(np.isfinite(down), seacarve.SEA_E + down, out)
+        return out
+
+    def portal_z(self, lat, lon):
+        """The height a tunnel's road lies at its portal (lat, lon) on one of the islands, None off them: the DEM's
+        height there is no measurement (subsea's pins)."""
+        import seacarve
+        la, lo = np.array([lat], np.float64), np.array([lon], np.float64)
+        self.apply(la, lo, np.zeros(1))         # (the cells round it looked at)
+        mx, my = seacarve._merc(la, lo)
+        ni, nj = int(math.floor(float(mx[0]) / NODE_PX + 0.5)), int(math.floor(float(my[0]) / NODE_PX + 0.5))
+        with self._lock:
+            for r0, c0, full, _ramped in self.islands.values():
+                h, w = full.shape
+                if 0 <= nj - r0 + 1 < h and 0 <= ni - c0 + 1 < w and full[nj - r0 + 1, ni - c0 + 1] > 0:
+                    return seacarve.SEA_E + PORTAL_Z_M
+        return None
 
     # --- finding them ---------------------------------------------------------------------------------------------
     def _cell(self, key):
@@ -159,8 +211,8 @@ class Islands:
                 self._was_short(("cell", key))
             return
         ok = True
-        for lat, lon in seeds:
-            ok &= self._seed(lat, lon)
+        for seed in seeds:
+            ok &= self._seed(*seed)
         if ok:
             with self._lock:
                 self._done[key] = True
@@ -170,7 +222,8 @@ class Islands:
             self._was_short(("cell", key))
 
     def _seeds(self, key):
-        """[(lat, lon)] of the ends of the tunnel parts in z14 cell key (x, y), or None when its roads failed."""
+        """[(lat, lon, lat, lon of the part's next point, is it a road tunnel that is built)] of the ends of the tunnel
+        parts in z14 cell key (x, y), or None when its roads failed."""
         import mapcells
         import roads as roadsmod
         import revisit
@@ -184,16 +237,18 @@ class Islands:
             return None
         if feats is None or not len(feats):
             return []
-        out = []
+        out, specs = [], None
         for i in range(len(feats)):
             if not any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i)):
                 continue
             if self._high(feats, i):
                 continue                    # (no end of it can be on such an island: its parts not asked for)
+            if specs is None:
+                specs = roadsmod.tunnel_specs(feats)
             for part in roadsmod.tunnel_parts(feats, i):
                 if len(part) >= 2:
-                    out.append((float(part[0][1]), float(part[0][0])))
-                    out.append((float(part[-1][1]), float(part[-1][0])))
+                    for a, b in ((part[0], part[1]), (part[-1], part[-2])):
+                        out.append((float(a[1]), float(a[0]), float(b[1]), float(b[0]), specs[i] is not None))
         return sorted(set(out))
 
     def _high(self, feats, i):
@@ -283,10 +338,18 @@ class Islands:
             while len(self._shorts) > SHORT_KEPT:
                 self._shorts.popitem(last=False)
 
-    def _seed(self, lat, lon):
-        """Look for the island under one tunnel end; False when what it read was short (not kept)."""
+    def _seed(self, lat, lon, lat_in=None, lon_in=None, built=True):
+        """Look for the island under one tunnel end ((lat_in, lon_in): a point of the tunnel just inside it, for the
+        way out of it); False when what it read was short (not kept). built=False: a tunnel nothing is built of (one
+        not open yet: the second Thimble Shoal tunnel beside the first): it finds the island, no road comes down to it."""
         import seacarve
         import revisit
+        way = None
+        if lat_in is not None:
+            ex, ey = seacarve._merc(np.array([lat, lat_in]), np.array([lon, lon_in]))
+            dx, dy = float(ex[0] - ex[1]), float(ey[0] - ey[1])
+            n_ = math.sqrt(dx * dx + dy * dy)
+            way = (dx / n_, dy / n_) if n_ > 0 else None
         mx, my = seacarve._merc(np.array([lat]), np.array([lon]))
         ni, nj = int(math.floor(float(mx[0]) / NODE_PX + 0.5)), int(math.floor(float(my[0]) / NODE_PX + 0.5))
         with self._lock:
@@ -295,7 +358,8 @@ class Islands:
                 # (on the island itself, not only in its box: an end under the water beside it, or on a second island
                 # inside its box, counted or not by which end was looked at first)
                 if r0 <= nj <= r0 + h - 3 and c0 <= ni <= c0 + w - 3 and grid[nj - r0 + 1, ni - c0 + 1] > 0:
-                    self.islands[key] = (r0, c0, grid, _portal(ramped, r0, c0, ni, nj))
+                    if built:
+                        self.islands[key] = (r0, c0, grid, _portal(ramped, r0, c0, ni, nj, way))
                     return True             # (on one found already: its portal here too)
         f0 = revisit.thread_faults()
         # (a cheap look first: the end on low land at all)
@@ -342,7 +406,8 @@ class Islands:
         key = (r0 + b0, c0 + b1)
         with self._lock:
             got = self.islands.setdefault(key, (key[0], key[1], grid, grid))
-            self.islands[key] = (key[0], key[1], got[2], _portal(got[3], key[0], key[1], ni, nj))
+            if built:
+                self.islands[key] = (key[0], key[1], got[2], _portal(got[3], key[0], key[1], ni, nj, way))
         return True
 
 
@@ -392,3 +457,21 @@ def apply(carver, la, lo, z, portals=False):
     """z with carver's islands lifted in (Islands.apply; portals: the road plans' ground); z when there are none."""
     isl = of(carver)
     return z if isl is None else isl.apply(la, lo, z, portals)
+
+
+def _of_water(water):
+    """The Islands of the carver whose water test (SeaCarver.water) this is, or None."""
+    carver = getattr(water, "__self__", None)
+    return of(carver) if hasattr(carver, "md") else None
+
+
+def portal_z(water, lat, lon):
+    """Islands.portal_z of the carver whose water test this is; None for any other."""
+    isl = _of_water(water)
+    return None if isl is None else isl.portal_z(lat, lon)
+
+
+def lift(water, la, lo, z):
+    """z with the islands of the carver whose water test this is lifted in (Islands.apply); z for any other."""
+    isl = _of_water(water)
+    return z if isl is None else isl.apply(la, lo, z)

@@ -75,6 +75,34 @@ class Holes(unittest.TestCase):
         self.assertFalse(m[:, :ix0 - 1].any())    # the road in front: kept
         self.assertFalse(m[:, ix0 + 1:].any())    # the rock over the vault: kept
 
+    def test_level_ground_beside_a_mouth_is_no_opening(self):
+        # The Chesapeake Channel Tunnel's mouths (2026-12-23): the cut before them is wider than the tube, its ground at
+        # the floor's height beside the walls: the squares cut there had no mesh over them, a slot beside the headwall
+        n, sq = 64, 1.0
+        x0 = -n * sq / 2
+        xs = x0 + np.arange(n) * sq
+        X, Y = np.meshgrid(xs, xs)
+        part = ("t", Spec(7.0, "paved", False, "primary", False), line(0, 30), np.full(len(line(0, 30)), 10.0), 0.0)
+        hw = 3.5 + roadmesh.TUNNEL_SHOULDER
+        mid = xs + sq / 2                                       # (a square's middle)
+        u = np.where((X > 6.0) & (np.abs(Y) < 9.0), 14.0, 10.0)     # the hill's foot 6 m in from the mouth
+        u = np.where(np.abs(Y) >= 9.0, 20.0, u)                 # the cut's banks
+        m = roads.tunnel_hole_mask([part], u, 0.0, 0.0, sq)
+        near = (mid > -2.0) & (mid < roads.LEVEL_GROUND_IN)
+        beside = np.abs(mid) > hw + sq / 2 - 1e-9
+        self.assertFalse(m[np.ix_(beside, near)].any(), "level ground beside the walls stays")
+        self.assertTrue(m[np.ix_(np.abs(mid) < 3.5, (mid > 0.0) & (mid < roads.LEVEL_GROUND_IN))].all(), "the lanes: cut")
+        bank = np.where(np.abs(Y) > hw, 13.0, u)                # a bank beside the lanes: an opening, as before
+        mb = roads.tunnel_hole_mask([part], bank, 0.0, 0.0, sq)
+        self.assertTrue(mb[np.ix_((np.abs(mid) > 3.5) & (np.abs(mid) < hw), (mid > 1.0) & (mid < 5.0))].all())
+        # another tube beside it, its room over that ground: left cut
+        other = ("o", Spec(7.0, "paved", False, "primary", False), line(0, 30) + [0.0, 9.0],
+                 np.full(len(line(0, 30)), 10.0), 0.0)
+        both = roads.tunnel_hole_mask([part, other], u, 0.0, 0.0, sq)
+        alone = roads.tunnel_hole_mask([other], u, 0.0, 0.0, sq)
+        lanes = np.ix_((mid > 5.6) & (mid < 12.4), (mid > 1.0) & (mid < roads.LEVEL_GROUND_IN))
+        np.testing.assert_array_equal(both[lanes] & alone[lanes], alone[lanes])
+
     def test_portal_opening_only(self):
         n, sq = 256, 2.0
         cx = cy = 0.0

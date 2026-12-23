@@ -15,6 +15,7 @@ import grading
 import geotiles
 import roadmesh
 import roadz
+import seaislands
 from test_roads import FRAME, LON, M_LON, features
 from test_server import ServerHarness
 
@@ -67,6 +68,34 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertTrue(all(not any(m) for m in inner), f"a portal inside the tunnel: {secs} {inner}")
         self.assertTrue(tp.mouth(f"{pid}#{covered[-1]}")[1], "its own portal kept")
 
+    def test_a_mound_over_a_box_makes_no_few_metres_of_full_tunnel(self):
+        # (Fort McHenry, 39.26445, -76.58969: the last 8 m of the box a 6.8 m tube, its mouth's collar in a lane of the
+        # other bore's road)
+        lines = [[(-1200., 0.), (-400., 0.)], [(-400., 0.), (400., 0.)], [(400., 0.), (1200., 0.)]]
+        f = features(lines, ["motorway"] * 3, flags=[(i, "is_tunnel") for i in range(3)])
+
+        def ground(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            return np.where(np.abs(x) < 600., -30., np.where((x > 1050.) & (x < 1070.), 8., 5.))
+
+        def water(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            d = np.where(np.abs(x) < 600., 30., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+
+        def short(shallow):
+            with patch.object(roads, "_shallow_full_low", shallow):
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+                tp.raw, tp.water = ground, water
+                tp.wet = lambda lat, lon: water(lat, lon)[0]
+                tp.parts([f], (-1300., -100., 1300., 100.))
+            pid = next(p for p in tp.sections if p.startswith(str(f.ids[2]) + "."))
+            xy = tp.done[(str(f.ids[2]), 0)][1]
+            return [(float(xy[a, 0]), float(xy[b, 0])) for a, b, kind in tp.sections[pid]
+                    if kind == 2 and abs(xy[b, 0] - xy[a, 0]) < roads.FULL_MIN_M]
+        self.assertEqual(short(roads._shallow_full_low), [])
+        self.assertTrue(short(lambda s, g, floor, kinds: (floor, kinds)), "(as it was)")
+
     def test_a_shut_dip_under_a_road_keeps_its_roof_under_that_road(self):
         # (the Shuto's bores at Ukishima and Fort McHenry's west approach, 2026-12-21: a dip shut as a motorway's box,
         # at least MAJOR_LOW_H tall, stood 0.1-0.2 m from the lanes of a road crossing over it, or through them)
@@ -94,6 +123,78 @@ class SubseaProfileTest(unittest.TestCase):
         th = tp.heights[f"{pid}#{box[0]}"]
         self.assertLessEqual(floor + th, -15. - 0.3, f"the roof {floor + th:.2f} under the road at -15")
         self.assertGreaterEqual(th, roads.TUNNEL_LOW_H - 1e-6)
+
+    def city(self, side=5.):
+        """A tunnel under a city's flat ground at 5 m and on under a bay, a ramp joining it at x = 0 (side: the ground
+        20 m and more beside the tunnel): (its store, its layer)."""
+        lines = [[(-1200., 0.), (0., 0.)], [(0., 0.), (1200., 0.)], [(1200., 0.), (2400., 0.)], [(0., 0.), (300., -400.)]]
+        f = features(lines, ["motorway"] * 4, flags=[(i, "is_tunnel") for i in range(4)])
+
+        def xy(lat, lon):
+            e, n, _ = FRAME.geodetic_to_enu(np.asarray(lat), np.asarray(lon), np.zeros(np.shape(lat)))
+            return np.asarray(e), np.asarray(n)
+
+        def ground(lat, lon):
+            x, y = xy(lat, lon)
+            return np.where((x > 1500.) & (x < 2100.), -10., np.where(np.abs(y) < 15., 5., side))
+
+        def water(lat, lon):
+            x = xy(lat, lon)[0]
+            d = np.where((x > 1500.) & (x < 2100.), 10., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+        tp.raw, tp.water = ground, water
+        tp.wet = lambda lat, lon: water(lat, lon)[0]
+        tp.parts([f], (-1300., -500., 2500., 100.))
+        return tp, f
+
+    def open_m(self, tp, f, i):
+        """m of part i's line in its open sections."""
+        _sp, xy, _z, _lo = tp.done[(str(f.ids[i]), 0)]
+        pid = next(p for p in tp.sections if p.startswith(str(f.ids[i]) + "."))
+        s = np.r_[0., np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        return sum(float(s[b] - s[a]) for a, b, kind in tp.sections[pid] if not kind)
+
+    def test_a_joint_under_a_city_lies_buried_not_at_the_street(self):
+        # (Boston's I-93, 42.36233, -71.05589, 2026-12-23: its floor came up under the street at every ramp's joint, an
+        # open trench through the city with the streets' soil across its lanes)
+        import subsea
+        tp, f = self.city()
+        for i, at in ((0, -1), (1, 0), (3, 0)):
+            z = tp.done[(str(f.ids[i]), 0)][2]
+            self.assertLess(float(z[at]), 5. - roads.BURY_OPEN_M + 0.5, f"part {i} at the joint")
+        self.assertLess(self.open_m(tp, f, 0), 200., "open only down from its portal")
+        self.assertLess(self.open_m(tp, f, 1), 1., "covered from joint to joint")
+        with patch.object(subsea, "BURY_ON", False):
+            tp, f = self.city()
+        self.assertGreater(self.open_m(tp, f, 1), 200., "(as it was)")
+
+    def test_a_tunnel_in_a_cutting_is_not_buried(self):
+        tp, f = self.city(side=11.)
+        self.assertGreater(float(tp.done[(str(f.ids[1]), 0)][2][0]), 4., "at the cutting's floor")
+
+    def test_a_buried_part_is_open_only_down_from_its_portal(self):
+        cover = np.r_[np.linspace(0., 6.4, 20), np.full(20, 6.5), np.full(5, 4.5), np.full(20, 6.5)]
+        got = roads._uw_buried(np.zeros(len(cover), np.int64), cover, (False, True))
+        self.assertTrue((got[cover < 5.7][:15] == 0).all() and (got[20:] == 1).all(), got)
+        got = roads._uw_buried(np.zeros(10, np.int64), np.full(10, 4.5), (True, True))
+        self.assertTrue((got == 1).all(), "from joint to joint")
+        got = roads._uw_buried(np.zeros(10, np.int64), np.full(10, 2.0), (True, True))
+        self.assertTrue((got == 0).all(), "no box fits")
+
+    def test_a_short_pit_between_buried_stretches_is_tunnel_too(self):
+        # (I-93 at 42.36315, -71.05720: up into a 130 m pit of the elevation, the streets over it in its lanes)
+        import subsea
+        s = np.arange(0., 400., 10.)
+        cover = np.where((s >= 100.) & (s < 230.), 1., 7.)
+        got = roads._uw_buried(np.zeros(len(s), np.int64), cover, (False, False), s)
+        self.assertTrue((got == 1).all(), got)
+        long = np.where((s >= 100.) & (s < 300.), 1., 7.)
+        got = roads._uw_buried(np.zeros(len(s), np.int64), long, (False, False), s)
+        np.testing.assert_array_equal(got, long > 6.)
+        np.testing.assert_array_equal(roads._uw_buried(np.zeros(len(s), np.int64), cover, (False, False)), cover > 6.)
+        self.assertTrue(subsea._over_gaps(s, cover > 6., roads.BURY_RUN_M).all())
+        np.testing.assert_array_equal(subsea._over_gaps(s, long > 6., roads.BURY_RUN_M), long > 6.)
 
     def test_a_last_resort_floor_under_water_is_a_box_not_an_open_road(self):
         s = np.arange(0.0, 200.0, 4.0)
@@ -356,6 +457,37 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertLessEqual(float(z[mid].max()), -2. - roads.TUNNEL_COVER + .02, "away from its portals: its cover")
         wet = np.abs(xy[:, 0]) < 1100.
         self.assertLessEqual(float(z[wet].max()), -2. + .02, "never over the bed")
+
+    def test_a_bore_from_an_unmeasured_island_leaves_it_at_the_least_grade(self):
+        # (the Chesapeake Bay Bridge-Tunnel's portals, 2026-12-23: pinned at the elevation's 0 m, which nobody measured
+        # there, the floor fell at up to 8 % to its cover under the bed; the real tunnels are 4 % at most)
+        f = features([[(-900., 0.), (900., 0.)]], ["trunk"], flags=[(0, "is_tunnel")])
+        x_of = lambda lon: np.abs((np.asarray(lon) - LON) * M_LON)
+
+        def ground(lat, lon):       # (the bed from the shore, 70 m out of the portal: 2 m down, 12 m at 250 m)
+            d = 900. - x_of(lon)
+            return np.where(d <= 70., 0., np.maximum(-12., -2. - (d - 70.) * 10. / 180.))
+
+        def water(lat, lon):
+            z = ground(lat, lon)
+            return np.maximum(0., -z), np.where(z < 0, 0., np.nan)
+
+        def steepest(portal):
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+            tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+            with patch.object(seaislands, "portal_z", lambda w, la, lo: portal):
+                self.assertTrue(tp.parts([f], (-1000., -100., 1000., 100.)))
+            (_sp, xy, z, _lo), = tp.done.values()
+            s = np.r_[0., np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+            wet = 900. - np.abs(xy[:, 0]) > 71.
+            self.assertTrue((z[wet] <= ground(0., LON + xy[wet, 0] / M_LON) + .02).all(), "never over the bed")
+            return float(z[0]), float(np.abs(np.diff(z) / np.diff(s)).max())
+        z0, g = steepest(-3.)
+        self.assertAlmostEqual(z0, -3., delta=.1)      # (the frame: 0.06 m of the earth's curve)
+        self.assertLessEqual(g, .0451)
+        z0, g = steepest(None)          # (any other portal: on the elevation, its floor to its cover as before)
+        self.assertAlmostEqual(z0, 0., delta=.1)
+        self.assertGreater(g, .06)
 
     def test_terrain_painted_surfaces_still_have_an_underground_collision_floor(self):
         for surface in ("grass", "rock"):

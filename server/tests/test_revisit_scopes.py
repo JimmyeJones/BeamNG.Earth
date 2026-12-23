@@ -308,6 +308,175 @@ class LidarRuleMemoTest(unittest.TestCase):
             roads._cell_memo(g, "_x", lambda: ["again"])
         self.assertTrue(b.complete)
 
+    def short_specs(self, f, missing):
+        """(ask, made): ask() = roads._cell_memo of a product that reads short (missing: its fault's keywords) while
+        missing is not None; made: its makings."""
+        import roads
+        made, state = [], {"missing": missing}
+
+        def make():
+            made.append(1)
+            if state["missing"] is not None:
+                revisit.fault(**state["missing"])
+            return ["made", len(made)]
+        return (lambda: roads._cell_memo(f, "_x", make)), made, state
+
+    def test_a_cell_product_short_twice_in_a_build_is_handed_to_that_build_alone(self):
+        # (a whole cell's specs were made again at every rail node and tunnel part while an input was not in: Boston's
+        # Fort Point Channel had no end in 50 minutes, 2026-12-23)
+        from test_roads import features
+        f = features([[(0, 0), (100, 0)]], ["residential"])
+        ask, made, state = self.short_specs(f, {"here": True})
+        with revisit.scope() as outer:
+            for _ in range(20):
+                with revisit.scope() as b:
+                    ask()
+                self.assertFalse(b.complete, "read short, and not told")
+        self.assertFalse(outer.complete)
+        self.assertEqual(len(made), 2, "made at every ask")
+        self.assertNotIn("_bnge_short", f.__dict__, "the layer marked: all else made on it short until decoded again")
+        with revisit.scope() as b:          # (another build: made again, still short)
+            ask()
+        self.assertFalse(b.complete)
+        self.assertEqual(len(made), 3)
+        state["missing"] = None             # (the input is there: whole at once, on the same layer)
+        with revisit.scope() as b:
+            self.assertEqual(ask(), ["made", 4])
+            self.assertEqual(ask(), ["made", 4])
+        self.assertTrue(b.complete, "stays short once the data is there")
+        self.assertEqual(len(made), 4)
+
+    def test_a_read_that_failed_once_is_whole_at_the_builds_next_ask(self):
+        from test_roads import features
+        f = features([[(0, 0), (100, 0)]], ["residential"])
+        ask, made, state = self.short_specs(f, {"here": True})
+        with revisit.scope():
+            ask()
+            state["missing"] = None
+            with revisit.scope() as b:
+                self.assertEqual(ask(), ["made", 2])
+            self.assertTrue(b.complete)
+
+    def test_a_build_does_not_keep_a_short_product_for_good(self):
+        from unittest import mock
+        import roads
+        from test_roads import features
+        f = features([[(0, 0), (100, 0)]], ["residential"])
+        ask, made, state = self.short_specs(f, {"here": True})
+        clock = [1000.0]
+        with mock.patch.object(roads, "time", mock.Mock(wraps=roads.time, monotonic=lambda: clock[0])):
+            with revisit.scope():
+                for _ in range(5):
+                    ask()
+                self.assertEqual(len(made), 2)
+                state["missing"] = None
+                clock[0] += roads.BUILD_SHORT_S + 0.1
+                with revisit.scope() as b:
+                    ask()
+                self.assertTrue(b.complete, "one long build: whole again within BUILD_SHORT_S")
+
+    def test_a_layer_on_the_lidar_rule_is_made_once_a_build(self):
+        import roads
+        from test_roads import features
+        f = features([[(0, 0), (100, 0)]], ["residential"])
+        f.__dict__["_lidar_rule"] = True
+        made = []
+
+        def specs(*a, **k):
+            made.append(1)
+            revisit.fault(lidar=True)
+            return [None]
+        from unittest import mock
+        with mock.patch.object(roads, "_road_specs", specs):
+            for n in (1, 2):
+                with revisit.scope() as b:
+                    for _ in range(10):
+                        roads._road_specs_kept(f)
+                self.assertFalse(b.complete)
+                self.assertEqual(len(made), n)
+
+    def test_road_specs_whole_once_the_land_cover_or_the_lidar_is_there(self):
+        """road_specs on ONE layer object (a holder that keeps it): short while an input is out, whole at the first ask
+        of the next build after it, for a failed read and for the lidar rule."""
+        from unittest import mock
+        import roads
+        from test_roads import features
+        for missing in ({"here": True}, {"lidar": True}):
+            with self.subTest(missing=missing):
+                f = features([[(0, 0), (100, 0)]], ["residential"])
+                want = roads.road_specs(features([[(0, 0), (100, 0)]], ["residential"]))
+                state, real, made = {"out": True}, roads._road_specs, []
+
+                def specs(*a, **k):
+                    made.append(1)
+                    if state["out"]:
+                        revisit.fault(**missing)
+                    return real(*a, **k)
+                with mock.patch.object(roads, "_road_specs", specs):
+                    with revisit.scope() as b:
+                        for _ in range(10):
+                            roads._road_specs_kept(f)
+                    self.assertFalse(b.complete)
+                    self.assertEqual(len(made), 2)
+                    self.assertNotIn("_bnge_short", f.__dict__)
+                    state["out"] = False
+                    with revisit.scope() as b:
+                        got = roads._road_specs_kept(f)
+                    self.assertTrue(b.complete)
+                    self.assertEqual(repr(list(got)), repr(want))
+
+
+class CallSetsTest(unittest.TestCase):
+    """grading._call_sets: a short road stage's merged plans made once while a cell's tunnels are planned."""
+    key = (14, 3, 4)
+
+    def planner(self):
+        import numpy as np
+        import grading
+        g = grading._Planner.__new__(grading._Planner)
+        g.lock = threading.Lock()
+        g.cells, g.short, g.stage_short = {}, set(), {self.key}
+        g._road_stages = {self.key: "stage"}
+
+        class P:
+            xy = np.array([[1.0, 0.0]])
+
+        def road_plans(k):
+            g._stage_read(k)
+            return [("w1", P())]
+        g._cell_road_plans = road_plans
+        return g
+
+    def test_a_short_set_is_merged_once_and_every_reader_is_short(self):
+        from unittest import mock
+        import grading
+        g, merged = self.planner(), []
+        with mock.patch.object(grading, "merge_plan_set", lambda plans: merged.append(1) or tuple(plans)):
+            with grading._call_sets():
+                for _ in range(3):
+                    n0 = revisit.thread_faults()
+                    with revisit.scope() as b:
+                        with grading._call_sets():      # (roads_ground_points' own, inside a cell's)
+                            g._plan_set([self.key], True)
+                    self.assertFalse(b.complete, "a set made short read as complete")
+                    self.assertGreater(revisit.thread_faults(), n0)
+            self.assertEqual(len(merged), 1)
+            g._plan_set([self.key], True)               # (past it: kept nowhere, as before)
+            self.assertEqual(len(merged), 2)
+        self.assertFalse(g.__dict__.get("_plan_sets"))
+        self.assertIsNone(grading._CALL_SETS.sets)
+
+    def test_another_thread_and_another_planner_have_their_own(self):
+        from unittest import mock
+        import grading
+        g, h, merged = self.planner(), self.planner(), []
+        with mock.patch.object(grading, "merge_plan_set", lambda plans: merged.append(1) or tuple(plans)):
+            with grading._call_sets():
+                g._plan_set([self.key], True)
+                h._plan_set([self.key], True)
+                in_thread(lambda: g._plan_set([self.key], True))
+        self.assertEqual(len(merged), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

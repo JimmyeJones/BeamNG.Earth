@@ -25,6 +25,7 @@ import cdn
 import fast
 import netfetch
 import pagesdata
+import staging
 
 log = logging.getLogger("earthd.radio")
 ef = fast.native(668, "Earth Radio")
@@ -51,6 +52,10 @@ WD_QUERY = """SELECT ?item ?itemLabel ?coord ?amount ?unit ?call ?stream WHERE {
  OPTIONAL { ?v wikibase:quantityUnit ?unit } OPTIONAL { ?item wdt:P2317 ?call }
  OPTIONAL { ?item wdt:P963 ?stream } SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul". }
 } LIMIT 4000"""
+
+
+class TooMuch(ValueError):
+    """One refresh's directories are over its budget together."""
 
 
 def digest(body):
@@ -354,6 +359,16 @@ class Directory:
         if req.kind == "fcc" and req.url.endswith(".txt"):
             fresh = stale  # dated shards are immutable, only the manifest changes weekly
         hit = cached(stale if stale_only else fresh)
+        if hit is not None and validate is not None:
+            try:
+                validate(hit)
+            except TooMuch:
+                pass                        # (the caller's budget, not the file's fault: its own parse says so again)
+            except (ValueError, RecursionError) as e:
+                # (damaged on the disk: read as a hit it emptied the band until it aged out, 7 to 30 days)
+                log.warning("radio cache %s damaged (%s): asked again", path, e)
+                hit = None
+                staging.drop(path)
         if hit is not None or stale_only:
             return hit
         guard()
@@ -566,7 +581,7 @@ class Directory:
                 guard()
                 def parse(body):
                     if raw_size + len(body) > 80*MIB:
-                        raise ValueError("too much directory data in one refresh")
+                        raise TooMuch("too much directory data in one refresh")
                     sha = digest(body)
                     key = (req.kind, req.key, sha)
                     if key not in memo:

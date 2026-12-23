@@ -34,6 +34,7 @@ import imagery  # noqa: E402
 import netfetch  # noqa: E402
 import test_server  # noqa: E402
 from netclient import FarState  # noqa: E402
+from onwindows import WAIT_S  # noqa: E402
 
 R, R2 = (701, 1612), (702, 1612)
 RETEX_FIELDS = {"type", "anchorId", "key", "texture"}
@@ -94,6 +95,7 @@ class SchedulerTest(unittest.TestCase):
         s.anchors[1] = self.a
         self.starts, self.peak, self.active, self.lock = [], [0], [0], threading.Lock()
         self.threads = set()
+        self.render = lambda: time.sleep(0.02)
 
         def fake_make_tile(anchor, tile, prev=None):
             with self.lock:
@@ -101,7 +103,7 @@ class SchedulerTest(unittest.TestCase):
                 self.peak[0] = max(self.peak[0], self.active[0])
                 self.starts.append((time.monotonic(), tile.key))
                 self.threads.add(threading.current_thread().name)
-            time.sleep(0.02)
+            self.render()
             with self.lock:
                 self.active[0] -= 1
             return replace(prev, texture=s.texture_name(anchor.id, tile.key, prev.rev + 1), rev=prev.rev + 1,
@@ -140,9 +142,26 @@ class SchedulerTest(unittest.TestCase):
             await asyncio.sleep(0.05)
         asyncio.run(main())
 
+    def handed(self):
+        """The clock's reading at each hand-over of a re-render to the pool from now on. The rate is kept there: the
+        render's own thread takes it up some time after (its first one is made then: 31 ms seen), so the gaps between the
+        starts seen there say nothing of the rate. The same clock as the scheduler's (Windows: steps of 15.6 ms), so no
+        tolerance is needed."""
+        out, real = [], earthd.farowner.start
+
+        def start(*a, **kw):
+            out.append(time.monotonic())
+            return real(*a, **kw)
+        p = mock.patch.object(earthd.farowner, "start", start)
+        p.start()
+        self.addCleanup(p.stop)
+        return out
+
     def test_ready_region_retextures_exactly_the_shown_tiles_nearest_first(self):
         s = self.s
+        handed = self.handed()
         s.retex_rate = 20.0
+        s.retex_inflight = 1        # (the order alone; at the shipped 2 a late 20 ms render overlaps the next)
         # string order differs from distance order (the first settled must not simply go first)
         near = [self.add("0_1_0"), self.add("0_3_0"), self.add("0_10_0")]     # 256, 768, 2304 m from (0, 0)
         held = self.add("0_2_0", shown=False, sent=True)                      # sent, not swapped in: held
@@ -151,7 +170,7 @@ class SchedulerTest(unittest.TestCase):
 
         async def body():
             s._cm_ready(R, True)
-        self.run_loop(body)
+        self.run_loop(body, settle=WAIT_S)
         got = [m["key"] for m in self.conn.msgs]
         self.assertEqual(got, ["0_1_0", "0_2_0", "0_3_0", "0_10_0"])         # nearest first, held included
         for m in self.conn.msgs:
@@ -166,31 +185,48 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(s.retex_stats["dropped"], 1)
         # the tile of another region: untouched
         self.assertEqual((s.tiles[other].stale, s.tiles[other].cm_pending), (False, frozenset({R2})))
-        # bounds: one at a time, starts at least 1 / rate apart, on the tile pool (never the loop)
+        # bounds: one at a time (as set above), starts at least 1 / rate apart, on the tile pool (never the loop)
         self.assertEqual(self.peak[0], 1)
-        t = [a for a, _ in self.starts]
-        # (the starts are stamped when the pool's thread takes each one, the pacing is set when it is handed over: a
-        # late pick-up of one makes the next gap look shorter, 44 ms of 50 on a busy machine, gate batch337)
-        self.assertTrue(all(b - a >= 1 / s.retex_rate - 0.015 for a, b in zip(t, t[1:])), t)
-        self.assertGreaterEqual(t[-1] - t[0], (len(t) - 1) / s.retex_rate - 0.015, t)
+        self.assertEqual(len(handed), 4)
+        gaps = [b - a for a, b in zip(handed, handed[1:])]
+        self.assertTrue(all(g >= 1 / s.retex_rate - 1e-6 for g in gaps), gaps)      # (1e-6: the sum's rounding)
         self.assertTrue(all(n.startswith("far") for n in self.threads), self.threads)
         self.assertEqual((s.retex_stats["started"], s.retex_stats["sent"]), (4, 4))
 
     def test_rate_bound_over_many_tiles(self):
         s = self.s
+        handed = self.handed()
         s.retex_rate = 10.0
+        s.retex_inflight = 1
         for i in range(12):
             self.add(f"0_{i}_5")
 
         async def body():
             s._cm_ready(R, True)
         t0 = time.monotonic()
-        self.run_loop(body, settle=5.0)
+        self.run_loop(body, settle=WAIT_S)
         self.assertEqual(len(self.conn.msgs), 12)
         # 12 starts at <= 10/s take at least 1.1 s, one render at a time
-        self.assertGreaterEqual(self.starts[-1][0] - self.starts[0][0], 11 / s.retex_rate - 0.02)
+        self.assertEqual(len(handed), 12)
+        self.assertGreaterEqual(handed[-1] - handed[0], 11 / s.retex_rate - 1e-6)
         self.assertGreaterEqual(time.monotonic() - t0, 1.1)
         self.assertEqual(self.peak[0], 1)
+
+    def test_at_most_the_shipped_number_at_once(self):
+        """RETEX_INFLIGHT renders at once and no more, however slow they are (a render here waits for a second one)."""
+        s = self.s
+        self.assertEqual((s.retex_inflight, earthd.RETEX_INFLIGHT), (2, 2))
+        s.retex_rate = 1000.0
+        both = threading.Barrier(2)
+        self.render = lambda: both.wait(WAIT_S)
+        for i in range(6):
+            self.add(f"0_{i}_5")
+
+        async def body():
+            s._cm_ready(R, True)
+        self.run_loop(body, settle=WAIT_S)
+        self.assertEqual(len(self.conn.msgs), 6)
+        self.assertEqual(self.peak[0], 2)
 
     def test_region_that_changes_nothing(self):
         ck = self.add("0_1_0")
@@ -203,15 +239,18 @@ class SchedulerTest(unittest.TestCase):
 
     def test_tile_leaving_the_screen_before_its_turn(self):
         s = self.s
-        s.retex_rate = 4.0
+        s.retex_inflight = 1
         a, b = self.add("0_1_0"), self.add("0_2_0")
+        send = self.conn.send
+
+        def gone(m):
+            send(m)
+            self.conn.shown.pop(b, None)    # swapped out as the first one is sent: before its own re-render started
+        self.conn.send = gone
 
         async def body():
             s._cm_ready(R, True)
-            while not self.conn.msgs:
-                await asyncio.sleep(0.005)
-            del self.conn.shown[b]          # swapped out before its re-render started
-        self.run_loop(body)
+        self.run_loop(body, settle=WAIT_S)
         self.assertEqual([m["key"] for m in self.conn.msgs], ["0_1_0"])
         self.assertTrue(s.tiles[b].stale)
         self.assertEqual(s.tiles[a].rev, 1)

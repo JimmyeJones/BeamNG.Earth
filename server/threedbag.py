@@ -28,6 +28,7 @@ import threading
 import numpy as np
 import dmath
 import dnp
+import staging
 
 log = logging.getLogger("earthd.threedbag")
 
@@ -227,11 +228,7 @@ class Source:
         if got is not None:
             return got
         path = self._path(sq)
-        try:
-            with gzip.open(path, "rt", encoding="utf-8") as fh:
-                got = json.load(fh)
-        except (OSError, ValueError):
-            got = None
+        got = staging.read_file(path, lambda b: json.loads(gzip.decompress(b)), "3DBAG square")
         if got is None:
             got = self._fetch(sq)
             if got is None:

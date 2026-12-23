@@ -14,6 +14,7 @@ import numpy as np
 import carriageways
 import fast
 import dnp
+import seaislands
 
 log = logging.getLogger("earthd.roads")
 
@@ -51,6 +52,12 @@ PIN_DROP_MAX_M = 0.25
 # steeper floor is RELAX's STEEP_GRADE, opt-in, and a network that needs it is left out as before.
 PORTAL_GRADE_MAX = .10
 PORTAL_GRADES = (.09, PORTAL_GRADE_MAX)
+# A network with a portal on a man-made island nobody measured (seaislands.portal_z: its height is the island's estimate,
+# not the elevation's) is solved at the least of these grades first that gets under the bed, its cover yielding near the
+# portals as at YIELD_GRADE. Solved on the bounds below, the floor took what GRADE allows to reach its full cover: 6.7-8 %
+# at the Chesapeake Bay Bridge-Tunnel's four portals, where the real tunnels are 4 % at most (2026-12-23). None fits: as
+# every other network.
+ISLAND_GRADES = (.04, .045, .05, .055, .06)
 # The last resort (BNE_SUBSEA_LAST=off: such a network is left out, as before): a network no stage above solves is solved
 # with its floor allowed over what bounds it, near its portals only, by what leaving them at the first of LAST_STAGES
 # that fits asks: (the reach's grade through the network from every portal, the floor's own grade limit, its curve limit
@@ -59,18 +66,31 @@ PORTAL_GRADES = (.09, PORTAL_GRADE_MAX)
 # the ground 0.7 m lower 4 m inside, the river 76 m in: 18 % asked, the westbound bore left out and US 58 ended at the
 # bank (2026-12-22). Its floor runs on a low fill there; what of it lies under water without the soil of a tube over it
 # is a box (Floors.resort: roads.TunnelProfiles._solve), never an open road under water. A floor higher over a bed than the
-# last stage's is no tunnel but a bridge: left out.
+# last stage's is no tunnel but a bridge, one higher over dry ground a portal on an elevation that is no ground there
+# (Hong Kong's Central-Wan Chai Bypass: a portal at 45 m, its floor 30 m up in the air): left out.
 LAST_ON = os.environ.get("BNE_SUBSEA_LAST", "on").strip().lower() not in ("0", "off", "false", "no")
-LAST_STAGES = ((YIELD_GRADE, GRADE, 20., 1., 0.), (YIELD_GRADE, .10, 10., 2., 2.), (.03, .10, 5., math.inf, 5.))
+LAST_STAGES = ((YIELD_GRADE, GRADE, 20., 1., 0.), (YIELD_GRADE, .10, 10., 2., 2.), (.03, .10, 5., 5., 5.))
+
+
+# The dry stretches of an underwater network under flat ground lie buried, as a dry tunnel's do (roads.BURY_*). Their
+# target ran straight between the ends of each of the network's lines, and at a joint inside the tunnel that end was the
+# street over it: Boston's I-93 came up under every street its ramps join it at, 4 km of it an open trench 0-4 m deep
+# through the city, the streets and their soil across its lanes (42.36233, -71.05589; 2026-12-23). Where a line so solved
+# lies open (roads.TUNNEL_OPEN_COVER) under flat ground for roads.BURY_RUN_M, farther in than the way down from every
+# portal at roads.BURY_GRADE takes, its network is solved again on the same bounds, that way down and roads.BURY_NEED_M
+# under the ground its dry stretches' target. BNE_SUBSEA_BURY=off: as before.
+BURY_ON = os.environ.get("BNE_SUBSEA_BURY", "on").strip().lower() not in ("0", "off", "false", "no")
+BURY_TOL_M = 0.5
 
 
 class Floors(dict):
     """The floors (profiles' first answer) of a network not solved whole on its bounds. resort: the part keys LAST_STAGES
-    solved; apart: its bores were solved each on its own (_apart)."""
+    solved; apart: its bores were solved each on its own (_apart); buried: the part keys of the networks _buried put
+    under the ground."""
 
-    def __init__(self, floors, resort=(), apart=False):
+    def __init__(self, floors, resort=(), apart=False, buried=()):
         super().__init__(floors)
-        self.resort, self.apart = frozenset(resort), apart
+        self.resort, self.apart, self.buried = frozenset(resort), apart, frozenset(buried)
 
 
 # A portal pins its floor to the raw elevation there, unless the roads' own graded surface meeting it (owner.ends: the
@@ -302,7 +322,7 @@ def profiles(owner, comp, pool, ground=None):
     portal's side), LEFT_OUT, or None (awaiting).
     ground: the network's ground roads ({(fid, "g"): [lines]}, roads.TunnelProfiles._resolve), for the approaches."""
     try:
-        got = _profiles(owner, comp, pool, ground)
+        got = _profiles(owner, comp, pool, ground, ground)
         if LAST_ON and (got is None or got == LEFT_OUT):
             got = _apart(owner, comp, pool, ground, got)
         return got
@@ -332,20 +352,21 @@ def _apart(owner, comp, pool, ground, whole):
         parts.setdefault(root(ends[k][0]), []).append(k)
     if len(parts) < 2:
         return whole
-    floors, membership, resort, waits = {}, {}, set(), False
+    floors, membership, resort, buried, waits = {}, {}, set(), set(), False
     for ks in parts.values():
-        got = _profiles(owner, ks, pool, None)      # (no ground: the approaches' rows are a whole network's)
+        got = _profiles(owner, ks, pool, None, ground)      # (no ground: the approaches' rows are a whole network's)
         if got is None:
             waits = True
             continue
         resort |= getattr(got[0], "resort", frozenset())
+        buried |= getattr(got[0], "buried", frozenset())
         floors.update(got[0])
         membership.update(got[1])
     if not floors:
         return whole
     if waits:
         revisit.fault()
-    return Floors(floors, resort, True), membership
+    return Floors(floors, resort, True, buried), membership
 
 
 def _reach(chains, active, ends, pins, grade):
@@ -372,6 +393,60 @@ def _reach(chains, active, ends, pins, grade):
         a, b = (at_node.get(node(chains[i]["xy"][at]), -math.inf) for at in (0, -1))
         out.append(np.maximum(a - grade * s, b - grade * (s[-1] - s)))
     return out
+
+
+def _longest(s, on):
+    """m of the longest run of on (k,) at arcs s. Pure."""
+    best, a = 0.0, None
+    for i, v in enumerate(on):
+        a = (i if a is None else a) if v else None
+        if v:
+            best = max(best, float(s[i] - s[a]))
+    return best
+
+
+def _over_gaps(s, on, most):
+    """on (k,) with its gaps shorter than most m (arcs s) between two of its runs closed. Pure."""
+    on = np.array(on, bool)
+    hit = np.flatnonzero(on)
+    for i, j in zip(hit[:-1], hit[1:]):
+        if j > i + 1 and s[j] - s[i] < most:
+            on[i:j] = True
+    return on
+
+
+def _buried(z, chains, active, ends, pins, nets, targets, weights, flat):
+    """(targets, weights, the networks) for the solve that buries the networks lying open under flat ground (BURY_ON), or
+    None where none does. z: per active chain its solved floor; nets: its network; targets, weights: per active chain;
+    flat(chain): where the ground beside its line is as high as over it, no cutting (k,) bool."""
+    import roads
+    reach = _reach(chains, active, ends, pins, roads.BURY_GRADE)
+    goals = [np.maximum(chains[i]["ground"] - roads.BURY_NEED_M, r) for i, r in zip(active, reach)]
+    want = [~chains[i]["wet"] & (zz > g + BURY_TOL_M) for i, zz, g in zip(active, z, goals)]
+    level, hit = {}, set()
+    for j, i in enumerate(active):
+        c = chains[i]
+        bare = want[j] & (c["ground"] - z[j] < roads.TUNNEL_OPEN_COVER)
+        if nets[j] in hit or _longest(c["s"], bare) < roads.BURY_RUN_M:
+            continue
+        level[j] = flat(c)
+        if _longest(c["s"], bare & level[j]) >= roads.BURY_RUN_M:
+            hit.add(nets[j])
+    if not hit:
+        return None
+    ts, ws = [], []
+    for j, i in enumerate(active):
+        t, w = targets[j], weights[j]
+        if nets[j] in hit:
+            # (a pit in the ground shorter than that between two buried stretches is none of the tunnel's: under it too.
+            # I-93 came up in one, 42.36315, -71.05720, the streets over the tunnel there left standing in its lanes)
+            down = want[j] & _over_gaps(chains[i]["s"], level[j] if j in level else flat(chains[i]), roads.BURY_RUN_M)
+            dry = ~chains[i]["wet"] & (w < FLAT_W)
+            t = np.where(down & dry, goals[j], np.where(dry, np.minimum(t, z[j]), t))
+            w = np.where(down & dry, 1., w)
+        ts.append(t)
+        ws.append(w)
+    return ts, ws, hit
 
 
 def _survey(owner, c, s, wet, t, w, upper):
@@ -624,8 +699,9 @@ def _one_solve(owner, chains, active, ends, ext, mid):
     return np.concatenate(floors), approaches, np.concatenate(olds)
 
 
-def _profiles(owner, comp, pool, roads_ground=None):
-    """{part key: floor array} and actual wet-chain membership; None on an unsolved/missing-input bore."""
+def _profiles(owner, comp, pool, roads_ground=None, streets=None):
+    """{part key: floor array} and actual wet-chain membership; None on an unsolved/missing-input bore. streets: the
+    ground roads (as roads_ground) the burial reads (_buried)."""
     if owner.water is None:
         return None
     keys = sorted(comp)
@@ -681,14 +757,21 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     road_portal[e] = road[0]
                 elif np.isfinite(diff).all() and diff[0] > PIN_ROAD_M and _wall_at(q[at], d, gfn):
                     road_portal[e] = road[0]
+        island = False
+        for e, at in enumerate((0, -1)):
+            h = seaislands.portal_z(owner.water, float(lat[at]), float(lon[at]))
+            if h is not None:           # (an island the elevation holds at the sea's level: no pin of the elevation's)
+                portal[e] = road_portal[e] = float(owner.frame.geodetic_to_enu(lat[at], lon[at], h)[2])
+                island = True
         if not np.isfinite(ground).all() or not np.isfinite(depth).all():
             log.warning("subsea profile has incomplete ground/water inputs")
             return None
         chains.append(dict(xy=q, s=s, ground=ground, depth=depth, level=level, portal=portal,
-                           road_portal=road_portal,
+                           road_portal=road_portal, island=island,
                            keys=((parts[seq[0][0]][0], seq[0][1]), (parts[seq[-1][0]][0], seq[-1][1])),
                            name=next((pool[parts[i][0]][5] for i, _ in seq if len(pool[parts[i][0]]) > 5 and pool[parts[i][0]][5]), ""),
-                           width=max(pool[parts[i][0]][0].width for i, _ in seq)))
+                           width=max(pool[parts[i][0]][0].width for i, _ in seq),
+                           spec=max((pool[parts[i][0]][0] for i, _ in seq), key=lambda sp: sp.width)))
     # The resolver can gather nearby parallel/crossing bores. Only coincident source ends are topology here.
     groups = list(range(len(chains)))
     def root(i):
@@ -768,6 +851,32 @@ def _profiles(owner, comp, pool, roads_ground=None):
     # The portals pinned to the roads meeting them where the elevation there differs (PIN_ROAD_M), and where that
     # cannot be solved, to the raw elevation as before: such a network is never lost to the road pins.
     ok = lambda info: info["converged"] and info["feasible"]
+    buried = set()              # (the networks _buried put under the ground)
+
+    def flat(c):
+        sides = None if getattr(c["spec"], "cls", None) is None else \
+            roads.tunnel_side_ground(c["xy"], c["s"], c["ground"], c["spec"],
+                                     owner._raw_ground if owner.raw is not None else owner._ground, streets)
+        if sides is None:
+            return np.zeros(len(c["s"]), bool)
+        return np.logical_and.reduce([np.abs(np.nan_to_num(v, nan=np.inf) - c["ground"]) <= roads.BURY_FLAT_M
+                                      for v in sides])
+
+    def finish(z, info, solve, last, targets, weights, pins):
+        """z, info of a solved network: buried under flat ground (_buried), then its wet crests flattened."""
+        buried.clear()
+        if BURY_ON:
+            got = _buried([z[offsets[j]:offsets[j + 1]] for j in range(len(active))], chains, active, ends, pins,
+                          [root(i) for i in active], targets, weights, flat)
+            if got is not None:
+                z2, info2 = solve(last["up"], last["prm"], last["lo"], pack(got[0]), pack(got[1]))
+                if ok(info2):
+                    z, info, (targets, weights) = z2, info2, got[:2]
+                    buried.update(got[2])
+                    log.info("subsea profile at %s: its dry stretches buried under flat ground",
+                             chains[active[0]]["name"] or "an unnamed tunnel")
+        return _flat_floors(z, info, solve, last, [chains[i]["wet"] for i in active], offsets, pack(targets),
+                            pack(weights), chains[active[0]]["name"])
 
     def staged(pin, resort=False):
         targets, weights, lowers, uppers, reaches, params, yields, drops = [], [], [], [], [], [], [], []
@@ -825,9 +934,9 @@ def _profiles(owner, comp, pool, roads_ground=None):
                 pack(targets) if tg is None else tg, pack(weights) if wt is None else wt, pack(lo), up, offsets,
                 np.asarray(prm, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)),
                 carriageways.ROUNDS, math.inf)
+        pins = {(i, at): float(chains[i][pin][0 if at == 0 else 1]) for i in active for at in (0, -1)
+                if np.isfinite(lowers[local[i]][at])}
         if resort:
-            pins = {(i, at): float(chains[i][pin][0 if at == 0 else 1]) for i in active for at in (0, -1)
-                    if np.isfinite(lowers[local[i]][at])}
             for reach_grade, grade, curve, over_dry, over_bed in LAST_STAGES:
                 up = []
                 for i, y, r in zip(active, yields, _reach(chains, active, ends, pins, reach_grade)):
@@ -845,10 +954,26 @@ def _profiles(owner, comp, pool, roads_ground=None):
                 if info["timed_out"] or not info["infeasible"]:
                     break
             if ok(info):
-                z, info = _flat_floors(z, info, solve, last, [chains[i]["wet"] for i in active], offsets, pack(targets),
-                                       pack(weights), chains[active[0]]["name"])
+                z, info = finish(z, info, solve, last, targets, weights, pins)
             return z, info
-        z, info = solve(pack(uppers))
+        info = None
+        for g in ISLAND_GRADES if any(chains[i]["island"] for i in active) else ():
+            up = []
+            for i, u, lo in zip(active, uppers, lowers):
+                c, s = chains[i], chains[i]["s"]
+                for at in (0, -1):
+                    if np.isfinite(lo[at]):
+                        u = np.where(c["wet"], np.maximum(u, np.minimum(lo[at] - g * np.abs(s - s[at]), c["ground"])), u)
+                up.append(u)
+            z, info = solve(pack(up), [[g] + p[1:] for p in params])
+            if ok(info):
+                log.info("subsea profile at %s solved from its island portals at %.1f %%",
+                         chains[active[0]]["name"] or "an unnamed tunnel", 100. * g)
+                break
+            if info["timed_out"] or not info["infeasible"]:
+                break
+        if info is None or not ok(info):
+            z, info = solve(pack(uppers))
         if not ok(info) and info["infeasible"] and not info["timed_out"]:
             up = pack(yields)
             if not np.array_equal(up, pack(uppers)):
@@ -894,8 +1019,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
                 log.info("subsea profile at %s solved at up to %.0f %%", chains[active[0]]["name"] or "an unnamed tunnel",
                          100. * STEEP_GRADE)
         if ok(info):
-            z, info = _flat_floors(z, info, solve, last, [chains[i]["wet"] for i in active], offsets, pack(targets),
-                                   pack(weights), chains[active[0]]["name"])
+            z, info = finish(z, info, solve, last, targets, weights, pins)
         return z, info
 
     z, info = staged("road_portal")
@@ -927,4 +1051,5 @@ def _profiles(owner, comp, pool, roads_ground=None):
         if i in local:
             j = local[i]
             result[k] = dnp.interp(s, chains[i]["s"], z[offsets[j]:offsets[j + 1]])
-    return (Floors(result, result) if resort else result), membership
+    under = [k for k, (i, _s) in locations.items() if root(i) in buried]
+    return (Floors(result, result if resort else (), False, under) if resort or under else result), membership

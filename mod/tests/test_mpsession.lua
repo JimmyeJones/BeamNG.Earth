@@ -516,6 +516,11 @@ do
   ms._onWeather(string.rep('x', ms.WEATHER_MAX_BYTES + 1))
   T.check(hostGot == nil, 'an oversized message is dropped')
   TriggerServerEvent = function(name, data) sent[#sent + 1] = { name, data } end
+  local view = true
+  beamngEarth_core.inViewFrame = function() return view end
+  ms.sendHostWeather({ code = 3 })
+  T.check(#sent == 0, "the host's 3D map far away: that place's weather is not everyone's")
+  view = false
   jsonEncode = function(t) return 'code=' .. tostring(t.code) end
   ms.sendHostWeather({ code = 3, lat = 1, tz = 'X' })
   T.check(#sent == 1 and sent[1][1] == 'bngeWeather' and sent[1][2] == 'code=3', 'the host sends its weather (checked)')

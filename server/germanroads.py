@@ -36,11 +36,11 @@ import math
 import os
 import threading
 import time
-import zipfile
 
 import numpy as np
 import dmath
 import dnp
+import staging
 
 log = logging.getLogger("earthd.germanroads")
 
@@ -119,7 +119,7 @@ def decode(body):
             d["lat"] = np.cumsum(z["dlat"].astype(np.int64)) / 1e5
             d["lon"] = np.cumsum(z["dlon"].astype(np.int64)) / 1e5
             return d
-    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
+    except staging.DAMAGED as e:
         log.warning("de roads shard unreadable: %s", e)
         return None
 

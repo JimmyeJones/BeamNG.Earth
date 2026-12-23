@@ -6,7 +6,6 @@ to the game."""
 import json
 import math
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,8 +17,9 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "tools"))
 import drive  # noqa: E402
 import farfield as ff  # noqa: E402
+import luajit  # noqa: E402
 
-LUAJIT = shutil.which("luajit")
+LUAJIT = luajit.CMD
 DRIVER = ROOT / "tools" / "drive_driver.lua"
 STUBS = ROOT / "mod" / "tests" / "stubs.lua"
 
@@ -32,7 +32,7 @@ def driver_consts():
 
 
 def run_lua(script):
-    res = subprocess.run([LUAJIT, "-"], input=script, capture_output=True, text=True, timeout=60,
+    res = subprocess.run([*LUAJIT, "-"], input=script, capture_output=True, text=True, timeout=60,
                          cwd=str(ROOT / "mod" / "tests"))
     if res.returncode != 0:
         raise AssertionError(res.stderr)
@@ -108,7 +108,7 @@ class ProfileTest(unittest.TestCase):
         us = [-1, 0, 1.5, 6.99, 7, 8.2, 9, 15.5, 29.9, 30, 99]
         lua_pts = ", ".join(f"{{ t = {p['t']}, speed = {p['speed']}, heading = {p['heading']} }}" for p in pts)
         out = run_lua(f"""
-assert(dofile('{DRIVER}') == 'ok')
+assert(dofile('{DRIVER.as_posix()}') == 'ok')
 local D = BNGE_DRIVE
 local prof = D.makeProfile({{ {lua_pts} }}, 0)
 for _, u in ipairs({{ {', '.join(str(u) for u in us)} }}) do
@@ -259,7 +259,7 @@ class DriverJsonTest(unittest.TestCase):
     def test_driver_polls_feed_the_summary(self):
         """The driver under luajit (stub engine, fallback JSON encoder): 3 s at 40 m/s with a poll
         each second, a commit frame and a poll's harness frame; summarize() reads the polls."""
-        script = LUA_ENGINE % {"stubs": STUBS, "driver": DRIVER} + r"""
+        script = LUA_ENGINE % {"stubs": STUBS.as_posix(), "driver": DRIVER.as_posix()} + r"""
 local D = BNGE_DRIVE
 local res = D.install({ points = { { s = 0, speed = 40, heading = 90 } }, km = 0.1 })
 assert(res:match('"ok":true'), res)

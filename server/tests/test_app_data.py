@@ -6,12 +6,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from tools import build_app
+import onwindows
 
 NOT_DATA = {"server/README.md", "server/requirements.txt", "server/earthfast.abi3.so", "server/earthfast.pyd",
             # (the message protocol's table: read by test_protocol_agreement only, nothing at run time; the Rust host
@@ -26,9 +26,8 @@ class AppDataTest(unittest.TestCase):
         data = [f for f in files if not f.endswith(".py") and not f.startswith("server/tests/")
                 and "/__" not in f and f not in NOT_DATA]
         self.assertTrue(data)
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_app.subprocess, "run") as run:
-            build_app.pyinstaller(tmp, "icon.ico", onefile=True, ver="0.0.0")
-        command = run.call_args.args[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            command = onwindows.bundle_command(build_app, tmp)
         sources = [os.path.realpath(command[i + 1].split(build_app.SEP, 1)[0])
                    for i, a in enumerate(command[:-1]) if a == "--add-data"]
         for f in data:

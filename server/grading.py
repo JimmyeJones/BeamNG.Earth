@@ -2032,12 +2032,55 @@ GRADE_RANK_BUILT = 100      # added to a built (paved / cobble) road's class ran
 GRADE_RANK_NONE = -1        # a plan that is no road (a railway's bed): gives way to none, holds none
 
 
+_CALL_SETS = threading.local()      # .sets: {(planner, what, cell set): (value, its fault record, its gaps)}, while open
+
+
+class _call_sets:
+    """with _call_sets(): the merged roads' plans and deck packs of a cell set (_plan_set roads_only, _deck_pack_cells
+    portal) made once in this thread while it is open (the outermost one's), also when made short. Those (their lidar or
+    map not in yet) are kept nowhere (_plan_set), and were made again for every point on the same cells, thousands under
+    a city's tunnels (Boston, 2026-12-23). A later reader has the making's faults too (_call_set_put's record), so what
+    it builds is kept no more than before."""
+
+    def __enter__(self):
+        self.own = getattr(_CALL_SETS, "sets", None) is None
+        if self.own:
+            _CALL_SETS.sets = {}
+
+    def __exit__(self, *exc):
+        if self.own:
+            _CALL_SETS.sets = None
+        return False
+
+
+def _call_set_get(k):
+    """The open _call_sets' value of k in a 1-tuple, its faults said again in this thread; None without one."""
+    sets = getattr(_CALL_SETS, "sets", None)
+    got = sets.get(k) if sets else None
+    if got is None:
+        return None
+    import revisit
+    value, rec, gaps = got
+    revisit.taken(rec)
+    if gaps:
+        _GAPS.n = getattr(_GAPS, "n", 0) + gaps
+    return (value,)
+
+
+def _call_set_put(k, value, b, gaps=0):
+    """value (made in the revisit scope b, gaps cells' fetches failed: _GAPS) kept in the open _call_sets, if any."""
+    sets = getattr(_CALL_SETS, "sets", None)
+    if sets is not None:
+        import revisit
+        sets[k] = (value, revisit.record(b), gaps)
+
+
 def roads_ground_points(g, la, lo, base):
     """base (the ground at the points la, lo) graded by the roads' plans alone, each point read on its own by the
     planner of its region (g: a _Planner, a PlanStore's, or a Grader over the store): the one road-stage sampler of
     the tunnels' stores (the grading's _roads_ground, the blocks' and the tiles' TunnelProfiles.stage), so a point's
     height is the same whichever store asks and whatever other points it asks with (a batch takes in the plans of every
-    cell its points' box reaches, Codex round 2)."""
+    cell its points' box reaches, Codex round 2). The points on one cell set share its plans and deck pack (_call_sets)."""
     la = np.asarray(la, np.float64)
     lo = np.asarray(lo, np.float64)
     base = np.asarray(base, np.float64)
@@ -2046,9 +2089,10 @@ def roads_ground_points(g, la, lo, base):
     store = getattr(g, "store", None)
     la_, lo_, b = la.ravel(), lo.ravel(), base.ravel()
     out = np.array(b, np.float64, copy=True)
-    for q in range(len(b)):
-        pl = g if store is None else store.planners_of(la_[q:q + 1], lo_[q:q + 1])[0][0]
-        out[q] = pl.apply(la_[q:q + 1], lo_[q:q + 1], b[q:q + 1], ROAD_LIFT, roads_only=True)[0]
+    with _call_sets():
+        for q in range(len(b)):
+            pl = g if store is None else store.planners_of(la_[q:q + 1], lo_[q:q + 1])[0][0]
+            out[q] = pl.apply(la_[q:q + 1], lo_[q:q + 1], b[q:q + 1], ROAD_LIFT, roads_only=True)[0]
     return out.reshape(base.shape)
 
 
@@ -3628,7 +3672,8 @@ class _Planner:
             uw, last = set(), set()
             trench = []         # (the portals' trenches: (xy, z, carriageway half width, rank[, dz]), _approach_yield)
             lids = {}
-            secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw, lids=lids, last=last)
+            with _call_sets():      # (its tunnels' portals and the roads over them stand on the same few cells)
+                secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw, lids=lids, last=last)
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
@@ -7174,7 +7219,13 @@ class _Planner:
             if not portal:
                 recs = [self.dgcells.get(k) for k in keys]
         if portal:
-            got = [self._portal_cell_decks(k) for k in keys]
+            call = _call_set_get((id(self), "decks", mk))
+            if call is not None:
+                return call[0]
+            import revisit
+            gaps = getattr(_GAPS, "n", 0)
+            with revisit.scope() as b:
+                got = [self._portal_cell_decks(k) for k in keys]
             recs = [dg for dg, _kept in got]
             done = all(kept for _dg, kept in got)
         else:
@@ -7189,6 +7240,8 @@ class _Planner:
                 memo[mk] = pack
                 while len(memo) > DECK_GROUND_PACKS_KEPT:
                     memo.popitem(last=False)
+        if portal:
+            _call_set_put((id(self), "decks", mk), pack, b, getattr(_GAPS, "n", 0) - gaps)
         return pack
 
     def _stack_entry(self, key, dg):
@@ -9176,6 +9229,9 @@ class _Planner:
         if hit is not None:
             self._short_read(keys)
             return hit
+        call = _call_set_get((id(self), "plans", mk)) if roads_only else None
+        if call is not None:
+            return call[0]
         got = {}
         import revisit
         gaps = getattr(_GAPS, "n", 0)
@@ -9214,6 +9270,8 @@ class _Planner:
                 if len(memo) >= PLAN_SETS_MAX:
                     memo.pop(next(iter(memo)))
                 memo[mk] = out
+        if roads_only:
+            _call_set_put((id(self), "plans", mk), out, b, getattr(_GAPS, "n", 0) - gaps)
         return out
 
     def _pin_field(self, lat, lon, e, n, z, lift=ROAD_LIFT):
