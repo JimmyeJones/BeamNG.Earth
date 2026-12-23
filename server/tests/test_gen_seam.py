@@ -28,6 +28,7 @@ import mapcells
 import mapdata
 import mapgeom
 import netfetch
+import ownsources
 import railtags
 import revisit
 import roadlayercache
@@ -179,6 +180,7 @@ class Base(unittest.TestCase):
     def md(self, rails="A", lanes="A", drive="A", ret=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        ownsources.restored(self)
         md = mapdata.MapData(tmp.name, fetcher=netfetch.Fetcher(offline=True))
         self.addCleanup(md.close)
         self.addCleanup(lambda: md.pool.shutdown(wait=True))
