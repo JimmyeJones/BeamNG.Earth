@@ -36,6 +36,14 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- A double click on BeamNG.Earth's tile in the main menu loads the level once. The second click could load it a second time, right after the first load had finished. Not tested in the game yet.
+- World map with a controller: while the box "Pre-cache along this route?" is open, X starts the download, as its button says. Before, X teleported you to the destination, A cleared the GPS route and Y started Autodrive. A and Y no longer act behind the box for a picked area either. Not tested in the game yet.
+- The settings page's "Download page" button for a new version opens the page. It used the game's own way to open a link, which refuses GitHub. Not tested in the game yet.
+- Settings page: pressing "Restart world server" twice no longer leaves "a restart is under way" on the page after the restart has worked, and pressing "Change..." twice opens one window. Not tested in the game yet.
+- Add-ons page: when the BeamNG.Earth app closes or restarts while an add-on is being installed, started or stopped, the page says so and its buttons work again. Before, they could stay off until the game was started again. Not tested in the game yet.
+- After a level restart, trees near the start could be missing until you drove away and came back, when they were being built at the moment of the restart. Not tested in the game yet.
+- The 3D map shows its height in metres and kilometres when the game is set to metric units, and more of its messages, and those of the settings page, are in your language. Long destination names on both maps are shortened with "..." instead of squeezing the buttons beside them. Not tested in the game yet.
+- The altitude app goes on after the game's Lua was reloaded; it could stand still until it was opened again. Not tested in the game yet.
 - Going back to the BeamNG.Earth map after another map or the main menu, in the same game session, now looks like the first visit again: cliff rocks and cliff faces have their materials, the ground texture has the right size on the Low and Medium presets, and in winter the snow look and the thinner grass are there. Not tested in the game yet.
 - Leaving the map while it was still loading no longer carries things over: roads, buildings and wind turbines of the place you left are not kept for your next visit, and a wet or icy road from there cannot change the grip on another map. Not tested in the game yet.
 - Teleporting again while a teleport is still loading: the first place's finished ground can no longer push out the second place's, which left ground sticking through the roads there. Not tested in the game yet.

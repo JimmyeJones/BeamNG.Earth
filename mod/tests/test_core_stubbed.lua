@@ -1864,8 +1864,23 @@ do
   serverSend({ type = 'snowstate', v = 1, lat = 39, lon = -76, roads = {}, bridges = {} })
   frames(3)
   T.check(W._state() == nil, 'edges: a road state that comes after the level was left is not taken')
+  -- (a level started again at once: what was refused came before the server heard world_reset, which goes out with our
+  -- level already set and before the anchor is asked for: the server forgets it and sends it all again)
+  local sentN, seenIn, origSend = #server.sent, nil, require('beamngEarth/net').send
+  require('beamngEarth/net').send = function(m)
+    if m.type == 'world_reset' then seenIn = core._state().inOurLevel end
+    return origSend(m)
+  end
   core.onClientStartMission()
+  require('beamngEarth/net').send = origSend
   frames(2)
+  local iReset, iAnchor
+  for i = sentN + 1, #server.sent do
+    local ty = server.sent[i].type
+    if ty == 'world_reset' then iReset = iReset or i elseif ty == 'prepare_anchor' then iAnchor = iAnchor or i end
+  end
+  T.check(seenIn == true, 'edges: world_reset is sent once the level takes tiles')
+  T.check(iReset and iAnchor and iReset < iAnchor, 'edges: ... and before the anchor is asked for')
   serverSend({ type = 'snowstate', v = 1, lat = 39, lon = -76, roads = {}, bridges = {} })
   frames(3)
   T.check(W._state() ~= nil, 'edges: ... in our level it is')
@@ -1878,6 +1893,18 @@ do
   frames(3)
   T.check(st.refreshLater and st.refreshLater.anchorId == 902,
     'edges: the left place\'s late block does not take the place of the newer one\'s')
+  -- ... and a restarted server, which numbers its anchors from 1 again: nothing of the old numbers is left
+  core.reconnect()
+  local nH = #received('hello')
+  T.check(pumpUntil(function() return #received('hello') > nH end, 10), 'edges: connected to the new server')
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, sessionId = 'edge2',
+    farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
+  T.check(pumpUntil(function() return core._state().sessionId == 'edge2' end, 10), 'edges: the new server\'s hello')
+  T.check(core._state().refreshLater == nil, 'edges: a new server\'s hello forgets the old one\'s block')
+  serverSend({ type = 'terrain_refresh', anchorId = 1, cx = 0, cy = 0, size = 1024, ter = 'new server' })
+  frames(4)
+  st = core._state()
+  T.check(st.refreshLater and st.refreshLater.ter == 'new server', 'edges: the new server\'s first block is kept')
   st.refreshLater = nil
 end
 T.done('test_core_stubbed')

@@ -2,6 +2,7 @@
 none of the tiles this connection sent. The geotile trackers keep what they sent across anchors and the far field
 keeps its global tiles at a commit: after a stock map and back, the roads and buildings stayed missing until a teleport
 (game perf report 2026-11-12, #10). Every tracker forgets, and the next commit starts with no previous frame."""
+import concurrent.futures
 import os
 import sys
 import unittest
@@ -44,6 +45,24 @@ class WorldResetTest(unittest.TestCase):
         f = conn.far
         self.assertEqual((f.shown, f.sent, conn.desired, f.groups, f.queue, f.qi), ({}, {}, {}, [], [], 0))
         self.assertEqual((conn.refined, conn.node_changed, f.failed), (set(), {}, set()))
+
+    def test_a_build_in_flight_is_not_counted_as_sent(self):
+        """A build started for the level left that ends between world_reset and the next anchor's commit: the mod has no
+        anchor to put it in (trees.lua drops it), and counted as sent it was missing until the car had driven away."""
+        for kind in ("veg", "bldfar", "turbines"):
+            tr = vegetation.Tracker(kind=kind, geo=True)
+            tr.aid = 7
+            jobs, sent = [], []
+            loop = SimpleNamespace(run_in_executor=lambda *_a: jobs.append(concurrent.futures.Future()) or jobs[-1])
+            conn = SimpleNamespace(s=SimpleNamespace(out_dir=None), send=sent.append)
+            tr._start(conn, loop, lambda *_a: None, (1, 2))
+            tr.forget()
+            if not jobs[0].cancelled():
+                jobs[0].set_result(vegetation.staging.Inlined(("/temp/x.json", 1, (39.0, -76.0), 0.0), None))
+            self.assertEqual((sent, tr.sent, tr.building, tr.futs), ([], set(), set(), {}), kind)
+            tr._start(conn, loop, lambda *_a: None, (1, 2))         # (asked for again at the new anchor's first pose)
+            jobs[1].set_result(vegetation.staging.Inlined(("/temp/x.json", 1, (39.0, -76.0), 0.0), None))
+            self.assertEqual((len(sent), tr.sent), (1, {(1, 2)}), kind)
 
 
 class LevelLoadingTest(unittest.TestCase):

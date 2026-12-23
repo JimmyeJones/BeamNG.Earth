@@ -345,7 +345,7 @@
     <div v-if="state.gps" class="gps-stack" @mousedown.stop>
     <div class="gps-chip">
       <div class="gps-chip-row">
-        <span>{{ t('map.routeDestination', { state: state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }) }}</span>
+        <span class="gps-name" :title="state.gps.name || ''">{{ t('map.routeDestination', { state: state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }) }}</span>
         <span v-if="state.gps.planning && !routePts.length" class="gps-dist">{{ t('map.planningRoute') }}</span>
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
           v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
@@ -528,7 +528,7 @@
           </div>
         </div>
         <div v-if="!areaList.length" class="panel-empty">{{ t('map.nothingPreCachedYet') }}</div>
-        <div v-if="areaMsg" class="panel-msg" :class="{ warn: areaMsgError }">{{ messageText(areaMsg) }}</div>
+        <div v-if="areaMsg" class="panel-msg" :class="{ warn: areaMsgError }">{{ mapMessage(areaMsg) }}</div>
 
         <div class="panel-sub">{{ t('map.recentPlaces') }}</div>
         <div v-for="r in recentList" :key="'r' + r.index + '_' + r.lat" class="panel-item">
@@ -1182,7 +1182,8 @@ function buttonFocused() {
 function padSelect() {
   // A on a focused button is the button's (the menu's own 'ok')
   if (buttonFocused()) return
-  if (selecting.value && !areaAsk.value) {          // picking an area: the crosshair is a corner
+  if (areaAsk.value) return                         // (the pre-cache box is open, an area's or the route's: X or B)
+  if (selecting.value) {          // picking an area: the crosshair is a corner
     padMode.value = true
     const v = view.value
     if (!boxStart.value) { boxStart.value = boxEnd.value = { lat: v.lat, lon: v.lon }; return }
@@ -1198,7 +1199,8 @@ function padSelect() {
 
 // X: teleport to the GPS destination, else to the crosshair (the stock map's quick travel)
 function padTeleport() {
-  if (selecting.value) { if (areaAsk.value) confirmArea(); return }      // X: download the picked area
+  if (areaAsk.value) { confirmArea(); return }      // X: download the picked area, or along the route
+  if (selecting.value) return
   if (state.value.cannotGo || busy.value) return
   const g = state.value.gps
   if (g) teleportNow(g.lat, g.lon, g.name)
@@ -1207,7 +1209,7 @@ function padTeleport() {
 
 // Y: the autodrive on or off; with no destination, to the crosshair
 function padAutodrive() {
-  if (selecting.value) return
+  if (selecting.value || areaAsk.value) return
   const g = state.value.gps
   if (g) setAutodrive(!g.autodrive)
   else if (padMode.value) setGps(view.value.lat, view.value.lon, "", () => setAutodrive(true))
@@ -1245,7 +1247,7 @@ mapEvents.on("BeamNGEarthMapInput", d => {
 })
 mapEvents.on("UINavigation", (name, value) => {
   if (FOCUS_MOVES.has(name)) { if (Number(value)) showSelected(); return }
-  if (selecting.value && (name === "back" || name === "cancel" || name === "menu_back") && Number(value)) { cancelSelect(); return }
+  if ((selecting.value || areaAsk.value) && (name === "back" || name === "cancel" || name === "menu_back") && Number(value)) { cancelSelect(); return }
   padButton(name, value)
 })
 // declared to the menus (v-bng-on-ui-nav on the root) so the UI keeps X / Y on while the map is open; the presses
@@ -2509,7 +2511,8 @@ function close() {
 
 function onEscape() {
   if (playersPanel.value) { closePlayers(); return }
-  if (selecting.value) { cancelSelect(); return }
+  if (ctx.value) { closeCtx(); return }
+  if (selecting.value || areaAsk.value) { cancelSelect(); return }      // (the route's pre-cache box too)
   if (layersPanel.value) { layersPanel.value = false; return }
   if (target.value) { target.value = null; return }
   if (results.value.length || searching.value || query.value) { clearSearch(); return }
@@ -2883,6 +2886,8 @@ const fmtLatLon = mm.fmtLatLon
 .elev-title { font-size: 12px; color: #c8d2dc; }
 .elev-climb { margin-left: 6px; color: #9aa4ae; }
 .gps-chip-row { display: flex; gap: 8px; align-items: center; }
+.gps-name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gps-chip-row .map-btn, .gps-dist { white-space: nowrap; }
 .gps-dist { color: #9fd3ff; }
 .elev-profile { display: flex; gap: 8px; align-items: flex-end; }
 .elev-svg { display: block; flex-shrink: 0; }
