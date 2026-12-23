@@ -147,6 +147,59 @@ class OuterCurbTest(unittest.TestCase):
         self.assertEqual(roundabouts.outer_curbs(f, rs, roads.offset_polyline, roads.densify), [])
 
 
+class OuterWalkTest(unittest.TestCase):
+    """The entries' sidewalks go on round the ring (37.1160,-79.7197: they ended short of it, only the curb went on)."""
+
+    def runs(self, walk_of, r=22.0):
+        rs = ring_with_entries(r=r)
+        return rs, roundabouts.outer_runs(islands.find(rs)[0], rs, roads.offset_polyline, roads.densify, walk_of)
+
+    def test_a_run_joins_the_entries_sidewalks(self):
+        rs, runs = self.runs(lambda fid, sp, side: 2.5)
+        self.assertEqual([w for _r, w in runs], [2.5] * 3)
+        for run, w in runs:
+            for p in (run[0], run[-1]):
+                # its end's middle is where an entry's sidewalk has its middle, ENTRY_CLEAR_M off the ring's edge
+                off = min(abs(abs(p[0] * q[1, 1] - p[1] * q[1, 0]) / np.hypot(q[1, 0], q[1, 1]) - (4.5 + w / 2))
+                          for _f, _s, q, _l in rs[3:])
+                self.assertLess(off, 0.2)
+                self.assertAlmostEqual(float(np.hypot(p[0], p[1])), 22.0 + 3.15 + islands.ENTRY_CLEAR_M, delta=0.6)
+            curb = roads.offset_polyline(run, w / 2)
+            self.assertGreater(float(np.hypot(curb[:, 0], curb[:, 1]).min()), 22.0 + 3.15 - 0.25,
+                               "not on the ring's asphalt (its facets' sag)")
+
+    def test_only_where_a_sidewalk_comes(self):
+        plain = self.runs(None)[1]
+        self.assertEqual({w for _r, w in plain}, {roundabouts.OUTER_W})
+        for (a, _), (b, _) in zip(plain, self.runs(lambda fid, sp, side: 0.0)[1]):
+            np.testing.assert_array_equal(a, b)
+        # e0 (along +x) has one on its left only: the run that leaves it counter-clockwise
+        runs = self.runs(lambda fid, sp, side: 2.0 if (fid, side) == ("e0", 1) else 0.0)[1]
+        wide = [r for r, w in runs if w == 2.0]
+        self.assertEqual(len(wide), 1)
+        self.assertGreater(float(wide[0][:, 1].min()), 0.0, "the first quarter")
+
+    def test_the_tile_has_no_gap_between_a_sidewalk_and_the_ring(self):
+        from test_roads import FRAME, flat, features, rules
+        R, c = 22.0, 128.0
+        t = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+        ring = [(c + R * np.cos(a), c + R * np.sin(a)) for a in t] + [(c + R, c)]
+        arms = [[(c + R * math.cos(a), c + R * math.sin(a)), (c + (R + 80) * math.cos(a), c + (R + 80) * math.sin(a))]
+                for a in (0, math.pi / 2, math.pi, 3 * math.pi / 2)]
+        f = features([ring] + arms, ["tertiary"] * 5)
+        f.rules["oneway"] = rules([(0, 1.0)], "float")
+        walks = []
+        roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool), walks=walks)
+        mine = [w for w in walks if w.get("fid") == "ringcurb"]
+        streets = [w for w in walks if "pts" in w and w.get("fid") not in ("ringcurb", "island", "splitter")]
+        self.assertEqual(len(mine), 4)
+        for w in mine:
+            for p in (w["pts"][0], w["pts"][-1]):
+                gap = min(float(np.hypot(*(np.asarray(s["pts"])[[0, -1], :2] - p[:2]).T).min()) for s in streets)
+                self.assertLess(gap, 0.8, "its middle line ends where a street's sidewalk begins")
+                self.assertGreater(w["w"], 1.0)
+
+
 class EntryMarkTest(unittest.TestCase):
     def test_dashes_across_every_entry_in_czechia(self):
         rs = ring_with_entries()

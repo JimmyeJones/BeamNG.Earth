@@ -444,6 +444,21 @@ class LocalBundleTest(unittest.TestCase):
             self.assertEqual(got, want, "the same files from the kept index, no request")
             self.assertEqual(got, [("a.parquet", ["s3://o/a.parquet", "https://az/a.parquet"], 11)])
 
+    def test_a_shipped_index_is_kept_without_a_crawl(self):
+        """The app ships a newer release's index: kept from it, its catalogue (the schema) the one request."""
+        import overture
+        stac = FakeStac()
+        with tempfile.TemporaryDirectory() as cache, tempfile.TemporaryDirectory() as app, \
+                mock.patch.object(overture, "_stac_pairs", return_value=[("buildings", "building")]), \
+                mock.patch.object(overture, "BUNDLED", os.path.join(app, "overture_stac_{release}.json.gz")), \
+                mock.patch.object(overture, "effective", return_value=NEW):
+            rows = {"buildings/building": {"license": "ODbL", "files": [["a.parquet", [0, 0, 10, 10], ["s3://a"], 11]]}}
+            overture.write_bundle(overture.BUNDLED.format(release=NEW), NEW, rows)
+            self.assertEqual(overture.note_session(cache, stac), op.SUPPORTED_SCHEMAS[0])
+            self.assertEqual(stac.asked, [f"{op.STAC_ROOT}/{NEW}/catalog.json"])
+            self.assertEqual(op.read_bundle(op.local_bundle_path(cache, NEW), NEW), rows)
+            self.assertEqual(op.fallback(cache)[0], NEW)
+
     def test_note_session_refuses_another_schema(self):
         import overture
         stac = FakeStac()
