@@ -686,6 +686,7 @@ run(2)
 local gNormal = W.gravityAt(36.58, 4000)
 near(-env.gravity, gNormal, W.GRAVITY_EPS, 'override cleared: normal gravity')
 check(W.gravityLine():find('no server value', 1, true) ~= nil, 'gravity line: normal by latitude')
+check(W.gravityInfo().source == 'latitude', 'gravity info: the same for the page')
 local gmsg = { type = 'gravity', v = 1, g = gNormal + 0.0035, h = 3900, lat = 36.58, lon = -118.29, source = 'egm2008' }
 local gWant = W.gravityFrom(gmsg, 4000)
 W.onGravity(gmsg)
@@ -696,6 +697,16 @@ near(-env.gravity, gNormal + 2 * W.GRAVITY_STEP, 1e-9, 'server gravity: one step
 run(5)
 near(-env.gravity, gWant, 1e-12, 'server gravity reached (free air for the 100 m since)')
 check(W.gravityLine():find('EGM2008', 1, true) ~= nil, 'gravity line: EGM2008')
+check(W.gravityInfo().source == 'egm2008' and type(W.gravityInfo().value) == 'number', 'gravity info: EGM2008, a number')
+do   -- the wind's direction in the player's language
+  local i18n = require('beamngEarth/i18n')
+  local t, asked = i18n.t, {}
+  i18n.t = function(key, p, fallback) asked[key] = p or true return fallback end
+  W.statusLine()
+  i18n.t = t
+  local p = asked['weather.status.conditions']
+  check(p and asked['weather.compass.' .. p.direction:lower()], 'the status line: its compass point from the catalog')
+end
 local nGrav = env.calls.gravity
 W.onGravity({ g = 'x' })
 W.onGravity({ g = 1.62 })

@@ -6,6 +6,17 @@ export const MIN_Z = 2
 export const MAX_Z = 18          // server/maptiles.py MAX_Z
 export const MAX_LAT = 85.05112878
 
+// Where the 2D map was when its page went, for the page that comes right after it (KEEP_MS): the game's back on Esc takes
+// the page away and settings.lua shows it again. Any later one starts at the car, as before.
+export const KEEP_MS = 3000
+let keptView = null
+export function keepView(v, now) { keptView = { ...v, at: now } }
+export function takeView(now) {
+  const v = keptView
+  keptView = null
+  return v && now - v.at < KEEP_MS ? v : null
+}
+
 export function clampLat(lat) { return Math.max(-MAX_LAT, Math.min(MAX_LAT, lat)) }
 
 // longitude into -180..180

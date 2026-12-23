@@ -205,6 +205,11 @@ What changed in each release of BeamNG.Earth, newest first.
 - "Remove from my list" on the Add-ons page keeps the page open with the reason when it is refused; before, it went back to the list without a word. Not tested in the game yet.
 - 3D map: Esc closes an open menu, box, list or search first, and the map only when nothing is open. Not tested in the game yet.
 - The status bar no longer goes back to a street you already left when the names of a new region arrive late, and after a teleport it no longer shows the old place. Not tested in the game yet.
+- World map: in languages with longer words the buttons of the top bar no longer break into two lines over the GPS box, and the GPS box no longer runs under the places panel: both take another row where they need one. A place, an area or a player's name in the lists is readable in every language (its buttons go under it where there is no room beside it). Not tested in the game yet.
+- World map: "to next stop" no longer sticks to the time before it ("1 h 30 minto next stop"), here and on the 3D map. Not tested in the game yet.
+- World map: Esc with a menu, box or list open closes that alone, as on the 3D map: the map stays where it was. Not tested in the game yet.
+- The map key opens the map at the first press again after a level change with the map open. Not tested in the game yet.
+- The street lamp settings, the memory, cache and gravity lines, the connection word, the wind's direction and the short loading texts are now in all 13 languages. Not tested in the game yet.
 
 ## 1.11.5 beta (2026-12-20)
 

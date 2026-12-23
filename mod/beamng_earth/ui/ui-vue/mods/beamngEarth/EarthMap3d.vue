@@ -2,6 +2,7 @@
   <!-- the 3D map screen (map3d.lua): transparent over the game; the mouse moves the orbit camera (the UI takes it from
        the camera, as the vanilla big map's screen), the controls as the 2D map's -->
   <div class="earth-map3d" :dir="direction" tabindex="-1" ref="rootEl" @keydown.esc.stop="onEscape"
+       :style="{ '--map-top': topY + 'px', '--below-gps': gpsY + 'px' }"
        @keydown="onKey($event, true)" @keyup="onKey($event, false)"
        @mousedown="onDown" @wheel.prevent="onWheel" @contextmenu.prevent @click="ctx = null">
     <!-- the labels (map3dLabels.js: projected each frame from map3d.lua's camera, no overlaps, fading) -->
@@ -9,7 +10,7 @@
     <!-- the 2D map's top bar, menus and boxes, the same look and the same calls (the user, 2026-11-07: "overall try to
          make the ui almost the same on both maps"; "set waypoints by clicking on the map and have a right click menu
          like the 2d map") -->
-    <div class="map-top" @mousedown.stop @wheel.stop>
+    <div class="map-top" ref="topEl" @mousedown.stop @wheel.stop>
       <div class="map-title">{{ t('map3d.beamNGEarthMap') }} <span class="m3-mode" :title="t('map3d.the3DMapIsNew')">{{ t('map3d.experimentalBadge') }}</span></div>
       <div class="search">
         <input v-model="query" class="search-input" :placeholder="t('map3d.searchAddressesPlacesOrLat')" maxlength="120"
@@ -78,13 +79,13 @@
 
     <!-- the GPS destination (the 2D map's box) -->
     <div v-if="ms.gps" class="gps-stack" @mousedown.stop>
-      <div class="gps-chip">
+      <div class="gps-chip" ref="gpsEl">
         <div class="gps-chip-row">
           <span class="gps-name" :title="ms.gps.name || ''">{{ t('map3d.routeDestination', { ms: ms.gps.name || fmt(ms.gps.lat, ms.gps.lon) }) }}</span>
           <span v-if="ms.gps.planning" class="gps-dist">{{ t('map3d.planningRoute') }}</span>
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
             v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
-            v-if="ms.gps.queue"> {{ t('map.stops.next') }}</template></span>
+            v-if="ms.gps.queue">{{ ' ' + t('map.stops.next') }}</template></span>
           <span v-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
           <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">{{ t('map3d.show') }}</button>
           <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ criticalText("map3d.teleport", "Teleport") }}</button>
@@ -513,6 +514,29 @@ function onEscape() {
 }
 function to2d() { engineLua("beamngEarth_map3d.to2d()") }
 
+// The bars: the top one takes a second row where its buttons do not fit in one (German at 1280 px), the GPS box as many as
+// it needs; what is under them starts where they end (--map-top, --below-gps).
+const topEl = ref(null), gpsEl = ref(null)
+const topY = ref(56), gpsY = ref(100)
+let barObs = null
+function measureBars() {
+  topY.value = Math.max(56, 20 + ((topEl.value && topEl.value.offsetHeight) || 0))
+  gpsY.value = topY.value + ((gpsEl.value && gpsEl.value.offsetHeight) || 36) + 8
+}
+watch(gpsEl, (el, old) => {
+  if (barObs && old) barObs.unobserve(old)
+  if (barObs && el) barObs.observe(el)
+  measureBars()
+}, { flush: "post" })
+onMounted(() => {
+  measureBars()
+  if (!window.ResizeObserver) return
+  barObs = new ResizeObserver(measureBars)
+  if (topEl.value) barObs.observe(topEl.value)
+  if (gpsEl.value) barObs.observe(gpsEl.value)
+})
+onUnmounted(() => { if (barObs) barObs.disconnect() })
+
 onMounted(() => {
   layer = new LabelLayer(labelsEl.value)
   onResize()
@@ -567,7 +591,7 @@ onUnmounted(() => {
 /* the 2D map's (EarthMap.vue): copied so both screens look alike */
 .confirm { bottom: calc(6.5vh + 48px) !important; }
 .map-top {
-  position: absolute; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; align-items: flex-start; z-index: 10;
+  position: absolute; left: 12px; right: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; z-index: 10;
 }
 .map-title {
   padding: 7px 12px; background: rgba(0, 0, 0, 0.7); border-radius: 4px; font-weight: 600; white-space: nowrap;
@@ -576,7 +600,7 @@ onUnmounted(() => {
   display: flex; gap: 7px; align-items: center; padding: 7px 12px; background: rgba(0, 0, 0, 0.7);
   border-radius: 4px; white-space: nowrap; font-size: 13px;
 }
-.search { position: relative; flex: 1; max-width: 460px; }
+.search { position: relative; flex: 1; min-width: 240px; max-width: 460px; }
 .search-results {
   position: absolute; left: 0; right: 0; top: 36px; background: rgba(20, 22, 26, 0.95); border-radius: 4px; overflow: hidden;
 }
@@ -585,7 +609,7 @@ onUnmounted(() => {
 .result-coords { opacity: 0.6; font-size: 12px; }
 .search-msg { margin-top: 4px; padding: 5px 10px; font-size: 12px; background: rgba(0, 0, 0, 0.75); border-radius: 4px; }
 .map-btn {
-  padding: 7px 12px; min-width: 34px; font-size: 14px; color: #fff; cursor: pointer;
+  white-space: nowrap; padding: 7px 12px; min-width: 34px; font-size: 14px; color: #fff; cursor: pointer;
   background: rgba(0, 0, 0, 0.7); border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px;
 }
 .map-btn:hover { background: rgba(60, 60, 60, 0.9); }
@@ -606,13 +630,13 @@ onUnmounted(() => {
 .panel-sub { margin: 10px 0 5px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #9aa4ae; }
 .panel-sub:first-child { margin-top: 0; }
 .panel-item {
-  display: flex; gap: 8px; align-items: center; padding: 6px 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
-.item-text { flex: 1; min-width: 0; cursor: pointer; }
+.item-text { flex: 1 1 150px; min-width: 150px; cursor: pointer; }     /* (no room for the name beside the buttons: they go under it) */
 .item-text:hover .item-name { color: #ffc28a; }
 .item-name { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item-sub { font-size: 11px; color: #9aa4ae; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.item-btns { display: flex; gap: 4px; flex-shrink: 0; }
+.item-btns { display: flex; gap: 4px; flex-shrink: 0; margin-left: auto; }
 .panel-empty { padding: 6px 4px; font-size: 12px; color: #9aa4ae; }
 .search-result.active { background: rgba(224, 118, 28, 0.6); }
 .search-more .result-name { color: #ff9a3c; }
@@ -627,14 +651,14 @@ onUnmounted(() => {
 .ctx-item.disabled { opacity: 0.45; cursor: default; }
 .ctx-item.disabled:hover { background: none; }
 .gps-stack {
-  position: absolute; left: 10px; top: 56px; z-index: 6; display: flex; flex-direction: column; gap: 6px;
+  position: absolute; left: 10px; top: var(--map-top); max-width: calc(100% - 408px); z-index: 6; display: flex; flex-direction: column; gap: 6px;
   align-items: flex-start;
 }
 .gps-chip {
   display: flex; flex-direction: column; gap: 6px;
   padding: 5px 8px 5px 12px; font-size: 13px; background: rgba(15, 18, 22, 0.88); border: 1px solid #36a3ff; border-radius: 5px;
 }
-.gps-chip-row { display: flex; gap: 8px; align-items: center; }
+.gps-chip-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
 .gps-dist { color: #9fd3ff; }
 .gps-warn { color: #ffb08a; font-size: 12px; }
 .gps-stops { display: flex; flex-direction: column; gap: 3px; border-top: 1px solid #2a3a4a; padding-top: 5px; }
@@ -646,7 +670,7 @@ onUnmounted(() => {
 .stop-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-btn.small.stop-btn { padding: 1px 5px; font-size: 10px; }
 .map-notice {
-  position: absolute; left: 50%; top: 60px; transform: translateX(-50%); z-index: 9;
+  position: absolute; left: 50%; top: var(--map-top); transform: translateX(-50%); z-index: 9;
   padding: 7px 14px; background: rgba(120, 40, 30, 0.85); border-radius: 4px; font-size: 13px;
 }
 .map-toast {
@@ -668,7 +692,7 @@ onUnmounted(() => {
 .search-input:focus { border-color: #ff9a3c; }
 .search-input:focus { border-color: #ff9a3c; }
 .gps-stack {
-  position: absolute; left: 10px; top: 56px; z-index: 6; display: flex; flex-direction: column; gap: 6px;
+  position: absolute; left: 10px; top: var(--map-top); max-width: calc(100% - 408px); z-index: 6; display: flex; flex-direction: column; gap: 6px;
   align-items: flex-start;
 }
 .gps-chip {
@@ -683,7 +707,7 @@ onUnmounted(() => {
   display: flex; flex-direction: column; gap: 4px; padding: 5px 8px 6px 10px;
   background: rgba(15, 18, 22, 0.88); border: 1px solid #2a3a4a; border-radius: 5px;
 }
-.gps-chip-row { display: flex; gap: 8px; align-items: center; }
+.gps-chip-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
 .gps-name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gps-chip-row .map-btn, .gps-dist { white-space: nowrap; }
 .gps-dist { color: #9fd3ff; }
@@ -720,6 +744,7 @@ onUnmounted(() => {
 .m3-mode { margin-left: 6px; padding: 1px 6px; font-size: 11px; font-weight: 600; color: #1d2228; background: #ffb347;
   border-radius: 3px; vertical-align: 1px; }
 .m3-row { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
+.m3-row .map-btn { flex-shrink: 0; }
 .m3-places { min-width: 280px; max-height: 60vh; overflow-y: auto; }
 .m3-place { position: absolute; left: 12px; bottom: calc(6.5vh + 12px); padding: 6px 12px; color: #fff; background: rgba(0, 0, 0, 0.6);
   border-radius: 5px; min-width: 220px; }

@@ -942,6 +942,8 @@ function M.inNightWindow(t, s, e, ext)
   return t > s or t < e
 end
 
+local COMPASS_KEYS = { N = 'weather.compass.n', NE = 'weather.compass.ne', E = 'weather.compass.e', SE = 'weather.compass.se',
+  S = 'weather.compass.s', SW = 'weather.compass.sw', W = 'weather.compass.w', NW = 'weather.compass.nw' }
 function M.compass(deg)
   local names = { 'N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW' }
   return names[math.floor(((tonumber(deg) or 0) % 360) / 45 + 0.5) % 8 + 1]
@@ -2090,6 +2092,12 @@ function M.gravityLine()
   return (S.gravity and string.format('%.5f m/s2', S.gravity) or 'not set yet') .. ', ' .. src
 end
 
+-- The same for the page, which says it in the player's language: { off, default } or { value (nil: not set yet), source }.
+function M.gravityInfo()
+  if not M.GRAVITY_ENABLED then return { off = true, default = M.GRAVITY_DEFAULT } end
+  return { value = S.gravity, source = not lastGravity and 'latitude' or lastGravity.source == 'egm2008' and 'egm2008' or 'normal' }
+end
+
 -- environment.lua pushes the plain ground wind to EVERY car at any spawn / reset: all simple_traffic cars get ours again
 -- next frame (trafficwind.lua marks it; nothing happens without a wind of ours or without such a car).
 -- Still ours? the weather owns the wind while it writes it: not in manual, a mission, the quiet after someone's change,
@@ -2512,6 +2520,7 @@ function M.statusLine()
   local temperature = string.format('%.0f', tonumber(m.tempC) or tonumber(m.slTempC) or 0)
   local speed = string.format('%.0f', tonumber(w.ms) or 0)
   local direction = M.compass(w.fromDeg)
+  direction = i18n.t(COMPASS_KEYS[direction], nil, direction)
   local visibility = m.visM and string.format('%.0f km', m.visM / 1000) or '?'
   local english = M.PRESET_LABELS[m.preset]
   local condition = english and presetLabel(m.preset, english:lower()) or describeWeather(m.code)

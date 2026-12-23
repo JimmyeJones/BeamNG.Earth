@@ -1046,6 +1046,17 @@ do
   settings.onClientPostStartMission()
   T.check(not h.paused_ and not settings.mapPausedByUs(), 'a level start resumes')
   settings.mapOpened(false)
+  -- neither the controls nor the pause held (no big map mode, the game paused already): "open" ends all the same, or the
+  -- map key would only close a map that is gone
+  h.paused_ = true
+  settings.mapOpened(true)
+  T.check(settings.isMapOpen() and not settings.mapPausedByUs(), 'open, holding nothing')
+  settings.onClientPostStartMission()
+  T.check(not settings.isMapOpen() and h.paused_, 'a level start: the map is not open any more')
+  settings.mapOpened(true)
+  now = now + settings.MAP_LOST_S + 1
+  settings.onUpdate()
+  T.check(not settings.isMapOpen() and h.paused_, 'the map silent: not open any more')
   os.clock = realClock
   package.loaded['beamngEarth/simhold'] = savedHold
 end
