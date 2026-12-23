@@ -49,6 +49,7 @@ end
 -- tunnel's floor under the hill for a ray from inside the tube)
 local groundAt = function() return nil end
 function castRayStatic(from, dirv, len)
+  if dirv.z > -0.5 then return len end         -- (nothing stands on it)
   local g = groundAt(from.x, from.y, from.z)
   if not g or g > from.z or from.z - g > len then return nil end
   return from.z - g
@@ -459,6 +460,75 @@ commits = #received('commit_anchor')
 T.check(pumpUntil(function() return #received('commit_anchor') == commits + 1 end), 'commit (no car again)')
 T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed')
 T.check(#cam.puts == puts0 + 2, 'no car again: the camera moved at the commit and the placement')
+
+-- 7a. a car picked from the vehicle menu now is spawned under the camera: judged once its world is in (carplace.lua)
+do
+  local cp = require('beamngEarth/carplace')
+  T.check(cp.pending() == nil, 'no car: nothing to judge')
+  local v = setmetatable({ pos = vec3(3, 4, 1301) }, { __index = {
+    getId = function() return 77 end, getID = function() return 77 end, getJBeamFilename = function() return 'etk800' end,
+    getPosition = function(s) return s.pos end, getDirectionVector = function() return vec3(0, -1, 0) end,
+    getVelocity = function() return vec3(0, 0, 0) end, physics = function() end,
+    getSpawnWorldOOBB = function(s) return { getCenter = function() return vec3(s.pos.x, s.pos.y, s.pos.z + 0.7) end,
+      getHalfExtents = function() return vec3(0.95, 2.3, 0.7) end } end } })
+  local nav, roadsMod = require('beamngEarth/navgraph'), require('beamngEarth/roads')
+  local a0, s0, r0, m0, g0 = nav.appliedFor, roadsMod.settledFor, roadsMod.readyAround, rawget(_G, 'map'), groundAt
+  local e = { inNode = 'a', outNode = 'b', inRadius = 3.6, outRadius = 3.6 }
+  _G.map = { getMap = function() return { nodes = {
+    a = { pos = vec3(0, -300, 1300), radius = 3.6, links = { b = e } }, b = { pos = vec3(0, 300, 1300), radius = 3.6, links = {} } } } end }
+  groundAt = function(x) return x > 3.6 and 1299.4 or 1300 end          -- (the road's slab over the ground beside it)
+  roadsMod.settledFor, roadsMod.readyAround = function() return true end, function() return true end
+  nav.appliedFor = function() return false end
+  local n = calls.safeTeleport or 0
+  veh = v
+  core.onVehicleSpawned(77)
+  frames(40)
+  T.check(cp.pending() ~= nil and cp.pending().fresh and (calls.safeTeleport or 0) == n, 'the picked car waits for the road graph')
+  nav.appliedFor = function() return true end
+  _G.MPVehicleGE = { isOwn = function() return false end }
+  frames(20)
+  T.check((calls.safeTeleport or 0) == n, "BeamMP: another player's car is not moved")
+  _G.MPVehicleGE = { isOwn = function(id) return id == 77 end }
+  frames(20)
+  T.check((calls.safeTeleport or 0) == n + 1 and cp.pending() == nil, '... the own one is, once')
+  T.check(math.abs(v.pos.x) < 3.6 - 0.95 + 0.01, string.format('... into a lane (x %.1f)', v.pos.x))
+  frames(40)
+  T.check((calls.safeTeleport or 0) == n + 1, '... and then left alone')
+  _G.MPVehicleGE, _G.map, groundAt = nil, m0, g0
+  nav.appliedFor, roadsMod.settledFor, roadsMod.readyAround = a0, s0, r0
+  veh = nil
+  frames(2)
+end
+
+-- 7b. the connection lost under a teleport: asked again after the next hello, instead of the old place's resync
+do
+  local hello = { type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0',
+    sessionId = 's1b', farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'terrain' }
+  core.teleport(43.0, -108.0)
+  local first = last('prepare_anchor')
+  local hellos, asked = #received('hello'), #received('prepare_anchor')
+  core.reconnect()
+  T.check(pumpUntil(function() return #received('hello') == hellos + 1 end), 'dropped: connected again by itself')
+  T.check(st.pending == nil and #received('prepare_anchor') == asked, 'nothing asked before the hello')
+  serverSend(hello)
+  T.check(pumpUntil(function() return #received('prepare_anchor') == asked + 1 end), 'asked after it')
+  local again = last('prepare_anchor')
+  T.check(again.purpose == 'teleport' and again.lat == first.lat and again.lon == first.lon and again.cx == first.cx
+    and again.px == first.px and again.requestId ~= first.requestId, 'the teleport lost with the connection, the same place')
+  answer(1300)
+  commits = #received('commit_anchor')
+  T.check(pumpUntil(function() return #received('commit_anchor') == commits + 1 end) and st.resync == false, '... and made')
+  frames(20)
+  -- no teleport under way: the place itself
+  hellos, asked = #received('hello'), #received('prepare_anchor')
+  core.reconnect()
+  pumpUntil(function() return #received('hello') == hellos + 1 end)
+  serverSend(hello)
+  T.check(pumpUntil(function() return #received('prepare_anchor') == asked + 1 end)
+    and last('prepare_anchor').purpose == 'resync', 'a drop with none under way: the world asked for again round the player')
+  answer(1300)
+  frames(20)
+end
 
 -- 8. the level start's terrain fails to import (commitTeleport: no terrain in the answer): nothing is on its way and
 -- there is no ground, so Go must not stay greyed (another place may be asked)

@@ -38,6 +38,47 @@ class FootLimitsTest(unittest.TestCase):
         got = railways._foot_limits(self.xy, self.side, self.foot, other, [road])
         np.testing.assert_allclose(got, self.foot)
 
+    @staticmethod
+    def _every_segment(xy, side, foot, others, crossers):
+        """The limits by every point against every segment of every line, as before kernel 860."""
+        lim = np.array(foot, np.float64)
+        lines = [(c[0], c[1] + railways.ROAD_FOOT_CLEAR_M) for c in crossers]
+        lines += [(xy_, railways.DECK_HALF_M + railways.RAIL_FOOT_CLEAR_M) for _f, xy_ in others]
+        for line, extra in lines:
+            a, d = line[:-1], np.diff(line, axis=0)
+            for i, p in enumerate(xy):
+                t = np.clip(((p - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-9), 0.0, 1.0)
+                q = a + d * t[:, None]
+                v = np.hypot(*(q - p).T)
+                k = int(np.argmin(v))
+                edge = v[k] - extra
+                if (q[k] - p) @ side[i] > 0.0 and 0.0 < edge < lim[i]:
+                    lim[i] = edge
+        return np.maximum(lim, railways.BALLAST_TOP_M + 0.01)
+
+    def test_the_segments_near_a_point_give_what_every_segment_gives(self):
+        """A yard's tracks and roads beside, across and far off, short segments and long ones (kernel 860's grid)."""
+        rng = np.random.default_rng(7)
+        clipped = 0
+        for _ in range(12):
+            n = 120
+            x = np.arange(n) * 2.0 + rng.uniform(-300, 300)
+            xy = np.column_stack((x, 3.0 * np.sin(x / 40.0) + rng.uniform(-300, 300)))
+            side = np.tile([0.0, rng.choice([-1.0, 1.0])], (n, 1))
+            foot = rng.uniform(2.4, 6.0, n)
+
+            def line(k):
+                a = xy[rng.integers(n)] + rng.uniform(-12, 12, 2)
+                h = rng.uniform(0, 2 * np.pi)
+                s = np.linspace(-1, 1, k)[:, None] * rng.uniform(5, 400)
+                return a + s * [np.cos(h), np.sin(h) * rng.choice([0.02, 1.0])]
+            others = [(str(j), line(int(rng.integers(2, 60)))) for j in range(25)]
+            crossers = [(line(int(rng.integers(2, 40))), rng.uniform(1.5, 9.0), 0.0) for _ in range(8)]
+            got = railways._foot_limits(xy, side, foot, others, crossers)
+            np.testing.assert_allclose(got, self._every_segment(xy, side, foot, others, crossers), rtol=0, atol=1e-9)
+            clipped += int((np.asarray(got) < foot).sum())
+        self.assertGreater(clipped, 100)
+
 
 if __name__ == "__main__":
     unittest.main()

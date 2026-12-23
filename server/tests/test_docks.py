@@ -117,6 +117,59 @@ class DockTest(unittest.TestCase):
         self.assertGreater(v[:, 2].min(), 0.0)          # (no piles)
         self.assertTrue(boxes and all(b[0] < b[3] and b[1] < b[4] and b[2] < b[5] for b in boxes))
 
+    def decks(self, md, water, elev, boxes):
+        """The upward faces' area (m2) each tile draws."""
+        out = []
+        for b in boxes:
+            got = docks.mesh(FRAME, md, water, elev, b, (b[0], b[1], 0.0), collide=True)
+            tri = np.asarray(got[0], np.float64)[np.asarray(got[1]).reshape(-1, 3)] if got is not None else np.zeros((0, 3, 3))
+            n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]) / 2.0
+            out.append(float(n[n[:, 2] > 0.05, 2].sum()))
+        return out
+
+    def everywhere(self, *a, **k):
+        md = MD(*a, **k)
+
+        class C:
+            pass
+
+        def cell(key, layers=(), kind="demand"):
+            c = C()
+            c.layers = {n: md.layers.get(n) for n in layers}
+            return c
+        md.cell = cell
+        return md
+
+    TILES = [(-128.0, -128.0 + 256.0 * k, 128.0, 128.0 + 256.0 * k) for k in range(4)]
+
+    def test_a_long_pier_is_whole_across_its_tiles(self):
+        """(a straight level run was one piece from what one tile saw to what another did)"""
+        water, elev = world(level=0.0, land=4.5)
+        street = layer("road", [(LINE, [(-60, 450), (60, 450)])], ["residential"], subtype=["road"])
+        for roads, gap in ((None, 0.0), (street, 1.0)):
+            md = self.everywhere([(LINE, [(10, -20), (10, 700)])], roads=roads)
+            got = self.decks(md, water, elev, self.TILES)
+            wide = docks.TALL_WIDTH_M
+            self.assertAlmostEqual(got[1], 256.0 * wide, delta=9 * wide)      # (each tile its own length of it)
+            self.assertAlmostEqual(got[3], 60.0 * wide, delta=9 * wide)
+            whole = self.decks(md, water, elev, [(-600.0, -200.0, 600.0, 1000.0)])[0]
+            self.assertAlmostEqual(sum(got), whole, delta=0.5)
+            self.assertEqual(whole < 699.0 * wide, bool(gap))
+
+    def test_an_outline_is_the_same_in_every_tile(self):
+        """Its corners' heights, and whether a street runs over it (its tiles by the street left it out, the others
+        drew the rest)."""
+        ring = [(-20, -20), (40, -20), (40, 600), (-20, 600), (-20, -20)]
+        water, elev = world(level=0.0, land=5.5)
+        md = self.everywhere([(POLY, ring)])
+        zs = [docks.layout(FRAME, md, water, elev, b)[0][2] for b in self.TILES[:3]]
+        self.assertGreater(np.ptp(zs[0]), 1.0)                               # (it ramps at the shore)
+        for z in zs[1:]:
+            np.testing.assert_array_equal(z, zs[0])
+        street = layer("road", [(LINE, [(10, 520), (10, 590)])], ["residential"], subtype=["road"])
+        md = self.everywhere([(POLY, ring)], roads=street)
+        self.assertEqual(self.decks(md, water, elev, self.TILES[:3]), [0.0] * 3)
+
     def test_top_faces_up(self):
         water, elev = world()
         md = MD([(LINE, [(-50, 30), (50, 30), (50, 60)]), (POLY, [(-20, 60), (-20, 40), (20, 40), (20, 60)])])

@@ -576,6 +576,26 @@ class RailwayTest(unittest.TestCase):
             same = railways.tile_mesh(FRAME, 0, 0, [f], gentle)
         np.testing.assert_array_equal(same[0], full[0])
 
+    def test_a_yard_asks_for_its_ground_all_at_once(self):
+        """Norfolk's Lambert's Point: ~950 calls of the graded ground for a tile's 250 tracks, a few points each, every
+        one paying for the whole plan set again (half the tile's 26 CPU-s, 2026-12-22). The calls do not grow with the
+        tracks, nor with a second pass over them for the budget (ROW_THIN); each point's height is still its own."""
+        def hilly(p):
+            p = np.asarray(p, float)
+            return 5.0 + 0.004 * p[:, 0] + 0.8 * np.sin(p[:, 1] / 3.0)
+
+        def calls(n, budget):
+            f = features([[(-50.0, 20.0 + 6.0 * k), (300.0, 20.0 + 6.0 * k)] for k in range(n)], ["standard_gauge"] * n,
+                         subtypes=["rail"] * n)
+            asked = []
+            with unittest.mock.patch.object(railways, "TILE_VERTS_MAX", budget):
+                self.assertIsNotNone(railways.tile_mesh(FRAME, 0, 0, [f], lambda p: (asked.append(len(p)), hilly(p))[1]))
+            return len(asked)
+        # (the beds', the sides' near, far and clipped feet)
+        self.assertLessEqual(calls(2, 150000), 4)
+        self.assertLessEqual(calls(20, 150000), 4)
+        self.assertLessEqual(calls(20, 25000), 4, "the second pass draws the parts the first one laid")
+
     def test_roads_and_trams_are_not_tracks(self):
         f = features([[(0.0, 50.0), (200.0, 50.0)], [(0.0, 80.0), (200.0, 80.0)]], ["residential", "tram"],
                      subtypes=["road", "rail"])

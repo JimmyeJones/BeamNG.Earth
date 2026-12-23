@@ -6,6 +6,7 @@ import sys
 import types
 import unittest
 import unittest.mock
+import weakref
 
 import numpy as np
 
@@ -221,6 +222,27 @@ class DrawnCoreTest(unittest.TestCase):
                                                lambda f: (specs, [()]) if f is a else (wide, [()])):
                 got = g._cores(f, specs)[0][0]
             self.assertAlmostEqual(got[0], grading.flat_half(wide[0]))
+
+    def test_a_layer_read_again_never_gets_another_layer_s_widths(self):
+        """The neighbours are held weakly: a layer let go of during the loop left its id to the next one read, and that
+        one took its widths (an IndexError where it had fewer roads)."""
+        n = 12
+        f = features([[(0.0, 50.0 * i), (300.0, 50.0 * i)] for i in range(n)], ["residential"] * n)
+        specs = roads.road_specs(f)
+        g = self.planner(f)
+
+        class Layer:
+            pass
+        asked = []
+
+        def town_specs(layer):
+            asked.append(weakref.ref(layer))
+            return specs[:1], [()]
+        with unittest.mock.patch.object(roads, "_context_layers", lambda feats, i, r: [Layer()]), \
+                unittest.mock.patch.object(roads, "_ctx_copies", lambda ctx, fid: [(c, 0) for c in ctx]), \
+                unittest.mock.patch.object(g, "_town_specs", town_specs):
+            g._cores(f, specs)
+        self.assertEqual(len(asked), n, "every layer asked for its own widths")
 
     @staticmethod
     def fitted(y, z, half, rid, fit=None):

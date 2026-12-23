@@ -295,6 +295,24 @@ class ListenTest(Base):
         self.assertEqual(serverport.read(root), (port, "a" * 32), "its file stays")
         self.assertIsNone(serverport.blocker(serverport.folder(self.b), quick), "another folder starts")
 
+    def test_a_server_that_ends_while_it_is_asked(self):
+        """An old server still closing (the app quit and started again at once): silent, then gone. Never "stuck"."""
+        root = serverport.folder(self.a)
+        quick = functools.partial(serverport.ask, timeout=0.3, hello_after=0.1)
+
+        def closing():
+            p = self.other_process(root, f"sp.publish({root!r}, 50001, 'a' * 32)")
+            self.assertTrue(serverport.held(root))
+            t = threading.Timer(1.0, p.kill)
+            t.start()
+            self.addCleanup(t.join)
+        with mock.patch.object(serverport, "STUCK_S", 4.0), mock.patch.object(serverport, "TAKE_S", 0.2):
+            closing()
+            self.assertIsNone(serverport.blocker(root, quick), "the launcher starts its server")
+            closing()
+            f = Fake(self.lp, self.a).start()
+            self.assertEqual(serverport.read(root), (f.port, f.server_id), "the server takes the folder")
+
     def test_a_folder_without_locks(self):
         with mock.patch.object(serverport, "_lock", lambda f: None):
             f = Fake(self.lp, self.a).start()
