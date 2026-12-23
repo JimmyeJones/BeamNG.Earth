@@ -1139,6 +1139,12 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
             out.close()         # (the child has its own handle of the log)
         except OSError:
             pass
+    if IS_WIN and KILL_JOB:     # (ended with this launcher, and stopped as exactly its own processes: stop_server)
+        try:
+            import bmplaunch
+            bmplaunch.tie_to_app(proc, breakaway=True)
+        except Exception:
+            pass
     try:
         threading.Thread(target=echo_server_log, args=(log_path, proc), daemon=True).start()
     except Exception as e:      # (RuntimeError "can't start new thread", MemoryError: the log file still has it all)
@@ -1410,7 +1416,8 @@ def stop_server(proc):
                     return
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-            if taskkill_tree(proc.pid, timeout=10) is None:  # (not started or timed out: the kill below, as before)
+            import bmplaunch    # (by its job, exactly its own processes; without one, its tree by parent ids)
+            if not bmplaunch.end_tied(proc) and taskkill_tree(proc.pid, timeout=10) is None:  # (not started or timed out: the kill below, as before)
                 raise subprocess.TimeoutExpired("taskkill", 10)
         else:
             signal_group(proc, signal.SIGTERM)  # (only while unreaped: a follower may reap it meanwhile, round 8)

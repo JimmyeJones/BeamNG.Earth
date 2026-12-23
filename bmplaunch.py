@@ -492,14 +492,13 @@ def start(exe, user_dir, log_path, user_path=False):
     return proc
 
 
-_JOB = None     # Windows: the job BeamMP's launcher runs in (its handle open for the app's life, closed at its end)
-
-
-def tie_to_app(proc):
-    """Windows: BeamMP's launcher (and whatever it starts) in a job object that ends it when this app ends, however it
-    ends: a closed console window gives the app no time for its own stop. It kept running after BeamNG.Earth was
-    closed, Steam showing the game as running and the cache's files held open (GitHub #727). True when tied."""
-    global _JOB
+def tie_to_app(proc, breakaway=False):
+    """Windows: proc (and whatever it starts) in a job object of its own that ends it when this app ends, however it
+    ends: a closed console window gives the app no time for its own stop. BeamMP's launcher kept running after
+    BeamNG.Earth was closed, Steam showing the game as running and the cache's files held open (GitHub #727). The job
+    also names exactly the processes proc started, for the stop (end_tied); its handle is kept with proc and never
+    closed before the app ends. breakaway: a process proc starts for good (updates.open_page's browser) may leave it.
+    True when tied."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -521,24 +520,38 @@ def tie_to_app(proc):
             _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", IoCounters),
                         ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
                         ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
-        if _JOB is None:
-            job = k32.CreateJobObjectW(None, None)
-            if not job:
-                return False
-            info = Extended()
-            info.BasicLimitInformation.LimitFlags = 0x2000          # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if not k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info)):
-                k32.CloseHandle(wintypes.HANDLE(job))
-                return False                                        # (9: JobObjectExtendedLimitInformation)
-            _JOB = job
-        h = k32.OpenProcess(0x0001 | 0x0100, False, proc.pid)      # PROCESS_TERMINATE | PROCESS_SET_QUOTA
-        if not h:
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
             return False
-        try:
-            return bool(k32.AssignProcessToJobObject(wintypes.HANDLE(_JOB), wintypes.HANDLE(h)))
-        finally:
-            k32.CloseHandle(wintypes.HANDLE(h))
+        info = Extended()       # (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, _BREAKAWAY_OK; 9: JobObjectExtendedLimitInformation)
+        info.BasicLimitInformation.LimitFlags = 0x2000 | (0x0800 if breakaway else 0)
+        tied = False
+        if k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info)):
+            h = k32.OpenProcess(0x0001 | 0x0100, False, proc.pid)      # PROCESS_TERMINATE | PROCESS_SET_QUOTA
+            if h:                                       # (its pid is its own while proc's handle is open)
+                tied = bool(k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(h)))
+                k32.CloseHandle(wintypes.HANDLE(h))
+        if tied:
+            proc.__dict__["_tied_job"] = job
+        else:
+            k32.CloseHandle(wintypes.HANDLE(job))
+        return tied
     except Exception:           # (never the start's business: the app's own stop still ends it)
+        return False
+
+
+def end_tied(proc):
+    """Windows: every process in proc's own job (tie_to_app) ended at once; False when it has none or Windows refused.
+    Exactly what proc started: taskkill /T goes by parent process ids, which Windows gives to other programs again."""
+    job = getattr(proc, "__dict__", {}).get("_tied_job")
+    if not job:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        return bool(k32.TerminateJobObject(wintypes.HANDLE(job), 1))
+    except Exception:
         return False
 
 
@@ -584,7 +597,8 @@ def stop(proc):
         return
     try:
         if IS_WIN:      # (with what it started: a self-updated launcher runs on as its child, GitHub #727)
-            if taskkill_tree(proc.pid, timeout=10) is None:  # (not started or timed out: the kill below, as before)
+            # (by its job, exactly its own processes; without one, its tree by parent ids)
+            if not end_tied(proc) and taskkill_tree(proc.pid, timeout=10) is None:  # (not started or timed out: the kill below, as before)
                 raise subprocess.TimeoutExpired("taskkill", 10)
         else:
             proc.terminate()
