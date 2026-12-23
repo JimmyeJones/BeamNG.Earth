@@ -1370,7 +1370,8 @@ end
 -- that point that may be driven the route's way, facing that way, on the ground. Returns true when it was placed.
 recoverAhead = function(e, nodes, i, t)
   local veh = playerVeh()
-  if not veh then return false end
+  -- (never another player's car the camera is on in BeamMP)
+  if not veh or not require('beamngEarth/simhold').own(veh) then return false end
   local n = #e.x
   local s = math.min(e.cum[i] + t * (e.cum[i + 1] - e.cum[i]) + M.AUTO_RECOVER_M, e.cum[n])
   -- (never on or past a ferry: short of its terminal, none if the car is there already)

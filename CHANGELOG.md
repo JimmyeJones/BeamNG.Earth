@@ -29,6 +29,10 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Fixed
 - Houses on slopes no longer stand too tall over a blank wall. Where the ground falls more than about 1 m under a house, its height now counts from the ground it was measured from; the lower storey shows windows on the downhill side, and front doors and porches there reach the ground or get steps. Houses on flat ground are unchanged.
 - Fast two-lane country roads in the Americas that the map calls "unclassified" now have their yellow centre line, like the road they continue.
+- A teleport onto a bridge now puts the car on the bridge. Until the bridge was loaded, the car was set on the ground or the water under it, and it stayed there (for example on the Chesapeake Bay Bridge-Tunnel). Now it moves up onto the deck, into a lane, as soon as the bridge is solid; a message says so if the bridge does not load.
+- BeamMP: while you watch another player's car, the mod no longer stops, moves or sets back that car on your screen. A teleport moves your own car.
+- A car that the mod holds until its ground has loaded is let go when you change or delete the car, or leave the level. The game no longer stays paused, and in BeamMP the car no longer stays without gravity or falls out of the hold when the weather changes.
+- On a very busy PC, a search or a map layer whose question could not be sent no longer waits forever: the search and "Nearest station" say that there was no answer, and the station and power plant icons are asked for again.
 - Saved areas: adding or removing an area while its size is being counted no longer leaves a wrong total, or a wrong "enough room" answer, for up to 10 minutes.
 - BeamMP: the soft slow-down no longer brakes another player's car while you are watching it.
 - Starting BeamNG.Earth again right after closing it no longer reports the old world server as stuck while it is still closing.

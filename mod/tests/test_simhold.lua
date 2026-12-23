@@ -46,7 +46,40 @@ T.check(car.vel == 3, 'let go: tick does nothing')
 H.pause(true)
 car.vel = 3
 H.tick()
-T.check(car.vel == 3 and car.cmds[1] == 'obj:setGravity(0)', 'a gravity-off hold (a drop): tick leaves it')
+T.check(car.vel == 0 and car.cmds[1] == 'obj:setGravity(0)' and #car.cmds == 1, 'a gravity-off hold (a drop): kept still too')
+-- the weather sets every car's gravity (core_environment.setGravity), a reset its own: off again soon
+car.cmds = {}
+for _ = 1, 20 do H.tick() end
+T.check(car.cmds[1] == 'obj:setGravity(0)' and #car.cmds == 1, 'its gravity sent off again a few times a second')
 H.pause(false)
+
+-- the held car deleted: no hold any more (it stayed "paused" for good)
+H.pause(true)
+local was = car.id
+car.id = 8
+T.check(not H.paused() and not H.carHeld(), 'the held car deleted: nothing held')
+H.tick()
+car.id = was
+
+-- the camera on another player's car: ours is held, never that one, nor the game
+local other = setmetatable({ id = 9, cmds = {}, vel = 5 }, { __index = car })
+getObjectByID = function(id) return id == car.id and car or id == 9 and other or nil end
+getAllVehicles = function() return { other, car } end
+getPlayerVehicle = function() return other end
+MPVehicleGE = { isOwn = function(id) return id == 7 end, getVehicles = function() return { { gameVehicleID = 9, ownerID = 4 } } end }
+car.cmds, car.vel = {}, 5
+H.pause(true)
+T.check(#other.cmds == 0 and other.vel == 5, "another player's car: not held")
+T.check(H.carHeld() and car.cmds[1] == 'obj:setGravity(0)' and car.vel == 0, '... our own is')
+H.reset()
+T.check(car.cmds[2] == 'obj:setGravity(-9.81)' and not H.carHeld(), 'reset: let go')
+getAllVehicles = function() return { other } end
+H.pause(true)
+T.check(not H.paused() and not pausedSim and #other.cmds == 0, 'none of our own: nothing held, the game runs on')
+T.check(not H.own(other) and H.own(car), 'own')
+other.id = 10
+T.check(H.own(other), 'a car no player is known to own yet (just spawned): ours')
+MPVehicleGE = nil
+T.check(H.own(other), 'single player: ours')
 MPCoreNetwork = nil
 T.done('test_simhold')

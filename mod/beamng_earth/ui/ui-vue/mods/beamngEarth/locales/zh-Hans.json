@@ -528,6 +528,7 @@
   "multiplayer.recommendTitle": "此服务器使用 BeamNG.Earth",
   "multiplayer.tabHelp": "BeamNG.Earth 服务器。服务器国家或地区：由 DB-IP 提供 IP 地理定位（db-ip.com，CC BY 4.0）",
   "navigation.arrived": "已到达：{name}",
+  "navigation.bridgeMissing": "此处的桥梁未能加载：您现在位于桥下。请再次传送到此处重试。",
   "navigation.damage": "已关闭自动驾驶：车辆受损",
   "navigation.destination": "目的地",
   "navigation.evCharger": "充电站",

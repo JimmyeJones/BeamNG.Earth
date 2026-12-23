@@ -528,6 +528,7 @@
   "multiplayer.recommendTitle": "이 서버는 BeamNG.Earth를 사용합니다",
   "multiplayer.tabHelp": "BeamNG.Earth 서버. 서버 국가: DB-IP의 IP 지리 위치 정보(db-ip.com, CC BY 4.0)",
   "navigation.arrived": "{name} 도착",
+  "navigation.bridgeMissing": "이곳의 다리를 불러오지 못해 다리 아래에 있습니다. 다시 시도하려면 이곳으로 다시 순간이동하세요.",
   "navigation.damage": "자동 주행 해제: 차량이 손상되었습니다",
   "navigation.destination": "목적지",
   "navigation.evCharger": "전기차 충전소",

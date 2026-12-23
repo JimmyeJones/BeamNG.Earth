@@ -530,6 +530,7 @@
   "multiplayer.recommendTitle": "Este servidor usa o BeamNG.Earth",
   "multiplayer.tabHelp": "Servidores do BeamNG.Earth. Países dos servidores: geolocalização por IP da DB-IP (db-ip.com, CC BY 4.0)",
   "navigation.arrived": "Chegou a {name}",
+  "navigation.bridgeMissing": "A ponte aqui não foi carregada: está por baixo dela. Teletransporte-se para aqui de novo para tentar outra vez.",
   "navigation.damage": "Condução automática desativada: o carro está danificado",
   "navigation.destination": "destino",
   "navigation.evCharger": "Posto de carregamento elétrico",

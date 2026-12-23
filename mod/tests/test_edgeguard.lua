@@ -504,4 +504,27 @@ T.check(edgeguard.groundBelow(vec3(0, 0, 0)) == nil, 'a miss (the full length): 
 function castRayStatic(from, d, len) return edgeguard.RAY_UP + 0.4 end
 T.near(edgeguard.groundBelow(vec3(0, 0, 0)), 0.4, 1e-12, 'a hit: the height above the ground')
 
+-- another player's car (BeamMP, the camera on it): never held nor set back; another car or none: the hold lets go
+do
+  local mp, own = nil, { [1] = true }
+  MPVehicleGE = { isOwn = function(id) return own[id] == true end, getVehicles = function() return { { gameVehicleID = 2, ownerID = 9 } } end }
+  local function at(id) local v = newVeh(BOX[3] - 16, 0, GROUND_Z + 0.5, 20, 0); function v:getID() return id end; return v end
+  local g, theirs, ours = edgeguard.new(), at(2), at(1)
+  simTimeAuthority.paused = false
+  g.lastX, g.lastY, g.lastT = theirs.pos.x - 0.4, 0, 0
+  T.check(edgeguard.update(g, theirs, BOX, 0.02) == 'off' and not simTimeAuthority.paused, "another player's car at the edge: not held")
+  theirs.pos = vec3(BOX[3] + 5, 0, GROUND_Z - 10)
+  g.lastGroundZ, g.lastGroundT = GROUND_Z, 0.02
+  local n = #teleports
+  edgeguard.update(g, theirs, BOX, 0.04)
+  T.check(#teleports == n, '... nor set back')
+  g.lastT = nil
+  edgeguard.update(g, ours, BOX, 0.06)
+  g.lastX, g.lastY, g.lastT = ours.pos.x - 0.4, 0, 0.06
+  T.check(edgeguard.update(g, ours, BOX, 0.08) == 'hold' and simTimeAuthority.paused, 'our own: held')
+  edgeguard.update(g, theirs, BOX, 0.10)
+  T.check(not simTimeAuthority.paused and not g.pausedByUs, 'the camera on another car: let go')
+  MPVehicleGE = nil
+end
+
 T.done('test_edgeguard')

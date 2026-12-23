@@ -142,6 +142,19 @@ local function search(purpose, lat, lon, kind)
   pending[id] = { purpose = purpose, lat = lat, lon = lon, kind = kind, deadline = M.now() + M.NEAR_TIMEOUT_S }
 end
 
+-- No answer came for a search (lost on the way, the app busy or gone): the player who asked is told.
+function M.noAnswer(req)
+  if req.best then return finish(req, req.best) end
+  if req.purpose == 'nearest' then M.say(i18n.t('common.companionTimeout', nil, 'No answer from the companion server')) end
+end
+
+-- Question id never went out (core.lua, net.ANSWERED): its search ends so, the world map's gets an error.
+function M.onLost(id, text)
+  local req = pending[id]
+  pending[id] = nil
+  if req then M.noAnswer(req) else results[id] = { items = {}, error = text } end
+end
+
 function M.onStations(msg)
   local req = msg and pending[msg.id]
   if not req then
@@ -191,6 +204,11 @@ function M.onUpdate()
       else keep[#keep + 1] = req end
     end
     waiting = keep
+  end
+  if next(pending) then
+    for id, req in pairs(pending) do
+      if now >= req.deadline then pending[id] = nil; M.noAnswer(req) end
+    end
   end
   if now < checkAt then return end
   local st, pl = player()

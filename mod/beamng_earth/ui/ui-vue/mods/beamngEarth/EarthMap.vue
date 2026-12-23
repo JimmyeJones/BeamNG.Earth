@@ -1351,6 +1351,7 @@ watch(evOn, on => store("beamngEarth.map.ev", on ? "1" : "0"), { flush: "sync" }
 const stationName = station => station.name || t(station.kind === "ev" ? "navigation.evCharger" : "navigation.fuelStation")
 const stationItems = shallowRef([])
 const STATION_ASK_MS = 400, STATION_PARTIAL_MS = 2000, STATION_POLL_MS = 150, STATION_POLL_TRIES = 140
+const OVERLAY_RETRY_MS = 5000        // (stations, power plants: no answer or no connection, asked again)
 const NEAR_FROM_HERE_MS = 20000     // the right-click search's limit (finder.lua NEAR_TIMEOUT_S)
 let stationTimer = null
 const mapSlot = { seq: 0, timer: null }, nearSlot = { seq: 0, timer: null }    // (the map's refresh and a right-click
@@ -1388,7 +1389,8 @@ function askMapStations() {
   const v = view.value, kinds = stationKinds()
   if (!kinds.length || v.z < ms.ICON_Z) { stationItems.value = []; return }
   askStations(mapSlot, v.lat, v.lon, ms.radiusKm(v, w.value, h.value), kinds, "map", res => {
-    if (!res) return
+    // (no answer: the icons shown stay, asked again)
+    if (!res || res.error) { scheduleStations(OVERLAY_RETRY_MS); return }
     stationItems.value = toArray(res.items)
     if (res.partial) scheduleStations(STATION_PARTIAL_MS)
   })
@@ -1413,13 +1415,15 @@ function askPlants() {
   if (!plantsOn.value || v.z < mp.ICON_Z) { plantItems.value = []; return }
   const gen = ++plantGen
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlants and beamngEarth_settings.uiPlants(${luaNum(v.lat)}, ${luaNum(v.lon)}, ${luaNum(mp.radiusKm(v, w.value, h.value))}) or nil`, r => {
-    if (gen !== plantGen || !r || !r.id) return
+    if (gen !== plantGen) return
+    if (!r || !r.id) { schedulePlants(OVERLAY_RETRY_MS); return }
     let tries = 0
     const poll = () => {
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlantsResult(${r.id}) or nil`, res => {
         if (gen !== plantGen) return
-        if (res) { plantItems.value = toArray(res.items); return }
-        if (++tries < STATION_POLL_TRIES) plantPoll = setTimeout(poll, STATION_POLL_MS)
+        if (res && !res.error) { plantItems.value = toArray(res.items); return }
+        if (!res && ++tries < STATION_POLL_TRIES) plantPoll = setTimeout(poll, STATION_POLL_MS)
+        else schedulePlants(OVERLAY_RETRY_MS)
       })
     }
     plantPoll = setTimeout(poll, STATION_POLL_MS)
@@ -1431,7 +1435,7 @@ function schedulePlants(ms_) {
 }
 watch([view, w, h], () => { if (plantsOn.value) schedulePlants(PLANT_ASK_MS) })
 watch(plantsOn, () => schedulePlants(0), { immediate: true })
-onUnmounted(() => { clearTimeout(plantTimer); clearTimeout(plantPoll) })
+onUnmounted(() => { plantGen++; clearTimeout(plantTimer); clearTimeout(plantPoll) })
 const plantMarkers = computed(() => {
   const v = view.value
   const shown = mp.visible(plantItems.value, v.z)
@@ -1481,7 +1485,7 @@ function ctxNearest() {
   showToast(t('map.findingStation'))
   ms.nearSearch(nearSearchState, cb => askStations(nearSlot, c.lat, c.lon, ms.R_KM_MAX, kinds, "near", cb), res => {
     const best = res && toArray(res.items)[0]
-    if (!best) { showToast(res && res.error ? res.error : t('navigation.stationMissing', { radius: ms.R_KM_MAX })); return }
+    if (!best) { showToast(!res ? t('common.companionTimeout') : res.error ? res.error : t('navigation.stationMissing', { radius: ms.R_KM_MAX })); return }
     setGps(best.lat, best.lon, stationName(best))
     scheduleStations(0)
   }, { limitMs: NEAR_FROM_HERE_MS })

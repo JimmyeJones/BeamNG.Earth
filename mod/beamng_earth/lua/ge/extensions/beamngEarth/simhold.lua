@@ -9,8 +9,12 @@
 -- 2026-10-23.)
 local M = {}
 
-local heldId = nil          -- the vehicle id held (BeamMP), nil when none
+-- What is held (BeamMP): vehicle id -> true, nil when nothing is. Only the player's own cars (M.own): the camera may be
+-- on another player's, and a hold took that one, its gravity off on this screen, while the player's own fell.
+local held = nil
 local heldGravity = false   -- ... held with its gravity on (an edge hold: the car stands on loaded ground; M.tick)
+local sent = 0              -- ticks since the gravity was last sent off
+M.RESEND_TICKS = 15         -- (the weather sets every car's gravity again, and a car's reset does its own: M.tick)
 
 function M.mpSession()
   local n = rawget(_G, 'MPCoreNetwork')
@@ -19,11 +23,66 @@ end
 
 local function sta() return rawget(_G, 'simTimeAuthority') end
 
+-- Is veh the player's own? Single player: yes. BeamMP: MPVehicleGE.isOwn, or a car no player is known to own yet (just
+-- spawned here: BeamMP learns the owner from the server a moment later).
+function M.own(veh)
+  if not veh then return false end
+  local mp = rawget(_G, 'MPVehicleGE')
+  if type(mp) ~= 'table' or type(mp.isOwn) ~= 'function' then return true end
+  local id = veh:getID()
+  local ok, v = pcall(mp.isOwn, id)
+  if ok and v == true then return true end
+  if type(mp.getVehicles) ~= 'function' then return false end
+  local okA, all = pcall(mp.getVehicles)
+  if not okA or type(all) ~= 'table' then return false end
+  for _, o in pairs(all) do
+    if type(o) == 'table' and o.gameVehicleID == id and o.ownerID then return false end
+  end
+  return true
+end
+
+-- The player's car: the one the camera follows if it is the player's own, else nil.
+function M.ownVehicle()
+  local veh = rawget(_G, 'getPlayerVehicle') and getPlayerVehicle(0)
+  return veh and M.own(veh) and veh or nil
+end
+
+-- One of the player's own cars somewhere in the world (BeamMP, the camera on another player's), or nil.
+function M.anyOwn()
+  local mp = rawget(_G, 'MPVehicleGE')
+  local all = rawget(_G, 'getAllVehicles')
+  if type(mp) ~= 'table' or type(mp.isOwn) ~= 'function' or not all then return nil end
+  for _, veh in ipairs(all()) do
+    local ok, v = pcall(mp.isOwn, veh:getID())
+    if ok and v == true then return veh end
+  end
+  return nil
+end
+
+local function byId(id)
+  local get = rawget(_G, 'getObjectByID')
+  return get and get(id) or nil
+end
+
+-- (a car held and deleted meanwhile is no hold any more: "paused" stayed true for good, and no guard acted again)
+local function prune()
+  if not held or not rawget(_G, 'getObjectByID') then return end
+  for id in pairs(held) do if not byId(id) then held[id] = nil end end
+  if next(held) == nil then held, heldGravity = nil, false end
+end
+
 -- Is the player held (ours, or the game paused)?
 function M.paused()
-  if heldId then return true end
+  prune()
+  if held then return true end
   local s = sta()
   return s and s.getPause and s.getPause() or false
+end
+
+local function still(veh)
+  if veh.getRefNodeId and veh.applyClusterVelocityScaleAdd then
+    veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), 0, 0, 0, 0)
+  end
 end
 
 -- Hold (on) or let go: the game's pause, or in a BeamMP session the player's own car only.
@@ -31,34 +90,41 @@ end
 -- velocity is zeroed every frame instead (M.tick). With gravity off a car whose springs were loaded rose off the road
 -- ("car stopped, then floated slowly into the air", the 2026-12-21 two-player test at the HRBT). Gravity off is kept
 -- for the holds over ground not there yet (a drop, a generation swap).
+-- BeamMP with the camera on another player's car: one of the player's own cars instead. None: nothing is held (never the
+-- game: that stops every player's car here); with no car at all the game pauses as before.
 function M.pause(on, keepGravity)
   if on then
     if M.mpSession() then
-      local veh = rawget(_G, 'getPlayerVehicle') and getPlayerVehicle(0)
+      local cam = rawget(_G, 'getPlayerVehicle') and getPlayerVehicle(0)
+      local veh = M.ownVehicle() or (cam and M.anyOwn())
       if veh and veh.queueLuaCommand then
+        local id = veh:getID()
+        if held and not held[id] then M.pause(false) end       -- (another car was held: let go first)
         heldGravity = keepGravity == true
         if not heldGravity then veh:queueLuaCommand('obj:setGravity(0)') end
-        if veh.getRefNodeId and veh.applyClusterVelocityScaleAdd then
-          veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), 0, 0, 0, 0)
-        end
-        heldId = veh:getID()
+        still(veh)
+        held, sent = { [id] = true }, 0
         local s = sta()
         log('I', 'beamngEarth', 'BeamMP: our car held (the game runs on: paused ' ..
           tostring(s and s.getPause and s.getPause() or false) .. ')')
         return
       end
+      if cam then return end
     end
     local s = sta()
     if s and s.pause then s.pause(true) end
     return
   end
-  if heldId then
-    local get = rawget(_G, 'getObjectByID')
-    local veh = get and get(heldId)
+  if held then
     local env = rawget(_G, 'core_environment')
     local g = env and env.getGravity and env.getGravity() or -9.81
-    if veh and veh.queueLuaCommand and not heldGravity then veh:queueLuaCommand('obj:setGravity(' .. tostring(g) .. ')') end
-    heldId, heldGravity = nil, false
+    for id in pairs(held) do
+      local veh = byId(id)
+      if veh and veh.queueLuaCommand and not heldGravity then
+        veh:queueLuaCommand('obj:setGravity(' .. tostring(g) .. ')')
+      end
+    end
+    held, heldGravity = nil, false
     log('I', 'beamngEarth', 'BeamMP: our car let go')
     return
   end
@@ -67,17 +133,27 @@ function M.pause(on, keepGravity)
 end
 
 -- Our own car held (BeamMP), rather than the game paused?
-function M.carHeld() return heldId ~= nil end
+function M.carHeld() prune(); return held ~= nil end
 
--- Every frame while held (core.lua): a car held with its gravity on is kept still (its velocity zeroed: the
--- player's throttle cannot drive it off the edge meanwhile).
+-- Every frame while held (core.lua): the car is kept still (its velocity zeroed: the player's throttle cannot drive it
+-- off the edge meanwhile). One held with its gravity off has that sent again a few times a second: the weather's
+-- gravity (core_environment.setGravity goes to every car) or a reset gave it back, and the car fell out of the hold.
 function M.tick()
-  if not (heldId and heldGravity) then return end
-  local get = rawget(_G, 'getObjectByID')
-  local veh = get and get(heldId)
-  if veh and veh.getRefNodeId and veh.applyClusterVelocityScaleAdd then
-    veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), 0, 0, 0, 0)
+  prune()
+  if not held then return end
+  sent = sent + 1
+  local again = not heldGravity and sent >= M.RESEND_TICKS
+  if again then sent = 0 end
+  for id in pairs(held) do
+    local veh = byId(id)
+    if veh then
+      if again and veh.queueLuaCommand then veh:queueLuaCommand('obj:setGravity(0)') end
+      still(veh)
+    end
   end
 end
+
+-- The level or the mod ends: a car still held gets its gravity back. (The game's pause is let go by who took it.)
+function M.reset() if held then M.pause(false) end end
 
 return M

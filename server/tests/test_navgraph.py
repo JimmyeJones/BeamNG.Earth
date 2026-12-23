@@ -1059,36 +1059,44 @@ class RulesTest(unittest.TestCase):
         import threading
         sent, builds = [], []
         conn = mock.Mock(send=sent.append)
-        gate = threading.Event()
+        gate, started = threading.Event(), threading.Event()
 
         def build(aid, x, y, serial):
             builds.append(serial)
             return f"g{serial}", 1, 1
 
         def slow(aid, x, y, serial):
-            gate.wait(5)
+            started.set()
+            gate.wait(60)
             return build(aid, x, y, serial)
+
+        async def landed(t):          # (the build's end, however busy the PC: a fixed 50 ms was too short, 2026-12-22)
+            for _ in range(3000):
+                if not t.building:
+                    return
+                await asyncio.sleep(0.01)
+            self.fail("the build did not land in 30 s")
 
         async def run():
             loop = asyncio.get_running_loop()
             t = navgraph.Tracker()
             t.on_pose(conn, 1, 0.0, 0.0, loop, build)
-            await asyncio.sleep(0.05)
+            await landed(t)
             self.assertEqual([m["serial"] for m in sent], [1])
             t.on_pose(conn, 1, 0.0, 0.0, loop, build)
             self.assertEqual(builds, [1], "not moved: no build")
             t.refresh()
             t.on_pose(conn, 1, 0.0, 0.0, loop, build)
-            await asyncio.sleep(0.05)
+            await landed(t)
             self.assertEqual([m["serial"] for m in sent], [1, 2], "built again in place")
             t.on_pose(conn, 1, 9999.0, 0.0, loop, slow)     # (moved away: a build, still running at the switch)
-            await asyncio.sleep(0.02)
+            await loop.run_in_executor(None, started.wait, 30)
             t.refresh()
             gate.set()
-            await asyncio.sleep(0.05)
+            await landed(t)
             self.assertEqual([m["serial"] for m in sent], [1, 2], "the old setting's build is not sent")
             t.on_pose(conn, 1, 9999.0, 0.0, loop, build)
-            await asyncio.sleep(0.05)
+            await landed(t)
             self.assertEqual([m["serial"] for m in sent], [1, 2, 4])
             t.close()
         asyncio.run(run())
