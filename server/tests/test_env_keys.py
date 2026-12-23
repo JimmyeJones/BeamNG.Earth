@@ -283,6 +283,8 @@ ENV_INVENTORY = {
     "BNGE_WARM_READ": (ROUTE, "staging: files read ahead to warm the OS cache"),
     "BNGE_WIN_TRIM": (ROUTE, "budget: Windows working-set trim"),
     # --- route-only: new on this branch (NEW_ROUTE); none is set by any server start ---
+    "BNGE_LAG_LOG_MS": (ROUTE, "earthd: which waits of the event loop are logged"),
+    "BNGE_STANDIN_AHEAD": (ROUTE, "earthd standin_ahead: when stand-in photos are made (a session's files, never kept)"),
     "BNGE_LIVE_LATE": (ROUTE, "earthd build_roads_geo: which pool runs a live road rebuild (same job, same args)"),
     "BNGE_LATE_PROCS": (ROUTE, "latework.processes: the late pool's process count (which process runs a job)"),
     "BNGE_ROAD_SLOTS": (ROUTE, "earthd: the road pool as n 1-process pools or one n-process executor (same jobs)"),
@@ -425,7 +427,7 @@ IGNORED_UNREAD = {
 # Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once). The server start sets
 # only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), and BNGE_DEM_LEDGER_KEY in a tokened
 # session, whose keys are the start's own anyway; none of the others.
-NEW_ROUTE = frozenset({"BNGE_BLOCK_RAISE", "BNGE_SEG_HITS_MEMO", "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
+NEW_ROUTE = frozenset({"BNGE_LAG_LOG_MS", "BNGE_STANDIN_AHEAD", "BNGE_BLOCK_RAISE", "BNGE_SEG_HITS_MEMO", "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
                        "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS"})

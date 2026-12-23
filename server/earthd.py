@@ -692,6 +692,12 @@ LOOP_RAISE = os.environ.get("BNGE_LOOP_RAISE", "1") != "0"
 # ms the interpreter lock is held before a waiting thread is let in (Python's own: 5): the event loop waits up to this
 # long behind each busy thread. BNGE_SWITCH_MS=0: Python's own, as before
 SWITCH_MS = float(os.environ.get("BNGE_SWITCH_MS", "2") or 0)
+# The event loop's waits shorter than a stall: past LAG_NOTE_S each is counted, and the count said once a minute
+# (every message the game sends, its position too, waits that long). BNGE_LAG_LOG_MS=<ms>: each one logged with where
+# the loop was half way (tools/routeprobe.py)
+LAG_NOTE_S = 0.25
+LAG_NOTE_EVERY_S = 60.0
+LAG_LOG_S = float(os.environ.get("BNGE_LAG_LOG_MS", "0") or 0) / 1000.0
 ROAD_PROCESSES = 2              # road-tile processes (--block-process on, --roads on)
 # s a road tile may take in its worker before it is given up and its workers restarted (build_roads_tile): a first
 # visit's slowest tiles take ~1 min on a busy 6-core laptop and several times that on a Steam Deck, where a tile given
@@ -903,6 +909,11 @@ PREFETCH_START = 200.0      # m (Chebyshev) from the block centre before prefetc
 PREFETCH_CHAIN = 4
 READY_STEPS = 2             # grid steps a built block may be from the mod's target and still be taken (follow.lua)
 PREFETCH_PARALLEL = 2
+# The stand-in photos of the next STANDIN_AHEAD predicted blocks are made before their builds start, one at a time
+# (Server.standin_ahead): it needs nothing of the block's heights. Started with its block's build, it was a block's
+# longest wait on a busy PC (100 mph, 2026-12-21: 3.1 s in the median, 1 in 10 over 8 s), and a block goes without one
+# after REQUEST_STANDIN_MAX_S: no picture. 0: none ahead.
+STANDIN_AHEAD = int(os.environ.get("BNGE_STANDIN_AHEAD", "3"))
 # The prefetch lane's block processes: two on a machine with the cores and memory for them (PREFETCH_PARALLEL's two
 # blocks then build at once; with one process they took turns and a third of the blocks asked at 140-165 mph were not
 # built yet, 4.4 s each, while the server used ~3 of 16 cores, 2026-11-08), one on a small one (a Steam Deck's memory).
@@ -1475,6 +1486,12 @@ def _game_user_dir(user_dir, game_path):
         return game, apppaths.same_dir(game, user_dir)
     except Exception:           # (no apppaths: compared as text)
         return game, os.path.normcase(game) == os.path.normcase(os.path.normpath(user_dir))
+
+
+def _raised():
+    """budget.raised: this thread a step above the server's other work meanwhile."""
+    import budget
+    return budget.raised()
 
 
 class Server:
@@ -6386,9 +6403,10 @@ class Server:
         info = self.hm.get(key)
         if info is not None and info.get("base"):
             return                              # (its own photo came while this waited its turn)
-        name = self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy)
-                                or self._quick_elsewhere(anchor, cx, cy, LANE_PREFETCH)
-                                or self.write_quick_base(anchor, cx, cy))
+        with _raised():                   # (the block may be under the car already, with no picture)
+            name = self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy)
+                                    or Server._quick_aside(self, anchor, cx, cy)
+                                    or self.write_quick_base(anchor, cx, cy))
         conns = [c for c in list(self.connections) if getattr(c, "loop", None) is not None]
         if not name or not conns:
             return
@@ -6460,9 +6478,48 @@ class Server:
     def _stand_in(self, anchor, cx, cy):
         """A requested block's stand-in photo made beside its heights (fast): from the far tiles' textures here when
         they cover the block (_far_quick), else in the prefetch lane's process, else here; its file name or None."""
-        return self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy)
-                                or self._quick_elsewhere(anchor, cx, cy, LANE_PREFETCH, self.photo_pool)
-                                or self.write_quick_base(anchor, cx, cy))
+        with _raised():       # (its block waits for it, or the car is about to: ahead of the server's other work)
+            return self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy)
+                                    or Server._quick_aside(self, anchor, cx, cy)
+                                    or self.write_quick_base(anchor, cx, cy))
+
+    def _quick_aside(self, anchor, cx, cy):
+        """_quick_elsewhere in the photos' own process where there is one and it is idle, else None (then here): behind
+        a full photo being painted there, or behind the blocks being built in the prefetch lane's, a stand-in of 1-2 s
+        of work was 20-50 s late, the car on the block without a picture (100 mph on a first visit, 2026-12-23).
+        Without a photos' process (a small machine): the prefetch lane's, as before."""
+        pool = getattr(self, "photo_pool", None)
+        if pool is not None and getattr(pool, "inflight", 0) > 0:
+            return None
+        return self._quick_elsewhere(anchor, cx, cy, LANE_PREFETCH, pool)
+
+    def standin_ahead(self, anchor, blocks):
+        """Event loop, each pose: the stand-in photo of the first of predicted blocks (Blocks, the next first) without
+        one started before its build is, while the car moves at BOUND_STANDIN_V or faster: STANDIN_AHEAD of them, one at
+        a time (quick_early's other thread stays free for a block being built), each asked for once: one that could not
+        be made yet is tried again when its build starts (make_heightmap)."""
+        if STANDIN_AHEAD <= 0 or not self.fast or self.near_visual != "detail" or self.imagery is None or not blocks \
+                or not BOUND_STANDIN_V <= getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V:
+            return
+        fut = self.__dict__.get("ahead_fut")
+        if fut is not None and not fut.done():
+            return
+        tried = self.__dict__.setdefault("ahead_tried", {})
+        for b in blocks[:STANDIN_AHEAD]:
+            key = (anchor.id, b.cx, b.cy)
+            if key in tried or key in self.quick_futs or key in self.hm:
+                continue
+            if len(tried) >= 256:
+                tried.clear()
+            tried[key] = True
+            self.ahead_fut = self.quick_early.submit(self._standin_ahead, anchor, b.cx, b.cy)
+            return
+
+    def _standin_ahead(self, anchor, cx, cy):
+        """quick_early: standin_ahead's one block."""
+        if Server.is_abandoned(self, anchor.id) or Server.base_kept(self, anchor, cx, cy):
+            return None                 # (left; or its own photo is on disk: the block takes that)
+        return self._stand_in(anchor, cx, cy)
 
     def _far_quick(self, anchor, cx, cy):
         """write_quick_base from the last photos' overlap and the far tiles' textures alone (no imagery tile read or
@@ -12400,10 +12457,14 @@ class Connection:
         # a teleport's first block without its road plans, the graded one sent when built (make_provisional)
         provisional = teleport and PROVISIONAL_FIRST and self.s.grading
         if provisional:     # (the graded one's cells planned meanwhile, a process each: Server.plan_first)
-            try:
-                self.s.plan_first(anchor, cx, cy)
-            except Exception as e:
-                log.warning("anchor %d: first block's cells not handed out: %s: %s", anchor.id, type(e).__name__, e)
+            # (off the event loop: the first job a pool gets starts its process here, 3.6-4.4 s of every game message
+            # waiting on a busy PC)
+            def fan_out():
+                try:
+                    self.s.plan_first(anchor, cx, cy)
+                except Exception as e:
+                    log.warning("anchor %d: first block's cells not handed out: %s: %s", anchor.id, type(e).__name__, e)
+            threading.Thread(target=fan_out, name="first-cells", daemon=True).start()
         if self.s.surface is not None and not provisional:
             # the anchor's first block is built once and kept while the player stands still: give the
             # land cover around it a moment to arrive (blocks built while driving never wait)
@@ -13969,6 +14030,7 @@ class Connection:
             wat[(b.cx, b.cy)] = now
         if len(wat) > 256:
             self.chain_wanted_at = {k: t for k, t in wat.items() if now - t <= 60.0}
+        self.s.standin_ahead(anchor, want)
         for b in want:
             if len(busy) >= PREFETCH_PARALLEL:
                 return
@@ -14706,6 +14768,8 @@ async def main_async(args, restart=None):
     # logs the main thread's stack when a beat is late, so the stall names its cause.
     beat = [time.perf_counter()]
     main_ident = threading.get_ident()
+    import quickthread
+    quickthread.everywhere()    # (no thread's start is waited for: neither here nor under a lock this loop wants)
     if LOOP_RAISE:          # (this thread: the event loop's)
         import budget
         try:
@@ -14717,9 +14781,23 @@ async def main_async(args, restart=None):
     if SWITCH_MS:
         sys.setswitchinterval(SWITCH_MS / 1000.0)
 
+    lag_at = [None, ""]         # (watch_lag's look at a wait under way: its beat, the loop's stack)
+
     async def loop_beat():
+        notes, said = [], time.perf_counter()
         while True:
-            beat[0] = time.perf_counter()
+            last, now = beat[0], time.perf_counter()
+            beat[0] = now
+            late = now - last - LAG_TICK_S
+            if late > LAG_NOTE_S:
+                notes.append(late)
+            if LAG_LOG_S and late > LAG_LOG_S:
+                log.info("event loop: a wait of %.0f ms in %s", late * 1000, lag_at[1] if lag_at[0] == last else "?")
+            if now - said > LAG_NOTE_EVERY_S:
+                if notes:
+                    log.info("event loop: %d waits over %.2f s in the last %.0f s, the longest %.2f s", len(notes),
+                             LAG_NOTE_S, now - said, max(notes))
+                notes, said = [], now
             await asyncio.sleep(LAG_TICK_S)
     lagger = asyncio.create_task(loop_beat())
 
@@ -14744,6 +14822,9 @@ async def main_async(args, restart=None):
             if long_at is not None and long_at != b:
                 log.warning("event loop: the stall above lasted %.1f s", beat[0] - long_at - LAG_TICK_S)
                 long_at = None
+            if LAG_LOG_S and lag > LAG_LOG_S / 2 and lag_at[0] != b:
+                lag_at[1] = main_stack()
+                lag_at[0] = b
             if lag > LAG_STALL_S and long_at is None:
                 long_at = b
                 log.warning("event loop stalled > %.1f s (every game message waits) in %s", lag, main_stack())

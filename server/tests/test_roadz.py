@@ -1056,6 +1056,39 @@ class PrefetchWantsTest(unittest.TestCase):
         self.assertIsNone(rz.prefetch_state(mapcells.CellKey(14, 3, 0)), "past PREFETCH_FAR_M, not asked: dropped")
         self.assertIsNone(rz.prefetch_state(mapcells.CellKey(14, 4, 0)), "past PREFETCH_WANT_FAR_M: dropped")
 
+    def test_the_call_never_waits_for_the_prefetchs_threads(self):
+        """The event loop calls prefetch with each pose: it returns whatever holds the threads' lock, the call taken when
+        the lock is free, and the want files are read with the lock let go (a 6.1 s stall, 2026-12-21)."""
+        import threading
+        rz = self.provider()
+        rz.lines = lambda src, key: roadz.Lines.build([])
+        st, free, held = rz._pf(), threading.Event(), threading.Event()
+
+        def hold():
+            with st["cv"]:
+                held.set()
+                free.wait(20)
+        t = threading.Thread(target=hold)
+        t.start()
+        self.addCleanup(free.set)
+        held.wait(20)
+        t0 = time.monotonic()
+        rz.prefetch([mapcells.CellKey(14, 1, 0)], where=lambda k: 10.0)
+        self.assertLess(time.monotonic() - t0, 5.0)
+        free.set()
+        t.join(20)
+        with self.mock.patch.object(roadz, "PREFETCH_POLL_S", 0.05):
+            rz.prefetch([mapcells.CellKey(14, 3, 0)])
+            self.wait_idle(rz, 2)
+            self.assertEqual(rz.prefetch_state(mapcells.CellKey(14, 1, 0)), "done", "the call left meanwhile")
+            slow, go = threading.Event(), threading.Event()
+            self.addCleanup(go.set)
+            rz._pf_want_files = lambda: (slow.set(), go.wait(20), [])[2]
+            self.assertTrue(slow.wait(20))
+            self.assertTrue(st["cv"].acquire(timeout=5.0), "not held while the want files are read")
+            st["cv"].release()
+            go.set()
+
     def test_a_wanted_cell_whose_read_failed_is_tried_again(self):
         """A wanted cell keeps its far limit when queued again after a failed read (no planning process asks twice:
         its decision for the run is made)."""
