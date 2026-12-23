@@ -1582,7 +1582,9 @@ class _NoFarConnection(earthd.Connection):
     """A server connection without the far field (no tile selection or streaming), for the
     terrain-only follow drives; `anchor_delay` / `terrain_delay` (s) hold back the server's
     anchor / terrain answers like a cold DEM cache. An anchor's answer goes anchor_delay after its request, the build
-    in that time (the wait and then the build made a 3 s anchor one of 4.1 s on a busy PC: another case)."""
+    in that time (the wait and then the build made a 3 s anchor one of 4.1 s on a busy PC: another case), and BUILD_S,
+    what the build takes on a free core."""
+    BUILD_S = 0.45
     anchor_delay = 0.0
     anchor_due = 0.0
 
@@ -1590,7 +1592,7 @@ class _NoFarConnection(earthd.Connection):
         pass
 
     async def prepare_anchor(self, msg):
-        self.anchor_due = time.monotonic() + self.anchor_delay
+        self.anchor_due = time.monotonic() + self.anchor_delay + self.BUILD_S
         await super().prepare_anchor(msg)
 
     def send(self, msg):
@@ -1611,13 +1613,17 @@ def busy_msgs(log):
 
 
 class _SlowServer(earthd.Server):
-    """make_heightmap takes `terrain_delay` s longer (a cold DEM: every request and prefetch)."""
+    """make_heightmap takes `terrain_delay` s and BUILD_S, what it takes on a free core (a cold DEM: every request and
+    prefetch), the build in that time: a busy PC's slower one is no longer added."""
+    BUILD_S = 0.2
     terrain_delay = 0.0
 
     def make_heightmap(self, anchor, cx, cy, progress, *args):
+        due = time.monotonic() + self.terrain_delay + self.BUILD_S
+        got = super().make_heightmap(anchor, cx, cy, progress, *args)
         if self.terrain_delay:
-            time.sleep(self.terrain_delay)
-        return super().make_heightmap(anchor, cx, cy, progress, *args)
+            time.sleep(max(0.0, due - time.monotonic()))
+        return got
 
 
 @unittest.skipIf(os.environ.get("BNGE_SKIP_DRIVE") == "1", "BNGE_SKIP_DRIVE=1")
