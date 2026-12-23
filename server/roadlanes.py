@@ -77,7 +77,7 @@ def invalidate(feats):
                 "_ramp_junction_home", "_bnge_ctx_index",
                 "_placement_rows", "_structure_w", "_structure_w_bridges", "_level_layer", "_spec_inputs",
                 "_map_surface_values", "_lengths_all", "_raw_flat", "_raw_flat_kinds", "_lane_section_joints",
-                "_faulty", "_ranges_short_until", "_ranges_owner", "_ranges_claim"):
+                "_faulty", "_build_shorts", "_build_short_at", "_ranges_short_until", "_ranges_owner", "_ranges_claim"):
         feats.__dict__.pop(key, None)
     # (tq456 C1: the rows snapshot. Its raw and level rows go as the two keys above went; its rule rows stay, as dev
     # kept _rule_level_ranges (tq480 deviation 4). _bnge_short stays: memos left in place may have been made short)

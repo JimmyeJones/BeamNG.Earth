@@ -126,6 +126,13 @@ def end(b):
     return b
 
 
+def outermost():
+    """The outermost scope open in this thread (a pool task's: its submitter's, carried), i.e. the build it works for,
+    or None."""
+    st = getattr(_tl, "stack", None)
+    return st[0] if st else None
+
+
 def depth():
     """This thread's open scopes (unwind)."""
     return len(_stack())

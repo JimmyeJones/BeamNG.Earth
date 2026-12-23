@@ -751,6 +751,82 @@ def _short_rows_get(st, part, idx):
     return got
 
 
+# A cell's whole specs (_road_specs_kept, _cell_memo) made short are not the layer's: the next build makes them again,
+# and is whole as soon as what was missing is there (kept on the layer's short side, they stayed short until the map
+# data decoded the layer again, STAND_IN_S later, and marked everything else made on it short with them: dev.147's
+# candidate, 2026-12-23). A build that made them short is handed them for its other asks, with their fault, for
+# BUILD_SHORT_S, once they were made short twice on the layer within that time (what is missing stays missing; a read
+# that failed once is whole at the very next ask, and nothing made on it is marked): that build is short already, and
+# it asked a whole cell's specs for every rail node and every tunnel part (Boston's Fort Point Channel planned without
+# an end). The build: the outermost revisit scope of the thread (a pool task carries its submitter's); no scope open:
+# made at every ask.
+BUILD_SHORT_S = 30.0            # s (as mapdata.STAND_IN_S)
+BUILD_SHORTS_KEPT = 8           # builds a layer holds short specs of at once (threads building side by side)
+
+
+def _build_put(st, name, value, reason, key=None):
+    """value, made short (reason: "ordinary", a lidar reason, or ("until", unix s) for an answer that expires)
+    in the build this thread is in, for that build's next ask (_build_get). The layer is not marked. value returned."""
+    import revisit
+    root, k, now = revisit.outermost(), (name, key), time.monotonic()
+    with _FACTS_LOCK:
+        last = st.setdefault("_build_short_at", {})
+        again = k in last and now - last[k] < BUILD_SHORT_S     # (made short before, by whichever build)
+        last[k] = now
+        if root is not None:
+            held = st.setdefault("_build_shorts", OrderedDict())
+            for r in [r for r, (_b, vals) in held.items() if all(v[2] <= now for v in vals.values())]:
+                del held[r]
+            mine = held.setdefault(id(root), (root, {}))    # (root held: its id is no other build's meanwhile)
+            held.move_to_end(id(root))
+            mine[1][k] = (value, reason, now + BUILD_SHORT_S, again)
+            while len(held) > BUILD_SHORTS_KEPT:
+                held.popitem(last=False)
+    return value
+
+
+def _build_get(st, name, key=None):
+    """What _build_put kept for the build this thread is in, its fault said again; _MISS when there is none, it was made
+    short only once, or its time is up."""
+    if not st.get("_build_shorts"):
+        return _MISS
+    import revisit
+    root = revisit.outermost()
+    if root is None:
+        return _MISS
+    with _FACTS_LOCK:
+        mine = st["_build_shorts"].get(id(root))
+        ent = mine[1].get((name, key)) if mine is not None else None
+        if ent is not None and (not ent[3] or time.monotonic() >= ent[2]):
+            ent = None                  # (made again)
+    if ent is None:
+        return _MISS
+    if isinstance(ent[1], tuple):
+        revisit.expires(ent[1][1])
+    elif ent[1] == "ordinary":
+        revisit.fault(here=True)
+    else:
+        revisit.fault(lidar=True)
+    return ent[0]
+
+
+def _build_made(st, name, make, key=None):
+    """(make() or what this build made short before (_build_get), whether it is whole: only then may the caller keep
+    it). A short one is handed to this build's other asks alone (_build_put)."""
+    got = _build_get(st, name, key)
+    if got is not _MISS:
+        return got, False
+    import revisit
+    f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
+    with revisit.scope(local=True) as rd:
+        got = make()
+    reason = ("ordinary" if revisit.thread_faults() != f0 else "lidar" if revisit.thread_lidar_faults() != l0 else
+              ("until", rd.until) if rd.until is not None else None)
+    if reason is None:
+        return got, True
+    return _build_put(st, name, got, reason, key), False
+
+
 class _making:
     """with _making(st) as m: a making of the layer st's memo; m.reason after it: None (clean), "ordinary" (this
     thread's faults moved or a remembered miss's until), "layer" (the layer is marked: faulted here), "lidar-rule"
@@ -3400,10 +3476,10 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
     if not divided:             # (planning_specs)
         k = ("undivided", k)
     got = memo.get(k)
-    if got is None:             # (made short on this layer before: that, its fault replayed. Specs made while a download
-        got = _short_get(feats.__dict__, "_road_specs", k)      # failed are not remembered as the layer's, PR #634; they
-        if got is not _MISS:                                    # were made again at every ask instead, a whole cell's for
-            return got                                          # each rail node and tunnel part on it: Boston, Hong Kong)
+    if got is None:             # (made short in this build before: that, its fault said again. Specs made while a
+        got = _build_get(feats.__dict__, "_road_specs", k)      # download failed are not remembered as the layer's:
+        if got is not _MISS:                                    # the next build asks again, PR #634)
+            return got
         got = None
     if got is None:             # (the measured widths on the specs without them: those are asked for too, _bridge_reach)
         keep, short = True, None
@@ -3448,8 +3524,9 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
                 _facts_store(feats, "specs", extra, _specs_json(got))
             keep = clean
             if not clean:
-                short = ("ordinary" if revisit.thread_faults() != f0 or rd.until is not None else
-                         "lidar-rule" if feats.__dict__.get("_lidar_rule") else "lidar-transient")
+                short = ("ordinary" if revisit.thread_faults() != f0 else
+                         "lidar" if revisit.thread_lidar_faults() != l0 or feats.__dict__.get("_lidar_rule") else
+                         ("until", rd.until))
             if clean:
                 if mk is not None:
                     with _FACTS_LOCK:
@@ -3461,7 +3538,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
             if towns is not None and len(towns) == len(feats):
                 memo.setdefault(tk, towns)
         elif short:
-            _short_put(feats.__dict__, "_road_specs", got, short, k)
+            _build_put(feats.__dict__, "_road_specs", got, short, k)
     return got
 
 
@@ -4377,37 +4454,43 @@ class Placement:
         """{end key: [(feats, row, end, id)]}: every road with an end where a placed one's lies, from the joint's own
         cell where it is at hand (it holds every road meeting there: joint_desc), else from any copy (one per id)."""
         if self._index is None:
-            import mapcells
-            keys = set()
-            for f in self.cells:
-                ek = _end_index(f)[1]
-                for i in _placement_rows(f):
-                    if ek[i] is not None:
-                        keys.update(ek[i])
-            out = {}
-            for k in keys:
-                own, other = [], {}
-                cell = str(mapcells.cell_of(k[1] / 1e6, k[0] / 1e6))
-                for f in self.cells:
-                    rows = _end_index(f)[0].get(k)
-                    if not rows:
-                        continue
-                    # (whether a road: the specs without the measured widths, None where those are None: the
-                    # widths only change a spec's numbers, and neighbour cells' decks asked their walls for nothing)
-                    specs = _road_specs_kept(f, self.args[0], None, self.args[2])
-                    bspecs, tspecs = bridge_specs(f), tunnel_specs(f)
-                    cid = f.__dict__.get("_bnge_cell")
-                    for j, e in rows:
-                        if specs[j] is None and bspecs[j] is None and tspecs[j] is None:
-                            continue            # (not a road: a tunnel's end counts, it stands)
-                        r = (f, j, e, str(f.ids[j]))
-                        if cid is not None and str(cid[0]) == cell:
-                            own.append(r)
-                        else:
-                            other.setdefault(r[3], r)
-                out[k] = own if own else list(other.values())
-            self._index = out
+            got, whole = _build_made(self.__dict__, "_index", self._ends_made)
+            if not whole:               # (made short of a cell's specs: kept, it stayed so, and was read as whole)
+                return got
+            self._index = got
         return self._index
+
+    def _ends_made(self):
+        import mapcells
+        keys = set()
+        for f in self.cells:
+            ek = _end_index(f)[1]
+            for i in _placement_rows(f):
+                if ek[i] is not None:
+                    keys.update(ek[i])
+        out = {}
+        for k in keys:
+            own, other = [], {}
+            cell = str(mapcells.cell_of(k[1] / 1e6, k[0] / 1e6))
+            for f in self.cells:
+                rows = _end_index(f)[0].get(k)
+                if not rows:
+                    continue
+                # (whether a road: the specs without the measured widths, None where those are None: the
+                # widths only change a spec's numbers, and neighbour cells' decks asked their walls for nothing)
+                specs = _road_specs_kept(f, self.args[0], None, self.args[2])
+                bspecs, tspecs = bridge_specs(f), tunnel_specs(f)
+                cid = f.__dict__.get("_bnge_cell")
+                for j, e in rows:
+                    if specs[j] is None and bspecs[j] is None and tspecs[j] is None:
+                        continue            # (not a road: a tunnel's end counts, it stands)
+                    r = (f, j, e, str(f.ids[j]))
+                    if cid is not None and str(cid[0]) == cell:
+                        own.append(r)
+                    else:
+                        other.setdefault(r[3], r)
+            out[k] = own if own else list(other.values())
+        return out
 
     def _target(self, f, i, fid, spec, e, k, deck=False):
         """(delta m, ours alone) feature i's centre takes at its end e (key k; deck: its deck's end, with its bridge
@@ -4439,12 +4522,17 @@ class Placement:
         got = self._jmemo.get(key)
         if got is not None:
             return got
+        out, whole = _build_made(self.__dict__, "_jmemo", lambda: self._joints_made(f, i, fid), key)
+        if whole:                       # (short ones are this build's alone, as _ends')
+            self._jmemo[key] = out
+        return out
+
+    def _joints_made(self, f, i, fid):
         out = ()
         if self._may_join(f, i):        # (its specs only then: the widths measured between the walls cost)
             for deck, spec in ((False, road_specs(f, *self.args)[i]), (True, bridge_specs(f)[i])):
                 if spec is not None:
                     out += self._joints(f, i, fid, spec, deck)
-        self._jmemo[key] = out
         return out
 
     def _may_join(self, f, i):
@@ -6348,8 +6436,7 @@ def _cell_memo(feats, name, make):
     data's memory cache reloaded it, takes it: 2026-11-02) when made with no fault of this thread. Kept on the layer as
     ONE tuple (value, rule) under name, put in one statement: a reader never sees the value without its lidar-rule
     flag (tq456 C0: the value went in before a separate name@rule flag, and a reader between the two took it clean).
-    One made with a fault is kept on the layer's short side (_short_put: the fault replayed to every reader): it was
-    made again at every ask, a whole cell's specs for each of its tunnel parts."""
+    One made with a fault is handed to the same build's other asks alone (_build_put)."""
     st = feats.__dict__
     kept = st.get(name)
     if kept is not None:
@@ -6365,7 +6452,7 @@ def _cell_memo(feats, name, make):
         if got is not None and len(got) == len(feats):
             st[name] = (got, False)
             return got
-    got = _short_get(st, name)
+    got = _build_get(st, name)
     if got is not _MISS:
         return got
     import revisit
@@ -6373,7 +6460,7 @@ def _cell_memo(feats, name, make):
     with revisit.scope(local=True) as rd:   # (its own scope: a TTL answer read in the making sets only the scopes'
         got = make()                        # until, never the thread's count: tq427 S5, as _making)
     if revisit.thread_faults() != f0 or rd.until is not None:
-        return _short_put(st, name, got, "ordinary")
+        return _build_put(st, name, got, "ordinary" if revisit.thread_faults() != f0 else ("until", rd.until))
     rule = revisit.thread_lidar_faults() != l0
     st[name] = (got, rule)              # (rule: on the lidar rule, not shared with another copy, read as short: above)
     if not rule and mk is not None and revisit.thread_faults() == f0:
