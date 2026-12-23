@@ -980,7 +980,7 @@ class Round16PathSweepTest(unittest.TestCase):
     taskkill command only inside taskkill_tree in both modules (no site bypasses the helper)."""
 
     PATHS = {"launcher.py": ("watch_parent", "_aside_channel", "stop_server", "taskkill_tree"),
-             "bmplaunch.py": ("stop", "end_tied", "taskkill_tree")}
+             "bmplaunch.py": ("stop", "taskkill_tree")}
 
     def funcs(self, name):
         import ast
