@@ -5352,6 +5352,126 @@ def _nameless_motorway_room(ctx, own, i, me, sp, p, a, m, pts, dirs, lv_i):
     return min(sp.width, max(w, MW_NAMELESS_LANE_M * (li or 2) + MW_NAMELESS_EDGE_M))
 
 
+# Two one-way motorway or trunk decks (ramps too) drawn into each other: their lines run side by side so near that their
+# lanes at their classes' widths meet (_lanes_reach on the sides that face each other), with room for the lanes alone.
+# The Zakim Bridge's approach (42.3755, -71.0735), two lanes and one, 5.6 m apart, drawn 13.7 and 10 m wide at two
+# heights: the one's edge stood a wall in the other's lane. (Where only shoulders meet the decks are cut between their
+# lanes, roadmesh._past_halfway: the FDR Drive's ramps at 40.7088, -74.0007 keep their widths.) The shoulders take the
+# difference: each its lanes' share of twice the gap less DUAL_MIN_MEDIAN_M, never under its lanes' MW_LANE_M and
+# MW_EDGE_M a side (the lanes move onto its line with them, painted and driven: lane_layout, driving_offset). Beside each
+# other: DECK_ROOM_N samples in a row, both on a bridge, the gap the same within DECK_ROOM_SPREAD_M (a gore opens), of
+# DECK_ROOM_SHARE of its own samples on a bridge at least (a long deck is not narrowed for a short stretch); nearer than
+# their lanes alone are wide, one runs over the other (as _motorway_rooms). A mapped width stands, a road without a
+# mapped lane count is kept, and all is read from every cell near it (_context_layers): the same in every copy.
+# Only where one of the two has a single lane, drawn 2.8 times as wide as it (10 m): two decks of more lanes each are a
+# viaduct's two sides, one surface; narrowed, they put more in the way on SR 99's real lanes (17 places, not 10).
+# Not two that join (a shared connector): a fork's branches share their lanes at the gore.
+# Drawn and driven only: the decks' heights are solved with the full widths (deck_solve_specs). BNE_DECK_ROOMS=off: none
+DECK_ROOM_ON = os.environ.get("BNE_DECK_ROOMS", "on").lower() not in ("off", "0", "false")
+DECK_ROOM_N = 5
+DECK_ROOM_SPREAD_M = 1.5
+DECK_ROOM_SHARE = 1.0 / 3.0
+
+
+def _lanes_reach(sp, cls, link, lanes, way):
+    """(m left, m right) from its line to the outer edges of a one-way deck's lanes at its class's width, driven along
+    its line (way 1) or against it (-1) (sp: any Spec, for the fields the layout does not read here). Pure."""
+    s = sp._replace(cls=cls, link=link, lanes=lanes, oneway=True, median=None, dir=way,
+                    width=carriageway(cls, "paved", False, None, True, lanes, link=link))
+    drive, n = lane_layout(s)
+    return tuple(v + 0.5 * drive / max(n, 1) for v in outer_lane_mid(s))
+
+
+def _facing(p, t, q, at):
+    """(the side of a line at its point p (direction t) polyline q lies on: 0 left, 1 right; the side of q it lies on), q
+    met at the fraction at of its length. Pure."""
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(q, axis=0).T))]
+    k = min(max(int(np.searchsorted(s, at * s[-1], side="right")) - 1, 0), len(q) - 2)
+    e = q[k + 1] - q[k]
+    foot = q[k] + e * ((at * s[-1] - s[k]) / max(float(s[k + 1] - s[k]), 1e-9))
+    mine = 0 if t[0] * (foot[1] - p[1]) - t[1] * (foot[0] - p[0]) > 0 else 1
+    return mine, (1 - mine if float(dnp.dot(t, e)) > 0 else mine)
+
+
+def _deck_room_gap(gaps, rows, lo, hi):
+    """(the median gap, its samples) of the longest run of samples rows (a road's, in order) lo <= gap < hi, no two of
+    them more than DECK_ROOM_SPREAD_M apart; (None, 0): none of DECK_ROOM_N. Pure."""
+    best = (0, 0.0)
+    i, n = 0, len(rows)
+    for j in range(n):
+        if not lo <= gaps[j] < hi:
+            i = j + 1
+            continue
+        if j > i and rows[j] != rows[j - 1] + 1:
+            i = j
+        while max(gaps[i:j + 1]) - min(gaps[i:j + 1]) > DECK_ROOM_SPREAD_M:
+            i += 1
+        best = max(best, (j + 1 - i, -float(np.median(gaps[i:j + 1]))))
+    return (-best[1], best[0]) if best[0] >= DECK_ROOM_N else (None, 0)
+
+
+def _deck_rooms(feats, out):
+    """out (_bridge_specs' list) with the room shared between decks drawn into each other (a new list where one is)."""
+    if not DECK_ROOM_ON or not len(feats):
+        return out
+    cand = [i for i, sp in enumerate(out) if sp is not None and sp.cls in ("motorway", "trunk") and sp.oneway]
+    if not cand:
+        return out
+    own = _ctx_index(feats)
+    ll = np.asarray(feats.lonlat, np.float64)
+    got = None
+    for i in cand:
+        sp, me = out[i], own["ids"][i]
+        a = ll[slice(*_feat_span(feats, i))]
+        ctx = _context_layers(feats, i, MW_ROOM_M) if len(a) >= 2 else None
+        if ctx is None or _ctx_mapped_width(ctx, me):
+            continue
+        li = _ctx_lanes(ctx, me)
+        if not np.isfinite(li) or li < 1:
+            continue
+        li = int(li)
+        m = np.array([111320.0 * dmath.cos(math.radians(float(np.mean(a[:, 1])))), 110540.0])
+        p = (a - a[0]) * m
+        pts, dirs, frac = _mw_samples(p)
+        up = _level_at(own, i, frac) > 0
+        if int(up.sum()) < DECK_ROOM_N:
+            continue
+        lo_b, hi_b = p.min(axis=0) - MW_ROOM_M, p.max(axis=0) + MW_ROOM_M
+        width, reach = sp.width, _lanes_reach(sp, sp.cls, bool(sp.link), li, -1 if (sp.dir or 1) < 0 else 1)
+        for f, k in _ctx_feats(ctx, me):
+            ix = _ctx_index(f)
+            cls = ix["cls"][k].removesuffix("_link")
+            if cls not in ("motorway", "trunk") or not ix["ow"][k]:
+                continue
+            if own["con"].get(i, set()) & ix["con"].get(k, set()):
+                continue
+            q = (np.asarray(f.lonlat, np.float64)[slice(*_feat_span(f, k))] - a[0]) * m
+            if len(q) < 2 or np.any(q.max(axis=0) < lo_b) or np.any(q.min(axis=0) > hi_b):
+                continue
+            gaps, rows, at_k = _mw_beside(pts, dirs, q)
+            both = up[rows] & (_level_at(ix, k, at_k) > 0)
+            if int(both.sum()) < DECK_ROOM_N:
+                continue
+            link = bool(ix["link"][k]) or ix["cls"][k].endswith("_link")
+            lk = _ctx_lanes(ctx, ix["ids"][k])
+            lk = int(lk) if np.isfinite(lk) and lk >= 1 else (1 if link else 2)
+            if min(li, lk) > 1:
+                continue
+            j = int(np.flatnonzero(both)[int(both.sum()) // 2])
+            mine, its = _facing(pts[rows[j]], dirs[rows[j]], q, float(at_k[j]))
+            v = float(_rule_cols(f.rules.get("oneway"), len(f))[1][k])
+            gap, n = _deck_room_gap(gaps[both].tolist(), rows[both].tolist(), 0.5 * MW_LANE_M * (li + lk),
+                                    reach[mine] + _lanes_reach(sp, cls, link, lk, -1 if v < 0 else 1)[its])
+            if gap is None or n < DECK_ROOM_SHARE * int(up.sum()):
+                continue
+            width = min(width, max(_mw_floor(li), 2.0 * (gap - DUAL_MIN_MEDIAN_M) * li / (li + lk)))
+        if width < sp.width - 1e-9:
+            if got is None:
+                got = list(out)
+            got[i] = sp._replace(width=float(width))
+    return out if got is None else got
+
+
 def _motorway_rooms(feats, out):
     """out (_road_specs' list) with MW_ROOM_ON's room shared between a lone named motorway carriageway and one beside
     it, and between a nameless one and the other side's (_nameless_motorway_room; a new list where one changed)."""
@@ -6484,12 +6604,20 @@ def bridge_specs(feats):
     return list(_cell_memo(feats, "_bridge_specs", lambda: _bridge_specs(feats)))  # (cells stay decoded: mapdata)
 
 
+def deck_solve_specs(feats):
+    """bridge_specs before the shared rooms (_deck_rooms): the widths the decks' heights are solved with
+    (BridgeProfiles.specs_of). A width says which deck covers, joins or crosses which, so one narrowed before the solve
+    moved its whole chain: SR 99's interchange at the West Seattle Bridge (47.5715, -122.3395) had 26 places a car would
+    hit without the rule, 10 or 31 with two shades of it. Pure."""
+    return list(_cell_memo(feats, "_deck_solve_specs", lambda: _bridge_specs(feats, rooms=False)))
+
+
 def tunnel_specs(feats):
     """Per feature: the Spec of a road with a tunnel range, else None (as bridge_specs). Pure."""
     return list(_cell_memo(feats, "_tunnel_specs", lambda: _bridge_specs(feats, "tunnel")))
 
 
-def _bridge_specs(feats, want="bridge", ground_fallback=None):
+def _bridge_specs(feats, want="bridge", ground_fallback=None, rooms=True):
     """bridge_specs' / tunnel_specs' making (earthfast.RoadRules.bridge_specs): the roads with a range of that kind
     (bridges: the lengthened level_ranges, a bridge's range carried onto the road joined at its end (_skew_decks) is a
     deck too: with the raw ranges that stretch was neither deck nor ground, the deck's end lost its approach ramp and
@@ -6520,7 +6648,8 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
                                    _flow_fn(feats, inp), _spec_prm())
     out = _specs_of(d, inp, _marking_states(feats))
     import germanroads          # (Germany's surveyed widths on decks and in tunnels too: a 6.5 m Kreisstraße's
-    return germanroads.adjust_specs(feats, out)     # bridge stayed at its class's 8 m, stepping at both ends)
+    out = germanroads.adjust_specs(feats, out)      # bridge stayed at its class's 8 m, stepping at both ends)
+    return _deck_rooms(feats, out) if want == "bridge" and rooms else out
 
 
 def _has_kind(lv, elig, want, n):
@@ -10657,6 +10786,67 @@ OBS_OWN_STEP_M = 0.15
 OBS_OWN_GRADE = 0.10
 
 
+# ... and where the higher deck covers it from end to end, with no sample outside the cover to go on from: a run of
+# OBS_OWN_RUN_M of such readings, as smooth, each OBS_OWN_BELOW_M to OBS_OWN_STACK_M under that deck's top, is the next
+# storey's: no street lies so near under two decks. (The ground model is no help: it holds the lower deck itself.) Nor is
+# such a deck measured "from before the bridge" (OBS_STALE_M): the one over it was seen standing. The BQE's lower roadway by the Brooklyn Bridge, read 14.2 m falling to 10.4 m, 5 m under the upper one,
+# was left to the solve and stood up to 3 m too high, in the upper one's girders (40.7017, -73.9912, 2026-12-23).
+# BNE_OBS_OWN_RUNS=off: none
+OBS_OWN_RUNS_ON = os.environ.get("BNE_OBS_OWN_RUNS", "on") != "off"
+OBS_OWN_RUN_M = 30.0
+OBS_OWN_STACK_M = 8.0
+# (over a street such a deck keeps OBS_STOREY_CLEAR_M, its headroom and the thinnest deck (roadmesh.SHALLOW_*), raised
+# OBS_STOREY_RAISE_M at most: more is a ground model holding a deck. York Street under the BQE's ramp there, read 5.1 m
+# over it)
+OBS_STOREY_CLEAR_M = 5.6
+OBS_STOREY_RAISE_M = 1.0
+OBS_STOREY_GRADE = 0.04
+OBS_OWN_GAP_M = 60.0        # m the higher deck's own readings may miss (under a third deck: the Brooklyn Bridge)
+
+
+def _own_runs(z, cov, top, xy):
+    """(k,) bool: the covered samples in such a run (z, cov, top, xy as _own_under's). Pure."""
+    z, top = np.asarray(z, np.float64), np.asarray(top, np.float64)
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(xy, np.float64)[:, :2], axis=0).T))]
+    ok = np.asarray(cov, bool) & (z <= top - OBS_OWN_BELOW_M) & (z >= top - OBS_OWN_STACK_M)        # (False at a NaN)
+    out = np.zeros(len(z), bool)
+    i = 0
+    while i < len(z):
+        j = i
+        while ok[i] and j + 1 < len(z) and ok[j + 1] and \
+                abs(z[j + 1] - z[j]) <= OBS_OWN_STEP_M + OBS_OWN_GRADE * (s[j + 1] - s[j]):
+            j += 1
+        if ok[i] and s[j] - s[i] >= OBS_OWN_RUN_M:
+            out[i:j + 1] = True
+        i = j + 1
+    return out
+
+
+def _over_streets(xy, z, half, streets, ground):
+    """z (a deck's heights along xy, half its half width) raised over the streets [(k, 2+) lines] under it (OBS_STOREY_*;
+    ground(points): their heights), eased along it at OBS_STOREY_GRADE. Pure."""
+    xy, z = np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)
+    need = np.zeros(len(z))
+    lo, hi = xy.min(0) - half, xy.max(0) + half
+    for g in streets:
+        p = np.asarray(g, np.float64)[:, :2]
+        if len(p) < 2 or (p.max(0) < lo).any() or (p.min(0) > hi).any():
+            continue
+        a, d = p[:-1], np.diff(p, axis=0)
+        t = np.clip(((xy[:, None] - a) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+        foot = a + t[..., None] * d
+        off = dnp.hypot(*(xy[:, None] - foot).transpose(2, 0, 1))
+        k = off.argmin(1)
+        on = np.flatnonzero(off[np.arange(len(xy)), k] < half)
+        if len(on):
+            up = np.asarray(ground(foot[on, k[on]]), np.float64) + OBS_STOREY_CLEAR_M - z[on]
+            need[on] = np.maximum(need[on], np.where((up > 0.0) & (up <= OBS_STOREY_RAISE_M), up, 0.0))
+    if not need.any():
+        return z
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    return z + np.maximum((need[None] - OBS_STOREY_GRADE * np.abs(s[:, None] - s[None])).max(1), 0.0)
+
+
 def _own_under(z, cov, top, xy):
     """cov less the samples that read this deck itself (OBS_OWN_UNDER_ON): z the samples (NaN: none), top the higher
     decks' own measured height at each (their lowest; NaN: not known), xy the samples' points. Pure."""
@@ -10696,6 +10886,13 @@ def _tops_over(xy, half, level, key, pool, read):
             continue
         z2 = np.asarray(z2, np.float64)
         a, d = ln[:-1], np.diff(ln, axis=0)
+        if OBS_OWN_RUNS_ON and np.isfinite(z2).any():       # (its readings go on straight over a short gap in them)
+            s, ok = np.r_[0.0, np.cumsum(dnp.hypot(d[:, 0], d[:, 1]))], np.isfinite(z2)
+            at = np.flatnonzero(ok)
+            nx = np.clip(np.searchsorted(at, np.arange(len(z2))), 1, max(len(at) - 1, 1))
+            short = (len(at) > 1) & (s >= s[at[0]]) & (s <= s[at[-1]]) & \
+                (s[at[np.minimum(nx, len(at) - 1)]] - s[at[nx - 1]] <= OBS_OWN_GAP_M)
+            z2 = np.where(ok | ~short, z2, dnp.interp(s, s[ok], z2[ok]))
         t = np.clip(((xy[:, None] - a[None]) * d[None]).sum(2) / np.maximum((d * d).sum(1), 1e-12)[None], 0.0, 1.0)
         j = np.argmin(dnp.hypot(*(xy[:, None] - a[None] - t[..., None] * d[None]).transpose(2, 0, 1)), axis=1)
         w = t[np.arange(len(xy)), j]
@@ -11430,7 +11627,8 @@ class BridgeProfiles:
             z = np.asarray(self.elev(la, lo), np.float64)
         return self.frame.geodetic_to_enu(la, lo, z)[2]
 
-    specs_of = staticmethod(lambda feats: bridge_specs(feats))
+    specs_of = staticmethod(lambda feats: deck_solve_specs(feats))
+    ROOMS = True        # (_drawn_spec; a tunnel's tube has no shared room)
     parts_of = staticmethod(lambda feats, i: bridge_parts(feats, i))
     keys_of = staticmethod(lambda feats, i: part_keys(feats, i, "bridge"))
     levels_of = staticmethod(lambda feats, i: bridge_levels(feats, i))
@@ -11921,7 +12119,7 @@ class BridgeProfiles:
         # _observed) (_end_ons)
         over = {}
         ons = self._end_ons_of(lines, [pool[c][0].width / 2 for c in comp], levels, ground)
-        final = self._observed(comp, pool, lines, zs, pins=pins, ground=ground) if ons else zs
+        final = self._observed(comp, pool, lines, zs, pins=pins, streets=gl, ground=ground) if ons else zs
         for k, at, j, arc in ons:
             lj = np.asarray(lines[j], np.float64)[:, :2]
             sj = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(lj, axis=0).T))]
@@ -11946,7 +12144,7 @@ class BridgeProfiles:
             # filled players' consoles, GitHub #391, TGForever Discord 2026-10-28)
             log.debug("bridge clearance below %.1f m target: %s; abutment/grade or map constraints prevent full headroom",
                       MIN_BRIDGE_HEADROOM_M, [(comp[i], round(h, 2)) for i, h in deficits[:3]])
-        out = final if (ons and not over) else self._observed(comp, pool, lines, zs, pins=pins, ground=ground)
+        out = final if (ons and not over) else self._observed(comp, pool, lines, zs, pins=pins, streets=gl, ground=ground)
         hook = DECK_Z_HOOK
         if hook is not None:
             # (a carriageway's deck: the height its roads and decks were solved for together, grading's
@@ -12022,7 +12220,7 @@ class BridgeProfiles:
             return None
         return np.where(low, np.nan, z)
 
-    def _observed(self, comp, pool, lines, zs, level=1, pins=None, ground=None):
+    def _observed(self, comp, pool, lines, zs, level=1, pins=None, streets=(), ground=None):
         """The chain's deck heights where a source measured them (roadz.py: IGN BD TOPO, NVDB, US lidar), the solved
         ones (the inference) elsewhere. Each joint ends up at one height: an abutment (a joint no other part of the
         chain shares) at the solved one (the graded road it meets), a joint between parts at the mean of their measured
@@ -12037,6 +12235,7 @@ class BridgeProfiles:
         raws = []           # (each part's heights as measured, covered or not: _crossed_level)
         hid = []            # (each part's ends under a deck of a higher level: (start, end) bool)
         reads = {}          # (the parts' heights as measured, by key: _tops_over)
+        stacked = set()     # (the parts read as the storey under a higher deck: _own_runs)
 
         def read(k):
             if k not in reads:
@@ -12064,10 +12263,16 @@ class BridgeProfiles:
                     # 2026-11-10)
                     cov = _covered_by_higher(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0, k, pool)
                     own = np.zeros(len(xy), bool)
-                    if OBS_OWN_UNDER_ON and cov.any() and not cov.all():
+                    if OBS_OWN_UNDER_ON and cov.any() and (OBS_OWN_RUNS_ON or not cov.all()):
                         drawn = cov
-                        cov = _own_under(z, cov, _tops_over(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0,
-                                                            k, pool, read), xy)
+                        top = _tops_over(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0, k, pool, read)
+                        if OBS_OWN_RUNS_ON:
+                            storey = _own_runs(z, cov, top, xy)
+                            cov = cov & ~storey
+                            if storey.any():
+                                stacked.add(len(obs))
+                        if not cov.all():
+                            cov = _own_under(z, cov, top, xy)
                         own = drawn & ~cov
                     if cov.any():
                         hid[-1] = (bool(cov[0]), bool(cov[-1])) if OBS_HID_END_ON else (False, False)
@@ -12089,6 +12294,8 @@ class BridgeProfiles:
                     s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
                     zf = dnp.interp(s, s[ok], np.asarray(z)[ok])         # (the ends past the last measurement: flat)
                     got = np.asarray(self.frame.geodetic_to_enu(la, lo, zf)[2], np.float64)
+                    if len(obs) in stacked and len(streets):
+                        got = _over_streets(xy, got, spec.width / 2, streets, self._ground)
             except Exception as ex:             # the inference rather than no bridge
                 log.debug("observed deck %s: %s: %s", k, type(ex).__name__, ex)
             obs.append(got)
@@ -12100,13 +12307,16 @@ class BridgeProfiles:
                 log.debug("observed deck %s: level with the decks it crosses: from before it was built, the solve kept",
                           comp[i])
                 obs[i] = None
+        # (over a part read as the storey under a higher deck too, stacked: that deck may stand 5 m over the street, and
+        # the reading under it be the street. _over_streets hides none: it raises only what is OBS_STOREY_CLEAR_M less
+        # OBS_STOREY_RAISE_M over the street at least)
         if OBS_ROAD_ON and level > 0 and ground:
             gcls = self.__dict__.get("_gcls", {})
-            streets = [g for k, v in ground.items() if k[1] == "g" and str(gcls.get(k)) in OBS_ROAD_CLASSES
-                       for g in v if len(g) >= 2]
+            public = [g for k, v in ground.items() if k[1] == "g" and str(gcls.get(k)) in OBS_ROAD_CLASSES
+                      for g in v if len(g) >= 2]
             for i in _on_crossed_road(lines, [None if o is None else np.where(np.isfinite(r), o, np.nan)
                                               for r, o in zip(raws, obs)], zs,
-                                      [pool[k][0].width / 2 for k in comp], streets, self._ground):
+                                      [pool[k][0].width / 2 for k in comp], public, self._ground):
                 log.debug("observed deck %s: level with a road it crosses: from before it was built, the solve kept",
                           comp[i])
                 obs[i] = None
@@ -12145,7 +12355,7 @@ class BridgeProfiles:
         if level > 0:
             for i, (o, z, ln) in enumerate(zip(obs, zs, lines)):
                 z = np.asarray(z, np.float64)
-                if o is None or len(z) != len(o) or not np.isfinite(z).all():
+                if o is None or i in stacked or len(z) != len(o) or not np.isfinite(z).all():
                     continue
                 try:
                     g = np.asarray(self._ground(np.asarray(ln, np.float64)[:, :2]), np.float64)
@@ -12372,8 +12582,15 @@ class BridgeProfiles:
                         continue
                     key = ck
                 seen.add(key)
-                out.append((key if part_ids else self._part_id(key), spec, xy, z, lon))
+                out.append((key if part_ids else self._part_id(key), self._drawn_spec(spec, feats, i), xy, z, lon))
         return out
+
+    def _drawn_spec(self, spec, feats, i):
+        """The Spec a part is drawn with: its solve's, as narrow as bridge_specs has road i of feats (_deck_rooms)."""
+        if not (DECK_ROOM_ON and self.ROOMS) or feats is None:
+            return spec
+        own = bridge_specs(feats)[i]
+        return spec._replace(width=own.width) if own is not None and own.width < spec.width - 1e-9 else spec
 
     def _canon_key(self, key):
         """The key a part's network published it under (TunnelProfiles: a copy merged into another copy's key)."""
@@ -13230,6 +13447,7 @@ class TunnelProfiles(BridgeProfiles):
     (open_parts), low arches (heights) and full tunnels, each a part of its own (fid#k) with its own portals. Worker
     threads."""
     specs_of = staticmethod(lambda feats: tunnel_specs(feats))
+    ROOMS = False
     parts_of = staticmethod(lambda feats, i: tunnel_parts(feats, i))
     keys_of = staticmethod(lambda feats, i: part_keys(feats, i, "tunnel"))
     levels_of = staticmethod(lambda feats, i: [-1.0] * len(tunnel_parts(feats, i)))
