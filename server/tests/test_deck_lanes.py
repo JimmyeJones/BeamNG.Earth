@@ -168,6 +168,11 @@ class TrimLanesTest(unittest.TestCase):
         with mock.patch.object(roadmesh, "TRIM_SAME_DZ", None):
             self.assertAlmostEqual(self.seam(dz=0.2)[0], 6.85, delta=0.01)
 
+    def test_opposite_decks_at_one_height_alike(self):
+        a, b = self.seam(dz=0.1, way=(1, -1))
+        self.assertAlmostEqual(a, 3.8, delta=0.01)
+        self.assertAlmostEqual(a + b, 5.6, delta=1e-6)
+
     def test_outermost_lanes_middle(self):
         spec = roads.Spec(14.0, "paved", False, "motorway", True, lanes=2)
         w, n = roads.lane_layout(spec)
@@ -220,6 +225,17 @@ class TrimTaperTest(unittest.TestCase):
             _x, old = self.cut()
         self.assertGreater(float(np.abs(np.diff(old)).max()), 0.8)
         self.assertTrue((c >= old - 1e-9).all())        # (never less than the cut)
+
+    def test_none_for_another_deck_far_below(self):
+        """Leverett Circle: a deck cut at its last row by the ramp going on from it, over a road 7 m under both, got a
+        taper of 22 m: a hole beside it."""
+        x = np.arange(0.0, 61.0, 2.0)
+        rb = [deck("up", 22.0, [[q, 0.0, 23.0 + 0.01 * q] for q in x], tdir=1, lm=(7.5, 4.5))]
+        under = deck("under", 8.0, [[q, -4.0, 16.0] for q in x], tdir=1, lm=(0.0, 0.0))
+        on = deck("on", 13.0, [[q, -4.5, 23.6 + 0.35 + 0.01 * (q - 58.0)] for q in (58.0, 70.0, 90.0)], tdir=1, lm=(3.0, 3.0))
+        got = roadmesh.trim_overlaps(rb, [under, on])[0][0]
+        far = got[1][:, 0] < 56.0
+        np.testing.assert_allclose(got[1][far, 1], -11.0)
 
     def test_across_a_joint_and_from_the_tile_beside(self):
         x, c = self.cut()

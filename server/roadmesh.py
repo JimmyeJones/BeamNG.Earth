@@ -819,11 +819,11 @@ def _pad_without_ground(p, t, uv, material, origin, ground, centre):
     return p[used], inverse.reshape(-1, 3), uv[used], material
 
 
-def _opposite_cuts(mids, vecs, half, targets, args, shared, tl_all, tr_all):
+def _opposite_cuts(mids, vecs, half, targets, args, shared, tl_all, tr_all, lane=None):
     """trim_overlaps' cuts (tl_all, tr_all: per row of the targets, in place) with those between decks of opposite
     traffic under TRIM_DZ[0] apart in height (TRIM_OPPOSITE_ON), where they overlap more than MEDIAN_BARRIER_M: up to
     there the slabs' reach already ends each at the median barrier in the overlap's middle (_opposite). mids, vecs, half: each ribbon's centre line, its
-    traffic's direction (_travel_vec) and half widths; args: the native trim's arrays; shared: its junctions count."""
+    traffic's direction (_travel_vec) and half widths; args: the native trim's arrays; shared: its junctions count; lane: TRIM_LANES_ON's."""
     import fast
     left, right, z, off, oid, gid, sh = args[:7]
     at = 0
@@ -854,7 +854,7 @@ def _opposite_cuts(mids, vecs, half, targets, args, shared, tl_all, tr_all):
             np.r_[0, np.cumsum([off[q + 1] - off[q] for q in pick])].astype(np.int64), np.arange(n, dtype=np.int64),
             gid[pick], sh[pick], np.zeros(1, np.int64),
             np.array([0.0, TRIM_DZ[0], 0.0, 1.0 if shared else 0.0, TRIM_ALONG_COS, 0.0, 1.0]
-                     + ([1.0] if TRIM_TO_EDGE_ON else []), np.float64))
+                     + ([1.0] if TRIM_TO_EDGE_ON else []), np.float64), **({} if lane is None else {"lane": lane[pick]}))
         over = np.zeros(k)              # (m each row's slab lies over an opposite one)
         for o in others:
             om, seg = mids[o], np.diff(mids[o], axis=0)
@@ -872,6 +872,7 @@ def _opposite_cuts(mids, vecs, half, targets, args, shared, tl_all, tr_all):
 # to it along a taper (as a deck's beside a ground road, GORE_TAPER), not in one row: US 1 in Boston lost 4 m of its
 # outer lanes at once over the ramp under it, its railing turning right across them (42.371831, -71.069619; 2026-12-23).
 # BNE_TRIM_TAPER=off: in one row
+TRIM_TAPER_ON_M = 1.0       # m: the seam to that deck moves no further from one row to the next (else it is another deck's)
 TRIM_TAPER_ON = os.environ.get("BNE_TRIM_TAPER", "on") != "off"
 
 
@@ -881,6 +882,7 @@ def _trim_tapers(args, params, more, targets, keep_edges, tl, tr):
     import fast
     lefts, rights, zs, pos = args[:4]
     every = np.arange(len(pos) - 1, dtype=np.int64)
+    params = params[:8]         # (TRIM_SAME_DZ's cuts begin where the two are at one height, one surface)
     cut = np.c_[fast._ef.deck_trim_overlaps(*args[:-1], every, params, **more)]
     if not (cut > GORE_TAPER_MIN_M).any():
         return tl, tr
@@ -900,8 +902,8 @@ def _trim_tapers(args, params, more, targets, keep_edges, tl, tr):
             on = cut[a:b, k] > GORE_TAPER_MIN_M
             for i in (a + np.flatnonzero(on[:-1] != on[1:])).tolist():
                 i, o = (i, i + 1) if cut[i, k] > GORE_TAPER_MIN_M else (i + 1, i)       # (the row cut, the one not)
-                if beside[o, k] <= GORE_TAPER_MIN_M:
-                    continue            # (no deck beside it there, or one at its level: a surface goes on from the edge)
+                if beside[o, k] <= GORE_TAPER_MIN_M or abs(float(beside[o, k] - cut[i, k])) > TRIM_TAPER_ON_M:
+                    continue            # (not that deck beside it there, or at its level: a surface goes on from the edge)
                 back = (mid[o] - mid[i]) / max(float(dnp.hypot(*(mid[o] - mid[i]))), 1e-9)
                 c = min(float(cut[i, k]), 0.9 * float(hwd[i]))
                 starts.append((sgn, u[i], mid[i], back, float(hwd[i]) - c, zs[i], max(1.0 / GORE_TAPER, c / GORE_TAPER_M)))
@@ -1005,7 +1007,7 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
         dz_cut = np.c_[tl_all, tr_all]
         tl_all, tr_all = np.array(tl_all, np.float64), np.array(tr_all, np.float64)
         _opposite_cuts([(a + b) / 2 for a, b in zip(lefts, rights)], vecs,
-                       [dnp.hypot(*(a - b).T) / 2 for a, b in zip(lefts, rights)], targets, args, bool(shared), tl_all, tr_all)
+                       [dnp.hypot(*(a - b).T) / 2 for a, b in zip(lefts, rights)], targets, args, bool(shared), tl_all, tr_all, more.get("lane"))
         opc = np.c_[tl_all, tr_all] > dz_cut        # (the rows whose edge an opposite deck cut: _opposite_reach)
     # (keep_edges: a tunnel's floor inside its own tube, roads._tunnel_chunks, is not pulled in under another deck
     # over it: its tube is built at the floor's whole width, and the pulled-in edge stood 0.25-0.5 m off its own tube's
