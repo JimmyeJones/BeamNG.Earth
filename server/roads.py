@@ -15304,15 +15304,16 @@ TWIN_ROAD_OUT_M = 12.0      # m out of a road's end this reaches (less: where th
 TWIN_ROAD_DZ = 1.0          # m the ground may lie off the road's end and be its approach
 
 
-def _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own=None):
+def _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own=None, even=False):
     """mask (a twin tube's holes), in place, with none in the ground its two roads (pair: tunnel parts) go out on. own:
-    mask is this road's own tube's holes, pair the other road: its floor's squares stay holes."""
+    mask is this road's own tube's holes, pair the other road: its floor's squares stay holes; even:
+    the two share a tube carried on to the farther mouth (even_mouths)."""
     import roadmesh
     iy, ix = np.nonzero(mask)
     if not len(iy):
         return
     q = np.c_[x0 + (ix + 0.5) * square, y0 + (iy + 0.5) * square]       # (the squares' middles)
-    keep = np.zeros(len(q), bool)
+    keep, level = np.zeros(len(q), bool), np.zeros(len(q))      # (level: the height of the road's end it is kept for)
     for fid, spec, xy, z, _lon in pair:
         xy, z = np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)
         for on, line, ze in zip((mouths or {}).get(fid, (True, True)), (xy, xy[::-1]), (z[0], z[-1])):
@@ -15323,14 +15324,23 @@ def _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own=None):
             t = -d[far[0]] / float(dnp.hypot(*d[far[0]]))
             w = q - line[0]
             along = w[:, 0] * t[0] + w[:, 1] * t[1]
-            keep |= ((along > 0.0) & (along <= TWIN_ROAD_OUT_M) & (np.abs(u[iy, ix] - ze) <= TWIN_ROAD_DZ)
+            on_it = ((along > 0.0) & (along <= TWIN_ROAD_OUT_M) & (np.abs(u[iy, ix] - ze) <= TWIN_ROAD_DZ)
                      & (np.abs(w[:, 0] * t[1] - w[:, 1] * t[0]) <= spec.width / 2 + roadmesh.TUNNEL_SHOULDER))
+            keep |= on_it
+            level[on_it] = ze
     k = np.flatnonzero(keep)
     if own is not None and len(k):
-        # (its floor's, not its walls': where the two are nearer than their tubes, those lie in the other road's lanes, and
-        # the pair has one tube there: a 1 m slot in the lane, even_mouths)
-        k = k[_line_near(q[k], np.asarray(own[2], np.float64)[:, :2])[0] > own[1].width / 2 + (
-            0.0 if TWIN_EVEN else roadmesh.TUNNEL_SHOULDER)]
+        near = _line_near(q[k], np.asarray(own[2], np.float64)[:, :2])[0]
+        out = near > own[1].width / 2 + roadmesh.TUNNEL_SHOULDER
+        if even:
+            # (beside its floor its walls' squares too, where all of the square is the other road's level ground: where the
+            # two are nearer than their tubes those lie in the other's lanes, and the pair has one tube there: a 1 m
+            # slot in the lane, even_mouths. A square with a corner up on the hillside stays a hole: a wall in the lane)
+            j, i, z = iy[k], ix[k], level[k]
+            j1, i1 = np.minimum(j + 1, u.shape[0] - 1), np.minimum(i + 1, u.shape[1] - 1)
+            flat = np.maximum.reduce([np.abs(u[a, b] - z) for a in (j, j1) for b in (i, i1)]) <= TWIN_ROAD_DZ
+            out |= flat & (near > own[1].width / 2)
+        k = k[out]
     mask[iy[k], ix[k]] = False
 
 
@@ -15353,15 +15363,15 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
     parts = list(parts)
     n_own = len(parts)
     sound = [p for p in parts if np.isfinite(np.asarray(p[3])).all()]
-    twins = even_mouths(sound, [t for t in twin_tunnels(sound) if len(t[2]) >= 2],
-                        lambda fid: (mouths or {}).get(fid, (True, True)))
+    pairs = [t for t in twin_tunnels(sound) if len(t[2]) >= 2]
+    twins = even_mouths(sound, pairs, lambda fid: (mouths or {}).get(fid, (True, True)))
     parts += [(sound[i][0], sound[i][1]._replace(width=w), mid[:, :2], mid[:, 2], sound[i][4]) for i, j, mid, w in twins]
-    ground_of = {}              # (TWIN_ROAD_GROUND: part index -> the roads whose ground its holes leave, its own part)
+    ground_of = {}              # (TWIN_ROAD_GROUND: part index -> the roads whose ground its holes leave, its own part, even_mouths')
     if TWIN_ROAD_GROUND and twins:
         at = {id(p): k for k, p in enumerate(parts[:n_own])}
         for k, (i, j, _mid, _w) in enumerate(twins):
-            a, b = sound[i], sound[j]
-            ground_of.update({n_own + k: ((a, b), None), at[id(a)]: ((b,), a), at[id(b)]: ((a,), b)})
+            a, b, even = sound[i], sound[j], len(_mid) > len(pairs[k][2])
+            ground_of.update({n_own + k: ((a, b), None, even), at[id(a)]: ((b,), a, even), at[id(b)]: ((a,), b, even)})
     fast.require(88, "tunnel_holes")
     u = np.ascontiguousarray(u, np.float64)
     for k_, (_fid, spec, xy, z, _lon) in enumerate(parts):
@@ -15407,8 +15417,8 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
                               float(ARCH_SIDE_M + 1.0), not low, *((True,) if band else ()))
         if mask is not whole:
-            pair, own = ground_of[k_]
-            _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own)
+            pair, own, even = ground_of[k_]
+            _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own, even)
             whole |= mask
             mask = whole
     if MOUTH_HANDOVER and subsea:
@@ -17161,7 +17171,9 @@ def bore_rows(parts, subsea):
 # comes out 2 m past the other, 13 m beside it, and its 2 m tube's headwall stood 6.6 m high in the other's outer lane,
 # 2026-12-23. BNE_TWIN_EVEN=off: as before.
 TWIN_EVEN = os.environ.get("BNE_TWIN_EVEN", "on").strip().lower() not in ("0", "off", "false", "no")
-TWIN_EVEN_M = 12.0      # m the shared tube goes on at most (past it the other road can be anywhere: TWIN_ROAD_OUT_M)
+TWIN_EVEN_M = 3.0       # m the shared tube goes on at most: beside it the nearer road lies on bare ground, its portal's slab
+                        # gone out with the mouth. 4.4 m on (the Monitor-Merrimac's south end) the uncut hill stood in a
+                        # lane there, and the farther bore's own portal had left every lane clear
 
 
 def even_mouths(parts, twins, mouth):

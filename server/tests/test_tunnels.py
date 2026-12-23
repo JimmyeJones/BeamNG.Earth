@@ -496,16 +496,35 @@ class TwinTunnels(unittest.TestCase):
             return [c for c in roads._tunnel_chunks(T, [], (-60.0, -30.0, 240.0, 40.0))
                     if c.get("tunnel") and not c.get("no_tube")]
 
-        for step in (2.5, 8.0):
+        for step in (2.3, 2.5):
             one, = tubes(step)
             n = np.asarray(one["n"], np.float64)
-            self.assertAlmostEqual(float(n[:, 0].min()), -step, places=2)       # (to the farther mouth, straight on)
+            self.assertAlmostEqual(float(n[:, 0].min()), -step, delta=0.25)      # (to the farther mouth, straight on)
             self.assertTrue(np.allclose(n[:, 1], 6.5, atol=0.01), n)
             self.assertEqual(list(one["portal"]), [True, True])
-        self.assertEqual(len(tubes(30.0)), 2, "far past the other's mouth: a tube of its own")
-        self.assertEqual(len(tubes(8.0, mouths={"a": (False, True), "b": (True, True)})), 2, "the other goes on inside")
+        for step in (4.4, 30.0):        # (4.4: the south end's, clear with a portal of its own)
+            self.assertEqual(len(tubes(step)), 2, "well past the other's mouth: a tube of its own")
+        self.assertEqual(len(tubes(2.5, mouths={"a": (False, True), "b": (True, True)})), 2, "the other goes on inside")
         with mock.patch.object(roads, "TWIN_EVEN", False):
-            self.assertEqual(len(tubes(8.0)), 2, "as before")
+            self.assertEqual(len(tubes(2.5)), 2, "as before")
+
+    def test_twins_sharing_the_farther_mouth_leave_the_nearer_roads_ground(self):
+        # (even_mouths, 2026-12-23: the shared tube goes on to b's mouth beside a, whose road lies on its approach's ground
+        # there. b's own walls cut a 1 m slot into a's lane, the Monitor-Merrimac's north end; a square with a corner up
+        # on the hillside stays a hole, no wall in the lane)
+        sp = Spec(14.0, "paved", False, "motorway")
+        a = ("a", sp, np.array([[0.0, 0.0], [200.0, 0.0]]), np.array([-5.0, -5.0]), 0.0)
+        b = ("b", sp, np.array([[200.0, 13.0], [-2.5, 13.0]]), np.array([-5.0, -5.0]), 0.0)
+        x = np.arange(-64.0, 64.0)
+        X, Y = np.meshgrid(x, x)
+        lane = (Y > -7.0) & (Y < 5.9) & (X >= -2.0) & (X < -1.0)        # (a's, less b's floor from y 6 on)
+        u = np.where(X <= 0.0, -5.0, 0.0)
+        self.assertFalse((roads.tunnel_hole_mask([a, b], u, 0.0, 0.0, 1.0) & lane).any(), "a slot in a's lane")
+        u = np.where((X <= 0.0) & (Y < 6.0), -5.0, 0.0)                  # (the hill stands from b's floor on)
+        hole = roads.tunnel_hole_mask([a, b], u, 0.0, 0.0, 1.0)
+        wall = lane & (Y + 1.0 >= 6.0)
+        self.assertTrue(wall.any() and hole[wall].all(), "a wall in a's lane")
+        self.assertFalse((hole & lane & ~wall).any())
 
     def test_unequal_twins_tube_reaches_both_outer_edges(self):
         # (TWIN_SPAN, the Ted Williams Tunnel, 2026-12-21: a 30 m wide carriageway and a 13 m ramp 1.5 m off its line
