@@ -284,10 +284,14 @@ def _off_streets(frame, md, piers):
     """piers without the outlines a road or a walkway's bridge runs over (a naval pier's streets: the ground's), judged
     over the whole outline: by the roads near the tile, the tiles by the street left theirs out and the next ones drew
     the rest of it."""
+    rings = [p.xy for p in piers if p.ring]
+    if not rings:
+        return piers
+    # (read once for all of them: a road past an outline's own box touches nothing of it)
+    ways, walks = _ways(frame, md, np.r_[np.min([r.min(0) for r in rings], axis=0), np.max([r.max(0) for r in rings], axis=0)])
     out = []
     for p in piers:
         if p.ring:
-            ways, walks = _ways(frame, md, np.r_[p.xy.min(0), p.xy.max(0)])
             q = _resample(p.xy, RING_STEP_M, True)
             if (ways is not None and ((_seg_dist(q, ways[0], ways[1]) < ways[2][None]).any()
                                       or _inside(p.xy, (ways[0] + ways[1]) / 2).any())) \
