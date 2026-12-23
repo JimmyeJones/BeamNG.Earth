@@ -2052,6 +2052,27 @@ class TunnelReachTest(unittest.TestCase):
                            ["service", "motorway"], [(0, "is_tunnel", 0.45, 0.5)])
         self.assertEqual(got, [])
 
+    def test_a_merging_tunnel_s_portal_is_not_pulled_in_from_under_a_street(self):
+        # Pittsburgh's Crosstown Boulevard under Bigelow (40.440246, -79.993329): the ramp's portal lay in the lanes of
+        # the tunnel it merges with, already out there, and was pulled in to before the street over both, whose
+        # embankment stood 1-5 m high in the ramp's lanes
+        ramp, main = [(-200.0, 60.0), (-40.0, 7.0), (200.0, 0.0)], [(-200.0, 0.0), (200.0, 0.0)]
+        street = [(-30.0, -100.0), (-30.0, 2.0), (-30.0, 100.0)]        # its bridge ends over the motorway's lanes
+        flags = [(0, "is_tunnel", 0.0, 0.46), (1, "is_tunnel", 0.0, 0.35), (2, "is_bridge", 0.4, 0.51)]
+        cls = ["motorway", "motorway", "secondary"]
+        with mock.patch.object(roads, "PORTAL_KEEP_ON", False):
+            (_, was, _), = self._ranges([ramp, main, street], cls, flags)
+        (a, b, k), = self._ranges([ramp, main, street], cls, flags)
+        self.assertEqual((a, k), (0.0, "tunnel"))
+        self.assertLess(was, 0.46 - 0.02)
+        self.assertGreater(b, was + 0.02)
+        self.assertLessEqual(b, 0.46 + 1e-6)
+        # no street over it, or the lanes a motorway's without a tunnel (an arch would stand in them): pulled in
+        (_, b, _), = self._ranges([ramp, main], cls[:2], flags[:2])
+        self.assertAlmostEqual(b, was, places=6)
+        (_, b, _), = self._ranges([ramp, main, street], cls, [flags[0], flags[2]])
+        self.assertLess(b, 0.46 - 0.02)
+
     def test_a_road_away_from_the_portal_or_joined_there_moves_nothing(self):
         for other in ([(60.0, -100.0), (60.0, 100.0)],     # 40 m outside the portal
                       [(0.0, -100.0), (0.0, 100.0)],       # over the middle, its carriageway inside
