@@ -19,6 +19,7 @@ import blockcache  # noqa: E402
 import dem  # noqa: E402
 import plancache  # noqa: E402
 import xproc  # noqa: E402
+from onwindows import link_dir  # noqa: E402
 from test_plancache import LockTest  # noqa: E402
 
 
@@ -240,7 +241,8 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(xproc.where(os.path.join(self.tmp, "a.lock")), os.path.join(self.tmp, "a.lock"))
 
     def test_on_uses_the_temporary_folder(self):
-        with mock.patch("tempfile.gettempdir", return_value=self.tmp):
+        with mock.patch("tempfile.gettempdir", return_value=self.tmp), \
+                mock.patch.object(xproc, "_shared", return_value=False):    # (a PC sharing this drive: SharedDriveTest)
             d = xproc.local_locks(os.path.join(self.tmp, "cache"), "on")
         self.assertTrue(d.startswith(self.tmp))
         self.assertTrue(os.path.isdir(d))
@@ -878,7 +880,7 @@ class PruneGrammarTest(_Local, unittest.TestCase):
         outside = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, outside, True)
         keep.append(self.old(os.path.join(outside, "0123456789abcdef-y.lock")))
-        os.symlink(outside, os.path.join(self.local, "cd"))                                    # a shard's name, a link
+        link_dir(outside, os.path.join(self.local, "cd"))                                      # a shard's name, a link
         self.assertEqual(xproc.prune_local(), 2)
         self.assertFalse(os.path.exists(lock))
         self.assertFalse(os.path.exists(claim))
