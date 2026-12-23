@@ -186,6 +186,33 @@ class GraphTest(unittest.TestCase):
             self.assertAlmostEqual(x, 0.0, delta=0.05, msg=order)
             self.assertAlmostEqual(y, 0.0, delta=0.05)
 
+    def test_the_ais_lanes_go_aside_with_the_drawn_ones(self):
+        """At a merge the wider road is drawn moved toward its ramp (roads.lane_shifts): the AI's nodes with it, near
+        enough together to follow the easing (they ran along the parapet between two decks, Leverett Circle, Boston)."""
+        f = features([[(-300, 0), (0, 0)], [(-200, 150), (0, 0)], [(0, 0), (300, 0)]], ["motorway"] * 3,
+                     ids=["main", "ramp", "on"])
+        f.rules["oneway"] = rules([(k, 1.0) for k in range(3)], "float")
+        f.rules["subclass"] = rules([(1, "link")])
+        f.rules["connectors"] = rules([(0, "J", 1.0), (1, "J", 1.0), (2, "J", 0.0)], "at")
+        f.attrs["osm_lanes"] = np.array([4.0, np.nan, np.nan])
+        (_lo, _la, shift, span), = roads.lane_shifts(f)[2]
+
+        def line():
+            g = navgraph.build(FRAME, [f], lambda la, lo: np.zeros(len(la)), (0.0, 0.0))
+            p = np.array(sorted(n[:2] for k, n in g["nodes"].items() if k == "cJ" or k.startswith("son_")))
+            return p[:, 0], p[:, 1]
+        with mock.patch.object(navgraph, "LANE_SHIFTS_ON", False):
+            y0 = line()[1]
+        self.assertLess(float(np.ptp(y0)), 0.05)        # (the map's line, or its lanes' middle beside the shoulder)
+        x, y = line()
+        y = y - y0[0]
+        self.assertAlmostEqual(float(y[0]), shift, delta=0.05)
+        q = np.linspace(0.0, span, 60)
+        t = q / span
+        want = shift * (1 - t * t * (3 - 2 * t))
+        self.assertLess(float(np.abs(np.interp(q, x, y) - want).max()), 0.6)
+        self.assertGreaterEqual(float(np.diff(x).min()), navgraph.SHIFT_NODE_GAP_M / 2)
+
     def test_a_median_crossover_is_kept_from_traffic(self):
         """I-94 near Huntley MT (2026-11-05): a service road across the median between the two carriageways' connectors
         took traffic across into the ditch: it has a track's drivability (below the stock traffic's minimum). A rest

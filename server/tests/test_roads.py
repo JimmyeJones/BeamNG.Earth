@@ -2052,6 +2052,57 @@ class TunnelReachTest(unittest.TestCase):
                            ["service", "motorway"], [(0, "is_tunnel", 0.45, 0.5)])
         self.assertEqual(got, [])
 
+    def test_a_merging_tunnel_s_portal_is_not_pulled_in_from_under_a_street(self):
+        # Pittsburgh's Crosstown Boulevard under Bigelow (40.440246, -79.993329): the ramp's portal lay in the lanes of
+        # the tunnel it merges with, already out there, and was pulled in to before the street over both, whose
+        # embankment stood 1-5 m high in the ramp's lanes
+        ramp, main = [(-200.0, 60.0), (-40.0, 7.0), (200.0, 0.0)], [(-200.0, 0.0), (200.0, 0.0)]
+        street = [(-30.0, -100.0), (-30.0, 2.0), (-30.0, 100.0)]        # its bridge ends over the motorway's lanes
+        flags = [(0, "is_tunnel", 0.0, 0.46), (1, "is_tunnel", 0.0, 0.35), (2, "is_bridge", 0.4, 0.51)]
+        cls = ["motorway", "motorway", "secondary"]
+        with mock.patch.object(roads, "PORTAL_KEEP_ON", False):
+            (_, was, _), = self._ranges([ramp, main, street], cls, flags)
+        (a, b, k), = self._ranges([ramp, main, street], cls, flags)
+        self.assertEqual((a, k), (0.0, "tunnel"))
+        self.assertLess(was, 0.46 - 0.02)
+        self.assertGreater(b, was + 0.02)
+        self.assertLessEqual(b, 0.46 + 1e-6)
+        # no street over it, or the lanes a motorway's without a tunnel (an arch would stand in them): pulled in
+        (_, b, _), = self._ranges([ramp, main], cls[:2], flags[:2])
+        self.assertAlmostEqual(b, was, places=6)
+        (_, b, _), = self._ranges([ramp, main, street], cls, [flags[0], flags[2]])
+        self.assertLess(b, 0.46 - 0.02)
+        # the ramp's last 24 m of tunnel a feature of its own, drawn either way: kept from the joint on, no gap in it
+        # (from its mouth's end, it left 3 m open where the two pieces meet)
+        out = [(-40.0, 7.0), (200.0, 0.0)]
+        for flip in (False, True):
+            lines = [out[::-1] if flip else out, ramp[:2], main, street]
+            got = self._ranges(lines, cls[:1] + cls,
+                               [(0, "is_tunnel", 0.9, 1.0) if flip else (0, "is_tunnel", 0.0, 0.1),
+                                (1, "is_tunnel", 0.0, 1.0), (2, "is_tunnel", 0.0, 0.35), (3, "is_bridge", 0.4, 0.51)])
+            (a, b, k), = got
+            self.assertEqual(k, "tunnel")
+            self.assertAlmostEqual(b if flip else a, 1.0 if flip else 0.0, places=6)
+            self.assertGreater(b - a, 0.06)
+
+    def test_the_portal_rule_makes_a_cell_s_specs_once(self):
+        # (made while a download is short they are not kept: once a rule, not three times a tunnel)
+        ramp, main = [(-200.0, 60.0), (-40.0, 7.0), (200.0, 0.0)], [(-200.0, 0.0), (200.0, 0.0)]
+        lines, flags = [], []
+        for dy in (0.0, 600.0):
+            n = len(lines)
+            lines += [[(x, y + dy) for x, y in ln] for ln in (ramp, main, [(-30.0, -100.0), (-30.0, 2.0), (-30.0, 100.0)])]
+            flags += [(n, "is_tunnel", 0.0, 0.46), (n + 1, "is_tunnel", 0.0, 0.35), (n + 2, "is_bridge", 0.4, 0.51)]
+        f = features(lines, ["motorway", "motorway", "secondary"] * 2, flags=flags)
+        raw = roads._raw_memo(f)
+        idx = list(range(len(f)))
+        rows = roads._level_steps(f, idx, [raw[i] for i in idx], roads._STEP_SKEW | roads._STEP_GAPS)
+        with mock.patch.object(roads, "_road_specs_kept", wraps=roads._road_specs_kept) as made:
+            out = roads._portals_under_streets(f, idx, raw, rows)
+        self.assertGreater(out[0][0][1], rows[0][0][1])
+        self.assertGreater(out[3][0][1], rows[3][0][1])
+        self.assertLessEqual(made.call_count, 1 + 1)        # (_structure_widths asks for its own)
+
     def test_a_road_away_from_the_portal_or_joined_there_moves_nothing(self):
         for other in ([(60.0, -100.0), (60.0, 100.0)],     # 40 m outside the portal
                       [(0.0, -100.0), (0.0, 100.0)],       # over the middle, its carriageway inside

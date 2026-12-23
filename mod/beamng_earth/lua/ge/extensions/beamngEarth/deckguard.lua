@@ -602,10 +602,10 @@ function M._diagLook(g, clock, pl, ctx)
 end
 
 -- With the engine. ctx = { clock, dtSim, dtReal, pl (core st.player: x y z vx vy), anchorId, getVeh() (the player's
--- vehicle or nil: called only with a gap ahead), grid (roads.deckGrid) or deckAt, groundAt, hold (simhold) }. Returns the mode: 'off' | 'clear' | 'slow' | 'wait' | 'hold'.
+-- vehicle or nil: called only with a gap ahead), force (guard also with the setting off: Autodrive), grid (roads.deckGrid) or deckAt, groundAt, hold (simhold) }. Returns the mode: 'off' | 'clear' | 'slow' | 'wait' | 'hold'.
 function M.update(g, ctx)
   local pl = ctx.pl
-  if not M.ON or not pl or pl.camera or g.aid == nil or g.aid ~= ctx.anchorId then
+  if not (M.ON or ctx.force) or not pl or pl.camera or g.aid == nil or g.aid ~= ctx.anchorId then
     if g.held and M.DIAG then pcall(M._diagEnded, g, ctx.clock, 'the guard off, a free camera or another area') end
     M.release(g, ctx.hold)
     g.danger, g.mode = nil, 'off'
@@ -674,7 +674,8 @@ function M.update(g, ctx)
     g.waitS = 0
   end
   if hold and not g.held and h and not h.paused() and clock - (g.resumedAt or -math.huge) >= M.RESUME_GRACE_S then
-    h.pause(true)
+    -- (BeamMP: gravity kept where something is under the car, as edgeguard.lua: without it the car rose off the road)
+    h.pause(true, M.holds(ctx.grid or (ctx.deckAt and M.pointGrid(ctx.deckAt)), ctx.groundAt, pl.x, pl.y, pl.z))
     g.held = true
     g.stats.holds = g.stats.holds + 1
     log('I', 'beamngEarth', string.format('deck guard: held %.0f m before a bridge whose road tile %s is not loaded',

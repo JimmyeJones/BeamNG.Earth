@@ -31,6 +31,7 @@ import itertools
 import jobtrace
 import logging
 import math
+import copy
 import os
 import threading
 from collections import OrderedDict
@@ -254,6 +255,10 @@ PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields
 # WALL_CUT_M of it.
 APPROACH_YIELD_ON = os.environ.get("BNE_APPROACH_YIELD", "on") != "off"
 APPROACH_YIELD_DZ_M = WALL_CUT_M    # m off the approach's height where it meets the carriageway: past it, it gives way
+APPROACH_YIELD_LAST_M = 0.3 # ... by the open stretch of a last resort underwater bore (subsea.LAST_STAGES), whose elevation
+#                            is older than its approach: the paths and service roads mapped over it since cross it anywhere,
+#                            and eased onto it within APPROACH_YIELD_DZ_M they left steps of up to 0.8 m across the lanes of the
+#                            Midtown Tunnel's Portsmouth mouth
 APPROACH_YIELD_PAD_M = 0.5  # m past the carriageway (and the yielding plan's core round its cut end) it stops
 APPROACH_LOWERED_M = 0.5    # m an approach's vertex was lowered by (tunnel_approach_apply) to be part of the cut stretch
 APPROACH_YIELD_STEP_M = 2.0     # m between the cut stretch's points (its heights read there)
@@ -1012,6 +1017,78 @@ STRUCT_NEAR_M = 110.0       # m round an end group's ends the decks are taken fr
 STRUCT_SEAM_GRADE = 0.01    # an approach's end moved to its structure's height is eased out at this grade at most ...
 STRUCT_SEAM_K = 15.0        # ... and a vertical curve of this K (m per 1 % of grade change) at least ...
 STRUCT_SEAM_RUN_M = (24.0, 120.0)   # ... over this (within its plan; a move needing more is left)
+
+
+# Two roads leaving the ends of two decks that lie side by side as one (a fork on the bridge, its branches' ends a few
+# metres apart) start from one height there: each planned on the ground at its own line, the slip road off Prague's 5.
+# kvetna began at 276.5 m and the road beside it, 5.8 m away and under the same 23 m of paving, at 273.8. The decks read
+# the ground between the two, 275 m: a 1.5 m ledge at one deck's end and a 0.9 m drop at the other's (50.04009, 14.48254,
+# 2026-12-22). BNE_TWIN_ENDS=off: each at its own
+TWIN_ENDS_ON = os.environ.get("BNE_TWIN_ENDS", "on") != "off"
+TWIN_ENDS_SHARE = 0.7       # (their lines nearer than this share of their half widths together: lanes on lanes)
+TWIN_ENDS_ALONG_M = 8.0     # m: ... and their ends at most this far apart along them
+TWIN_ENDS_COS = 0.94        # ... leaving the same way (within 20 degrees)
+TWIN_ENDS_DZ_M = (0.1, 3.5)     # m apart in height: more is another level
+TWIN_ENDS_GRADE = 0.03      # each is eased back into its own profile at this grade at most ...
+TWIN_ENDS_RUN_M = (24.0, 80.0)  # ... over this
+
+
+def meet_twin_ends(plans, specs):
+    """The bridge ends (Plan.abut) of plans [(fid, Plan)] lying side by side (TWIN_ENDS_*) brought to one height, the mean
+    by their widths, each eased back into its own profile. Plans changed in place; whether any was. Pure."""
+    ends = []
+    for n, ((fid, p), sp) in enumerate(zip(plans, specs)):
+        ab = getattr(p, "abut", None)
+        if sp is None or ab is None or not (ab[0] or ab[1]) or TUNNEL_TAG in fid or len(p.xy) < 2:
+            continue
+        xy = np.asarray(p.xy, np.float64)[:, :2]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        for end in (0, -1):
+            if not ab[end]:
+                continue
+            a = min(15.0, float(s[-1]))
+            a = a if end == 0 else float(s[-1]) - a
+            v = np.array([dnp.interp(a, s, xy[:, k]) for k in (0, 1)]) - xy[end]
+            m = float(dnp.hypot(*v))
+            if m > 1.0:
+                ends.append((n, end, xy[end], v / m, float(p.z[end]), float(p.road_half or p.half), s))
+    group = list(range(len(ends)))
+    for i, a in enumerate(ends):
+        for j in range(i):
+            b = ends[j]
+            if a[0] == b[0] or float((a[3] * b[3]).sum()) < TWIN_ENDS_COS:
+                continue
+            way, gap = a[3] + b[3], b[2] - a[2]
+            way = way / float(dnp.hypot(*way))
+            if abs(float((gap * way).sum())) > TWIN_ENDS_ALONG_M or \
+                    abs(float(gap[0] * way[1] - gap[1] * way[0])) > TWIN_ENDS_SHARE * (a[5] + b[5]) or \
+                    abs(a[4] - b[4]) > TWIN_ENDS_DZ_M[1]:
+                continue
+            gi, gj = group[i], group[j]
+            if gi != gj:
+                group = [min(gi, gj) if g in (gi, gj) else g for g in group]
+    move = {}
+    for g in sorted(set(group)):
+        own = [e for e, k in zip(ends, group) if k == g]
+        z = [e[4] for e in own]
+        if len(own) < 2 or not TWIN_ENDS_DZ_M[0] <= max(z) - min(z) <= TWIN_ENDS_DZ_M[1]:
+            continue
+        # (in the order of their heights: the same sum whatever order a cell has its roads in)
+        own.sort(key=lambda e: (e[4], e[5]))
+        mean = sum(e[4] * e[5] for e in own) / sum(e[5] for e in own)
+        for n, end, _q, _v, ze, _h, s in own:
+            move.setdefault(n, []).append((end, mean - ze, s))
+    for n, ms in move.items():
+        fid, p = plans[n]
+        z = np.array(p.z, np.float64)
+        for end, d, s in ms:
+            run = float(np.clip(1.5 * abs(d) / TWIN_ENDS_GRADE, *TWIN_ENDS_RUN_M))
+            t = np.clip(1.0 - (s if end == 0 else s[-1] - s) / min(run, max(float(s[-1]), 1e-3)), 0.0, 1.0)
+            z = z + d * t * t * (3.0 - 2.0 * t)
+        np_ = copy.copy(p)
+        np_.z = z
+        plans[n] = (fid, np_)
+    return bool(move)
 
 
 def median_profile(z, step, width):
@@ -1955,12 +2032,55 @@ GRADE_RANK_BUILT = 100      # added to a built (paved / cobble) road's class ran
 GRADE_RANK_NONE = -1        # a plan that is no road (a railway's bed): gives way to none, holds none
 
 
+_CALL_SETS = threading.local()      # .sets: {(planner, what, cell set): (value, its fault record, its gaps)}, while open
+
+
+class _call_sets:
+    """with _call_sets(): the merged roads' plans and deck packs of a cell set (_plan_set roads_only, _deck_pack_cells
+    portal) made once in this thread while it is open (the outermost one's), also when made short. Those (their lidar or
+    map not in yet) are kept nowhere (_plan_set), and were made again for every point on the same cells, thousands under
+    a city's tunnels (Boston, 2026-12-23). A later reader has the making's faults too (_call_set_put's record), so what
+    it builds is kept no more than before."""
+
+    def __enter__(self):
+        self.own = getattr(_CALL_SETS, "sets", None) is None
+        if self.own:
+            _CALL_SETS.sets = {}
+
+    def __exit__(self, *exc):
+        if self.own:
+            _CALL_SETS.sets = None
+        return False
+
+
+def _call_set_get(k):
+    """The open _call_sets' value of k in a 1-tuple, its faults said again in this thread; None without one."""
+    sets = getattr(_CALL_SETS, "sets", None)
+    got = sets.get(k) if sets else None
+    if got is None:
+        return None
+    import revisit
+    value, rec, gaps = got
+    revisit.taken(rec)
+    if gaps:
+        _GAPS.n = getattr(_GAPS, "n", 0) + gaps
+    return (value,)
+
+
+def _call_set_put(k, value, b, gaps=0):
+    """value (made in the revisit scope b, gaps cells' fetches failed: _GAPS) kept in the open _call_sets, if any."""
+    sets = getattr(_CALL_SETS, "sets", None)
+    if sets is not None:
+        import revisit
+        sets[k] = (value, revisit.record(b), gaps)
+
+
 def roads_ground_points(g, la, lo, base):
     """base (the ground at the points la, lo) graded by the roads' plans alone, each point read on its own by the
     planner of its region (g: a _Planner, a PlanStore's, or a Grader over the store): the one road-stage sampler of
     the tunnels' stores (the grading's _roads_ground, the blocks' and the tiles' TunnelProfiles.stage), so a point's
     height is the same whichever store asks and whatever other points it asks with (a batch takes in the plans of every
-    cell its points' box reaches, Codex round 2)."""
+    cell its points' box reaches, Codex round 2). The points on one cell set share its plans and deck pack (_call_sets)."""
     la = np.asarray(la, np.float64)
     lo = np.asarray(lo, np.float64)
     base = np.asarray(base, np.float64)
@@ -1969,9 +2089,10 @@ def roads_ground_points(g, la, lo, base):
     store = getattr(g, "store", None)
     la_, lo_, b = la.ravel(), lo.ravel(), base.ravel()
     out = np.array(b, np.float64, copy=True)
-    for q in range(len(b)):
-        pl = g if store is None else store.planners_of(la_[q:q + 1], lo_[q:q + 1])[0][0]
-        out[q] = pl.apply(la_[q:q + 1], lo_[q:q + 1], b[q:q + 1], ROAD_LIFT, roads_only=True)[0]
+    with _call_sets():
+        for q in range(len(b)):
+            pl = g if store is None else store.planners_of(la_[q:q + 1], lo_[q:q + 1])[0][0]
+            out[q] = pl.apply(la_[q:q + 1], lo_[q:q + 1], b[q:q + 1], ROAD_LIFT, roads_only=True)[0]
     return out.reshape(base.shape)
 
 
@@ -3548,10 +3669,11 @@ class _Planner:
         covers, opens = [], []
         if feats is not None and len(feats):
             portals = {}
-            uw = set()
-            trench = []         # (the portals' trenches: (xy, z, carriageway half width, rank), _approach_yield)
+            uw, last = set(), set()
+            trench = []         # (the portals' trenches: (xy, z, carriageway half width, rank[, dz]), _approach_yield)
             lids = {}
-            secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw, lids=lids)
+            with _call_sets():      # (its tunnels' portals and the roads over them stand on the same few cells)
+                secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw, lids=lids, last=last)
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
@@ -3567,7 +3689,8 @@ class _Planner:
                     if not p.open_tunnel and len(xy) >= 2 and APPROACH_YIELD_ON:
                         # (a portal's trench: a lower road crossing it out of grade gives way, _approach_yield)
                         trench.append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
-                                       float(spec.width) / 2, p.rank))
+                                       float(spec.width) / 2, p.rank)
+                                      + ((APPROACH_YIELD_LAST_M,) if fid in last else ()))
             dry = []
             appr = self._approach_profiles(key, dry)
             if dry:                     # (a dry tunnel's under roads near its mouth: roads.LID_APPROACH)
@@ -4084,6 +4207,13 @@ class _Planner:
                 except Exception as e:      # the welded heights alone rather than no grading
                     _caught(e)
                     log.debug("grading: junctions after welding of %s: %s: %s", key, type(e).__name__, e)
+            if TWIN_ENDS_ON and plans:
+                try:            # the roads off two decks lying side by side as one start from one height
+                    if meet_twin_ends(plans, pspecs) and JUNCTION_SNAP_ON:
+                        snap_junctions([p for _f, p in plans], pspecs)      # (the side roads meet it again)
+                except Exception as e:      # the plans as the passes left them rather than no grading
+                    _caught(e)
+                    log.debug("grading: twin ends of %s: %s: %s", key, type(e).__name__, e)
             if _st.ABUT and APPROACH_ON and plans:
                 try:            # one abutment height per structure end (BNE_DECK_STRUCT=abut), after every pass that moves ends
                     if self._pin_struct_ends(plans, pspecs) and JUNCTION_SNAP_ON:
@@ -7089,7 +7219,13 @@ class _Planner:
             if not portal:
                 recs = [self.dgcells.get(k) for k in keys]
         if portal:
-            got = [self._portal_cell_decks(k) for k in keys]
+            call = _call_set_get((id(self), "decks", mk))
+            if call is not None:
+                return call[0]
+            import revisit
+            gaps = getattr(_GAPS, "n", 0)
+            with revisit.scope() as b:
+                got = [self._portal_cell_decks(k) for k in keys]
             recs = [dg for dg, _kept in got]
             done = all(kept for _dg, kept in got)
         else:
@@ -7104,6 +7240,8 @@ class _Planner:
                 memo[mk] = pack
                 while len(memo) > DECK_GROUND_PACKS_KEPT:
                     memo.popitem(last=False)
+        if portal:
+            _call_set_put((id(self), "decks", mk), pack, b, getattr(_GAPS, "n", 0) - gaps)
         return pack
 
     def _stack_entry(self, key, dg):
@@ -8544,12 +8682,13 @@ class _Planner:
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
 
-    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, subsea=None, lids=None):
+    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, subsea=None, lids=None, last=None):
         """[(fid, spec, xy, z, kind)] of the tunnels' sections, as the tunnel networks have them (_tunnel_chains: the
         floor and the sections the road tiles draw and the terrain blocks cut their holes for): kind 0 an open road at
         z, 1 a low arch, 2 a full tunnel; z the plans' (the terrain's datum: the floor less ROAD_LIFT, which apply
         adds). portals ({(fid, an end's xy rounded): is a portal}): filled for the covered sections' ends
-        (_mouth_plans); lids: the sections made for the roads over them (roads.TunnelProfiles.lids). A part
+        (_mouth_plans); lids: the sections made for the roads over them (roads.TunnelProfiles.lids); last: a set filled
+        with the sections of the underwater networks solved as a last resort (roads.TunnelProfiles.last_resort). A part
         left out by the networks (under water, GitHub #128) has none."""
         import geotiles
         import pools
@@ -8603,6 +8742,8 @@ class _Planner:
                     out.append((str(sub), ts[i], pxy, np.asarray(h, np.float64) - ROAD_LIFT, kind))
                     if subsea is not None and kind and str(sub).split("#")[0] in st._subsea:
                         subsea.add(str(sub))
+                    if last is not None and str(sub).split("#")[0] in st.last_resort:
+                        last.add(str(sub))
                     if lids is not None and str(sub) in st.lids:
                         lids[str(sub)] = st.lids[str(sub)]
                     if kind and portals is not None:
@@ -8834,8 +8975,8 @@ class _Planner:
     @staticmethod
     def _approach_yield(plans, lowered, skip):
         """(APPROACH_YIELD_*) plans ([(fid, Plan)]) with each road's plan ranked under a lowered approach's (lowered:
-        [(xy, z, carriageway half width, rank)] its lowered stretches) cut out of that carriageway where it meets it
-        more than APPROACH_YIELD_DZ_M off the approach's height: its vertices within the carriageway (+ PAD) so, and
+        [(xy, z, carriageway half width, rank[, dz])] its lowered stretches) cut out of that carriageway where it meets
+        it more than dz (APPROACH_YIELD_DZ_M) off the approach's height: its vertices within the carriageway (+ PAD) so, and
         its core's half width (+ PAD) further along it; the pieces left of 2 vertices or more, each a Plan of that
         road under the same id (its per-vertex values sliced with it). skip: the indices of the plans the approaches
         moved (they run along it or leave it: lowered with it). The tunnels' own plans and railway beds are left as
@@ -8843,10 +8984,10 @@ class _Planner:
         import fast
         fast.require(302, "grow_along")
         lines = []
-        for lxy, lz, rh, rk in lowered:
+        for lxy, lz, rh, rk, *dz in lowered:
             d = roadsmod.densify(np.c_[lxy, lz], APPROACH_YIELD_STEP_M)
             lines.append((np.ascontiguousarray(d[:, :3]), rh + APPROACH_YIELD_PAD_M, rk,
-                          d[:, 0].min() - rh, d[:, 1].min() - rh, d[:, 0].max() + rh, d[:, 1].max() + rh))
+                          d[:, 0].min() - rh, d[:, 1].min() - rh, d[:, 0].max() + rh, d[:, 1].max() + rh, dz[0] if dz else APPROACH_YIELD_DZ_M))
         out = []
         for i, (fid, p) in enumerate(plans):
             rk = getattr(p, "rank", GRADE_RANK_NONE)
@@ -8869,7 +9010,7 @@ class _Planner:
             if not inside.any():
                 out.append((fid, p))
                 continue
-            level = np.asarray(fast._ef.near_crossers(xy, pz, pts, st, reach, float(APPROACH_YIELD_DZ_M)), bool)
+            level = np.asarray(fast._ef.near_crossers(xy, pz, pts, st, reach, float(min(ln[7] for ln in near))), bool)
             blk = inside & ~level
             # (a run through the plan's middle crosses the carriageway: only a minor road gives way there, a street
             # crossing out of grade is a bridge or a lid the map leaves out (Washington's I-395 trench: a primary cut
@@ -9088,6 +9229,9 @@ class _Planner:
         if hit is not None:
             self._short_read(keys)
             return hit
+        call = _call_set_get((id(self), "plans", mk)) if roads_only else None
+        if call is not None:
+            return call[0]
         got = {}
         import revisit
         gaps = getattr(_GAPS, "n", 0)
@@ -9126,6 +9270,8 @@ class _Planner:
                 if len(memo) >= PLAN_SETS_MAX:
                     memo.pop(next(iter(memo)))
                 memo[mk] = out
+        if roads_only:
+            _call_set_put((id(self), "plans", mk), out, b, getattr(_GAPS, "n", 0) - gaps)
         return out
 
     def _pin_field(self, lat, lon, e, n, z, lift=ROAD_LIFT):

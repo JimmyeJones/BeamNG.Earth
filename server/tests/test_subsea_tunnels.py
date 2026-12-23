@@ -95,6 +95,18 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertLessEqual(floor + th, -15. - 0.3, f"the roof {floor + th:.2f} under the road at -15")
         self.assertGreaterEqual(th, roads.TUNNEL_LOW_H - 1e-6)
 
+    def test_a_last_resort_floor_under_water_is_a_box_not_an_open_road(self):
+        s = np.arange(0.0, 200.0, 4.0)
+        depth = np.where((s >= 80.0) & (s < 160.0), 1.0, 0.0)
+        level = np.where(depth > 0, 0.0, np.nan)
+        floor = -0.05 * s
+        full = np.where(s >= 120.0, 2, 0)
+        got = roads._uw_boxed(full, s, depth, level, floor)
+        self.assertTrue((got[(s >= 68.0) & (s < 120.0)] == 1).all(), got)
+        self.assertTrue((got[s < 68.0] == 0).all(), "open on dry land before the water")
+        np.testing.assert_array_equal(got[s >= 120.0], full[s >= 120.0])
+        np.testing.assert_array_equal(roads._uw_boxed(full, s, depth * 0, level, floor), full)
+
     def test_a_mapped_subsea_chain_is_built_including_its_landward_parts(self):
         tp, f = self.setup_bay()
         parts = tp.parts([f], (-1300., -100., 1300., 100.))
