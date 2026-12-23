@@ -55,7 +55,7 @@ end
 -- satmat.ref's.
 local function makeMaterial(name, texture)
   local key = texture or false   -- (none: a white plate, made once too)
-  if mats[name] == key then return end
+  if mats[name] == key and scenetree.findObject(name) then return end    -- (gone with a level: made again)
   local seen = mats[name] ~= nil
   mats[name] = key
   local ok = type(texture) == 'string' and FS:fileExists(texture)

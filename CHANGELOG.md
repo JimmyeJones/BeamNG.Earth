@@ -36,6 +36,12 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- If the world server restarted while the 3D map looked at a far place, the map could no longer be closed and the car stayed frozen. It should now load the place again and close as usual. Not tested in the game yet.
+- Looking at a rainy or snowy place in the 3D map no longer changes the road your car stands on. Before, the car's dry road could still be wet for up to about 45 minutes after you closed the map (or a wet one dry), and in BeamMP its grip could be that of the place on the map. Not tested in the game yet.
+- The clock's time zone is your car's again as soon as the 3D map closes, instead of with the next weather update. Not tested in the game yet.
+- The car's own navigation screen now points the right way too while the 3D map looks at a far place. Not tested in the game yet.
+- Leaving an icy place for another map and coming back: AI cars drive carefully on ice again on the second visit. Not tested in the game yet.
+- On long drives the game's memory use no longer grows with every direction sign passed: the pictures of signs left behind are now removed after about a minute. Before, all of them stayed loaded until the game was closed. Not tested in the game yet.
 - With a GPS route set, looking around in the 3D map far from the car no longer changes the route. Before, looking at the destination could count as arriving there and clear the route, looking at a waypoint could count as passing it, the route could be planned again from the place on the screen, and Autodrive turned off with "the car was moved". Not tested in the game yet.
 - Autodrive should no longer turn off with "you are driving" after the car is reset (by you, or by Autodrive when it is stuck), or when the car pulls its own parking brake: after a crash, on low air pressure in trucks and buses, or with the engine off in the dump truck and the wheel loader. Not tested in the game yet.
 - The P key (parking brake on/off), and Space while the car stands still, now take over from Autodrive as Space does while driving. Before, Autodrive did not notice them. Not tested in the game yet.

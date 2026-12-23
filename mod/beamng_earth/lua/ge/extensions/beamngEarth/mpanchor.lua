@@ -29,7 +29,7 @@ local remote = {}                        -- [playerId] = { lat, lon }, the plugi
 local expired = {}                       -- previously known Earth peers awaiting a fresh valid anchor
 M.ownChanged = false                     -- our anchor changed since mpsession last sent a pose (it sends one at once)
 local xfCache = {}                       -- [playerId] = { myLat, myLon, rLat, rLon, xf } (lazy, see transformFor)
-local installed = false
+local installed, installedOn = false, nil      -- (the positionGE table wrapped)
 local far = {}                           -- [serverVehicleString] = true: its last position was beyond FAR_M (isFar)
 local wasFar = {}                        -- [serverVehicleString] = true: it was beyond FAR_M at some time (wasFar)
 local lastPos = {}                       -- [serverVehicleString] = { x, y, z }: its latest position placed (lastPos)
@@ -356,11 +356,10 @@ end
 -- Safe to call repeatedly (every onUpdate, see core.lua): a no-op after the first success, and a
 -- no-op entirely in singleplayer (positionGE never loads there).
 function M.install()
-  if installed then return end
   local pg = rawget(_G, 'positionGE')
-  if pg == nil or type(pg.handle) ~= 'function' then return end
+  if pg == nil or pg == installedOn or type(pg.handle) ~= 'function' then return end
   pg.handle = wrapHandle(pg.handle)
-  installed = true
+  installed, installedOn = true, pg      -- (once a table: BeamMP's extension loaded again is another one)
   log('I', 'beamngEarth', 'mpanchor: installed (BeamMP cross-anchor position fixups active)')
 end
 
