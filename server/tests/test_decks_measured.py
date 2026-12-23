@@ -95,6 +95,10 @@ class OwnUnderTest(unittest.TestCase):
         for top in (np.full(10, 233.0), np.full(10, np.nan)):
             np.testing.assert_array_equal(roads._own_under(self.z, self.cov, top, self.xy), self.cov)
 
+    def test_over_the_higher_decks_own_top_is_no_reading_of_it(self):
+        self.assertFalse(roads._own_under(self.z, self.cov, self.z - 0.5, self.xy).any())
+        np.testing.assert_array_equal(roads._own_under(self.z, self.cov, self.z - 0.1, self.xy), self.cov)
+
     def test_nothing_carried_over_a_gap(self):
         z = self.z.copy()
         z[6] = np.nan
@@ -273,6 +277,15 @@ class HiddenJointTest(unittest.TestCase):
         for ln, z in zip(lines[:2], out):
             self.assertLessEqual(float(np.abs(np.diff(z) / np.diff(ln[:, 0])).max()), roads.DECK_GRADE + 1e-6)
         np.testing.assert_array_equal(out[2], zs[2])
+
+    def test_a_deck_kept_as_measured_goes_down_to_the_trim_only(self):
+        lines = [flat((0, 0), (600, 0)), flat((300, -100), (300, 100))]
+        zs = [np.full(len(lines[0]), 243.3), np.full(len(lines[1]), 247.3)]
+        comp = [("a", 0), ("up", 0)]
+        pool = {k: (types.SimpleNamespace(width=14.0), ln, 0.0, lv) for k, ln, lv in zip(comp, lines, (2.0, 3.0))}
+        low = [float(roads._cap_hidden_under(lines, zs, comp, pool, 8.0, measured=m)[0].min()) for m in ((), {0})]
+        self.assertAlmostEqual(low[0], 247.3 - 8.0, places=3)
+        self.assertAlmostEqual(low[1], 247.3 - roads.OBS_STACK_GAP_M, places=3)
 
     def test_off_the_bug(self):
         _l, _z, out = self.run_cap(on=False)
