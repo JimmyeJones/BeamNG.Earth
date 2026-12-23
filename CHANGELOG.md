@@ -14,6 +14,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Driving fast, ground the game asked for and then gave up on (the car had already passed it) is no longer built: the next piece of ground no longer waits behind it. After a slow download this skipped up to 13 pieces in a row that would each have taken about 10 s. Not yet tested in the game.
 
 ### Fixed
+- Saved areas: adding or removing an area while its size is being counted no longer leaves a wrong total, or a wrong "enough room" answer, for up to 10 minutes.
 - BeamMP: the message that the server sets the time of day is shown again in every session, not only the first.
 - BeamMP: the soft slow-down no longer brakes another player's car while you are watching it.
 - Starting BeamNG.Earth again right after closing it no longer reports the old world server as stuck while it is still closing.
