@@ -17,6 +17,7 @@ import grading  # noqa: E402
 import mapcells  # noqa: E402
 import plancache  # noqa: E402
 import xproc  # noqa: E402
+from onwindows import read_replaced  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
 
@@ -2009,16 +2010,6 @@ class _Holder:
             self.p.stdout.close()
 
 
-def _read(path):
-    """path's text, or None when it is not there yet (Windows: nor while the rename that makes it is under way, a
-    PermissionError; one that stays is a wait that runs out)."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except (FileNotFoundError, PermissionError):
-        return None
-
-
 class LockTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -2150,7 +2141,7 @@ class LockTest(unittest.TestCase):
                      result, result, result, self.lock)
         h = _Holder(code)
         h.go = lambda: open(go, "w").close()
-        return h, (lambda: _read(result))
+        return h, (lambda: read_replaced(result))
 
     @staticmethod
     def finish_after(h, ready, after_s, when=lambda: True):

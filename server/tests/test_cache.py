@@ -25,6 +25,7 @@ import earthd  # noqa: E402
 import imagery as imagerymod  # noqa: E402
 import missindex  # noqa: E402
 import netfetch  # noqa: E402
+from onwindows import link_dir  # noqa: E402
 
 DAY = 86400.0
 T0 = 1_760_000_000.0        # the fake wall clock's start (2025-10)
@@ -987,18 +988,6 @@ class HeldReadTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-def link_dir(src, dst):
-    """A folder link: a symbolic link, or on Windows without the right to make one (no Developer Mode, not elevated:
-    WinError 1314) a junction, what mklink /J makes there without it."""
-    try:
-        os.symlink(src, dst, target_is_directory=True)
-    except OSError as e:
-        if getattr(e, "winerror", None) != 1314:
-            raise
-        import _winapi
-        _winapi.CreateJunction(src, dst)
 
 
 class LinkedCacheTest(unittest.TestCase):

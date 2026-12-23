@@ -27,10 +27,9 @@ import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
 import fast  # noqa: E402
 import farowner  # noqa: E402
+from onwindows import TICK_S  # noqa: E402
 
 SEEDS = range(6)
-# (time.monotonic's step, 15.6 ms on Windows: a loop timer may fire, and two stamps read, that much early)
-TICK_S = time.get_clock_info("monotonic").resolution
 WAIT_S = 5.0
 NONE_S = 0.4            # how long nothing may happen before it is taken not to (an expected start: WAIT_S, a busy PC)
 

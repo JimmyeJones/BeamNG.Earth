@@ -20,48 +20,9 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import imagery  # noqa: E402
 import maptiles  # noqa: E402
+from onwindows import link_dir, link_file  # noqa: E402
 
 S = imagery.SOURCES
-
-
-def _no_link_right(e):
-    """Windows without the right to make symbolic links (no Developer Mode, not elevated): WinError 1314."""
-    return getattr(e, "winerror", None) == 1314
-
-
-def link_dir(target, link):
-    """A folder link: a symbolic link, or a junction where Windows gives no right to one (as test_cache's)."""
-    try:
-        os.symlink(target, link, target_is_directory=True)
-    except OSError as e:
-        if not _no_link_right(e):
-            raise
-        import _winapi
-        _winapi.CreateJunction(target, link)
-
-
-def link_file(target, link):
-    """A file link; a context manager to use it in. Where Windows gives no right to one (there is no junction to a
-    file) link is a copy of target, its times too, whose lstat says reparse point meanwhile, as a link's does."""
-    import contextlib
-    import types
-    from unittest import mock
-    try:
-        os.symlink(target, link)
-        return contextlib.nullcontext()
-    except OSError as e:
-        if not _no_link_right(e):
-            raise
-    shutil.copy2(target, link)
-    real_lstat, at = os.lstat, os.path.normcase(os.path.abspath(link))
-
-    def lstat(path, *a, **k):
-        st = real_lstat(path, *a, **k)
-        if isinstance(path, (str, os.PathLike)) and os.path.normcase(os.path.abspath(path)) == at:
-            return types.SimpleNamespace(st_mode=st.st_mode, st_mtime=st.st_mtime, st_size=st.st_size,
-                                         st_file_attributes=0x400)
-        return st
-    return mock.patch("os.lstat", lstat)
 
 
 # The default chain with the CDN's Sentinel-2 packs on (cdn.chain): bngs2 before USGS, its second place after it
