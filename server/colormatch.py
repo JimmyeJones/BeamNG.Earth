@@ -957,7 +957,9 @@ class ColorMatch:
         if not os.path.exists(npz):
             return None
         try:
-            with np.load(npz) as f:
+            # (its own handle, closed whatever np.load raises: numpy leaves a damaged file's open, and Windows cannot
+            # remove an open file)
+            with open(npz, "rb") as fh, np.load(fh) as f:
                 m = self._read_meta(str(f["meta"]))
                 if m is None:
                     return None
