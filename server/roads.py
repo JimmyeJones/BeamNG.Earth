@@ -14735,7 +14735,7 @@ def _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own=None):
                 continue
             t = -d[far[0]] / float(dnp.hypot(*d[far[0]]))
             w = q - line[0]
-            along = w @ t
+            along = w[:, 0] * t[0] + w[:, 1] * t[1]
             keep |= ((along > 0.0) & (along <= TWIN_ROAD_OUT_M) & (np.abs(u[iy, ix] - ze) <= TWIN_ROAD_DZ)
                      & (np.abs(w[:, 0] * t[1] - w[:, 1] * t[0]) <= spec.width / 2 + roadmesh.TUNNEL_SHOULDER))
     k = np.flatnonzero(keep)
