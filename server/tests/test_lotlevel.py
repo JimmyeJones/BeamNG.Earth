@@ -3,6 +3,8 @@ import math
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -61,6 +63,23 @@ class LotLevelTest(unittest.TestCase):
         la, lo = at(pts)
         z = fn(np.asarray(pts)[:, 0], np.asarray(pts)[:, 1])
         return z, np.asarray(g.apply(la, lo, z))
+
+    def test_far_tile_under_a_block_without_the_roads(self):
+        """--roads off: the worker's md is None, the block's lots come from its surface: the near far tiles' ground is
+        the block's all the same (it kept the slope: 1.4 m between the two at a car park in the hills, 2026-12-23)."""
+        import blockworker
+        lots = FakeSurface([box(0, 0, 40, 30)])
+        lots.md = object()
+        pts = np.array([(x, y) for x in np.linspace(2, 38, 13) for y in np.linspace(2, 28, 9)])
+        la, lo = at(pts)
+        raw = bumpy(pts[:, 0], pts[:, 1])
+        for holder in (SimpleNamespace(md=None, surface=lots, dem=FakeDem(bumpy)),
+                       SimpleNamespace(mapdata=None, surface=lots, dem=FakeDem(bumpy))):
+            with mock.patch.object(lotlevel, "MapLots", lambda md: lots if md is lots.md else None):
+                far = blockworker.far_base(holder, holder.dem, blockworker.LOTS_FAR_MAX_LEVEL).sample(la, lo, 16)
+            block = blockworker._level_lots_of(holder, raw, la, lo)
+            self.assertGreater(np.abs(block - raw).max(), 0.2)
+            np.testing.assert_array_equal(np.asarray(far), np.asarray(block))
 
     def test_lot_is_its_plane_and_far_ground_kept(self):
         xs = np.linspace(2, 38, 13)

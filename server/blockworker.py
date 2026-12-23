@@ -966,11 +966,19 @@ def _level_lots_of(holder, z, la, lo):
     return grader.apply(la, lo, z)
 
 
+def _lots_md(holder):
+    """The map data the lots under the road plans and the near far tiles come from: the worker's (md) or the server's
+    (mapdata), without the roads (--roads off: neither has any) the surface's, which levels the blocks' own lots: the
+    far tile under a level lot kept the slope there, up to 1.4 m off the block (test_integration_drive, 2026-12-23)."""
+    return (getattr(holder, "md", None) or getattr(holder, "mapdata", None)
+            or getattr(getattr(holder, "surface", None), "md", None))
+
+
 def _plan_lots_of(holder, z, la, lo):
     """The road plans' ground z with the mapped lots levelled, as the ground under the roads is (_level_lots_of), their
     cells waited for (lotlevel.MapLots); holder: the worker's state (md) or earthd.Server (mapdata)."""
     import lotlevel
-    md = getattr(holder, "md", None) or getattr(holder, "mapdata", None)
+    md = _lots_md(holder)
     if not lotlevel.ON or md is None:
         return z
     grader = getattr(holder, "plan_lot_grader", None)
@@ -5177,9 +5185,10 @@ def _far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     """What a far tile's geometry is built from (the revisit cache's key): the frame exactly (revisit.frame_parts). A
     level past airportgrade.MAX_GRADED_LEVEL reads the bare DEM: the airports-off key (False)."""
     import revisit
+    md = _lots_md(_s)
     return (*revisit.frame_parts(lat, lon), (tile.level, tile.i, tile.j), zoom,
             None if q is None else float(q), ref_zoom, bool(with_sink), repr(layout),
-            _s.md.versions() if _s.md is not None else None, _s.sea is not None, seacarvemod.SINK_RULE,
+            md.versions() if md is not None else None, _s.sea is not None, seacarvemod.SINK_RULE,
             far_tag(_s.airports, lat, lon, tile, grading=bool(getattr(_s, "grading", False)), rules=_ground_rules))
 
 
@@ -5866,7 +5875,7 @@ def _ground_state(st):
     if embankfield.of(st) is not None:
         out += ("embank", "widths" if (getattr(st, "widths", None) or getattr(st, "road_widths", None)) else "")
     import lotlevel
-    if lotlevel.ON and (getattr(st, "md", None) or getattr(st, "mapdata", None)) is not None:
+    if lotlevel.ON and _lots_md(st) is not None:
         out += ("lots",)
     if seaislands.ON and getattr(st, "sea", None) is not None:      # (plan_elev lifts them only where the sea is on)
         out += ("islands",)
