@@ -8575,8 +8575,8 @@ class _Planner:
         plans' datum, its cut under the road's own surface there (<= 0))] of the underwater networks' approaches near cell key: of every tunnel part within
         APPROACH_REACH_M of its box, in the cells that box touches (their keys' order; a network once). The same
         whichever cell is planned first: a pure reading of those cells and their networks' solves. dry: a list filled
-        with the same of the dry tunnels' (roads.LID_APPROACH), of those within roads.LID_APPROACH_M of the box; the
-        underwater networks' only with roads.UNDERWATER_BOX."""
+        with the same of the tunnels under a street near their portal (roads.LID_APPROACH, UW_LID_APPROACH), of those
+        within roads.LID_APPROACH_M of the box; the underwater networks' own only with roads.UNDERWATER_BOX."""
         lids = dry is not None and roadsmod.ROAD_LID_ON and roadsmod.LID_APPROACH_ON
         if not lids and not roadsmod.UNDERWATER_BOX:
             return []
@@ -8626,11 +8626,10 @@ class _Planner:
                     try:
                         st = cs.store_at(float(ring[0][1]), float(ring[0][0]))
                         wet = st.drowned(k, ring)
-                        if not wet and not (lids and near is not None and any(
+                        box_ = wet and roadsmod.UNDERWATER_BOX
+                        if not box_ and not (lids and near is not None and any(
                                 near[0] <= e_[q] <= near[2] and near[1] <= n_[q] <= near[3] for q in (0, -1))):
-                            continue            # (a dry network with no portal near: not solved for this cell)
-                        if wet and not roadsmod.UNDERWATER_BOX:
-                            continue
+                            continue            # (a network with no portal near: not solved for this cell)
                         roadsmod.BridgeProfiles.parts_todo(st, [(k, feats, i)])
                         pid = st._part_id(st._canon_key(k))
                         with st.lock:
@@ -8648,7 +8647,7 @@ class _Planner:
                         if len(h) < 2 or not np.isfinite(h).all() or not np.isfinite(hg).all():
                             continue
                         pe, pn, _ = self.frame.geodetic_to_enu(la_, lo_, 0.0)
-                        (out if wet else dry).append((np.stack([np.asarray(pe, np.float64), np.asarray(pn, np.float64)], axis=1),
+                        (out if box_ else dry).append((np.stack([np.asarray(pe, np.float64), np.asarray(pn, np.float64)], axis=1),
                                     np.asarray(h, np.float64) - ROAD_LIFT,
                                     np.minimum(np.asarray(h, np.float64) - np.asarray(hg, np.float64), 0.0)))
         return out
