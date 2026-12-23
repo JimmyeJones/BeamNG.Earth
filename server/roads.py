@@ -5260,6 +5260,7 @@ def _nameless_motorway_room(ctx, own, i, me, sp, p, a, m, pts, dirs, lv_i):
 # mapped lane count is kept, and all is read from every cell near it (_context_layers): the same in every copy.
 # Only where one of the two has a single lane, drawn 2.8 times as wide as it (10 m): two decks of more lanes each are a
 # viaduct's two sides, one surface; narrowed, they put more in the way on SR 99's real lanes (17 places, not 10).
+# Not two that join (a shared connector): a fork's branches share their lanes at the gore.
 # Drawn and driven only: the decks' heights are solved with the full widths (deck_solve_specs). BNE_DECK_ROOMS=off: none
 DECK_ROOM_ON = os.environ.get("BNE_DECK_ROOMS", "on").lower() not in ("off", "0", "false")
 DECK_ROOM_N = 5
@@ -5336,6 +5337,8 @@ def _deck_rooms(feats, out):
             ix = _ctx_index(f)
             cls = ix["cls"][k].removesuffix("_link")
             if cls not in ("motorway", "trunk") or not ix["ow"][k]:
+                continue
+            if own["con"].get(i, set()) & ix["con"].get(k, set()):
                 continue
             q = (np.asarray(f.lonlat, np.float64)[slice(*_feat_span(f, k))] - a[0]) * m
             if len(q) < 2 or np.any(q.max(axis=0) < lo_b) or np.any(q.min(axis=0) > hi_b):

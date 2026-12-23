@@ -1880,13 +1880,15 @@ class NamelessCarriagewaysTest(unittest.TestCase):
         self.assertGreaterEqual(min(s.width for s in pinch), 3 * 3.0)
 
     @staticmethod
-    def ramps(lines, lanes, cls="motorway", up=None, order=None):
+    def ramps(lines, lanes, cls="motorway", up=None, order=None, joined=False):
         """{id: bridge spec} of one-way decks (up: the features on a bridge, None: all)."""
         n = len(lines)
         order = list(range(n)) if order is None else order
         f = features([lines[k] for k in order], [cls] * n, ids=["r%d" % k for k in order],
                      levels=[(i, 1.0) for i, k in enumerate(order) if up is None or k in up])
         f.rules["oneway"] = rules([(k, 1.0) for k in range(n)], "float")
+        if joined:
+            f.rules["connectors"] = rules([(k, "fork", 0.0, 0.0) for k in range(n)])
         f.attrs["name"] = np.array([""] * n, dtype=object)
         f.attrs["osm_lanes"] = np.array([str(lanes[k]) for k in order], dtype=object)
         return dict(zip(f.ids.tolist(), roads.bridge_specs(f)))
@@ -1929,6 +1931,8 @@ class NamelessCarriagewaysTest(unittest.TestCase):
         far = self.ramps([a, [(60, 0), (60, 300)]], (2, 1))
         got = self.ramps([a, [(5.6, 0), (5.6, 300)]], (2, 1), up=[0])
         self.assertEqual(got["r0"].width, far["r0"].width, "beside a road on the ground")
+        got = self.ramps([a, [(5.6, 0), (5.6, 300)]], (2, 1), joined=True)
+        self.assertEqual(got["r0"].width, far["r0"].width, "a fork's two branches")
 
     def test_a_fast_carriageway_past_houses_has_no_sidewalks(self):
         sp = roads.Spec(7.0, "paved", True, "primary", True, 2.5, 1, 100.0)
