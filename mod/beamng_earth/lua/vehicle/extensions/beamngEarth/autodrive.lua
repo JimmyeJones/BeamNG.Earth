@@ -18,12 +18,19 @@ local seen = {}         -- the player's inputs at the last sample
 -- What the player's own devices last sent (stock input.lua keeps it by source; the AI's is under 'ai').
 local function playerInput(name)
   local l = input and input.lastInputs and input.lastInputs['local']
-  return l and tonumber(l[name]) or 0
+  return l and tonumber(l[name])
 end
 local INPUTS = { 'throttle', 'brake', 'parkingbrake', 'steering' }
-local function look(into)
-  for _, k in ipairs(INPUTS) do into[k] = playerInput(k) end
-  return into
+-- The inputs now; was: the sample before (nil: none). One the game has no record of stays as it was: a vehicle reset (R, or
+-- Autodrive's own recovery) empties the record, and a wheel or a held pedal then reports the same value again. The
+-- parking brake while the car's post-crash brake acts is pulled by that controller, under the player's name.
+local function look(was)
+  local now = {}
+  for _, k in ipairs(INPUTS) do now[k] = playerInput(k) or was and was[k] or 0 end
+  if was and electrics and electrics.values and electrics.values.postCrashBrakeTriggered then
+    now.parkingbrake = was.parkingbrake
+  end
+  return now
 end
 
 -- Pure: the input the player took over with between two samples, or nil.
@@ -36,7 +43,7 @@ function M.takeover(was, now)
 end
 
 local function mine(mode)
-  if want == nil then look(seen); since = 0 end
+  if want == nil then seen = look(); since = 0 end
   want = mode
 end
 
@@ -61,7 +68,7 @@ local function giveBack(how)
   ai.setMode('disabled')
   if not (input and input.event) then return end
   for _, k in ipairs(INPUTS) do
-    local v = playerInput(k)
+    local v = playerInput(k) or 0
     if v ~= 0 and (k ~= 'parkingbrake' or how == k) then
       input.event(k, v, math.abs(v) == 1 and (FILTER_KBD or 0) or (FILTER_PAD or 1))
     end
@@ -97,7 +104,7 @@ function M.updateGFX(dt)
   since = since + dt
   if since < M.SAMPLE_S then return end
   since = 0
-  local now = look({})
+  local now = look(seen)
   local how = M.takeover(seen, now)
   seen = now
   if how then

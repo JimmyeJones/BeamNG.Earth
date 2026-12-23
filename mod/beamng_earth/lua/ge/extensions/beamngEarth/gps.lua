@@ -1603,6 +1603,7 @@ local function step(anchor, player)
   if not physicsRunning then
     -- Paused wall time is not a stall; resume with a fresh progress window.
     stillSince, progRemaining, progAt, stuckTries = nil, nil, nil, 0
+    if blockedAt then blockedAt = now end
   end
   -- the planned route: asked once (and on re-routes), taken when it arrives
   if pendingId and avoidHighways() ~= routedAvoid then       -- (the setting changed: that answer is the old one's)

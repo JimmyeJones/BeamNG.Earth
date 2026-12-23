@@ -197,6 +197,57 @@ do
   T.check(not w.gps.autodrive() and c.env.ai.mode == 'disabled' and c.state.brake == 1, 'a path sent meanwhile does not take the car back')
 end
 
+-- a vehicle reset (R, or Autodrive's own recovery) empties the game's record of the player's inputs: the same wheel angle
+-- or held pedal reported again afterwards is nothing new
+do
+  for _, k in ipairs({ 'steering', 'throttle' }) do
+    local w = world()
+    local c = w.car(1)
+    c.press(k, 0.5)
+    w.gps.setDestination(0, 0.05); w.gps.startAutodrive(); w.run(3)
+    c.env.input.lastInputs = {}      -- (stock input.reset)
+    c.env.beamngEarth_autodrive.onReset()
+    w.run(1)
+    c.press(k, 0.51); w.run(1)
+    T.check(w.gps.autodrive() and c.env.ai.mode == 'manual', k .. ' held through a reset: not a takeover')
+    c.press(k, 0); w.run(0.3); c.press(k, 1); w.run(1)
+    T.check(not w.gps.autodrive(), k .. ' ... moved anew it is')
+  end
+  -- an earlier drive's inputs are not kept for the next one
+  local w, c = driving()
+  c.press('brake', 1); w.run(1)
+  c.env.input.lastInputs = {}
+  w.gps.startAutodrive(); w.run(1)
+  T.check(w.gps.autodrive(), 'started again after a reset')
+  c.press('brake', 1); w.run(1)
+  T.check(not w.gps.autodrive(), '... the brake takes over at the first press')
+end
+
+-- the car's own post-crash brake (stock controller) pulls the parking brake as if the player had
+do
+  local w, c = driving()
+  c.env.electrics = { values = { postCrashBrakeTriggered = 1 } }
+  c.press('parkingbrake', 1); w.run(1)
+  T.check(w.gps.autodrive() and not w.said('you are driving'), "the car's post-crash brake is not the player")
+  c.press('parkingbrake', 0); c.env.electrics.values.postCrashBrakeTriggered = nil; w.run(1)
+  T.check(w.gps.autodrive() and c.env.ai.mode == 'manual', '... let go: Autodrive drives on')
+  c.press('parkingbrake', 1); w.run(1)
+  T.check(not w.gps.autodrive() and w.said('you are driving'), '... the player pulls it: taken over')
+end
+
+-- the game paused for a while (the 3D map) with no loaded road: that time is no wait to tell about
+do
+  local w = driving()
+  w.ready = false; w.run(1)
+  be = { getPhysicsRunning = function() return false end }
+  w.moving, w.speed = false, 0
+  w.run(12)
+  T.check(w.gps.autodrive() and not w.said('Autodrive waits'), 'paused: no "Autodrive waits"')
+  be = nil
+  w.run(9)
+  T.check(w.said('Autodrive waits'), '... said once the game has run on that long')
+end
+
 -- held while the world is late: said once; the player can still take over; it goes on by itself
 do
   local w, c = driving()
