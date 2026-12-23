@@ -2507,10 +2507,17 @@ class LockTest(unittest.TestCase):
 
     def test_waiter_reads_the_holders_urgency_once(self):
         self.assertTrue(xproc.take(self.lock, "demand"))
-        with mock.patch.object(xproc, "_holder_at", wraps=xproc._holder_at) as lu:    # (once's: the lock mapped once)
+        read, real = [], xproc._holder_at
+
+        def holder_at(lock):
+            read.append(os.stat(lock).st_mtime_ns)
+            return real(lock)
+        with mock.patch.object(xproc, "_holder_at", holder_at):    # (once's: the lock mapped once)
             got, mine = xproc.once(self.lock, lambda: None, 0.3, "demand")
         self.assertEqual((got, mine), (None, False), "waited out wait_s")
-        self.assertEqual(lu.call_count, 1)
+        # (once a time of the lock file: this process's heartbeat may touch it in between, HEARTBEAT_S)
+        self.assertIn(len(read), (1, 2))
+        self.assertEqual(len(set(read)), len(read), "read again at a later poll, the lock untouched")
         xproc.release(self.lock)
 
 

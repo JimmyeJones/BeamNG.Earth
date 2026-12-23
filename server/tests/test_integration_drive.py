@@ -501,6 +501,7 @@ class DriveBase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)       # (the last cleanup: Windows removes no open file, run_drive's built_log)
         self.user = self.tmp.name
         self.errlog = open(os.path.join(self.user, "earthd.log"), "w+")
         script = SERVER_DIR / self.launcher if self.launcher == "earthd.py" else Path(__file__).parent / self.launcher
@@ -512,7 +513,7 @@ class DriveBase(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=self.errlog, text=True)
         self.addCleanup(stop_server, self.proc)     # a failed start too: no server or workers left behind
         line = self.proc.stdout.readline()
-        self.assertIn("listening on 127.0.0.1:", line)
+        self.assertIn("listening on 127.0.0.1:", line, Path(self.errlog.name).read_text(errors="replace")[-3000:])
         self.c = Client(int(line.split("127.0.0.1:")[1].split()[0]))
 
     def tearDown(self):
@@ -524,7 +525,6 @@ class DriveBase(unittest.TestCase):
         if keep:
             Path(f"{keep}.{self.near_visual}{'' if self.cells == 32 else self.cells}{'' if self.block == 1024 else f'_b{self.block}'}"
                  ).write_text(Path(self.errlog.name).read_text())
-        self.tmp.cleanup()
 
     def fs(self, vfs):
         return os.path.join(self.user, vfs.lstrip("/"))
@@ -1578,16 +1578,24 @@ class MeshDrive64Block2048Test(DriveBase):
 class _NoFarConnection(earthd.Connection):
     """A server connection without the far field (no tile selection or streaming), for the
     terrain-only follow drives; `anchor_delay` / `terrain_delay` (s) hold back the server's
-    anchor / terrain answers like a cold DEM cache."""
+    anchor / terrain answers like a cold DEM cache. An anchor's answer goes anchor_delay after its request, the build
+    in that time (the wait and then the build made a 3 s anchor one of 4.1 s on a busy PC: another case)."""
     anchor_delay = 0.0
+    anchor_due = 0.0
 
     def update_far(self):
         pass
 
     async def prepare_anchor(self, msg):
-        if self.anchor_delay:
-            await asyncio.sleep(self.anchor_delay)
+        self.anchor_due = time.monotonic() + self.anchor_delay
         await super().prepare_anchor(msg)
+
+    def send(self, msg):
+        left = self.anchor_due - time.monotonic()
+        if msg["type"] == "anchor_ready" and self.anchor_delay and left > 0:
+            asyncio.get_running_loop().call_later(left, super().send, msg)
+            return None
+        return super().send(msg)
 
 
 # Messages the server sends on every pose however settled it is (the altitude rule's ground_ahead,
