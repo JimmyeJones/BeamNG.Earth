@@ -33,9 +33,11 @@ OPEN_OVER_M = 1.0       # ... where that road lies this much over its floor at m
 APPROACH_M = 80.0       # m of the road out of a tunnel's mouth looked at beside the other tunnels ...
 APPROACH_JOIN_M = 1.0   # ... an end of it this near the mouth, or the last one's far end
 APPROACH_STEP_M = 4.0
+APPROACH_GRADE = 0.06
 MOUTH_DZ_M = 1.5        # ... the ground this near the tunnel's end there (a street over the hill can end over it)
 FILL_REACH_M = 4.0      # m past a tube's wall an open road's lanes get a floor where the tube is cut away for them (the
                         # terrain's hole round the tube reaches past its wall) ...
+CURTAIN_M = 0.25        # m over that road the ground is in its way (curtain)
 FILL_UNDER_M = 0.06     # ... this far under the road
 OPEN_SIDE_M = 0.3       # ... and past its carriageway's edges
 EPS_M = 0.03            # m the cut keeps past the other's face: the two tubes' faces overlap, no crack between them
@@ -44,8 +46,9 @@ CAP_REACH_M = 1.0       # m a tube is taken on past its end where another's end 
 SEAM_LANE_M = 2.4       # m of floor a narrower tube keeps from its centre line to the seam with a wider one (seams)
 TIE_MIN_M = 0.05        # m of height between two tunnels' floors in each other's lanes made one (lowered) ...
 TIE_M = 2.0             # ... up to this: more is one passing over the other
-TIE_EASE_M = 12.0       # m the lowering is eased over
-TIE_GRADE = 0.05        # the most the lower floor's way down adds to its slope
+PASS_M = 3.0            # two that come this far apart while their lanes still overlap: a ramp going over, none of it lowered
+TIE_EASE_M = 8.0        # m the lowering is eased over
+TIE_GRADE = 0.06        # the most the lower floor's way down adds to its slope
 TIE_ROUNDS = 12
 MIN_AREA = 1e-5
 
@@ -226,6 +229,15 @@ def approaches(parts, grounds, mouths=None):
     return out
 
 
+def followed(xy, z, z0):
+    """z (k,) of a road (k, 2) going on from the height z0, no steeper than APPROACH_GRADE from point to point. Pure."""
+    out = np.array(z, np.float64)
+    out[0] = z0
+    for i, ds in enumerate(dnp.hypot(*np.diff(xy, axis=0).T), 1):
+        out[i] = min(max(out[i], out[i - 1] - APPROACH_GRADE * ds), out[i - 1] + APPROACH_GRADE * ds)
+    return out
+
+
 def _plane(pts, inside):
     """(unit normal out of the side `inside` is on, offset) of the plane through the quad pts (4, 3), or None."""
     n = np.cross(pts[3] - pts[0], pts[2] - pts[1])
@@ -360,13 +372,13 @@ def _eased(s, v):
 
 
 def _merging(on, dz):
-    """on (k,) without its runs where one part comes to pass over the other (more than TIE_M). Pure."""
+    """on (k,) without its runs where one part comes to pass over the other (more than PASS_M). Pure."""
     out, i = on.copy(), 0
     while i < len(on):
         j = i
         while j < len(on) and on[j]:
             j += 1
-        if j > i and np.abs(dz[i:j]).max() > TIE_M:
+        if j > i and np.abs(dz[i:j]).max() > PASS_M:
             out[i:j] = False
         i = j + 1
     return out
@@ -397,7 +409,7 @@ def lowered(parts):
             on = beside & (d < reach - 2 * LANE_IN_M)
             if on.any():
                 near.append((i, j, xa, xb, on, shut | np.asarray(a["shut"], bool), np.asarray(a["z"]) - z))
-    ties = [_merging(on, dz) & sh & (dz > TIE_MIN_M) if parts[i]["level"] == parts[j]["level"] else np.zeros(len(on), bool)
+    ties = [_merging(on, dz) & sh & (dz > TIE_MIN_M) & (dz <= TIE_M) & (parts[i]["level"] == parts[j]["level"])
             for i, j, _xa, _xb, on, sh, dz in near]
     if not any(m.any() for m in ties):
         return low
@@ -442,6 +454,30 @@ def lowered(parts):
         if done:
             break
     return low
+
+
+def curtain(u, line, half, tube, reach, x0, y0, square):
+    """(iy, ix) of the squares of a terrain block (heights u [iy, ix] at x0 + ix * square, y0 + iy * square) whose ground
+    stands in the clear space of an open road (line (k, 3), its half width) beside or in a tube (its line (m, 3), reach m
+    to its walls) at the road's own height: not one passing over or under it. Pure."""
+    n = u.shape[0]
+    lo, hi = line[:, :2].min(0) - half - square, line[:, :2].max(0) + half + square
+    i0, i1 = np.maximum(np.floor((lo - (x0, y0)) / square), 0).astype(int), \
+        np.minimum(np.ceil((hi - (x0, y0)) / square), n - 2).astype(int)
+    none = np.zeros(0, np.int64), np.zeros(0, np.int64)
+    if (i1 < i0).any():
+        return none
+    ix, iy = (v.ravel() for v in np.meshgrid(np.arange(i0[0], i1[0] + 1), np.arange(i0[1], i1[1] + 1)))
+    q = np.c_[x0 + (ix + 0.5) * square, y0 + (iy + 0.5) * square]
+    d, z, beside = _onto(q, line)
+    k = np.flatnonzero(beside & (d < half + OPEN_SIDE_M - 0.71 * square))
+    if not len(k):
+        return none
+    dt, zt, bt = _onto(q[k], tube)
+    k = k[bt & (dt < reach + FILL_REACH_M - 1.5 * square) & (z[k] - zt < OPEN_OVER_M) & (zt - z[k] < OPEN_OVER_M)]
+    c = np.stack([u[iy[k] + a, ix[k] + b] for a in (0, 1) for b in (0, 1)])
+    k = k[(c.max(0) > z[k] + CURTAIN_M) & (c.min(0) < z[k] + OPEN_H)]
+    return iy[k], ix[k]
 
 
 def _split(poly, q, d):

@@ -210,6 +210,20 @@ class Joins(unittest.TestCase):
         for q in (road((0, -60), (0, 60), 6.0, ends=("x", "y")), road((0, -60), (0, 60), 1.0, ends=("x", "y"), level=-2)):
             self.assertTrue(all(float(v.max()) == 0.0 for v in tubejoins.lowered([a, q])))
 
+    def test_the_ground_over_the_tube_beside_a_road_out_of_a_mouth_is_cut_from_its_lanes(self):
+        # (Pittsburgh's ba39f86a: the slope from the road up to the soil over the tube beside it, 5 m high in its lanes)
+        n = 64
+        x, y = np.meshgrid(np.arange(n) - 32.0, np.arange(n) - 32.0)
+        road, tube = line((-30, 0, 0), (30, 0, 0)), line((-30, 7, 0), (30, 7, 0))
+        u = np.interp(y, [-6, -5, 1, 3], [3.0, 0.0, 0.0, 6.0])
+        iy, ix = tubejoins.curtain(u, road, 5.0, tube, 5.0, -32.0, -32.0, 1.0)
+        got = np.zeros((n, n), bool)
+        got[iy, ix] = True
+        self.assertTrue(got[32 + 1:32 + 3, 5:60].all())     # the slope in the lanes
+        self.assertFalse(got[:32 + 1].any())                # not the road's own ground, nor the bank beyond the tube's reach
+        self.assertFalse(got[32 + 5:].any())                # not outside the lanes
+        self.assertEqual(len(tubejoins.curtain(u, road + [0, 0, 4.0], 5.0, tube, 5.0, -32.0, -32.0, 1.0)[0]), 0)
+
     def test_tubes_that_join_none_are_as_they_were(self):
         cases = {
             "one going on": [part("a.0#0", line((-100, 0, 0), (0, 0, 0)), 11.0), part("b.0#0", line((0, 0, 0), (100, 12, 0)))],

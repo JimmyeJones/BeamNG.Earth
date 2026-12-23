@@ -15288,11 +15288,37 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
                                 getattr(tunnels, "mouths", None), _subsea_of(tunnels))
         if mask is not None and mask.any():
             mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square)
+        if mask is not None and tubejoins.ON:
+            _join_holes(mask, u, tunnels, cells, parts, box, square)
     if rail:
         import railways
         rm = railways.tunnel_hole_mask(rail, u, cx, cy, square)
         mask = rm if mask is None else (mask | rm)
     return mask
+
+
+def _join_holes(mask, u, tunnels, cells, parts, box, square):
+    """(tubejoins) mask (a block's, in place) with the squares cut where the ground over a tube stands across the lanes of
+    a road out of another tunnel's mouth, for as far as the tube is open to that road (it has a floor of the tube's mesh
+    there: tubejoins.fill). The slope from the road up to the ground over the tube ran through the opened wall, 5 m high
+    in the middle of the lanes (Pittsburgh, ba39f86a's mouth beside 9bd8406f)."""
+    import roadmesh
+    try:
+        open_ = tunnels.open_parts(cells, box)
+        own = [np.c_[np.asarray(p[2], np.float64)[:, :2], np.asarray(p[3], np.float64)] for p in [*parts, *open_]]
+        near = _tunnel_approaches(tunnels, cells, [p for p in own if len(p) >= 2 and np.isfinite(p).all()])
+    except Exception as e:      # (the tunnels' own holes rather than none)
+        log.debug("tunnel holes: roads out of a mouth: %s: %s", type(e).__name__, e)
+        return
+    n = u.shape[0]
+    for line, w in near:
+        for p, tube in zip(parts, own):
+            if len(tube) < 2 or not np.isfinite(tube).all():
+                continue
+            half = p[1].width / 2 + roadmesh.TUNNEL_SHOULDER
+            for iy, ix in [tubejoins.curtain(u, line, w / 2, tube, half, box[0], box[1], square)]:
+                ok = (iy >= 0) & (iy < n) & (ix >= 0) & (ix < n)
+                mask[iy[ok], ix[ok]] = True
 
 
 HOLE_ROAD_MARGIN = 0.3      # m past another road's carriageway no tunnel hole is cut (spare_carriageways)
@@ -16735,8 +16761,13 @@ def _tunnel_approaches(tunnels, cells, parts):
     beside another of the parts [(k, 3)] (Pittsburgh's 072c4cb5 comes out 14 m before 858a0fad beside it: that one's
     wall ran along its lanes)."""
     ground = getattr(tunnels, "_ground", None)
+    stage = getattr(tunnels, "stage", None)
+    if stage is not None:                   # (the road's own height, not the ground banked up over the tube beside it)
+        def ground(xy):
+            la, lo, _ = tunnels.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            return tunnels.frame.geodetic_to_enu(la, lo, np.asarray(stage(la, lo), np.float64))[2]
     reach = tubejoins.APPROACH_M + 30.0
-    if ground is None or not any(len(a) >= 2 and len(b) >= 2 and n != m and
+    if (ground is None and stage is None) or not any(len(a) >= 2 and len(b) >= 2 and n != m and
                                  float(_line_near(a[[0, -1], :2], b[:, :2])[0].min()) < reach
                                  for n, a in enumerate(parts) for m, b in enumerate(parts)):
         return []           # (no other tunnel near a mouth: the ground roads are not asked for)
@@ -16760,19 +16791,19 @@ def _tunnel_approaches(tunnels, cells, parts):
                   if len(p) >= 2 else (False, False) for p in parts]
     except Exception:                       # (no ground at hand: the tubes as they were)
         return []
+    tips = [p[at] for p, m in zip(parts, mouths) if len(p) >= 2 for at in (0, -1) if m[at]]
     for n, half, xy in tubejoins.approaches(parts, roads_, mouths):
-        for m, ln in enumerate(parts):
-            if m == n:
-                continue
-            d = _line_near(xy, ln[:, :2])[0]
-            if float(d.min()) < half + 10.0:
-                try:
-                    z = np.asarray(ground(xy), np.float64)
-                except Exception:       # (no ground at hand: the tube as it was)
-                    return []
-                if np.isfinite(z).all():
-                    out.append((np.c_[xy, z], 2 * half))
-                break
+        try:
+            z = np.asarray(ground(xy), np.float64)
+        except Exception:                   # (no ground at hand: the tubes as they were)
+            return []
+        # (from the tunnel's end on: the ground read there can be a street's over the mouth)
+        z = tubejoins.followed(xy, z, min(tips, key=lambda t: float(dnp.hypot(*(t[:2] - xy[0]))))[2])
+        tips.append(np.r_[xy[-1], z[-1]])
+        if np.isfinite(z).all() and any(m != n and len(ln) >= 2 and
+                                        float(_line_near(xy, ln[:, :2])[0].min()) < half + 10.0
+                                        for m, ln in enumerate(parts)):
+            out.append((np.c_[xy, z], 2 * half))
     return out
 
 
