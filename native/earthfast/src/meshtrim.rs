@@ -62,8 +62,8 @@ pub fn deck_trim_overlaps<'py>(
     let (owner, group, in_shared, targets) = (owner.as_array(), group.as_array(), in_shared.as_array(),
                                               targets.as_array());
     let pr = params.as_slice().map_err(|_| bad("params must be contiguous"))?;
-    if !(4..=7).contains(&pr.len()) {
-        return Err(bad("params needs 4 to 7 values"));
+    if !(4..=8).contains(&pr.len()) {
+        return Err(bad("params needs 4 to 8 values"));
     }
     let (dz_lo, dz_hi, gap, shared) = (pr[0], pr[1], pr[2], pr[3] != 0.0);
     let along_cos = if pr.len() >= 5 { pr[4] } else { f64::NEG_INFINITY };
@@ -78,6 +78,10 @@ pub fn deck_trim_overlaps<'py>(
     // 6 m at their north forks, a 10-15 m fall at the outer lanes, 2026-12-21)
     // (strictly past: a point square to the end, beside it, is over the slab's end line and still counts)
     let skip_strict = !past_end && pr.len() >= 7 && pr[6] != 0.0;
+    // (870: an eighth value non-zero: a deck keeps what the other one beside it does not reach. Two decks side by side,
+    // one 22 m wide and one 10 m, ended "halfway" between their centre lines 16 m apart: 3 m of the wide one's outer
+    // lane gone and nothing in its place, holes over the Zakim Bridge's approach, 2026-12-22)
+    let to_edge = !past_end && pr.len() >= 8 && pr[7] != 0.0;
     let nr = off.len().saturating_sub(1);
     let np_ = l.nrows();
     if r.nrows() != np_ || z.len() != np_ || l.ncols() < 2 || r.ncols() < 2 || owner.len() != nr || group.len() != nr
@@ -198,7 +202,8 @@ pub fn deck_trim_overlaps<'py>(
                     }
                     // (534 coplanar mode: the cut line inside both footprints, at least to the other's near edge: a
                     // narrow deck's edge short of the midpoint left a gap to the wide one's, Codex review of P3d)
-                    let keep = if past_end { nmax(best / 2.0, best - wo) } else { best / 2.0 - gap };
+                    let keep = if past_end { nmax(best / 2.0, best - wo) }
+                        else if to_edge { nmax(best / 2.0 - gap, best - wo) } else { best / 2.0 - gap };
                     let cut = nmax(h[i] - keep, 0.0);
                     let on_left = (bq[0] - p[0]) * u[i][0] + (bq[1] - p[1]) * u[i][1] > 0.0;
                     if on_left {

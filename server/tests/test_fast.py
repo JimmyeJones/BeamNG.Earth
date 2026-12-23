@@ -59,14 +59,14 @@ class RequireTest(unittest.TestCase):
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
         tq557: the decision digests, decisions.SLICE_NATIVE) was the startup minimum of the isolation release; 705 (planset
         trim_core's same-road pieces and a foot's banked edge, grading.ramp_feet_rank) was next; 707 (hold_junction_corridors'
-        per-plan radius, grading.JUNCTION_HOLD_R_M) next; 708 (grade_points' lanes held in a higher road's side band) next; 709 (deck_trim_overlaps' past-end skip, roadmesh.TRIM_PAST_END_ON) next; 720 (junctionsnap hold_crossings, grading._hold_crossings) next; 770 (seaislands island_dist) is now."""
+        per-plan radius, grading.JUNCTION_HOLD_R_M) next; 708 (grade_points' lanes held in a higher road's side band) next; 709 (deck_trim_overlaps' past-end skip, roadmesh.TRIM_PAST_END_ON) next; 720 (junctionsnap hold_crossings, grading._hold_crossings) next; 770 (seaislands island_dist) next; 870 (deck_trim_overlaps' cut to the narrower deck's edge, roadmesh.TRIM_TO_EDGE_ON) next; 905 (860 and 870 in one kernel) is now."""
         def ef(**kw):
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 850)
+        self.assertEqual(fast.MIN_VERSION, 905)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=850, SPECIES_ABI=1), True), (ef(VERSION=850), False),
-                           (ef(VERSION=850, SPECIES_ABI=2), False), (ef(VERSION=849, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=905, SPECIES_ABI=1), True), (ef(VERSION=905), False),
+                           (ef(VERSION=905, SPECIES_ABI=2), False), (ef(VERSION=904, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -91,7 +91,7 @@ class RequireTest(unittest.TestCase):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["860"])
+                         ["905"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 

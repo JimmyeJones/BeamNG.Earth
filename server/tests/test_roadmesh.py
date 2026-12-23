@@ -544,9 +544,9 @@ class DeckWalkTest(unittest.TestCase):
         self.assertTrue(owner)
         walks = self.triangles(self.skin(local, context=ctx, clip=box), roads.DECK_WALK["m"])
         self.assert_walks_supported(walks, roadmesh.deck(owner, self.origin, context=ctx))
-        # Halfway from the offset deck centre (y=1.5) to the upper deck at y=12.
+        # From the offset deck (y=1.5) to the upper deck's edge (y=12 - 5), not halfway to its line (kernel 870).
         self.assertAlmostEqual(walks[:, :, 1].min(), 5.)
-        self.assertAlmostEqual(walks[:, :, 1].max(), 6.75 - roadmesh.TRIM_GAP_M + roadmesh.PARAPET_W)
+        self.assertAlmostEqual(walks[:, :, 1].max(), 7. + roadmesh.PARAPET_W)
 
     def test_negative_median_reach(self):
         deck, walk, _ = self.roadway("owner", 0., 10.)
@@ -582,7 +582,7 @@ class DeckWalkTest(unittest.TestCase):
         chunks = self.roadway("low", 0., 10.) + self.roadway("high", 12., 13.)
         chunks.extend(dict(c, rs_hide=True) for c in self.roadway("hidden", 6., 11.))
         with patch.multiple(self.roadsys, MODE="surface", STRUCTURES=True, SURFACE=True, HEIGHTS=True):
-            self.assertEqual(self.digest(self.skin(chunks)), "a902a5209de5febeb9c1ceff473780f8271b065bb74de30b9cd5a7f22fd8a004")
+            self.assertEqual(self.digest(self.skin(chunks)), "1d5655861e5abe645bfbea1b8396056254c75e60d5026b54986e085eef1f6f50")
             self.assertEqual(self.digest(roadmesh.deck(chunks, self.origin), collider=True), "cfaa6569d15165bf53a5d87652eaafb33e29e65e08cd9b9c7dfe0e5703dbbf87")
 
 

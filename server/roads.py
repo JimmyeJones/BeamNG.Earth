@@ -261,6 +261,13 @@ def paints_edge_line(cls, style):
 LINK_SHOULDER_M = 1.75
 LINK_M = {1: 8.3, 2: 13.1}
 LINK_LANE_M = 4.8       # a one-lane ramp's lane between its shoulders
+# A link under trunk class of three or more lanes: its lanes of 3.6 m and one ramp's shoulders. At a one-lane ramp's
+# 4.8 m a lane the four-lane links under the Military Highway bridge in Norfolk were 22.7 m wide, wider than a four-lane
+# motorway's lanes, 2.7 m into the bridge's approach beside them: a 3.75 m wall in its outer lane (36.856557,
+# -76.210109). BNE_LINK_LANES=off: as before.
+LINK_MORE_LANE_M = 3.6
+if os.environ.get("BNE_LINK_LANES", "on").lower() not in ("off", "0", "false"):
+    LINK_M.update({_n: round(2 * LINK_SHOULDER_M + LINK_MORE_LANE_M * _n, 2) for _n in range(3, 13)})
 URBAN_ARTERIAL = {"trunk": 13.2}     # primaries in towns are often 2 lanes (Lancaster County's PA-340)
 LANE_M = 3.3            # m per lane when counting the lanes a carriageway holds
 # carriageways painted into the drawn ground instead of meshes (surface.photo_roads; the user, 2026-10-22: "I dont love
@@ -10082,6 +10089,10 @@ OBS_BLEND_MIN_M = 10.0  # m, the shortest easing
 OBS_NO_DECK_M = 2.0     # m: a measured deck at most this far over the ground under it ...
 OBS_STALE_M = 3.5       # ... where the solve stands this much higher is a measurement from before the bridge (kept out)
 OBS_MAX_GRADE = 0.14    # a measured deck steeper than this after the easing (2 m steps) keeps the inference
+# A joint of measured decks is not under what every one of them is kept over (the lower of its solve and its measurement,
+# below) either: at the mean of its parts' measurements, 2.6 m apart, it lay 1.3 m under one part's floor, and that ramp
+# climbed 1.3 m in its first 3.3 m, in every lane (Houston, 29.729774, -95.452870, 2026-12-22). BNE_OBS_FLOOR=off: the mean
+OBS_FLOOR_JOINT_ON = os.environ.get("BNE_OBS_FLOOR", "on") != "off"
 OBS_WATER_ON = os.environ.get("BNE_OBS_WATER", "on") != "off"     # (BridgeProfiles._off_water)
 OBS_WATER_DECK_M = 1.0  # m: a measured deck height over water at most this over the water's surface is the water itself
 OBS_WATER_SHORE_ON = os.environ.get("BNE_OBS_WATER_SHORE", "on") != "off"   # (... and the shore stations going on from it)
@@ -10591,6 +10602,12 @@ def portal_deck_height(prov, lon, lat, ring, half, name=""):
     if float(np.abs(b - m * a).max()) > PORTAL_DECK_OFF_M:
         return None
     return float(z.mean() - m * t.mean())
+
+
+def _joint_floor(mean, parts):
+    """The height of a joint whose measured parts end at a mean height: not under any part's floor there, the lower of its
+    solve and its measurement (parts: [(solved, measured)] at the joint). Pure."""
+    return max([mean, *(min(z, o) for z, o in parts if np.isfinite(z) and np.isfinite(o))])
 
 
 class BridgeProfiles:
@@ -11565,6 +11582,10 @@ class BridgeProfiles:
                    if o is not None and node in (a, b) and not (h[0] if a == node else h[-1])]
             if got:
                 target[node] = float(np.mean(got))
+                if OBS_FLOOR_JOINT_ON:
+                    target[node] = float(_joint_floor(target[node], [
+                        (float(z[at]), float(o[at])) for o, z, e in zip(obs, zs, ends) if o is not None and len(z)
+                        for at, nd in ((0, e[0]), (-1, e[1])) if nd == node]))
         import fast
         out = []
         for k, (ln, z, o, (a, b)) in enumerate(zip(lines, zs, obs, ends)):
@@ -17251,6 +17272,89 @@ class _Merged(np.ndarray):
     """A merged pad's centre (the joints' mean) carrying its joints."""
 
 
+# A pad beside another deck: roadmesh.trim_overlaps ends two decks running along each other at the line between them, but
+# a joint's pad was the hull of its own decks' whole widths: at the exit from I-95 south in Richmond it lay 3.3 m into the
+# northbound carriageway, its rim's railing a 0.9 m high wall 12 m long in the left lane there (37.53388, -77.42990). So
+# the pad ends at that line too, and has no railing where the other deck goes on from it at about its height.
+# BNE_PAD_TRIM=off: as before.
+PAD_TRIM_ON = os.environ.get("BNE_PAD_TRIM", "on") != "off"
+
+
+def _pad_beside(decks, parts, own, q, z):
+    """[(line (k, 2), its heights, half width, limit)] of the decks beside the pad at joint q (its height z), none of its
+    own (the deck indices own): those running along one of its parts within roadmesh.PARAPET_COVER_DZ of it. limit: (unit
+    toward that deck, m the pad may reach from q that way) where it lies over one of them, else None."""
+    cos_ = roadmesh.TRIM_ALONG_COS
+    ways = []
+    for line, _z, half in parts:
+        ln = np.asarray(line, np.float64)[:, :2]
+        v = ln[min(len(ln) - 1, 3)] - ln[0]
+        n = float(dnp.hypot(*v))
+        if n > 1e-6:
+            ways.append((v / n, float(half)))
+    out = []
+    for di, (_fid, spec, xy, zz) in enumerate(decks):
+        if di in own:
+            continue
+        ln = np.asarray(xy, np.float64)[:, :2]
+        far = PAD_REACH_M + spec.width
+        if len(ln) < 2 or (ln.min(0) > q + far).any() or (ln.max(0) < q - far).any():
+            continue
+        d = np.diff(ln, axis=0)
+        l2 = np.maximum((d * d).sum(1), 1e-12)
+        t = np.clip(((q - ln[:-1]) * d).sum(1) / l2, 0.0, 1.0)
+        at = ln[:-1] + d * t[:, None]
+        gap = dnp.hypot(*(at - q).T)
+        j = int(gap.argmin())
+        zo = float(zz[j] + t[j] * (zz[j + 1] - zz[j]))
+        best, w = float(gap[j]), float(spec.width) / 2
+        if best < 1e-3 or not np.isfinite(zo) or abs(zo - z) > roadmesh.PARAPET_COVER_DZ:
+            continue
+        way = d[j] / np.sqrt(l2[j])
+        half = max((h for v, h in ways if abs(float(v[0] * way[0] + v[1] * way[1])) >= cos_), default=None)
+        if half is None:
+            continue
+        # (past its end: a deck going on from one of them, not beside it)
+        if abs(float(((at[j] - q) * way).sum())) > 0.5 * best:
+            continue
+        limit = ((at[j] - q) / best, max(best / 2, best - w)) if half + w > best else None
+        out.append((ln, np.asarray(zz, np.float64), w, limit))
+    return out
+
+
+def _clip_ring(ring, n, reach):
+    """The convex ring (k, 3) cut to p . n <= reach. Pure."""
+    s = ring[:, 0] * n[0] + ring[:, 1] * n[1] - reach
+    if (s <= 1e-6).all():
+        return ring
+    out = []
+    for i in range(len(ring)):
+        j = (i + 1) % len(ring)
+        if s[i] <= 0.0:
+            out.append(ring[i])
+        if (s[i] < 0.0 < s[j]) or (s[j] < 0.0 < s[i]):
+            out.append(ring[i] + (ring[j] - ring[i]) * (s[i] / (s[i] - s[j])))
+    return np.asarray(out, np.float64).reshape(-1, 3)
+
+
+def _on_deck(pts, beside):
+    """Per point (k, 3) whether one of the decks beside a pad (_pad_beside) goes on there, no more than
+    roadmesh.PARAPET_DROP_M lower."""
+    got = np.zeros(len(pts), bool)
+    for ln, zz, w, _limit in beside:
+        d = np.diff(ln, axis=0)
+        l2 = np.maximum((d * d).sum(1), 1e-12)
+        t = np.clip(((pts[:, None, :2] - ln[None, :-1]) * d[None]).sum(2) / l2[None], 0.0, 1.0)
+        rel = pts[:, None, :2] - ln[None, :-1] - t[..., None] * d[None]
+        gap = dnp.hypot(rel[..., 0], rel[..., 1])
+        j = gap.argmin(1)
+        i = np.arange(len(pts))
+        zo = zz[j] + t[i, j] * (zz[j + 1] - zz[j])
+        got |= (gap[i, j] <= w + roadmesh.PARAPET_W) & (pts[:, 2] - zo <= roadmesh.PARAPET_DROP_M) \
+            & (zo - pts[:, 2] <= roadmesh.PARAPET_COVER_DZ)
+    return got
+
+
 def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
     """[(ring (k, 3), centre (3,), walls [(pts (m, 3), out (m, 2))])] of the junction pads of the joints of decks
     [(fid, spec, xy (k, 2), z (k,))] (the bridge parts round tile box, as bridges.parts gives them) whose joint the box
@@ -17365,6 +17469,15 @@ def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
         if len(hull) < 3:
             continue
         zc = float(np.mean([p[1][0] for p in parts]))
+        beside = []
+        if PAD_TRIM_ON:
+            q0 = np.asarray(q, np.float64)[:2]
+            beside = _pad_beside(decks, parts, {owner[id(p)][0] for p in parts if id(p) in owner}, q0, zc)
+            for _ln, _zz, _w, limit in beside:
+                if limit is not None and len(hull) >= 3:
+                    hull = _clip_ring(hull, limit[0], float((q0 * limit[0]).sum()) + limit[1])
+            if len(hull) < 3:
+                continue
         r_pts, r_off, r_halves = pts, off, halves
         # (its own level's only: a ramp left out of a pad below or above opens nothing here, Codex P2c r2)
         extra = [o for o in omitted if abs(float(o[1][0]) - zc) <= PAD_JOIN_Z_M
@@ -17380,6 +17493,8 @@ def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
         if len(rim):
             drop = rim[:, 2] - np.asarray(ground_fn(rim[:, :2]), np.float64)
             wall = (rim[:, 5] < 0.5) & (drop >= PAD_WALL_DROP_M)
+            if beside:
+                wall &= ~_on_deck(rim[:, :3], beside)
             # runs round the ring (one closing over its start joined)
             k = len(rim)
             if wall.all():
