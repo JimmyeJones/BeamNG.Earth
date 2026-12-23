@@ -2337,6 +2337,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         # cutting stood over the cut; hashk014's PR #69)
         items, _custom = buildingsmod.road_tile_items(frame, tx, ty, _s.md, elev,
                                                       decks=_tile_decks(bridges, cells, tx, ty) + _tile_decks(tunnels, cells, tx, ty),
+                                                      open_floors=_tile_open_floors(tunnels, cells, tx, ty),
                                                       skip=skip, cache_dir=cache_dir, urban_fn=urban, widths=_s.widths,
                                                       left_hand=left_hand, custom=_custom)
         if bands:
@@ -4644,6 +4645,21 @@ def _tile_decks(bridges, cells, tx, ty):
                 for _, spec, xy, z, _ in bridges.parts(cells, (x0 - 20, y0 - 20, x1 + 20, y1 + 20))]
     except Exception as e:      # no ways cut rather than no buildings
         log.debug("tile decks: %s: %s", type(e).__name__, e)
+        return []
+
+
+def _tile_open_floors(tunnels, cells, tx, ty):
+    """_tile_decks of the tunnels' open sections (roads.TunnelProfiles.open_parts): the road at a mouth whose first
+    metres are a cut, which the building over it stands clear of (buildings._portal_lift). They cut no way."""
+    if tunnels is None or not hasattr(tunnels, "open_parts"):
+        return []
+    import roads as roadsmod
+    x0, y0, x1, y1 = roadsmod.tile_bbox(tx, ty)
+    try:
+        return [(np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), float(spec.width))
+                for _, spec, xy, z, _ in tunnels.open_parts(cells, (x0 - 20, y0 - 20, x1 + 20, y1 + 20))]
+    except Exception as e:      # the clearance over the ground alone rather than no buildings
+        log.debug("tile open floors: %s: %s", type(e).__name__, e)
         return []
 
 

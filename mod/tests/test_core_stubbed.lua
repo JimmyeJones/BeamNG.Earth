@@ -403,6 +403,11 @@ end
 do  -- the deck guard (deckguard.lua): the server's spans for the current anchor taken, its frame step without an error
   local st = core._state()
   T.check(received('hello')[1].deckGuard == 1, 'hello.deckGuard: the server sends deck_spans')
+-- our level begins to load: the server is told, to start its worker processes meanwhile (another level: not)
+core.onClientPreStartMission('/levels/gridmap_v2/info.json')
+T.check(#received('level_loading') == 0, 'another level loads: nothing sent')
+core.onClientPreStartMission('/levels/beamng_earth/info.json')
+T.check(#received('level_loading') == 1, 'our level loads: level_loading sent')
   serverSend({ type = 'deck_spans', anchorId = st.anchorId, cx = 0, cy = 0, r = 1200, spans = { { 10, 0, 70, 0 } },
     abut = { 3 } })
   frames(3)

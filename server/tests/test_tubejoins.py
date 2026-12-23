@@ -270,6 +270,36 @@ class Joins(unittest.TestCase):
         View.stage = None
         self.assertFalse(roads._no_roads_ground(View, u, iy, ix, (0, 0, 8, 8), 1.0, own).any())
 
+    def test_a_lifted_islands_bank_is_no_roads_surface(self):
+        # (the Monitor-Merrimac tunnel's south island, 2026-12-23: the stage leaves the island's lift out, the terrain
+        # has it, 5 m high in the lanes; read as a street 5 m over the tunnel, or as nothing, it stayed)
+        class Frame:
+            enu_to_geodetic = staticmethod(lambda e, n, u: (n, e, u))
+            geodetic_to_enu = staticmethod(lambda la, lo, z: (lo, la, z))
+
+        class View:
+            frame, raw, water = Frame, staticmethod(lambda la, lo: np.zeros(np.shape(la))), staticmethod(lambda la, lo: None)
+            stage = staticmethod(lambda la, lo: np.where(np.asarray(lo) > 6.0, 5.2, 0.0))     # (a road at 5.2 past x = 6)
+        u = np.full((8, 8), 5.0)
+        u[:, :3] = 0.2                                      # (beside the tube the ground is down at the elevation's 0 m)
+        iy, ix = np.array([2, 2]), np.array([2, 6])         # the bank's edge, the road's surface
+        own = line((-9, 2, -5.5), (20, 2, -5.5))
+        with mock.patch("seaislands.lift", lambda water, la, lo, z: np.asarray(z) + 20.0):
+            got = roads._no_roads_ground(View, u, iy, ix, (0, 0, 8, 8), 1.0, own)
+        self.assertEqual(got.tolist(), [True, False])       # (only the ground no road is on takes the lift)
+        with mock.patch("seaislands.lift", lambda water, la, lo, z: z):
+            self.assertFalse(roads._no_roads_ground(View, u, iy, ix, (0, 0, 8, 8), 1.0, own)[0])
+        View.water = None                                   # (no water test, no islands)
+        self.assertFalse(roads._no_roads_ground(View, u, iy, ix, (0, 0, 8, 8), 1.0, own)[0])
+
+    def test_the_blocks_view_has_the_water_test(self):
+        class Store:
+            water = staticmethod(lambda la, lo: la)
+
+        class Chains:
+            cls, cell_fn, elev, stores = roads.TunnelProfiles, None, None, {0: Store()}
+        self.assertIs(roads.ChainView(Chains, None).water, Store.water)
+
     def test_no_hole_where_three_floors_meet(self):
         # (the Porte Maillot, 48.878164, 2.280169: 8 m2 of three tunnels' lanes had none of their floors, each one's edge
         # pulled in for another; tools/floorholes.py on a recorded scan)
@@ -303,6 +333,14 @@ class Joins(unittest.TestCase):
         self.assertEqual(floorholes.holes(scan(parts, cut=(100, 100))), [])
         got = floorholes.holes(scan(parts, cut=(150, 100)))
         self.assertEqual([(h[0], h[1], round(h[2], 3), round(h[3], 3)) for h in got], [("ground", 1.0, 0.5, 50.5)])
+
+    def test_a_ramp_in_a_buried_tunnel_s_lanes_comes_down_to_its_floor(self):
+        x = np.arange(0., 401., 5.)
+        ramp = {"xy": np.c_[x, np.full(len(x), 9.)], "z": np.zeros(len(x)), "shut": np.ones(len(x), bool), "w": 8.,
+                "level": -1, "ends": (0, 1), "free": (True, True)}
+        main = {**ramp, "xy": np.c_[x, np.zeros(len(x))], "z": np.full(len(x), -3.5), "w": 30., "ends": (2, 3)}
+        self.assertAlmostEqual(float(tubejoins.lowered([ramp, {**main, "deep": True}])[0][40]), 3.5, delta=0.05)
+        self.assertEqual(float(tubejoins.lowered([ramp, main])[0].max()), 0.0, "one passing over the other")
 
     def test_tubes_that_join_none_are_as_they_were(self):
         cases = {

@@ -2051,9 +2051,52 @@ PORCH_DECK_M = 0.35         # the deck's top above the ground
 PORTAL_NEAR_M = 25.0        # m round a building where the road at a tunnel's mouth is looked for
 
 
-def _portal_lift(frame, ring, x0, y0, tunnels_xy, elev):
+PORTAL_FLOOR_M = 2.0        # m between a tunnel's line and a built floor that is this tunnel's
+
+
+def _floor_under(ring, tunnels_xy, floors):
+    """The highest built floor (floors: [(xy (k, 2), z (k,), ...)], the tunnels' among them) of the tunnel lines under
+    footprint ring and 2 m round it, None where none is given."""
+    top = None
+    edge = np.concatenate([ring, ring[:1]])
+    for line in tunnels_xy:
+        ln = np.asarray(line, np.float64)
+        if len(ln) < 2:
+            continue
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
+        t = np.arange(0.0, s[-1] + 1e-9, 2.0)
+        p = np.stack([dnp.interp(t, s, ln[:, 0]), dnp.interp(t, s, ln[:, 1])], axis=1)
+        p = p[((p >= ring.min(0) - 2.0) & (p <= ring.max(0) + 2.0)).all(1)]
+        p = p[[_inside(ring, q) or float(_seg_dist(q[None], edge)[0][0]) <= 2.0 for q in p]] if len(p) else p
+        if not len(p):
+            continue
+        for d in floors:
+            xy = np.asarray(d[0], np.float64)[:, :2]
+            if len(xy) < 2 or (xy.max(0) < p.min(0) - PORTAL_FLOOR_M).any() or (xy.min(0) > p.max(0) + PORTAL_FLOOR_M).any():
+                continue
+            away, z = _seg_dist(p, xy, np.asarray(d[1], np.float64))
+            on = (away <= PORTAL_FLOOR_M) & np.isfinite(z)
+            if on.any():
+                top = max(float(z[on].max()), -math.inf if top is None else top)
+    return top
+
+
+def _seg_dist(p, xy, z=None):
+    """(the distance of each point p (n, 2) to polyline xy, z along it there or None)."""
+    a, v = xy[:-1], np.diff(xy, axis=0)
+    t = np.clip(((p[:, None] - a) * v).sum(2) / np.maximum((v * v).sum(1), 1e-12), 0.0, 1.0)
+    away = dnp.hypot(*np.moveaxis(p[:, None] - a - t[..., None] * v, 2, 0))
+    k = away.argmin(1)
+    i = np.arange(len(p))
+    return away[i, k], None if z is None else z[k] + t[i, k] * (z[k + 1] - z[k])
+
+
+def _portal_lift(frame, ring, x0, y0, tunnels_xy, elev, floors=()):
     """How far (m) over its lowest ground a building over a tunnel stands: to OVER_TUNNEL_CLEAR_M over the lowest ground
-    along the tunnel lines within PORTAL_NEAR_M of it (the road at the mouth), 0 when its ground is that high."""
+    along the tunnel lines within PORTAL_NEAR_M of it (the road at the mouth), 0 when its ground is that high. floors:
+    the floors as built (blockworker._tile_decks, _tile_open_floors): never less than that over the highest one under it. The ground along
+    a tunnel under water falls away from the mouth to the bed: the portal buildings on the Chesapeake Bay
+    Bridge-Tunnel's islands stood 2.3-4.2 m over the road, their floors in the tubes' mouths (2026-12-23)."""
     lo = ring.min(0) - PORTAL_NEAR_M
     hi = ring.max(0) + PORTAL_NEAR_M
     pts = []
@@ -2077,7 +2120,11 @@ def _portal_lift(frame, ring, x0, y0, tunnels_xy, elev):
     road, ground = z[:-nr], z[-nr:]
     if not len(road) or not np.isfinite(road).any() or not np.isfinite(ground).any():
         return 0.0
-    return max(0.0, float(np.nanmin(road)) + OVER_TUNNEL_CLEAR_M - float(np.nanmin(ground)))
+    road = float(np.nanmin(road))
+    floor = _floor_under(ring, tunnels_xy, floors) if floors else None
+    if floor is not None:
+        road = max(road, floor)
+    return max(0.0, road + OVER_TUNNEL_CLEAR_M - float(np.nanmin(ground)))
 
 
 TWIN_SHARE = 0.85           # a ground footprint this much inside another one, and it inside this one: the same building
@@ -5882,7 +5929,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, aprons=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None, structures=None, lidar=None, pois=None):
+                   colours=None, structures=None, lidar=None, pois=None, open_floors=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -6237,7 +6284,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                 tun_passages[1].append(np.full(len(ln) - 1, float(hf)))
                     lift = 0.0
                     if tun_covered and road_through(ring, tun_covered) >= TUNNEL_THROUGH_M:
-                        lift = _portal_lift(frame, ring, x0, y0, tun_covered, elev)
+                        lift = _portal_lift(frame, ring, x0, y0, tun_covered, elev,
+                                            [*(decks or ()), *(open_floors or ())])
                     if lift > 0.5:
                         mh = lift
                         at = dict(at, portal=True)
@@ -7474,7 +7522,7 @@ def tile_pois(frame, md, keys, x0, y0, x1, y1):
 
 def road_tile_items(
     frame, tx, ty, md, ground, decks=None, skip=frozenset(), cache_dir=None, urban_fn=None, widths=None,
-    left_hand=False, clear_stats=None, custom=None
+    left_hand=False, clear_stats=None, custom=None, open_floors=None
 ):
     """tile_buildings of road tile (tx, ty) (items, custom), from the map cells under it, plus any
     3dmr.eu models found near it by geo-search (threedmr.region_ids/model_position), appended to custom as
@@ -7550,6 +7598,7 @@ def road_tile_items(
         aprons=apron_rings(frame, [c.layers.get("infrastructure") for c in cds], x0, y0),
         bridges_xy=bridge_lines(frame, [c.layers.get("roads") for c in cds], x0, y0),
         water_xy=water_rings(frame, [c.layers.get("water") for c in cds], x0, y0),
+        open_floors=[(np.asarray(d[0]) - [x0, y0], *d[1:]) for d in open_floors or ()],
         decks=[
             (
                 np.asarray(d[0], np.float64)[:, :2] - [x0, y0],
