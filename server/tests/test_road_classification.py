@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -10,6 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import mapcells
+import mapdata
 import mapgeom
 import maprasters
 import roads
@@ -84,7 +86,12 @@ class UrbanSamplingTest(unittest.TestCase):
         np.testing.assert_array_equal(f.lonlat, original)
 
     def test_incomplete_land_cover_does_not_freeze_road_classification(self):
-        f = features([[(0., 0.), (100., 0.)]], ["residential"])
+        """Specs made while land cover was still coming are kept with their fault (8d4cb4959: not made again at every
+        ask), so no build made on them is kept, and the layer is due for a fresh copy after STAND_IN_S, whose specs are
+        made on the cover that has come."""
+        def layer():
+            return features([[(0., 0.), (100., 0.)]], ["residential"])
+        f = layer()
         calls = []
         def arriving_cover(lat, lon):
             calls.append(True)
@@ -93,8 +100,16 @@ class UrbanSamplingTest(unittest.TestCase):
                 return np.zeros(np.shape(lat), bool)
             return np.ones(np.shape(lat), bool)
         initial = roads.road_specs(f, arriving_cover)[0]
-        ready = roads.road_specs(f, arriving_cover)[0]
         self.assertFalse(initial.urban)
+        before = revisit.thread_faults()
+        self.assertFalse(roads.road_specs(f, arriving_cover)[0].urban)
+        self.assertGreater(revisit.thread_faults(), before, "the kept answer is a fault each time it is read")
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(mapdata._layer_stale(f))
+        now = time.monotonic()
+        with mock.patch.object(mapdata.time, "monotonic", lambda: now + mapdata.STAND_IN_S):
+            self.assertTrue(mapdata._layer_stale(f), "decoded again then (MapData.cell)")
+        ready = roads.road_specs(layer(), arriving_cover)[0]
         self.assertTrue(ready.urban)
         self.assertEqual(ready.width, roads.default_width("residential", "paved", True, region="US"))
         self.assertEqual(len(calls), 2)
