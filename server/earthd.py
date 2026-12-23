@@ -4443,7 +4443,7 @@ class Server:
             "season_mode": getattr(im, "season_mode", None),
             **({"winter": True} if snowcovermod.ON else {}),     # (BNE_WINTER; the snow itself: a spec in each key)
             # road plans (plancache.for_grader's signature)
-            "plans": f"w{int(self.road_widths is not None)}s{int(self.sea is not None)}",
+            "plans": plancachemod.signature_of(self.road_widths, self.sea, getattr(self, "surface", None)),
         }
 
     def set_base_px(self, px):
