@@ -30,14 +30,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Houses on slopes no longer stand too tall over a blank wall. Where the ground falls more than about 1 m under a house, its height now counts from the ground it was measured from; the lower storey shows windows on the downhill side, and front doors and porches there reach the ground or get steps. Houses on flat ground are unchanged.
 - Fast two-lane country roads in the Americas that the map calls "unclassified" now have their yellow centre line, like the road they continue.
 - Saved areas: adding or removing an area while its size is being counted no longer leaves a wrong total, or a wrong "enough room" answer, for up to 10 minutes.
-- BeamMP: the message that the server sets the time of day is shown again in every session, not only the first.
 - BeamMP: the soft slow-down no longer brakes another player's car while you are watching it.
 - Starting BeamNG.Earth again right after closing it no longer reports the old world server as stuck while it is still closing.
-- Roads: a server run with --surface off no longer leaves its different road ground behind for later normal runs.
-- Long piers and docks no longer have missing or doubled pieces where they cross from one map tile to the next, and a large pier with a street on it is no longer drawn only in part.
-- Streets beside underground and multi-storey car parks are no longer bent up or down by as much as 5 m: only car parks on the ground are levelled, and only where that moves the ground by 2 m or less.
-- Aisles of underground car parks no longer paint asphalt on the ground above them.
-- Small islands at the ends of undersea tunnels get the same height every time, whichever tunnel end is loaded first.
 - On a very busy PC the game no longer loses its world server for good. When the server could not keep up for several minutes, the game's position reports piled up until the game closed the connection ("outgoing queue limit exceeded"), and every place after that said "not connected". Now only the newest position waits, and the server skips positions that are already out of date and keeps answering while it catches up. If the connection does drop, the game gives a slow server longer to answer (up to 30 s instead of 4), connects again by itself, and a teleport that was under way is carried on. Not yet tested in the game.
 - A car no longer ends up stuck half on a road's edge or against a guardrail after a teleport, or when picked from the vehicle menu with no car yet, as on every BeamMP join. Once the roads around it are loaded, a car that stands in something solid, on uneven ground at a road's edge, across the road or within 3 m beside it is set in the nearest lane, facing along the road. A car standing free in open ground, one you have already driven, and one that comes back where you left it standing free all stay where they are. Not yet tested in the game.
 - Windows: starting while a screensaver is showing no longer crashes BeamNG.drive at its main menu. The app says so and waits until the screensaver is closed (two minutes at most). When the game does crash at its start, the app now says that it crashed and where its log is.
@@ -60,7 +54,6 @@ What changed in each release of BeamNG.Earth, newest first.
 - Where one bridge deck runs beside another that is 0.6-2 m lower (West Seattle Bridge), the higher one now has a parapet along that edge.
 - A bridge that simply ends in mid-air on the map now has a barrier across its end.
 - Tunnels where two ramps run into one shared tube and meet inside it: the tube now widens to hold both roads where they lie apart, near their entrances. Before, the tube had one width (the middle of their spread), so each ramp's outer edge ran 1.2 m through the tube's wall and the ground cut away beside it showed into nothing. At the Shuto Expressway's Ukishima junction (Kawasaki) the two ramps' entrances had 18-19 open squares each; now 3-5. Tunnels whose two bores run side by side at one spacing are unchanged. BNE_TWIN_TAPER=off turns it off. Not yet tested in the game.
-- Guard rails between the two sides of a divided highway no longer stand in the middle of a lane. Where the two sides are drawn wide enough to overlap (I-581 in Roanoke), the median rail was pushed to one side's edge, which is the centre of the other side's lanes; it now stays between the two. A rail beside a road that is drawn wider in one piece than another now goes to the edge of the wider piece. A rail on the outside of a bend in a ramp no longer stands in its lane (it now goes to the ramp's edge there too). Measured on downtown Roanoke (36 tiles): rails standing in a lane (not between the two sides) went from 121 to 46; on I-581 north of downtown (16 tiles) from 14 to 2.
 - Guard rails between the two sides of a divided highway no longer stand in the middle of a lane. Where the two sides are drawn wide enough to overlap (I-581 in Roanoke), the median rail was pushed to one side's edge, which is the centre of the other side's lanes; it now stays between the two. A rail beside a road that is drawn wider in one piece than another now goes to the edge of the wider piece. A rail on the outside of a bend in a ramp no longer stands in its lane (it now goes to the ramp's edge there too). Measured on downtown Roanoke (36 tiles): rails standing in a lane (not between the two sides) went from 121 to 46; on I-581 north of downtown (16 tiles) from 14 to 2. A barrier on a bridge right above a ramp (Fort Pitt Boulevard in Pittsburgh) is no longer copied onto the middle of the ramp under it.
 - tools/stress_native.py on Windows: when a run times out, the run itself is now stopped. Before, only the venv's python.exe stopped (on Windows it is a stand-in that starts the real Python as its own child), so the run kept going and held its stderr.log open. test_native_stress now passes on Windows.
 - test_process_lifecycle passes on Windows: a stopped server takes as long to go as one `taskkill /T` of its processes, which took 4-8 s on a PC with 780 processes. The test now times one `taskkill` first and waits that long on top of its 8 s. It also tries again when it reads a fixture's file at the same moment Windows is still swapping the file in.
@@ -118,7 +111,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - BeamMP: everyone on a server now sees the time of day the server sets. Before, a player whose sky was on Manual (changing the time once was enough) kept their own time, so one saw midday and another dusk. A change you make on such a server is put back with a message; your own setting returns when you leave.
 - BeamMP: a car held at the edge of the loaded ground no longer floats up into the air.
 - While driving, the ground should turn plain brown for a moment less often: the game now waits longer for the ground's picture when there is room to. At very high speed it can still happen. The next piece of ground also no longer waits many seconds for its picture before it is sent, which could stop the car at the edge.
-- Mapped parking lots are now flat, or evenly sloped, instead of following every bump in the height data. Lots on steep or terraced ground keep their shape.
+- Mapped parking lots are now flat, or evenly sloped, instead of following every bump in the height data. Lots on steep or terraced ground keep their shape, and underground, multi-storey and rooftop car parks are left alone.
 - Lakes that were low on the day they were surveyed (Smith Mountain Lake) now stand at their normal level, side arms included, so docks and boat houses are at the water instead of behind a strip of bare bank. This needs the lake's level on the map, and a lake that was more than about 3 m low is left as it was.
 - Boats at lake docks now float on the water instead of lying on the lake bed.
 - Low land near the coast (Cape Canaveral) is no longer drawn mostly as water from a distance. Some low spots beside lagoons still are.
@@ -130,10 +123,11 @@ What changed in each release of BeamNG.Earth, newest first.
 - Ground beside narrow roads and ramps is no longer flattened much wider than the road that is drawn on it.
 - Fewer obstacles stand on the road: traffic signals and poles keep off the paved corners of country junctions, sidewalks stop where they would run into another road, and guard rails beside one carriageway no longer stand in the lanes of the next. Some guard rails still do where bridges run side by side.
 - A whole square of road, about 250 m across, no longer goes missing because of one bad point in it (seen at the Hampton Roads Bridge-Tunnel).
-- Fast two-lane country roads the map calls "unclassified" now have painted lines in the Americas, so the stripes no longer end where the map changes the road's class.
 - Large rail yards show their tracks again: before, some tracks were left out and most of the rest had no sleepers. In a very large yard the sleepers are spaced wider, and a few tracks may still be missing.
-- Houses on a slope no longer stand up to a storey or more too tall. On the downhill side they get lower windows, and front doors and porches reach the ground instead of hanging in the air.
 - Tall steel masts mapped as buildings, such as the lightning towers at Cape Canaveral's launch pad 39B, are no longer drawn as office towers with windows.
+- Reduced the chance of a dip or a bump in a street where a highway ramp ends at it (a player's report from Rocky Mount, Virginia: up to about a foot on North Main Street at US 220's ramps): the ramp now meets the street's height instead of the street bending to the ramp's. Off by default: start the server with `BNE_LINK_YIELD=on` to try it (it is not on the settings page yet). Not yet checked in a game.
+- A building over a tunnel's mouth should no longer close the tunnel with its walls where part of it reaches down into the road's cut (a player's report: the building over I-664 at the north end of the Monitor-Merrimac tunnel, Newport News). Not yet checked in a game.
+- With "More undersea tunnels" on, a tunnel whose portal island drops off too steeply for the usual 8 % ramp should now be built with a ramp of up to 15 % instead of being left out (both tubes of the Monitor-Merrimac tunnel). Not yet checked in a game.
 
 ## 1.11.5 beta (2026-12-20)
 
@@ -161,20 +155,6 @@ Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and to
 - The first visit to each place after updating should be slower than usual, once (see the re-plan entry above): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
 - Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
 - Three of our automated checks (the Lua tree-drawing garbage count, a 5 s far-tile timeout and a late far-ground terrain_ready in a long test drive) failed once each on a fully loaded test machine and passed on every rerun alone. We believe they are timing flakes in the checks, not game bugs; we have not seen either in a game.
-## Unreleased
-
-### Fixed
-
-- Reduced the chance of a dip or a bump in a street where a highway ramp ends at it (a player's report from Rocky Mount,
-  Virginia: up to about a foot on North Main Street at US 220's ramps): the ramp now meets the street's height instead of
-  the street bending to the ramp's. Off by default: start the server with `BNE_LINK_YIELD=on` to try it (it is not on the
-  settings page yet). Not yet checked in a game.
-- A building over a tunnel's mouth should no longer close the tunnel with its walls where part of it reaches down into the
-  road's cut (a player's report: the building over I-664 at the north end of the Monitor-Merrimac tunnel, Newport News).
-  Not yet checked in a game.
-- With "More undersea tunnels" on, a tunnel whose portal island drops off too steeply for the usual 8 % ramp should now be
-  built with a ramp of up to 15 % instead of being left out (both tubes of the Monitor-Merrimac tunnel). Not yet checked in
-  a game.
 
 ## 1.11.4 beta (2026-12-16)
 
