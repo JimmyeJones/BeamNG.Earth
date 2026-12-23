@@ -29,6 +29,8 @@ import fast  # noqa: E402
 import farowner  # noqa: E402
 
 SEEDS = range(6)
+# (time.monotonic's step, 15.6 ms on Windows: a loop timer may fire, and two stamps read, that much early)
+TICK_S = time.get_clock_info("monotonic").resolution
 WAIT_S = 5.0
 
 
@@ -2183,10 +2185,10 @@ class RefusalRearm(unittest.TestCase):
             conn = SimpleNamespace(send=lambda m: None, slot_holds={})
             real, s.tile_pool = s.tile_pool, self.refusing()
             try:
-                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.01, create=True), \
+                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.1, create=True), \
                         self.assertLogs(earthd.log, "WARNING") as logs:
                     t0 = time.monotonic()
-                    while key not in far.failed and time.monotonic() - t0 < 2.0 and len(renewals) <= 4 * mx:
+                    while key not in far.failed and time.monotonic() - t0 < 10.0 and len(renewals) <= 4 * mx:
                         far.collect(conn, s, 1, False, "", True)
                         await asyncio.sleep(0.002)
             finally:
@@ -2195,7 +2197,7 @@ class RefusalRearm(unittest.TestCase):
             self.assertEqual(sent, [], "a refused restamp was logged as a sent record")
             self.assertEqual(len(renewals), mx, f"{len(renewals)} renewals: a refused restamp renewed again at once")
             for i in range(1, mx):
-                self.assertGreaterEqual(renewals[i] - renewals[i - 1], 0.01 * 2 ** (i - 1) * 0.9, i)
+                self.assertGreaterEqual(renewals[i] - renewals[i - 1], 0.1 * 2 ** (i - 1) * 0.9 - TICK_S, i)
             self.assertIn(key, far.failed)
             errors = [line for line in logs.output if line.startswith("ERROR")]
             self.assertEqual(len(errors), 1, errors)
@@ -2643,10 +2645,10 @@ class SlotRefusalAndIntent(unittest.TestCase):
             conn = SimpleNamespace(send=lambda m: None, slot_holds={})
             real, s.tile_pool = s.tile_pool, SimpleNamespace(submit=refuse)
             try:
-                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.05, create=True), \
+                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.1, create=True), \
                         self.assertLogs(earthd.log, "WARNING") as logs:
                     t0 = time.monotonic()
-                    while time.monotonic() - t0 < 3.0 and len(refused) <= 3 * mx:
+                    while time.monotonic() - t0 < 10.0 and len(refused) <= 3 * mx:
                         live = fars[:1 + int((time.monotonic() - t0) / 0.008)]
                         for far in live:
                             far.collect(conn, s, 1, False, "", True)
@@ -2657,7 +2659,7 @@ class SlotRefusalAndIntent(unittest.TestCase):
                 s.tile_pool = real
             self.assertEqual(len(refused), mx, f"{len(refused)} refused restamps of one slot")
             for i in range(1, mx):
-                self.assertGreaterEqual(refused[i] - refused[i - 1], 0.05 * 2 ** (i - 1) * 0.9,
+                self.assertGreaterEqual(refused[i] - refused[i - 1], 0.1 * 2 ** (i - 1) * 0.9 - TICK_S,
                                         f"refusal {i + 1} came before the slot's backoff was over")
             self.assertEqual([line for line in logs.output if "cached record sent" in line], [])
             errors = [line for line in logs.output if line.startswith("ERROR")]
