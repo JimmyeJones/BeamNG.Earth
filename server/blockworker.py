@@ -733,6 +733,7 @@ def _take_warm(aid, lat, lon, keys, rest):
         return
     with _s.cv:
         _s.want = [(g, k) for k in keys]
+        _s.warm_aid = aid       # (whose place they are: _warm_loop gives them up once a teleport leaves it)
         # (earthd.Server.warm_roads: this process only reads them while it builds a block, _warm_loop)
         _s.warm_read_only = bool(rest and rest[0])
         _s.cv.notify()
@@ -779,9 +780,12 @@ def _warm_next(want, read_only):
 
 
 def _warm_loop():
-    # (its own cancel check: the process-wide one is the running job's, of a place a teleport may have left)
-    xproc.set_thread_cancel(lambda: False)
     import budget
+    # (its own cancel check: the process-wide one is the running job's, of a place a teleport may have left. It asks for
+    # the anchor of the cell planned here: shielded from every teleport, a process went on planning the city left for
+    # over a minute beside the new place's first cell, on one interpreter lock; Richmond to Norfolk, 2026-12-22)
+    at = [None]
+    xproc.set_thread_cancel(lambda: at[0] is not None and _place_left(at[0]))
     while True:
         with _s.cv:
             job = None
@@ -794,6 +798,7 @@ def _warm_loop():
                     # (the cells other processes are planning now are looked at again: no pose may come to say so)
                     # ... nor that this process's block is built: the cells left are planned here then)
                     _s.cv.wait(WARM_RECHECK_S if _FIRST[0] > 0 or any(not g.planned(k) for g, k in _s.want) else None)
+            at[0] = getattr(_s, "warm_aid", None)
         if budget.retired():            # (its pool was replaced: it only finishes its jobs, the new process plans ahead)
             return
         try:
@@ -805,8 +810,9 @@ def _warm_loop():
             log.debug("road plans ahead: %s in %.2f s", job[1], time.perf_counter() - t0)
         except pools.Abandoned:
             log.debug("road plans ahead for %s: abandoned (a teleport left its place)", job[1])
-            with _s.cv:
-                _s.want = [w for w in _s.want if w[1] != job[1]]
+            with _s.cv:         # (the left place's alone: the new one's list may hold the same cell)
+                if getattr(_s, "warm_aid", None) == at[0]:
+                    _s.want = [w for w in _s.want if w[1] != job[1]]
         except Exception:
             log.exception("road plans ahead for %s", job[1])
             with _s.cv:
@@ -866,6 +872,45 @@ def plan_first(aid, lat, lon, key, out_dir):
         finally:
             _FIRST[0] -= 1
         return True
+
+
+def stages_first(aid, lat, lon, keys, start, out_dir):
+    """The road stages the first block's cells (keys: each being planned in a process of its own, plan_first) will ask
+    for beyond their own, made in this process meanwhile (earthd.Server.plan_first): a cell whose tunnels end in other
+    cells needs those cells' stages, one after another at the end of its own work (Norfolk, the cell of the Midtown
+    Tunnel's streets: two further stages in a row, the last thing the first road tile waited for). keys[start] is
+    looked at first (each helper another). A stage another process made or is making is left to it, and the planners
+    read these from the run's shared stages: the same plans whoever made them. Returns the stages made here, None when
+    this process does not grade or share. Given up once a teleport leaves the anchor (pools.Abandoned)."""
+    import contextlib
+    import mapcells
+    with _abandon_check(out_dir, aid):
+        g, _ = _s.anchor(aid, lat, lon)
+        there = getattr(getattr(g, "shared", None), "stage_there", None)
+        if g is None or getattr(g, "store", None) is None or there is None:
+            return None
+        cells = [mapcells.CellKey(*(int(v) for v in k)) for k in keys]
+        urgent = getattr(getattr(g, "dem", None), "urgent", None)
+        made = 0
+        _FIRST[0] += 1
+        try:
+            with xproc.favoured(), (urgent() if urgent is not None else contextlib.nullcontext()):
+                for k in cells[start:] + cells[:start]:
+                    for c in g.store.planner_of_cell(k).stages_ahead(k):
+                        xproc.check_cancel()
+                        if c in cells or g.shared.has(c) or there(c):
+                            continue
+                        try:
+                            g.store.planner_of_cell(c)._road_stage(c)
+                        except Exception as e:      # (the cell that asks for it makes it; the others are made here)
+                            if type(e).__name__ == "Abandoned":
+                                raise
+                            log.debug("first block's stage of %s not made ahead: %s: %s", c, type(e).__name__, e)
+                            continue
+                        made += 1
+        finally:
+            _FIRST[0] -= 1
+        return made
 
 
 @profile_step('Road plans ahead')
@@ -2032,6 +2077,7 @@ def _stage_clock():
 
 
 ABANDONED_FILE = "abandoned_anchors.json"     # (earthd.Server.write_abandoned: the anchors a teleport left)
+_ABANDON_DIR = [None]           # the server's folder (its ABANDONED_FILE's), as this process's jobs name it
 _abandoned_seen = {}            # path -> (mtime_ns, set of anchor ids)
 
 
@@ -2070,6 +2116,11 @@ def _read_abandoned(p):
     return None
 
 
+def _place_left(aid):
+    """Did a teleport leave anchor aid, by the server's folder this process's last job named (_abandon_check)?"""
+    return _ABANDON_DIR[0] is not None and abandoned(_ABANDON_DIR[0], aid)
+
+
 class _abandon_check:
     """While a job of anchor aid runs: its waits for other processes' road plans (xproc.once) and its stages
     (_stage_clock's mark) raise pools.Abandoned once a teleport leaves aid (the user, 2026-11-11: "stop generating
@@ -2077,6 +2128,7 @@ class _abandon_check:
 
     def __init__(self, out_dir, aid):
         self.out_dir, self.aid = out_dir, aid
+        _ABANDON_DIR[0] = out_dir
 
     def __enter__(self):
         xproc.set_cancel(lambda: abandoned(self.out_dir, self.aid))
