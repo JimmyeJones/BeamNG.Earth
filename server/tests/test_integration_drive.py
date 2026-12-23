@@ -676,7 +676,10 @@ class DriveBase(unittest.TestCase):
         def handle(m):
             t = m["type"]
             aid = m.get("anchorId")
-            if t in ("anchor_error", "terrain_error"):
+            if t == "terrain_error" and m["error"].startswith("Abandoned") \
+                    and not (st["tp"] and m["requestId"] == st["tp"]["requestId"]):
+                stats["replaced"] = stats.get("replaced", 0) + 1    # (a request replaced since: core.lua ignores it too)
+            elif t in ("anchor_error", "terrain_error"):
                 stats["errors"].append(m)
             elif t == "status" and "mismatch" in m["text"]:
                 stats["errors"].append(m)
