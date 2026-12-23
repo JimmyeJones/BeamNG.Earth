@@ -1209,7 +1209,13 @@ class DriveBase(unittest.TestCase):
             # (frame, sim, units, imports, est ms, spent ms, heavy kind, loading, b, wall)
             frame_log.append((clock["frame"], clock["sim"], far_units, imports, est, gov.frame_spent, heavy["kind"],
                               gov.loading, gov.b, wall))
-            stats["max_lag_s"] = max(stats["max_lag_s"], time.monotonic() - (clock["wall0"] + clock["sim"] / self.speedup))
+            # (a frame the PC was late with is not made up for, as in the game: the clock moves with it. Behind its plan
+            # the drive ran flat out, 45 simulated s while a block took 11 s: late blocks at 4x, not at self.speedup)
+            lag = time.monotonic() - (clock["wall0"] + clock["sim"] / self.speedup)
+            if lag > 0:
+                stats["max_lag_s"] = max(stats["max_lag_s"], lag)
+                stats["lag_s"] = stats.get("lag_s", 0.0) + lag
+                clock["wall0"] += lag
             self.assertFalse(stats["errors"], stats["errors"])
 
         # --- run ---------------------------------------------------------------------------
@@ -1309,7 +1315,7 @@ class DriveBase(unittest.TestCase):
         late = far.counters["late_tiles"]
         mat_used = {i.mat for i in far.live.values() if i.mat}
 
-        print(f"\n  speed-up {self.speedup:g} (max client lag {stats['max_lag_s']:.2f} s wall), rebase at "
+        print(f"\n  speed-up {self.speedup:g} (client lag {stats.get('lag_s', 0.0):.0f} s wall, at most {stats['max_lag_s']:.2f} a frame), rebase at "
               f"{REBASE_M:.0f} m, drove {km:.2f} km, {clock['frame']} frames ({clock['sim']:.0f} s simulated)\n"
               f"  initial far set {stats['initial']['tiles']} tiles, shown by sim {stats['initial']['sim']:.1f} s "
               f"({stats['initial']['wall']:.1f} s wall)\n"
