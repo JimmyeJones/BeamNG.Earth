@@ -43,11 +43,13 @@ ISO1_SHARE_CODE = "f9e757b72d29c2af"
 # The products' bytes for PayloadTest's fixed input, taken at e65e78b81 (sha256): unchanged by the salt.
 # (z: the heights graded with the plans, retaken 2026-12-21 at PLANS_FORMAT 151 / earthfast 709: the grading of the
 # plans onto the ground changed since 2026-12-18 (the kernels' grade_points, 707-709; the 12-18 tree still gives the old
-# z here), the plans' own bytes (stores) are still e65e78b81's. Retake it when a deliberate grading change moves it)
+# z here). Retake it when a deliberate grading change moves it. The two plans.npz retaken 2026-12-23: f64e6ea38
+# (2026-12-22) keeps each plan's `fit` (its drawn half width, road half and tapers) with it: a "fit" field per plan
+# and an empty array f_n, every other field and array byte for byte as before, z and the specs too)
 PAYLOAD = {"z": "d42fd306c36c4058ad2808fe0c650264d80053cc2ada504932f9ee44668a818d",
            "stores": [["cellfacts", "facts.json", "8cccc3b57cbbaa53f5ab25c2000adbcd782da82edbee0e6cc0d31748187faa62"],
-                      ["plans", "plans.npz", "32cb316c8a41fd5ebcc4b9e63826ead9cc3e395d0bdaa83fb20182ca43124e61"],
-                      ["plans", "plans.npz", "d83f00498284ce2346848fbb1059f869e10571a988d511009840ba06260381a9"]],
+                      ["plans", "plans.npz", "3c4132009fa72ebe45855270489a6f71f2aee212d804ea7aead9811a8ff5199d"],
+                      ["plans", "plans.npz", "e969f09bae2de94ae44d9b4fb30aed5d6fce1d9cc093efbf1ff4bd43b3addf77"]],
            "specs": "1972a8dd37efb62647718b00803d3303659957bb869113d78ee480484cb3902a"}
 
 
@@ -188,7 +190,7 @@ def _keys_here():
 
 
 class PayloadTest(unittest.TestCase):
-    """The plans' and facts' bytes for a fixed input are e65e78b81's: only where they are kept moved."""
+    """The plans' and facts' bytes for a fixed input are PAYLOAD's: the salt moved only where they are kept."""
 
     def test_bytes_unchanged(self):
         import grading
