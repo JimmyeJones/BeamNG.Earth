@@ -364,6 +364,7 @@ local function resyncHint()
   if st.block then return st.block.cx, st.block.cy end
   return 0, 0
 end
+M._resyncHint = resyncHint
 
 -- R = I and t = 0 (a resync re-registers the same origin).
 local function isIdentity(xf)
@@ -742,7 +743,7 @@ end
 local function commitTeleport(msg)
   local tr, err = anchorTerrain(msg)
   gov:heavyNow() -- the user asked for a jump: no waiting for a calm frame
-  if st.viewFrame then M._leaveViewFrame() end   -- (the 3D map's Drive here: the car is placed in the new frame)
+  if st.viewFrame then M._leaveViewFrame(true) end   -- (the 3D map's Drive here: the car is placed in the new frame)
   local sw = stopwatch.new()
   local ok
   if tr then ok, err = loadBlock(tr, msg.anchorId) end
@@ -925,17 +926,33 @@ function M._enterViewFrame(xf)
     local p = veh and veh:getPosition() or vec3(0, 0, 0)
     vf = { carLat = st.anchor.lat, carLon = st.anchor.lon, carAnchor = st.anchor, block = st.block, carAt = { p.x, p.y, p.z } }
     st.viewFrame = vf
+    vf.koppen, vf.leaf = st.koppen, st.leaf
     M._setViewHidden(vf, true)
+    M._holdPlace(true)
     if M._rim then M._rimCall('setShown', false) end
     log('I', 'beamngEarth', string.format('view frame: the car kept in %.5f, %.5f (hidden)', vf.carLat, vf.carLon))
   end
   vf.carAt = { xf:apply(vf.carAt[1], vf.carAt[2], vf.carAt[3]) }
 end
 
-function M._leaveViewFrame()
+-- The weather, the grip and the climate of the car's place kept while the view frame shows another's (weather.lua,
+-- winter.lua: M.hold; drop: a teleport ends it).
+function M._holdPlace(on, drop)
+  local wm, w = package.loaded['beamngEarth/winter'], rawget(_G, 'beamngEarth_weather')
+  for _, m in ipairs({ wm or false, w or false }) do
+    if m and m.hold then
+      local ok, err = pcall(m.hold, on, drop)
+      if not ok then log('E', 'beamngEarth', 'view frame: ' .. tostring(err)) end
+    end
+  end
+end
+
+function M._leaveViewFrame(teleport)
   local vf = st.viewFrame
   if not vf then return end
   st.viewFrame = nil
+  if not teleport then st.koppen, st.leaf = vf.koppen, vf.leaf end
+  M._holdPlace(false, teleport)
   M._setViewHidden(vf, false)
   -- (a rim installed in the view frame waits hidden: the terrain's render flag may not change, so no setShown came)
   if M._rim then M._rimCall('setShown', terrain.isRenderEnabled()) end
@@ -944,6 +961,12 @@ end
 
 -- (map3d.lua) is the world in a view frame; ask to go back to the car's frame (true when asked or nothing to do)
 function M.inViewFrame() return st.viewFrame ~= nil end
+-- A new server session is asked for our anchor again. In a view frame as a view: updateWorld commits nothing else there,
+-- a 'resync' stayed pending for good, and the 3D map could not be closed any more (returnToCar waits for it).
+function M._requestResync()
+  if st.viewFrame then return requestAnchor(st.anchor.lat, st.anchor.lon, 'view', 0, 0) end
+  return requestAnchor(st.anchor.lat, st.anchor.lon, 'resync', M._resyncHint())
+end
 function M.returnToCar()
   local vf = st.viewFrame
   if not vf then return true end
@@ -1778,7 +1801,7 @@ local function onMessage(msg)
         lost.n, lost.at, lost.firstAt = 0, st.clock, st.clock
         st.teleportRetry = lost
       else
-        requestAnchor(st.anchor.lat, st.anchor.lon, 'resync', resyncHint())
+        M._requestResync()
       end
     elseif st.inOurLevel and not st.anchor and not st.autoTeleportDone then
       st.autoTeleportDone = true
@@ -2658,7 +2681,7 @@ local function updateWorld(dt)
 
   -- a resync the server could not build (anchor_error: offline, never visited) is asked again
   if st.resync and not st.pending and st.sessionId and st.clock >= st.retryAt and not st.releaseHold then
-    requestAnchor(st.anchor.lat, st.anchor.lon, 'resync', resyncHint())
+    M._requestResync()
   end
 
   -- origin rebase first: when it commits, the terrain-follow state belongs to the old frame
@@ -4235,6 +4258,10 @@ local function onClientEndMission()
   parking.reset()
   navgraph.reset()
   M._trafficvisuals.reset()
+  -- (the level left from the 3D map's view frame: nothing kept for the car; and the road grip, whose state, AI caution
+  -- and hooks went on into the next visit)
+  if st.viewFrame then M._holdPlace(false, true) end
+  do local wm = package.loaded['beamngEarth/winter'] if wm and wm.reset then pcall(wm.reset) end end
   M._resetKeepingConnection()
 end
 
@@ -4947,7 +4974,13 @@ function M.dashboardContext()
     if veh then
       local ok, dir = pcall(function() return veh:getDirectionVector() end)
       if ok and dir and math.abs(dir.x) + math.abs(dir.y) >= 1e-6 then
-        local heading = math.deg(math.atan2(dir.x, dir.y)) - math.deg(player.north)
+        -- (the car's direction is in its own frame: that frame's north, in the 3D map's view frame too)
+        local north, a, own = player.north, M._carFrame()
+        if a and a ~= st.anchor and a.northAt then
+          local okC, cx, cy = pcall(a.northAt, a, own.x, own.y)
+          if okC and tonumber(cx) and tonumber(cy) then north = math.atan2(cx, cy) end
+        end
+        local heading = math.deg(math.atan2(dir.x, dir.y)) - math.deg(north)
         player.heading = (heading + 360) % 360 -- degrees clockwise from true north
       end
     end

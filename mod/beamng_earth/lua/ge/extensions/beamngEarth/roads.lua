@@ -85,6 +85,7 @@ M.enabled = true
 -- (key "s<tx>_<ty>") carry the render-only shapes SIGN_WHATS; switched off, their objects go but each tile keeps its data
 -- (signData) to show again at once
 M.signsEnabled = true
+M._dirsigns = require('beamngEarth/dirsigns')
 M.SIGN_WHATS = { 'exits', 'mileposts', 'merges', 'speeds', 'dirs', 'rsigns', 'autobahn' }
 local streamedSignParts = {}
 for _, what in ipairs(M.SIGN_WHATS) do streamedSignParts[what] = true end
@@ -621,6 +622,7 @@ local function dropTile(key)
   local t = tiles[key]
   if not t then return end
   retireNear(t)
+  if t.dirsFaces then M._dirsigns.unref(t.dirsFaces) end     -- (their Materials go once unused for a while)
   for _, sl in pairs(t.slots or {}) do slotDrop(sl) end
   for w, v in pairs(t.oldSkin or {}) do       -- (a geotile's previous skin and replaced parts: road geotiles below)
     if type(w) == 'string' and w:sub(1, 2) == 's:' then slotDrop(v) else deleteQ[#deleteQ + 1] = v end
@@ -2035,7 +2037,9 @@ function M.onTile(msg, currentAnchor, a)
   tiles[key].signOnly = tostring(msg.key):match('^s%-?%d+_') ~= nil
   tiles[key].signData = {}
   if type(data.dirs_faces) == 'table' then       -- the direction boards' Materials, before their shape (dirsigns.lua)
-    require('beamngEarth/dirsigns').register(data.dirs_faces)
+    M._dirsigns.register(data.dirs_faces)
+    M._dirsigns.ref(data.dirs_faces)
+    tiles[key].dirsFaces = data.dirs_faces
   end
   for _, what in ipairs(M.SIGN_WHATS) do
     local sign = data[what]
@@ -3097,6 +3101,7 @@ local function step(name)
 end
 function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   M._lodFrame()
+  M._dirsigns.update()
   -- A deleted collider stays in the physics cache until a rebuild. Allow a full subsequent update after
   -- that asynchronous rebuild before restoring deep water over its old bore.
   if #waterReleases > 0 then           -- (no table a frame when there is nothing to release)
@@ -4289,6 +4294,7 @@ function M.reset()
   for n, d in pairs(slotDropped) do slotsGone[#slotsGone + 1] = { n, d[1], d[2] } end
   objSlot, slotLive, slotDropped = {}, {}, {}
   M._dropRetiring()         -- (their objects went with the level: the delete queue is emptied below)
+  M._dirsigns.unrefAll()
   tiles, createQ, deleteQ, walkQ, anchorId, loadedMaterials = {}, {}, {}, {}, nil, false
   M.townBrickLoaded = false
   far, farQ, farSeen = {}, {}, {}

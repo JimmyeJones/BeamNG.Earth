@@ -993,7 +993,11 @@ function M.trafficStateOf(m, limitM)
     deck = math.max(tonumber(cover.low) or 0, tonumber(cover.mid) or 0) / 100 }
 end
 
+-- The car's place kept while the 3D map looks far away (M.hold): { msg, gravity, cur, wet }
+local held = nil
+
 local function resetState()
+  held = nil
   S = {
     clock = 0, graceUntil = M.GRACE_S, quietUntil = 0, mission = false, bigMapUntil = 0,
     gravityOverride = nil, cur = nil, tgt = nil,
@@ -1739,7 +1743,7 @@ local function applyWind(e, dt)
 end
 
 local function applyGravity(e)
-  if S.gravityOverride or not e.setGravity then return end
+  if S.gravityOverride or held or not e.setGravity then return end      -- (held: the car's, not the view's)
   local want = S.gravity
   if M.GRAVITY_ENABLED then
     local p = playerPos()
@@ -1955,7 +1959,7 @@ local function phaseB(e, dt)
   -- aquaplaning (the player's car over the puddles shown or the rain's film): only while there is water or it has sent
   -- (the puddles' water the grip may use: wetlook.puddleRefGrip, the server's road wetness only with serverWetGrip)
   if (gripOn and (rainMmH > 0 or wetlook.puddleRefGrip() < 255)) or S.aquaActive then
-    local ok, on = pcall(aquaplane.update, dt, wetlook.puddleRefGrip(), rainMmH, gripOn)
+    local ok, on = pcall(aquaplane.update, dt, wetlook.puddleRefGrip(), rainMmH, gripOn and not held)
     S.aquaActive = ok and on == true or (not ok and stillOn(aquaplane.sent))
     if not ok then log('W', 'beamngEarth', 'weather aquaplane: ' .. tostring(on)) end
   end
@@ -2186,6 +2190,25 @@ end
 function M.onTeleport()
   trafficwind.mark()
   pcall(wetlook.onTeleport)
+end
+
+-- core.lua: the 3D map's view frame begins (on) or ends. The weather, the clock's zone and the gravity follow the place
+-- looked at meanwhile; the car's own come back at once with the car's frame (the server sends them again only when it has
+-- fetched them), and its road is as wet as it was. drop: it ends with a teleport, nothing of the old place put back.
+function M.hold(on, drop)
+  if on then
+    if held then return end
+    held = { msg = lastMsg, gravity = lastGravity, wet = wetlook.keep() }
+    if S.cur then held.cur = {}; for k, v in pairs(S.cur) do held.cur[k] = v end end
+    return
+  end
+  local h = held
+  held = nil
+  if not h or drop then return end
+  lastGravity = h.gravity or lastGravity
+  wetlook.putBack(h.wet)
+  if h.cur then S.cur = h.cur end
+  if h.msg then M.onWeather(h.msg) end
 end
 
 local function onLevel()

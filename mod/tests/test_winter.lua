@@ -432,4 +432,43 @@ do
   W.reset()
 end
 
+-- the 3D map's view frame: the snow of the place looked at is not the car's grip, and the car's own state is there again
+-- at once when the map closes (also where the server is slow to send it, or cannot)
+do
+  local packed = { 'packed', 30, -6, 'packed', 30, 0, 0 }
+  local dryR = { 'dry', 0, 20, 'dry', 0, 0, 0 }
+  local function msg(r, lat, lon, snow)
+    return { type = 'snowstate', v = 1, lat = lat, lon = lon, roads = { r, r, r, r, r }, bridges = { r, r, r, r, r },
+      ground = snow or { 0, 0, 0, 0, 0, 0, 0 } }
+  end
+  local mu = function() local s = W._state and select(3, W._state()).ASPHALT_OLD; return s or 'stock' end
+  W.reset()
+  W.onState(msg(dryR, 33.4, -112))
+  local own = mu()
+  local core0, view = rawget(_G, 'beamngEarth_core'), true
+  beamngEarth_core = { inViewFrame = function() return view end }
+  W.hold(true)
+  local n = #calls
+  W.onState(msg(packed, 46.5, 10.4)); W.setShown('wet')
+  for _ = 1, 5 do W.update(1) end
+  T.check(#calls == n and mu() == own, 'the map over the Alps: the grip stays the car\'s')
+  view = false
+  W.hold(false)
+  T.check(mu() == own and W._state().lat == 33.4 and W.shown() == nil, 'the map closed: Phoenix\'s dry road')
+  -- loaded only by the view's own snowstate
+  W.reset()
+  view = true
+  W.onState(msg(packed, 46.5, 10.4))
+  T.check(mu() == 'stock', 'first heard in the view: not the car\'s grip either')
+  view = false
+  W.hold(false)
+  T.check(W._state() == nil and mu() == 'stock', '... and gone with it')
+  -- Drive here: the new place's state counts
+  W.hold(true); W.onTeleport(); W.onState(msg(packed, 46.5, 10.4)); W.hold(false, true)
+  T.check(W._state().lat == 46.5 and mu() ~= 'stock' and mu() ~= own, 'Drive here: the snow there is the car\'s now')
+  W.reset()
+  T.check(mu() == 'stock', 'reset: stock')
+  beamngEarth_core = core0
+end
+
 T.done('test_winter')

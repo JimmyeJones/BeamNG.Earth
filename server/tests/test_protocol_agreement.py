@@ -622,7 +622,8 @@ class ConstantsTest(unittest.TestCase):
         on_msg = lua_function(core, "onMessage")
         hello = on_msg[on_msg.index("t == 'hello'"):]
         self.assertLess(hello.index("M.setBlockSize(msg.blockSize or 1024, msg.squareSize or 2.0)"),
-                        hello.index("requestAnchor("))
+                        hello.index("M._requestResync()"))
+        self.assertIn("requestAnchor(", lua_function(core, "M._requestResync"))
         setter = lua_function(core, "setBlockSize")
         for call in ("lattice.configure(", "follow.configure()", "terrain.configure(n)", "rebase.configure(width)"):
             self.assertIn(call, setter)

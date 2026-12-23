@@ -109,4 +109,13 @@ do
   T.check(kb < 16, ('20,000 tree rows checked: %.1f KB of garbage'):format(kb))
 end
 
+-- a Material that went with its level: made again on the next visit
+do
+  local d = { townin_z9 = { shape = '/t/townin_z9.dae', texture = '/t/z9.dds', material = 'bne_town_z9' } }
+  townsigns.register(trees, d)
+  scenetree.findObject('bne_town_z9'):delete()
+  townsigns.register(trees, d)
+  T.check(scenetree.findObject('bne_town_z9') ~= nil, 'gone with the level: made again')
+end
+
 T.done('test_townsigns')

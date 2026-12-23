@@ -260,6 +260,9 @@ function M.debugLine()
 end
 
 function M.reset() st, seed, shown = nil, nil, 0 end
+-- The car's place kept while the 3D map looks far away (wetlook.keep); its ticks are caught up at the next sync.
+function M.keep() return { st = M.snapshot(), seed = seed, shown = shown } end
+function M.putBack(k) st, seed, shown = k.st, k.seed, k.shown end
 
 -- A teleport (wetlook.onTeleport; the user, 2026-11-27: "roads stay wet if you teleport to a place with different
 -- weather"): this player's own real weather's memory stays behind: dry at once (no puddles shown), the live rain wets
