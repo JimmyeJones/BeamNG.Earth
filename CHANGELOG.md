@@ -33,6 +33,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Picnic pavilions in parks in the US and Canada are now open roofs on posts that you can drive under. Before, they were closed houses with windows, some three storeys tall. Bus shelters and carports whose only height is a guess from an aerial photo no longer end up as tall as the tree above them. A shelter the map does not label as one is still drawn as a small shed. Not tested in the game yet.
 - With BeamMP installed but no session joined, the mod took your own car for another player's. The guard before a bridge that is not loaded yet, the soft slow-down before unloaded ground and the placing in a lane after a teleport did nothing; they should now work there as they do without BeamMP. (Not yet tested in the game.)
 - BeamMP: a car held before a bridge that is not loaded yet should no longer lose its gravity while it stands on solid ground. (Not yet tested in the game.)
 - Houses on slopes no longer stand too tall over a blank wall. Where the ground falls more than about 1 m under a house, its height now counts from the ground it was measured from; the lower storey shows windows on the downhill side, and front doors and porches there reach the ground or get steps. Houses on flat ground are unchanged.
