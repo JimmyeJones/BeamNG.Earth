@@ -1753,9 +1753,10 @@ KY_M = 111320.0             # m a degree of latitude (levelrules.rs KY)
 PORTAL_KEEP_ON = os.environ.get("BNE_PORTAL_KEEP", "on").strip().lower() not in ("0", "off", "false", "no")
 
 
-def _bridge_streets(feats, raw, box):
+def _bridge_streets(feats, raw, box, width):
     """[(line (k, 2) lon / lat from the bridge's end on, half width m, bridge row, street row)]: the streets on the
-    ground that bridges with an end in box (lon0, lat0, lon1, lat1) go on as, on their own road or the one joined there."""
+    ground that bridges with an end in box (lon0, lat0, lon1, lat1) go on as, on their own road or the one joined there
+    (width: _spec_widths)."""
     br = _level_layer(feats)[1]
     index, keys = _end_index(feats)
     out = []
@@ -1768,7 +1769,6 @@ def _bridge_streets(feats, raw, box):
             near.append((b, q))
     if not near:
         return out
-    width = _spec_widths(feats, _road_specs_kept(feats))
     wide = _structure_widths(feats, [b for b, _ in near])[1]
     for b, q in near:
         kx = 111320.0 * dmath.cos(math.radians(float(q[0, 1])))
@@ -1798,7 +1798,7 @@ def _portals_under_streets(feats, idx, raw, rows):
     from under a street on the ground put back past it, as far as raw (the map's ranges) has it. Pure given feats."""
     if not PORTAL_KEEP_ON:
         return rows
-    out = rows
+    out, width = rows, None
     for n, i in enumerate(idx):
         if not any(r[2] == "tunnel" for r in raw[i]):
             continue
@@ -1820,8 +1820,10 @@ def _portals_under_streets(feats, idx, raw, rows):
         m = (q - q[0]) * k
         s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(m, axis=0).T))]
         pad = TUNNEL_PORTAL_SHRINK_M / k
-        near = _bridge_streets(feats, raw, (*(q.min(0) - pad), *(q.max(0) + pad)))
-        own = float(_spec_widths(feats, _road_specs_kept(feats))[i]) / 2.0
+        if width is None:               # (once: specs made while a download is short are not kept, made at every ask)
+            width = _spec_widths(feats, _road_specs_kept(feats))
+        near = _bridge_streets(feats, raw, (*(q.min(0) - pad), *(q.max(0) + pad)), width)
+        own = float(width[i]) / 2.0
         if not np.isfinite(own):
             continue
         keep = []
@@ -1838,7 +1840,7 @@ def _portals_under_streets(feats, idx, raw, rows):
                 continue
             last = np.flatnonzero(under)[-1]
             last = min(last + int(math.ceil(TUNNEL_PORTAL_CLEAR_M)), len(t) - 1)    # (samples 1 m apart)
-            if _only_tunnels_beside(feats, raw, i, p[last], d[last], own, q[0], k):
+            if _only_tunnels_beside(feats, raw, i, p[last], d[last], own, q[0], k, width):
                 keep.append((*sorted((float(f0), float(t[last] / s[-1]))), "tunnel"))
         if not keep:
             continue
@@ -1881,11 +1883,10 @@ def _over_strip(p, d, own, line, half):
             & (sin >= TUNNEL_ROAD_MIN_SIN)).any(1)
 
 
-def _only_tunnels_beside(feats, raw, i, p, d, own, at, k):
+def _only_tunnels_beside(feats, raw, i, p, d, own, at, k, width):
     """Are the roads whose lanes a tunnel's portal at p (its direction d, m from at by k m a degree) stands in, running
     along it, all roads with a tunnel of their own (feature i's portal)?"""
-    index, keys = _end_index(feats)
-    width = _spec_widths(feats, _road_specs_kept(feats))
+    _index, keys = _end_index(feats)
     for j in range(len(feats)):
         if j == i or keys[j] is None or not np.isfinite(width[j]) or any(r[2] == "tunnel" for r in raw[j]):
             continue
