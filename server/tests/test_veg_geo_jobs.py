@@ -117,11 +117,11 @@ class TrackerGateTest(unittest.TestCase):
         build = lambda gx, gy: None     # noqa: E731
         tr.on_pose(conn, 1, 0.0, 0.0, Loop(), build, frame=frame)
         self.assertEqual(len(futs), 2)
-        at = tr._gate[2]
+        at = tr._gate                  # (each pass makes one; not its time: two passes in one 15.6 ms clock step, Windows)
         tr.on_pose(conn, 1, 3.0, 0.0, Loop(), build, frame=frame)
-        self.assertEqual(tr._gate[2], at, "3 m on, both builds pending: no pass")
+        self.assertIs(tr._gate, at, "3 m on, both builds pending: no pass")
         tr.on_pose(conn, 1, vegetation.TRACK_MOVE_M + 4.0, 0.0, Loop(), build, frame=frame)
-        self.assertNotEqual(tr._gate[2], at, "farther: a pass")
+        self.assertIsNot(tr._gate, at, "farther: a pass")
         futs[0].set_result(None)        # (a build landing: a slot free, the pass after it starts another)
         tr.on_pose(conn, 1, vegetation.TRACK_MOVE_M + 4.0, 0.0, Loop(), build, frame=frame)
         self.assertEqual(len(futs), 3)

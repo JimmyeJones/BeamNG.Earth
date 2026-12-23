@@ -351,7 +351,7 @@ class PaintParityTest(unittest.TestCase):
             st = paintlist.cell_set(FRAME, [roads], lots, s.urban, None)
             self.assertLessEqual(len(st.shorts), paintlist.SHORTS_KEPT)
             self.assertGreater(len(st.shorts), 0)
-            paintlist.SHORT_KEEP_S = 0.0
+            paintlist.SHORT_KEEP_S = -1.0       # (all expired, those of the clock's same step too: 15.6 ms on Windows)
             sf.paint_square(photo(64, 1), FRAME, *squares[0], s, None)
             self.assertLessEqual(len(st.shorts), 3, "the expired ones dropped")
             state["short"] = False

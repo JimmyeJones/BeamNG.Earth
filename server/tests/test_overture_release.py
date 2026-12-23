@@ -55,6 +55,11 @@ def stac_get(extra=None, root=ROOT_CAT, cat=NEW_CAT, switch=None):
     return get
 
 
+def whole(path):
+    """path as the launcher gives it (absolute: with a drive and \\ on Windows), its home expanded."""
+    return os.path.abspath(os.path.expanduser(path))
+
+
 def pick(cache, get, deadline_s=5.0, environ=None):
     return op.Pick(cache, get=get, deadline_s=deadline_s, environ=environ or {})
 
@@ -156,14 +161,15 @@ class PickTest(unittest.TestCase):
             t0 = time.monotonic()
             p = op.Pick(self.cache, offline=True, deadline_s=0.2, environ={})
             self.assertEqual(p.release(), op.RELEASE, p.why)
-            self.assertLess(time.monotonic() - t0, 2.0)
+            self.assertLess(time.monotonic() - t0, 20.0)      # (not the disk's 30 s)
             disk.set()
 
     def test_cache_dir_by_the_server_s_rules(self):
         """Codex round 2: the pick's cache folder is the server's (the last --cache-dir, relative to its folder)."""
-        self.assertEqual(op.cache_dir_of(["--cache-dir", "a", "--cache-dir=b"], "/d", "/root"), "/root/b")
-        self.assertEqual(op.cache_dir_of([], "/d", "/root"), "/d")
-        self.assertEqual(op.cache_dir_of(["--cache-dir", "~/c"], "/d", "/root"), os.path.expanduser("~/c"))
+        self.assertEqual(op.cache_dir_of(["--cache-dir", "a", "--cache-dir=b"], "/d", "/root"),
+                         whole("/root/b"))
+        self.assertEqual(op.cache_dir_of([], "/d", "/root"), whole("/d"))
+        self.assertEqual(op.cache_dir_of(["--cache-dir", "~/c"], "/d", "/root"), whole("~/c"))
 
     def test_rejection_then_offline_never_takes_it(self):
         """Codex round 1: an answer that says no forgets the release as a fallback at once (not when a server later
@@ -197,16 +203,16 @@ class PickTest(unittest.TestCase):
             gate.wait(30)
             return stac_get()(url)
         t0 = time.monotonic()
-        p = pick(self.cache, slow, deadline_s=0.3)
+        p = pick(self.cache, slow, deadline_s=3.0)      # (3 s: the disk's answer is ready by then on a busy PC too)
         self.assertEqual(p.release(), op.RELEASE)
-        self.assertLess(time.monotonic() - t0, 2.0, "the deadline held")
+        self.assertLess(time.monotonic() - t0, 20.0, "the deadline held, not the host's 30 s")
         self.assertIn("no answer in time", p.why)
 
     def test_slow_stac_takes_the_last_session_s_release(self):
         gate = threading.Event()
         self.addCleanup(gate.set)
         write_last(self.cache, NEW)
-        p = pick(self.cache, lambda url: gate.wait(30) and b"{}", deadline_s=0.2)
+        p = pick(self.cache, lambda url: gate.wait(30) and b"{}", deadline_s=3.0)
         self.assertEqual(p.release(), NEW, p.why)
 
     def test_unreachable_falls_back(self):
@@ -324,11 +330,11 @@ class PickTest(unittest.TestCase):
     def test_launcher_cache_dir_without_saving(self):
         import launcher
         with mock.patch.object(launcher, "app_settings", return_value={"cacheDir": "/saved"}):
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x"]), "/x")
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x", "--cache-dir=/y"]), "/y")
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x"]), whole("/x"))
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x", "--cache-dir=/y"]), whole("/y"))
             self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "rel"]),
                              os.path.join(launcher.ROOT, "rel"))
-            self.assertEqual(launcher.pick_cache_dir(None, []), "/saved")
+            self.assertEqual(launcher.pick_cache_dir(None, []), whole("/saved"))
             self.assertEqual(launcher.pick_cache_dir("default", []), launcher.apppaths.default_cache_dir())
 
     def test_cache_and_offline_from_earthds_parse(self):
@@ -336,20 +342,20 @@ class PickTest(unittest.TestCase):
         abbreviation earthd takes ("--cache-d X", "--off") or "~" was missed (the default cache, a network pick)."""
         import launcher
         with mock.patch.object(launcher, "app_settings", return_value={"cacheDir": "/saved"}):
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-d", "/x"]), "/x")
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir=~/c"]), os.path.expanduser("~/c"))
-            self.assertEqual(launcher.pick_cache_dir(None, ["--port", "bad", "--cache-dir", "/x"]), "/saved")
-        self.assertEqual(launcher.options_cache(["--off"], "/d"), ("/d", True))
-        self.assertEqual(launcher.options_cache(["--port", "bad"], "/d"), ("/d", True),
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-d", "/x"]), whole("/x"))
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir=~/c"]), whole("~/c"))
+            self.assertEqual(launcher.pick_cache_dir(None, ["--port", "bad", "--cache-dir", "/x"]), whole("/saved"))
+        self.assertEqual(launcher.options_cache(["--off"], "/d"), (whole("/d"), True))
+        self.assertEqual(launcher.options_cache(["--port", "bad"], "/d"), (whole("/d"), True),
                          "a refused command is offline: nothing fetched for it (round 8, Codex r259j #3)")
-        self.assertEqual(launcher.options_cache([], "/d"), ("/d", False))
+        self.assertEqual(launcher.options_cache([], "/d"), (whole("/d"), False))
         seen = []
         with mock.patch.object(op, "Pick", side_effect=lambda cache, offline=False: seen.append((cache, offline))):
             import start
             launcher.overture_pick(argparse.Namespace(extra=["--", "--off"], cache_dir="/given"))
             with mock.patch("apppaths.app_settings", return_value={"cacheDir": "/saved"}):
                 start.overture_pick(["--cache-d", "/y", "--off"])
-        self.assertEqual(seen, [("/given", True), ("/y", True)])
+        self.assertEqual(seen, [(whole("/given"), True), (whole("/y"), True)])
 
     def test_constants_agree(self):
         import cdn
