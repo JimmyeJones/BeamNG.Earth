@@ -43,7 +43,7 @@ in a few minutes. No programming needed.
   and drawn on the map with the distance and driving time left; the game's own route arrows follow
   it on the road. Leave the route and it is planned again. **Clear** stops it, **Teleport** jumps there,
   **Autodrive** lets the car drive the route by itself (in its lane, at the speed limit, minding traffic;
-  press it again to drive yourself).
+  press it again, brake or accelerate to drive yourself).
 - **Right-click** the map for **Teleport here**, **Set GPS destination** or **Save this place**.
 - The map's **Places** panel (on the right; "Places ›" hides it) lets you save where you are, type
   (or paste from Google Maps) a "latitude, longitude" and press **Go**, go to, rename or delete your

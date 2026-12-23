@@ -442,6 +442,11 @@ do
   pl.x, pl.vx = 290, 0.1
   ctx.clock = 4
   T.check(G.update(g, ctx) == 'wait' and G.waiting(g), 'at rest short of the gap: waiting (pose.guardHold)')
+  G.setEnabled(false)
+  ctx.force = true
+  T.check(G.update(g, ctx) == 'wait', 'the setting off, Autodrive on: still guarded')
+  G.setEnabled(true)
+  ctx.force = nil
   pl.vx = 40
   ctx.clock = 5
   T.check(G.update(g, ctx) == 'hold' and paused, 'too fast for the gap: held')

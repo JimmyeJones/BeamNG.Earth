@@ -1430,7 +1430,10 @@ end
 
 -- The map's GPS "Autodrive": the player's car drives itself along the route (gps.lua) / stops doing so.
 function M.uiGpsAutodrive(on)
-  return { ok = true, autodrive = require('beamngEarth/gps').setAutodrive(on) }
+  local gps = require('beamngEarth/gps')
+  local now
+  if on then now = gps.startAutodrive() else now = gps.setAutodrive(false) end
+  return { ok = true, autodrive = now }
 end
 
 -- The GPS's planned route for the map's line: { version, points = {{lat, lon}...}, dist, dur } or nil.
