@@ -1661,9 +1661,11 @@ class TerminalCleanup(unittest.TestCase):
 
         async def run():
             await asyncio.wait([s.tile(self.h.anchor, tile)])
-            self.assertEqual(len(s.far_fails), 1)
+            await asyncio.sleep(0.2)            # (its wait over, no connection missing it at that moment: a swap)
+            await asyncio.wait([s.tile(self.h.anchor, tile)])
+            self.assertEqual([f[0] for f in s.far_fails.values()], [2], "the count of its tries began again")
             await self.h.until(lambda: not s.far_fails, "the failure forgotten")
-        with mock.patch.object(earthd, "FAR_FAIL_S", 0.05):
+        with mock.patch.object(earthd, "FAR_FAIL_S", 0.05), mock.patch.object(earthd, "FAR_FAIL_KEEP_S", 0.6):
             asyncio.run(run())
 
     # --- collect: demand before a failed future -----------------------------------------------------------------

@@ -8953,18 +8953,19 @@ class Server:
         self.loop.call_later(wait, self._far_try_again, ck, exc)
 
     def _far_try_again(self, ck, exc):
-        """Event loop: slot ck's wait after its failed build (exc) is over: the connections it is missing for ask again;
-        nobody left: forgotten."""
+        """Event loop: slot ck's wait after its failed build (exc) is over: the connections it is missing for ask again.
+        The count of its tries stays FAR_FAIL_KEEP_S more: a swap's regroup empties every connection's failed set, so
+        nobody missing it now does not mean that nobody asks for it next (forgotten here, it began at try 1 again)."""
         fails = self.__dict__.get("far_fails", {})
         if ck not in fails or fails[ck][1] is not exc:
             return
         fails[ck] = (fails[ck][0], exc, 0.0)
-        want = [c for c in list(self.connections) if ck[0] in (GLOBAL_AID, c.active) and ck[1] in getattr(c, "failed", ())]
-        if not want:
-            del fails[ck]
-        for c in want:
-            c._regroup()
-            c.wake.set()
+        exc.__traceback__ = None
+        self.loop.call_later(FAR_FAIL_KEEP_S, lambda: fails.pop(ck, None) if ck in fails and fails[ck][1] is exc else None)
+        for c in list(self.connections):
+            if ck[0] in (GLOBAL_AID, c.active) and ck[1] in getattr(c, "failed", ()):
+                c._regroup()
+                c.wake.set()
 
     def _tile_done(self, ck, fut, lease):
         """Event loop: a write of slot ck under lease done (fut: its TileInfo). Released first, and only a lease that
@@ -9854,6 +9855,7 @@ ANCHOR_TILE_FILES = ("roads", "road", "walks", "walkcol", "deck", "bld", "bldcol
 FAR_FAIL_S = 2.0
 FAR_FAIL_MAX_S = 60.0
 FAR_FAIL_OFFLINE_MAX_S = 600.0
+FAR_FAIL_KEEP_S = 900.0         # (a failed tile nobody asked for again this long after its wait: its tries forgotten)
 
 
 class _FarLog:
