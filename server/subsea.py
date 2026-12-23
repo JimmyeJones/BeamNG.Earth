@@ -14,6 +14,7 @@ import numpy as np
 import carriageways
 import fast
 import dnp
+import seaislands
 
 log = logging.getLogger("earthd.roads")
 
@@ -51,6 +52,12 @@ PIN_DROP_MAX_M = 0.25
 # steeper floor is RELAX's STEEP_GRADE, opt-in, and a network that needs it is left out as before.
 PORTAL_GRADE_MAX = .10
 PORTAL_GRADES = (.09, PORTAL_GRADE_MAX)
+# A network with a portal on a man-made island nobody measured (seaislands.portal_z: its height is the island's estimate,
+# not the elevation's) is solved at the least of these grades first that gets under the bed, its cover yielding near the
+# portals as at YIELD_GRADE. Solved on the bounds below, the floor took what GRADE allows to reach its full cover: 6.7-8 %
+# at the Chesapeake Bay Bridge-Tunnel's four portals, where the real tunnels are 4 % at most (2026-12-23). None fits: as
+# every other network.
+ISLAND_GRADES = (.04, .045, .05, .055, .06)
 # The last resort (BNE_SUBSEA_LAST=off: such a network is left out, as before): a network no stage above solves is solved
 # with its floor allowed over what bounds it, near its portals only, by what leaving them at the first of LAST_STAGES
 # that fits asks: (the reach's grade through the network from every portal, the floor's own grade limit, its curve limit
@@ -681,11 +688,17 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     road_portal[e] = road[0]
                 elif np.isfinite(diff).all() and diff[0] > PIN_ROAD_M and _wall_at(q[at], d, gfn):
                     road_portal[e] = road[0]
+        island = False
+        for e, at in enumerate((0, -1)):
+            h = seaislands.portal_z(owner.water, float(lat[at]), float(lon[at]))
+            if h is not None:           # (an island the elevation holds at the sea's level: no pin of the elevation's)
+                portal[e] = road_portal[e] = float(owner.frame.geodetic_to_enu(lat[at], lon[at], h)[2])
+                island = True
         if not np.isfinite(ground).all() or not np.isfinite(depth).all():
             log.warning("subsea profile has incomplete ground/water inputs")
             return None
         chains.append(dict(xy=q, s=s, ground=ground, depth=depth, level=level, portal=portal,
-                           road_portal=road_portal,
+                           road_portal=road_portal, island=island,
                            keys=((parts[seq[0][0]][0], seq[0][1]), (parts[seq[-1][0]][0], seq[-1][1])),
                            name=next((pool[parts[i][0]][5] for i, _ in seq if len(pool[parts[i][0]]) > 5 and pool[parts[i][0]][5]), ""),
                            width=max(pool[parts[i][0]][0].width for i, _ in seq)))
@@ -848,7 +861,24 @@ def _profiles(owner, comp, pool, roads_ground=None):
                 z, info = _flat_floors(z, info, solve, last, [chains[i]["wet"] for i in active], offsets, pack(targets),
                                        pack(weights), chains[active[0]]["name"])
             return z, info
-        z, info = solve(pack(uppers))
+        info = None
+        for g in ISLAND_GRADES if any(chains[i]["island"] for i in active) else ():
+            up = []
+            for i, u, lo in zip(active, uppers, lowers):
+                c, s = chains[i], chains[i]["s"]
+                for at in (0, -1):
+                    if np.isfinite(lo[at]):
+                        u = np.where(c["wet"], np.maximum(u, np.minimum(lo[at] - g * np.abs(s - s[at]), c["ground"])), u)
+                up.append(u)
+            z, info = solve(pack(up), [[g] + p[1:] for p in params])
+            if ok(info):
+                log.info("subsea profile at %s solved from its island portals at %.1f %%",
+                         chains[active[0]]["name"] or "an unnamed tunnel", 100. * g)
+                break
+            if info["timed_out"] or not info["infeasible"]:
+                break
+        if info is None or not ok(info):
+            z, info = solve(pack(uppers))
         if not ok(info) and info["infeasible"] and not info["timed_out"]:
             up = pack(yields)
             if not np.array_equal(up, pack(uppers)):

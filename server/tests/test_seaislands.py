@@ -1,5 +1,5 @@
 """seaislands.py: a man-made island the DEM left at the sea's level is lifted, the same whichever of its tunnel ends
-finds it, falling to the DEM's height round its tunnels' ends; measured land, the mainland and an island by a lake are
+finds it, the road plans' ground coming down to its tunnels' ends; measured land, the mainland and an island by a lake are
 left as they are."""
 import os
 import sys
@@ -79,30 +79,68 @@ class IslandsTest(unittest.TestCase):
         # (z over the lift kept)
         self.assertEqual(float(i.apply(la[:1], lo[:1], np.array([7.0]))[0]), 7.0)
 
-    def test_the_plans_ground_falls_to_the_dem_round_its_portals(self):
-        # (the bore leaves its portal at the DEM's height as before; the approach road comes down to it over PORTAL_M,
-        # cut into the island: the terrain keeps the island's top)
+    def test_the_plans_ground_comes_down_to_its_portals(self):
+        # (the approach road comes down to the portal's estimated height, cut into the island: the terrain keeps the
+        # island's top)
         north, south = (float(v) for v in _ll(0.0, 240.0)), (float(v) for v in _ll(0.0, -240.0))
         north, south = tuple(north), tuple(south)
         i = self.isl(FakeCarver(), [north, south])
-        la, lo = _ll(np.zeros(5), np.array([240.0, 240.0 - seaislands.PORTAL_M / 2, 0.0, -165.0, -240.0]))
+        la, lo = _ll(np.zeros(5), np.array([240.0, 140.0, 0.0, -140.0, -240.0]))
         z = np.asarray(i.apply(la, lo, np.zeros(5), portals=True))
         terrain = np.asarray(i.apply(la, lo, np.zeros(5)))
         self.assertTrue(np.allclose(terrain, seaislands.ABOVE_M, atol=0.05), terrain)     # (the ends 10 m from its shore)
-        self.assertAlmostEqual(float(z[0]), 0.0, places=1)                     # (at the portal)
-        self.assertAlmostEqual(float(z[1]), seaislands.ABOVE_M / 2, delta=0.2)  # (half way up its ramp)
+        self.assertAlmostEqual(float(z[0]), seaislands.PORTAL_Z_M, delta=0.15)  # (at the portal)
+        self.assertAlmostEqual(float(z[1]), seaislands.PORTAL_Z_M + 100.0 * seaislands.APPROACH_GRADE, delta=0.15)
         self.assertAlmostEqual(float(z[2]), seaislands.ABOVE_M, places=6)      # (its middle)
         self.assertAlmostEqual(float(z[3]), float(z[1]), delta=0.2)            # (the other end's alike)
-        self.assertAlmostEqual(float(z[4]), 0.0, places=1)
-        # (the grade it asks: no steeper than 1.5 * ABOVE_M / PORTAL_M)
-        ys = np.arange(90.0, 240.0, 1.0)
+        self.assertAlmostEqual(float(z[4]), seaislands.PORTAL_Z_M, delta=0.15)
+        # (the grade it asks, all the way up)
+        ys = np.arange(5.0, 235.0, 4.0)
         a, b = _ll(np.zeros(len(ys)), ys)
         zz = np.asarray(i.apply(a, b, np.zeros(len(ys)), portals=True))
-        self.assertLess(float(np.max(np.abs(np.diff(zz)))), 1.6 * seaislands.ABOVE_M / seaislands.PORTAL_M)
+        self.assertLess(float(np.max(np.abs(np.diff(zz)))), 4.0 * 1.1 * seaislands.APPROACH_GRADE)
         # (whichever end finds it first: the same lift)
         j = self.isl(FakeCarver(), [south, north])
         self.assertEqual(np.asarray(j.apply(la, lo, np.zeros(5), portals=True)).tobytes(), z.tobytes())
         self.assertEqual(np.asarray(j.apply(la, lo, np.zeros(5))).tobytes(), terrain.tobytes())
+
+    def test_only_the_approach_comes_down(self):
+        # (the Thimble Shoal island's service road beside the approach and over the tunnel sank with it, its bank in the
+        # approach's lanes; and a tunnel nothing is built of, the second one beside the first, takes no road down)
+        end, inner = _ll(0.0, 100.0), _ll(0.0, 160.0)
+        seed = tuple(float(v) for v in (*end, *inner))
+        la, lo = _ll(np.array([0.0, 0.0, 16.0, -16.0, 0.0]), np.array([95.0, 40.0, 40.0, 90.0, 115.0]))
+        z = np.asarray(self.isl(FakeCarver(), [seed]).apply(la, lo, np.zeros(5), portals=True))
+        g = seaislands.APPROACH_GRADE
+        np.testing.assert_allclose(z[:2], seaislands.PORTAL_Z_M + g * np.array([5.0, 60.0]), atol=0.15)
+        np.testing.assert_allclose(z[2:], seaislands.ABOVE_M, atol=0.05)     # (beside it, and over the tunnel)
+        i = self.isl(FakeCarver(), [seed + (False,)])
+        np.testing.assert_allclose(np.asarray(i.apply(la, lo, np.zeros(5), portals=True)), seaislands.ABOVE_M, atol=0.05)
+        self.assertEqual(len(i.islands), 1)
+
+    def test_a_portals_height_is_the_islands(self):
+        # (subsea's pin: the island's, whatever low height the DEM holds there; none off the islands, none on measured
+        # land, none for a water test that is no carver's)
+        end = _ll(0.0, 100.0)
+        for dem_h in (0.0, 0.75):
+            carver = FakeCarver(dem_h=dem_h)
+            carver._islands = self.isl(carver, [(float(end[0]), float(end[1]))])
+            self.assertEqual(seaislands.portal_z(carver.water, float(end[0]), float(end[1])), seaislands.PORTAL_Z_M)
+            off = _ll(200.0, 100.0)
+            self.assertIsNone(seaislands.portal_z(carver.water, float(off[0]), float(off[1])))
+        high = FakeCarver(dem_h=3.0)
+        high._islands = self.isl(high, [(float(end[0]), float(end[1]))])
+        self.assertIsNone(seaislands.portal_z(high.water, float(end[0]), float(end[1])))
+        self.assertIsNone(seaislands.portal_z(lambda la, lo: None, float(end[0]), float(end[1])))
+
+    def test_the_lift_by_the_water_test(self):
+        end = _ll(0.0, 240.0)
+        carver = FakeCarver()
+        carver._islands = self.isl(carver, [(float(end[0]), float(end[1]))])
+        la, lo = _ll(np.array([0.0, 45.0]), np.array([-100.0, -100.0]))
+        self.assertEqual(np.asarray(seaislands.lift(carver.water, la, lo, np.zeros(2))).tolist(), [seaislands.ABOVE_M, 0.0])
+        z = np.zeros(2)
+        self.assertIs(seaislands.lift(lambda la, lo: None, la, lo, z), z)
 
     def test_the_ends_order_changes_nothing(self):
         """An end on a second island, or under the water, inside an island's box: the same ground whichever end is

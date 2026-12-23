@@ -14863,8 +14863,8 @@ class ChainView:
 
     mapper = staticmethod(lambda src, dst: _Mapper(src, dst))
 
-    def __getattr__(self, name):        # wet, infra_fn, water_fn, raw, ends, stage: the stores' settings (setup)
-        if name in ("wet", "infra_fn", "water_fn", "raw", "ends", "stage"):
+    def __getattr__(self, name):        # wet, water, infra_fn, water_fn, raw, ends, stage: the stores' settings (setup)
+        if name in ("wet", "water", "infra_fn", "water_fn", "raw", "ends", "stage"):
             st = list(self.cs.stores.values())
             return getattr(st[0], name, None) if st else None
         raise AttributeError(name)
@@ -15793,7 +15793,14 @@ def _no_roads_ground(tunnels, u, iy, ix, box, square, line):
         return np.zeros(len(iy), bool)
     e, n = box[0] + (ix + 0.5) * square, box[1] + (iy + 0.5) * square
     la, lo, _ = tunnels.frame.enu_to_geodetic(e, n, 0.0)
-    z = tunnels.frame.geodetic_to_enu(la, lo, np.asarray(stage(la, lo), np.float64))[2]
+    h = np.asarray(stage(la, lo), np.float64)
+    raw, water = getattr(tunnels, "raw", None), getattr(tunnels, "water", None)
+    if raw is not None and water is not None:
+        # (the stage's ground leaves the man-made islands' lift out, the terrain has it: on the Monitor-Merrimac tunnel's
+        # south island a bank 5 m high in the lanes, 0.2 m from the elevation's own 0 m, passed for a road's surface)
+        import seaislands
+        h = np.where(np.abs(h - np.asarray(raw(la, lo), np.float64)) < 1e-6, seaislands.lift(water, la, lo, h), h)
+    z = tunnels.frame.geodetic_to_enu(la, lo, h)[2]
     off = np.abs(np.stack([u[iy + a, ix + b] for a in (0, 1) for b in (0, 1)]) - z)
     its = np.abs(z - tubejoins._onto(np.c_[e, n], line)[1]) < STAGE_OFF_M
     return np.isfinite(z) & (np.where(its, off.max(0), off.min(0)) > STAGE_OFF_M)
