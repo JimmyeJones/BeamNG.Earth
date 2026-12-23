@@ -2050,7 +2050,11 @@ class Fetcher:
                 with ExitStack() as permits:
                     permits.callback(sem.release)
                     gate = shared_gate(h.name.split("#", 1)[0], p)
-                    slot = self._gate_admit(h, gate, url, kind)
+                    netstate.wait(h.name, True)     # (its place in the server's own limit, shared by its processes)
+                    try:
+                        slot = self._gate_admit(h, gate, url, kind)
+                    finally:
+                        netstate.wait(h.name, False)
                     permits.callback(SharedGate.release, slot)
                     self._count(h, "requests")
                     t0 = self.clock()

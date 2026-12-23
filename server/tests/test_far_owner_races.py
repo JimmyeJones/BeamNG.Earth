@@ -29,7 +29,10 @@ import fast  # noqa: E402
 import farowner  # noqa: E402
 
 SEEDS = range(6)
+# (time.monotonic's step, 15.6 ms on Windows: a loop timer may fire, and two stamps read, that much early)
+TICK_S = time.get_clock_info("monotonic").resolution
 WAIT_S = 5.0
+NONE_S = 0.4            # how long nothing may happen before it is taken not to (an expected start: WAIT_S, a busy PC)
 
 
 class FakeFar:
@@ -2183,10 +2186,10 @@ class RefusalRearm(unittest.TestCase):
             conn = SimpleNamespace(send=lambda m: None, slot_holds={})
             real, s.tile_pool = s.tile_pool, self.refusing()
             try:
-                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.01, create=True), \
+                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.1, create=True), \
                         self.assertLogs(earthd.log, "WARNING") as logs:
                     t0 = time.monotonic()
-                    while key not in far.failed and time.monotonic() - t0 < 2.0 and len(renewals) <= 4 * mx:
+                    while key not in far.failed and time.monotonic() - t0 < 10.0 and len(renewals) <= 4 * mx:
                         far.collect(conn, s, 1, False, "", True)
                         await asyncio.sleep(0.002)
             finally:
@@ -2195,7 +2198,7 @@ class RefusalRearm(unittest.TestCase):
             self.assertEqual(sent, [], "a refused restamp was logged as a sent record")
             self.assertEqual(len(renewals), mx, f"{len(renewals)} renewals: a refused restamp renewed again at once")
             for i in range(1, mx):
-                self.assertGreaterEqual(renewals[i] - renewals[i - 1], 0.01 * 2 ** (i - 1) * 0.9, i)
+                self.assertGreaterEqual(renewals[i] - renewals[i - 1], 0.1 * 2 ** (i - 1) * 0.9 - TICK_S, i)
             self.assertIn(key, far.failed)
             errors = [line for line in logs.output if line.startswith("ERROR")]
             self.assertEqual(len(errors), 1, errors)
@@ -2264,11 +2267,11 @@ class RefusalRearm(unittest.TestCase):
             return dataclasses.replace(prev, retex_repeat=prev.retex_repeat + 1)
         s.make_tile = make_tile
 
-        async def one(during):
-            """One render: False if none starts; else the call `during` while it holds the slot, then it finishes."""
+        async def one(during, expected=True):
+            """One render: False if none starts (in WAIT_S when one is expected, NONE_S when not); else the call `during` while it holds the slot, then it finishes."""
             n0, t0 = taken[0], time.monotonic()
             while len(renders) == n0:
-                if time.monotonic() - t0 > 0.4:
+                if time.monotonic() - t0 > (WAIT_S if expected else NONE_S):
                     return False
                 await asyncio.sleep(0.002)
             taken[0] += 1
@@ -2287,13 +2290,14 @@ class RefusalRearm(unittest.TestCase):
             try:
                 s.retex_request(ck)
                 n = 0
-                while n < 10 and await one(lambda: s.far_stale(ck, s.tiles[ck], pump=False)):
+                while n < 10 and await one(lambda: s.far_stale(ck, s.tiles[ck], pump=False),
+                                           expected=n < earthd.RETEX_REPEAT):
                     n += 1
                 self.assertEqual(n, earthd.RETEX_REPEAT, f"{n} renders: the size check restarted the cap")
                 s.far_lazy_done(ck)                 # an event: the count starts over
                 self.assertTrue(await one(lambda: s.far_lazy_done(ck)), "an event after the cap started nothing")
                 self.assertTrue(await one(lambda: None), "an event during a render was not asked again")
-                self.assertFalse(await one(lambda: None))
+                self.assertFalse(await one(lambda: None, expected=False))
             finally:
                 gate.release(20)
         asyncio.run(run())
@@ -2643,10 +2647,10 @@ class SlotRefusalAndIntent(unittest.TestCase):
             conn = SimpleNamespace(send=lambda m: None, slot_holds={})
             real, s.tile_pool = s.tile_pool, SimpleNamespace(submit=refuse)
             try:
-                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.05, create=True), \
+                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.1, create=True), \
                         self.assertLogs(earthd.log, "WARNING") as logs:
                     t0 = time.monotonic()
-                    while time.monotonic() - t0 < 3.0 and len(refused) <= 3 * mx:
+                    while time.monotonic() - t0 < 10.0 and len(refused) <= 3 * mx:
                         live = fars[:1 + int((time.monotonic() - t0) / 0.008)]
                         for far in live:
                             far.collect(conn, s, 1, False, "", True)
@@ -2657,7 +2661,7 @@ class SlotRefusalAndIntent(unittest.TestCase):
                 s.tile_pool = real
             self.assertEqual(len(refused), mx, f"{len(refused)} refused restamps of one slot")
             for i in range(1, mx):
-                self.assertGreaterEqual(refused[i] - refused[i - 1], 0.05 * 2 ** (i - 1) * 0.9,
+                self.assertGreaterEqual(refused[i] - refused[i - 1], 0.1 * 2 ** (i - 1) * 0.9 - TICK_S,
                                         f"refusal {i + 1} came before the slot's backoff was over")
             self.assertEqual([line for line in logs.output if "cached record sent" in line], [])
             errors = [line for line in logs.output if line.startswith("ERROR")]
@@ -2878,7 +2882,8 @@ class SlotRefusalAndIntent(unittest.TestCase):
                 n = 0
                 while n < 10:
                     t0 = time.monotonic()
-                    while len(renders) == n and time.monotonic() - t0 < 0.4:
+                    wait = WAIT_S if n < earthd.RETEX_REPEAT else NONE_S
+                    while len(renders) == n and time.monotonic() - t0 < wait:
                         await asyncio.sleep(0.002)
                     if len(renders) == n:
                         break

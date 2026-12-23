@@ -682,8 +682,11 @@ class SeaCarver:
     def _full_bg(self, x, y):
         try:
             self.raster(x, y)
-        except Exception:
-            log.exception("sea: building cell %s", (x, y))
+        except Exception as e:
+            if type(e).__name__ == "Abandoned":     # (its job's place was left by a teleport: no fault)
+                log.debug("sea: cell %s given up, its place was left", (x, y))
+            else:
+                log.exception("sea: building cell %s", (x, y))
         finally:
             with self._lock:
                 self._full_asked.discard((x, y))

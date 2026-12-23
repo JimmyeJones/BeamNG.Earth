@@ -169,4 +169,5 @@ class ThreadCancelTest(unittest.TestCase):
         import blockworker
         import inspect
         src = inspect.getsource(blockworker._warm_loop)
-        self.assertIn("xproc.set_thread_cancel(lambda: False)", src.split("while True")[0])
+        self.assertIn("xproc.set_thread_cancel(lambda: at[0] is not None and _place_left(at[0]))",
+                      src.split("while True")[0])

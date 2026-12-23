@@ -1,0 +1,270 @@
+"""Tunnels that merge or split underground (tubejoins, 2026-12-23): no wall of one tube in the lanes of the other, the
+room they make closed all round, a tube that joins none as it was."""
+import math
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import roadmesh  # noqa: E402
+import roads  # noqa: E402
+import tubejoins  # noqa: E402
+
+BOX = (-256.0, -256.0, 256.0, 256.0)
+
+
+def line(*pts, step=10.0):
+    p = np.asarray(pts, float)
+    s = np.r_[0, np.cumsum(np.hypot(*np.diff(p[:, :2], axis=0).T))]
+    q = np.unique(np.r_[np.linspace(0, s[-1], int(s[-1] / step) + 2), s])
+    return np.stack([np.interp(q, s, p[:, k]) for k in range(3)], 1)
+
+
+def part(fid, pts, w=7.0, cls="motorway"):
+    return fid, SimpleNamespace(**{**vars_of(cls), "width": w}), pts[:, :2], pts[:, 2], 0.0
+
+
+def vars_of(cls):
+    from test_roads import features
+    sp = roads.road_specs(features([[(0, 0), (50, 0)]], [cls]))[0]
+    return {k: getattr(sp, k) for k in dir(sp) if not k.startswith("_") and not callable(getattr(sp, k))}
+
+
+def tunnels(parts, opened=(), h=None):
+    return SimpleNamespace(parts=lambda cells, box: list(parts), open_parts=lambda cells, box: list(opened),
+                           height=lambda fid: (h or {}).get(fid, roadmesh.TUNNEL_H), mouth=lambda fid: (False, False))
+
+
+def chunks(t, box=BOX):
+    with mock.patch.object(roads, "extras", lambda *a, **k: []):
+        return [c for c in roads._tunnel_chunks(t, [], box) if c.get("tunnel")]
+
+
+def mesh(ch):
+    P, T = roadmesh.tunnel(ch, (0.0, 0.0, 0.0))[:2]
+    return np.asarray(P)[np.asarray(T)]
+
+
+def hits(tris, p, d, reach):
+    """m along each direction d (r, 3) (unit) from p (r, 3) to the first triangle within reach (r,), inf: none."""
+    lo, hi = tris.min(1), tris.max(1)
+    q = p + d * reach[:, None]
+    a, b = np.minimum(p, q), np.maximum(p, q)
+    i, j = [], []
+    for k in range(len(p)):
+        t = np.flatnonzero(((lo <= b[k]) & (hi >= a[k])).all(1))
+        i.append(np.full(len(t), k))
+        j.append(t)
+    i, j = np.concatenate(i), np.concatenate(j)
+    V, w = tris[j], d[i]
+    e1, e2 = V[:, 1] - V[:, 0], V[:, 2] - V[:, 0]
+    h = np.cross(w, e2)
+    det = (e1 * h).sum(1)
+    ok = np.abs(det) > 1e-12
+    f = 1.0 / np.where(ok, det, 1.0)
+    s = p[i] - V[:, 0]
+    u = f * (s * h).sum(1)
+    c = np.cross(s, e1)
+    v, t = f * (c * w).sum(1), f * (e2 * c).sum(1)
+    m = ok & (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6) & (t > 1e-6) & (t <= reach[i])
+    out = np.full(len(p), np.inf)
+    np.minimum.at(out, i[m], t[m])
+    return out
+
+
+class Joins(unittest.TestCase):
+    def setUp(self):
+        if not tubejoins.ON:
+            self.skipTest("BNE_TUBE_JOINS=off")
+
+    def lanes_clear(self, tris, pts, w):
+        s = np.r_[0, np.cumsum(np.hypot(*np.diff(pts[:, :2], axis=0).T))]
+        q = np.arange(1.0, s[-1] - 1.0, 1.0)
+        X = np.stack([np.interp(q, s, pts[:, k]) for k in range(3)], 1)
+        t = np.gradient(X[:, :2], axis=0)
+        t /= np.hypot(*t.T)[:, None]
+        for off in np.linspace(-(w / 2 - 1.0), w / 2 - 1.0, 5):
+            Y = X + np.c_[-t[:, 1] * off, t[:, 0] * off, np.zeros(len(X))]
+            for up in (0.35, 1.4, 3.5):
+                d = np.diff(Y, axis=0)
+                L = np.linalg.norm(d, axis=1)
+                bad = np.isfinite(hits(tris, Y[:-1] + [0, 0, up], d / L[:, None], L))
+                self.assertFalse(bad.any(), (off, up, Y[:-1][bad][:3].round(1).tolist()))
+
+    def closed(self, tris, pts, reach=60.0):
+        """Every way out from over the line's points hits the tubes (the ways nearly along the line aside)."""
+        rays, at = [], []
+        for p, n in zip(pts[1:-1], pts[2:]):
+            if abs(p[0]) > 85.0:            # (the tubes' own ends are open)
+                continue
+            ax = math.atan2(*(n - p)[1::-1])
+            for a in np.arange(0.0, 360.0, 11.0):
+                if abs(math.sin(math.radians(a) - ax)) < 0.45:
+                    continue
+                for el in (2.0, 25.0, 70.0):
+                    a_, e_ = math.radians(a), math.radians(el)
+                    d = np.array([math.cos(a_) * math.cos(e_), math.sin(a_) * math.cos(e_), math.sin(e_)])
+                    rays.append(np.r_[p + [0.0, 0.0, 1.0], d])
+                    at.append((p.round(1).tolist(), float(a), el))
+        rays = np.array(rays)
+        out = np.flatnonzero(np.isinf(hits(tris, rays[:, :3], rays[:, 3:], np.full(len(rays), reach))))
+        self.assertFalse(len(out), [at[i] for i in out[:3]])
+
+    def split(self, grade=0.0, w0=11.0, w1=7.5, w2=7.5, at=0.0):
+        a = line((-120, 0, 0), (at, 0, 0))
+        b = line((at, 0, 0), (130, 0, 0))
+        c = line((at, 0, 0), (at + 60, 9, grade * 60), (130, 30, grade * 130))
+        return [part("a.0#0", a, w0), part("b.0#0", b, w1), part("c.0#0", c, w2)], (a, b, c)
+
+    def test_a_split_has_no_wall_in_any_lane_and_is_closed(self):
+        for grade in (0.0, 0.02, -0.02):
+            parts, ls = self.split(grade)
+            tris = mesh(chunks(tunnels(parts)))
+            for p, ln in zip(parts, ls):
+                self.lanes_clear(tris, ln, p[1].width)
+                self.closed(tris, ln)
+
+    def test_it_was_walled_before(self):
+        parts, (_a, b, _c) = self.split()
+        with mock.patch.object(tubejoins, "ON", False):
+            tris = mesh(chunks(tunnels(parts)))
+        with self.assertRaises(AssertionError):
+            self.lanes_clear(tris, b, 7.5)
+
+    def test_a_ramp_joining_midway_along_a_tunnel(self):
+        a, c = line((-130, 0, 0), (130, 0, 0)), line((0, 0, 0), (60, 9, 0), (130, 30, 0))
+        tris = mesh(chunks(tunnels([part("a.0#0", a, 11.0), part("c.0#0", c)])))
+        self.lanes_clear(tris, a, 11.0)
+        self.closed(tris, a)
+        self.closed(tris, c)
+
+    def test_the_same_over_a_tile_s_edge(self):
+        parts, ls = self.split()
+        for x in (20.0, 41.0, 63.5):
+            t = tunnels(parts)
+            tris = np.concatenate([mesh(chunks(t, (-256.0, -256.0, x, 256.0))), mesh(chunks(t, (x, -256.0, 256.0, 256.0)))])
+            for p, ln in zip(parts, ls):
+                self.lanes_clear(tris, ln, p[1].width)
+                self.closed(tris, ln)
+
+    def test_a_low_box_section_and_a_full_tube(self):
+        parts, ls = self.split()
+        tris = mesh(chunks(tunnels(parts, h={"c.0#0": 5.0})))
+        for p, ln in zip(parts, ls):
+            self.lanes_clear(tris, ln, p[1].width)
+            self.closed(tris, ln)
+
+    def test_an_open_section_beside_a_tube(self):
+        parts, (a, b, c) = self.split()
+        tris = mesh(chunks(tunnels([parts[0], parts[1]], [parts[2]])))
+        self.lanes_clear(tris, c, 7.5)
+        self.lanes_clear(tris, b, 7.5)
+
+    def test_the_road_out_of_a_mouth_beside_another_tunnel(self):
+        # (Pittsburgh's 072c4cb5: out of its portal 14 m before the ramp's tube beside it ends)
+        a, c = line((-120, 0, 0), (40, 0, 0)), line((-60, 0, 0), (20, 7.5, 0), (90, 12, 0))
+        out = line((40, 0, 0.02), (120, 0, 0.02))
+        t = tunnels([part("a.0#0", a, 14.0), part("c.0#0", c)])
+        with mock.patch.object(roads, "_tunnel_approaches", lambda *k: [(out, 14.0)]):
+            got = chunks(t)
+        self.assertTrue(any(q["open"] for ch in got for q in ch.get("joins", ())))
+        tris = mesh(got)
+        self.lanes_clear(tris, out, 14.0)
+        self.lanes_clear(tris, c, 7.5)
+        # a floor under the road's lanes where the tube is cut away, none over the tube's own
+        p = np.array([[60.0, 5.5, 1.0], [80.0, 6.0, 1.0]])
+        d = np.tile([0.0, 0.0, -1.0], (2, 1))
+        self.assertTrue(np.isfinite(hits(tris, p, d, np.full(2, 1.2))).all())
+
+    def test_the_roads_that_go_on_from_a_mouth(self):
+        far = np.array([[100.0, 0.0], [130.0, 0.0]])
+        got = tubejoins.approaches([line((0, 0, 0), (100, 0, 0))], [
+            (4.0, far[::-1]), (4.0, np.array([[130.0, 0.0], [400.0, 0.0]])), (4.0, np.array([[100.0, 5.0], [130.0, 5.0]]))])
+        self.assertEqual(len(got), 2)
+        self.assertEqual({g[0] for g in got}, {0})
+        self.assertAlmostEqual(max(float(g[2][:, 0].max()) for g in got), 178.0, delta=4.1)
+
+    def test_floors_that_merge_between_their_ends_lie_at_one_height(self):
+        def road(a, b, z, free=(True, True), ends=(0, 1), level=-1, w=8.0):
+            x = np.linspace(0, 1, 61)[:, None]
+            xy = np.asarray(a, float) * (1 - x) + np.asarray(b, float) * x
+            return {"xy": xy, "z": np.full(61, z), "shut": np.ones(61, bool), "w": w, "level": level, "ends": ends,
+                    "free": free}
+        a = road((-150, 0), (150, 0), 0.0, (False, False), ("a", "b"))
+        # beside it from x = 0 on, its end inside the hill, another going on from there; 1 m higher
+        c = road((-150, 60), (0, 3), 1.0, (False, True), ("c", "m"))
+        e = road((0, 3), (150, 60), 1.0, (True, False), ("m", "d"))
+        la, lc, le = tubejoins.lowered([a, c, e])
+        self.assertEqual(float(la.max()), 0.0)
+        self.assertAlmostEqual(float(lc[-1]), 1.0, delta=0.02)
+        self.assertAlmostEqual(float(le[0]), float(lc[-1]), places=9)
+        self.assertEqual((float(lc[0]), float(le[-1])), (0.0, 0.0))
+        for q, v in ((c, lc), (e, le)):
+            ds = np.hypot(*np.diff(q["xy"], axis=0).T)
+            self.assertLessEqual(float((np.abs(np.diff(v)) / ds).max()), tubejoins.TIE_GRADE + 1e-9)
+        # one passing over it, one of another level, one whose ends are both at portals right there: as they were
+        for q in (road((0, -60), (0, 60), 6.0, ends=("x", "y")), road((0, -60), (0, 60), 1.0, ends=("x", "y"), level=-2)):
+            self.assertTrue(all(float(v.max()) == 0.0 for v in tubejoins.lowered([a, q])))
+
+    def test_the_ground_over_the_tube_beside_a_road_out_of_a_mouth_is_cut_from_its_lanes(self):
+        # (Pittsburgh's ba39f86a: the slope from the road up to the soil over the tube beside it, 5 m high in its lanes)
+        n = 64
+        x, y = np.meshgrid(np.arange(n) - 32.0, np.arange(n) - 32.0)
+        road, tube = line((-30, 0, 0), (30, 0, 0)), line((-30, 7, 0), (30, 7, 0))
+        u = np.interp(y, [-6, -5, 1, 3], [3.0, 0.0, 0.0, 6.0])
+        iy, ix = tubejoins.curtain(u, road, 5.0, tube, 5.0, -32.0, -32.0, 1.0)
+        got = np.zeros((n, n), bool)
+        got[iy, ix] = True
+        self.assertTrue(got[32 + 1:32 + 3, 5:60].all())     # the slope in the lanes
+        self.assertFalse(got[:32 + 1].any())                # not the road's own ground, nor the bank beyond the tube's reach
+        self.assertFalse(got[32 + 5:].any())                # not outside the lanes
+        self.assertEqual(len(tubejoins.curtain(u, road + [0, 0, 4.0], 5.0, tube, 5.0, -32.0, -32.0, 1.0)[0]), 0)
+
+    def test_the_blocks_view_has_the_road_stage(self):
+        # (without it no bake read the roads' own height: the view passes on only the settings it names)
+        class Store:
+            stage = staticmethod(lambda la, lo: la)
+
+        class Chains:
+            cls, cell_fn, elev, stores = roads.TunnelProfiles, None, None, {0: Store()}
+        self.assertIs(roads.ChainView(Chains, None).stage, Store.stage)
+
+    def test_a_bank_between_roads_is_told_from_a_roads_surface(self):
+        class Frame:
+            enu_to_geodetic = staticmethod(lambda e, n, u: (n, e, u))
+            geodetic_to_enu = staticmethod(lambda la, lo, z: (lo, la, z))
+
+        class View:
+            frame, stage = Frame, staticmethod(lambda la, lo: np.full(np.shape(la), 10.0))
+        u = np.full((8, 8), 10.2)
+        u[:, 4:] = 13.0
+        iy, ix = np.array([2, 2, 2]), np.array([1, 3, 5])       # the surface, a square rising from it, the bank
+        own, below = line((-9, 2, 10), (20, 2, 10)), line((-9, 2, 7), (20, 2, 7))
+        got = [roads._no_roads_ground(View, u, iy, ix, (0, 0, 8, 8), 1.0, ln).tolist() for ln in (own, below)]
+        self.assertEqual(got[0], [False, True, True])       # the stage there is the tunnel's road
+        self.assertEqual(got[1], [False, False, True])      # ... or a street's 3 m over it: its edge stays
+        View.stage = None
+        self.assertFalse(roads._no_roads_ground(View, u, iy, ix, (0, 0, 8, 8), 1.0, own).any())
+
+    def test_tubes_that_join_none_are_as_they_were(self):
+        cases = {
+            "one going on": [part("a.0#0", line((-100, 0, 0), (0, 0, 0)), 11.0), part("b.0#0", line((0, 0, 0), (100, 12, 0)))],
+            "side by side, their walls in no lane": [part("a.0#0", line((-100, 0, 0), (100, 0, 0))),
+                                                     part("b.0#0", line((-100, 9.5, 2.5), (100, 9.5, 2.5)))],
+            "one over the other": [part("a.0#0", line((-100, 0, 0), (100, 0, 0))),
+                                   part("b.0#0", line((0, -100, -9), (0, 100, -9)))]}
+        for name, parts in cases.items():
+            with self.subTest(name):
+                got = chunks(tunnels(parts))
+                self.assertFalse([c for c in got if c.get("joins") or c.get("cap")])
+                with mock.patch.object(tubejoins, "ON", False):
+                    was = chunks(tunnels(parts))
+                self.assertEqual(mesh(got).tobytes(), mesh(was).tobytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

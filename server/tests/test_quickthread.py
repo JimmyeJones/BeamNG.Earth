@@ -76,6 +76,43 @@ class QuickThreadTest(unittest.TestCase):
         got = subprocess.run([sys.executable, "-c", code, os.path.dirname(HERE)], capture_output=True, text=True, timeout=120)
         self.assertEqual((got.returncode, sorted(got.stdout)), (0, list("01234567")), got.stderr)
 
+    def test_everywhere(self):
+        """Any plain thread of the server's: its start is not waited for, it counts as alive until it has run, one start.
+        A subclass's is (a process pool's manager thread: pools._started, a pool taken for broken at its first job)."""
+        code = ("import sys, threading, time; sys.path.insert(0, sys.argv[1]); import quickthread as q\n"
+                "q.everywhere(); q.everywhere()\n"
+                "go, boot, out = threading.Event(), threading.Thread._bootstrap, []\n"
+                "threading.Thread._bootstrap = lambda t: (go.wait(20), boot(t))\n"
+                "class Sub(threading.Thread):\n"
+                "    def run(self): out.append('sub')\n"
+                "ts = [threading.Thread(target=out.append, args=('plain',), daemon=True), q.QuickThread(target=out.append, args=('quick',))]\n"
+                "t0 = time.monotonic()\n"
+                "for t in ts: t.start()\n"
+                "assert time.monotonic() - t0 < 5 and not out and all(t.is_alive() for t in ts)\n"
+                "ts[0].join(0.05); assert ts[0].is_alive()\n"
+                "for t in ts:\n"
+                "    try: t.start()\n"
+                "    except RuntimeError: out.append('twice')\n"
+                "go.set()\n"
+                "for t in ts: t.join(20)\n"
+                "assert sorted(out) == ['plain', 'quick', 'twice', 'twice'], out\n"
+                "s = Sub(); s.start(); assert s.ident is not None; s.join(20); assert out[-1] == 'sub'\n"
+                "assert not any(t.is_alive() for t in ts)\n"
+                "try: ts[0].start(); assert 0\n"
+                "except RuntimeError: pass\n")
+        got = subprocess.run([sys.executable, "-c", code, os.path.dirname(HERE)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stderr)
+
+    def test_a_process_pool_after_everywhere(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1])\n"
+                "import quickthread, pools, concurrent.futures as cf, os\n"
+                "if __name__ == '__main__':\n"
+                "    quickthread.everywhere()\n"
+                "    ex = cf.ProcessPoolExecutor(1); f = ex.submit(os.getpid)\n"
+                "    assert pools._dispatching(ex) and f.result(60) != os.getpid(); ex.shutdown()\n")
+        got = subprocess.run([sys.executable, "-c", code, os.path.dirname(HERE)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stderr)
+
     def test_disk_short_does_not_wait(self):
         import tempfile
         import cache

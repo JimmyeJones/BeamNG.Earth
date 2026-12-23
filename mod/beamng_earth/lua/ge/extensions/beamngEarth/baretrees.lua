@@ -387,6 +387,22 @@ function M.treeLeaf(leaf, sp, young, rank, d)
   return 'bare'
 end
 
+-- Pure: the look drawn for a tree of the leaf cycle (what, kind, step: treeLeaf's) in this shape. Each shape at each tint
+-- is a shape of its own to the engine, which bakes a far picture of it the first time, the game standing still for
+-- 0.3-3.5 s (the 2026-12-21 drive, a new game version: 79 of them, 76 s, most in the minute after a teleport). So a
+-- tree takes half or the whole of its season's tint (a quarter: the stock tree), and a far clump (one picture for 4-8
+-- trees, the dearest: 2-3.5 s) one tint a season, and no crown of dead leaves: those are single trees.
+M.CLUMP = '_forest_group'
+function M.drawnLeaf(shape, what, kind, step)
+  if what ~= 'tint' then return what end
+  if step < M.TINT_STEPS / 2 then return 'stock' end
+  if shape:find(M.CLUMP, 1, true) then
+    if kind == 'w' then return 'bare' end
+    return what, kind, kind == 's' and M.TINT_STEPS / 2 or M.TINT_STEPS
+  end
+  return what, kind, step > M.TINT_STEPS / 2 and M.TINT_STEPS or step
+end
+
 -- Pure: every tint the leaf cycle can ask for (each tinted species' spring, autumn and winter tints at every step), as
 -- tintMaterials' list
 function M.leafTints()
@@ -486,14 +502,14 @@ function M.map(shape, rank)
         leafD, inputs.lat, tostring(leaf.share), table.concat(cal, ' ')))
       latchedAt, reported = os.clock(), false
     end
-    local what, kind, step = M.treeLeaf(leaf, sp, young, rank, leafD)
+    local what, kind, step = M.drawnLeaf(shape, M.treeLeaf(leaf, sp, young, rank, leafD))
     if what == 'bare' then
       local c = copyOf(shape)
       if c then M.stats.bare = M.stats.bare + 1; return c end
     end
     M.stats.kept = M.stats.kept + 1
     if what == 'tint' then
-      local t = M._tintCopyOf(shape, sp, kind, step)
+      local t = M._tintCopyOf(shape, sp, kind, M._bakedStep(shape, kind, step))
       if t then M.stats.tinted = M.stats.tinted + 1; return t end
     end
     return shape
@@ -600,6 +616,26 @@ function M._tintCopyOf(shape, sp, kind, step)
   end
   tcopies[key] = out
   return out
+end
+
+-- The step to draw for a tint of the leaf cycle: its own, or, while the player is not behind the loading cover
+-- (M.cover, core.lua's each frame), the other one when only that has its far picture (the engine writes it under /temp
+-- + the copy's own path): a picture is then baked during a drive only for a shape with none of its season's.
+M.cover = false
+local baked = {}         -- far picture's path -> true (there), or when it was looked for (os.clock): again after 1 s
+function M._bakedStep(shape, kind, step)
+  if M.cover then return step end
+  local dir = tintFolder()
+  local other = dir and (step == M.TINT_STEPS and M.TINT_STEPS / 2 or M.TINT_STEPS)
+  local function there(s)
+    local p = '/temp' .. M.tintFile(dir, shape, kind, s) .. '.imposter.dds'
+    if baked[p] == true then return true end
+    if baked[p] and os.clock() - baked[p] < 1 then return false end
+    baked[p] = FS:fileExists(p) or os.clock()
+    return baked[p] == true
+  end
+  if other and not there(step) and there(other) then return other end
+  return step
 end
 
 -- seasonlook.lua: while this is on (winter, the twig textures there) every deciduous tree's season look is its shape's
@@ -749,7 +785,7 @@ function M._reset()      -- (tests)
   active, latched, inputs, copies = false, nil, {}, {}
   planned, clean = nil, nil
   tints, tintRoot, tcopies = nil, nil, {}
-  leaf, leafD = nil, nil
+  leaf, leafD, baked = nil, nil, {}
   M.ROOT = nil
 end
 
