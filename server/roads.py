@@ -15448,8 +15448,9 @@ def _spare_level_ground(mask, u, parts, x0, y0, square, heights, mouths):
             iy, ix = np.nonzero(mask[j0:j1 + 1, i0:i1 + 1])
             iy, ix = iy + j0, ix + i0
             q = np.c_[x0 + (ix + 0.5) * square, y0 + (iy + 0.5) * square]       # (the squares' middles)
-            along = (q - p) @ tin
-            lat = np.abs((q - p) @ np.array([tin[1], -tin[0]]))
+            dx, dy = (q - p).T
+            along = dx * tin[0] + dy * tin[1]
+            lat = np.abs(dx * tin[1] - dy * tin[0])
             top = np.maximum.reduce([u[iy + a, ix + b] for a in (0, 1) for b in (0, 1)])
             r = square * math.sqrt(0.5)                         # (a square's reach round its middle, however it lies)
             ok = (along < LEVEL_GROUND_IN) & (along > -reach) & (lat >= hw + square / 2) & \
