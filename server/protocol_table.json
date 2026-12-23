@@ -1375,7 +1375,8 @@
     "slots": {"type": "dict", "optional": true, "doc": "{what: [pooled shape path, serial]} (matslots.py; pose.slotsGone)"},
     "frame": {"type": "list", "optional": true, "doc": "a road geotile (key \"g17_x_y\", hello.roadGeo): its content in the frame [lat, lon] of its centre, each part {shape, pos, pivot, relief} in data, h its content hash (kept across a server restart), exact {what: shape}: the parts this anchor shows as their exact variants (slots \"x:<what>\")"},
     "h": {"type": "str", "optional": true},
-    "exact": {"type": "dict", "optional": true}
+    "exact": {"type": "dict", "optional": true},
+    "later": {"type": "bool", "optional": true, "doc": "the one before it was built short of its inputs, its decks may lie elsewhere: put in once no car can be on it (roads.lua holdLater)"}
    }
   },
   "roads_skin": {

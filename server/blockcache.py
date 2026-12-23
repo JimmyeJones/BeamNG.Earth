@@ -584,9 +584,14 @@ class Build:
         computed = self.disk.computed
         ks = [k for _, _, k in self.cells]
         why = self._short(info, keep, g, ks)
+        # (graded without lidar heights that were not in yet, or on chunks that were: said in the block's info, nothing
+        # acts on it so far. The ground beside bridges lies up to metres off then: blockworker.ground_off)
+        lidar = bool(self.scope.lidar) or (self.chunks is not None and self.chunks.any_lidar(ks))
+        if lidar:
+            info["lidarComplete"] = False
         if why is not None:
             if computed and self.chunks is not None:
-                self.chunks.mark_dirty([k for k, _ in computed])
+                self.chunks.mark_dirty([k for k, _ in computed], bool(self.scope.lidar))
             log.debug("block cache: block (%s, %s) not kept: %s", self.cx, self.cy, why)
             return False
         holes = None

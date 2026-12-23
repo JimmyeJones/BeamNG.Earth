@@ -451,7 +451,11 @@ local slotDropped = {}     -- slot number -> { serial, session } of a dropped ti
 local slotsGone = {}       -- { n, serial, session } to report
 local function slotOf(path) return tonumber(type(path) == 'string' and path:match('/slot_(%d+)%.cdae$') or nil) end
 
-function M.setSession(s) session = s end
+function M.setSession(s)
+  -- (another server: what waited is of files gone with the last one's folder; it sends its tiles anew)
+  if s ~= session and M._later then M._later = {} end
+  session = s
+end
 
 -- An object with a pooled shape was made / is deleted.
 local function slotMade(id, path, water)
@@ -830,7 +834,19 @@ function M.collideNear(t, extra)
 end
 
 -- Other vehicles' collision foci (collisionfoci.lua, through core.lua): their tiles' colliders are made too.
-function M.setFoci(f) foci = f or {} end
+function M.setFoci(f)
+  -- (each one's speed, from where it was last time: carNear)
+  local at, dt, last = {}, M._fociSince and M._fociSince() / 1000 or 0, M._fociAt or {}
+  for _, c in ipairs(f or {}) do
+    local o = c.id and last[c.id]
+    if o and dt > 0.05 then c.speed = math.sqrt((c.x - o[1]) ^ 2 + (c.y - o[2]) ^ 2) / dt
+    else c.speed = o and o[3] or M.FOCUS_SPEED end
+    if c.id then at[c.id] = { c.x, c.y, c.speed } end
+  end
+  M._fociAt, M._fociSince = at, stopwatch.new()
+  foci = f or {}
+end
+M.FOCUS_SPEED = 30          -- m/s taken for another car seen the first time
 
 -- A colliding object of tile t was made or swapped in: the prompt rebuild flag (collisionDirty) only when the tile
 -- can matter to a collision island now (M.collideNear: the player's COLLIDE_M reach and the foci, a tile of margin).
@@ -1230,11 +1246,102 @@ function M.geoWalk(t, what)
   return { shape = partShape(t, what), pos = { x, y, z }, rot = pp.q }
 end
 
+-- A tile built before its inputs were in (the lidar heights of its decks) comes again once they are (msg.later: the
+-- server's GeoTracker, the one before it was short). Its decks can lie elsewhere then, and between the old collider's
+-- delete and the new one's rebuild there is none: under a car it would fall or be thrown. So such a tile waits here,
+-- the old one as it is, until no car can be on it before the new one is solid: none within LATER_CLEAR_M of it plus
+-- LATER_LEAD_S of its driving (the player's, and the other cars': setFoci). What the server sends for it meanwhile
+-- (its skin, exact variants) waits behind it, in order; a newer content takes its place.
+M.LATER_CLEAR_M = 100       -- m from a car to the tile's edge, standing (it needs ~6 s to get there from rest)
+M.LATER_LEAD_S = 15         -- s from the drop to the new collision (tiles drawn: a median 4.3 s, p90 13.8 s)
+M.LATER_CHECK_S = 0.5       -- s between looks
+M._later = {}               -- tile key -> { its messages, { 'tile' | 'skin' | 'exact', msg }... }
+
+-- Can a car be on tile t before a new collider of it would be solid?
+function M.carNear(t)
+  if not t.cx then return true end
+  local function near(x, y, speed)
+    return M.boxGap(x, y, t.cx, t.cy, M.TILE_M / 2) <= M.LATER_CLEAR_M + speed * M.LATER_LEAD_S
+  end
+  local veh = getPlayerVehicle and getPlayerVehicle(0)
+  if veh then
+    local p, v = veh:getPosition(), veh.getVelocity and veh:getVelocity()
+    if near(p.x, p.y, v and math.sqrt(v.x * v.x + v.y * v.y) or 0) then return true end
+  end
+  for _, f in ipairs(foci) do
+    if near(f.x, f.y, f.speed or 0) then return true end
+  end
+  return false
+end
+
+local function releaseSlots(msg)
+  if type(msg.slots) == 'table' then for w in pairs(msg.slots) do slotDrop(msgSlot(msg, w)) end end
+end
+
+-- What waits for tile key is not wanted any more (a newer content, a drop, everything cleared).
+function M.forgetLater(key)
+  local list = M._later[key]
+  if not list then return end
+  M._later[key] = nil
+  for _, e in ipairs(list) do releaseSlots(e[2]) end
+end
+
+-- Must msg (kind) for geotile key wait? True when it was kept for later.
+function M.holdLater(kind, key, msg)
+  local list, t = M._later[key], tiles[key]
+  if kind == 'tile' then
+    if not list and not (msg.later and t and t.geo and not t.ghost and M.carNear(t)) then return false end
+    if t and msg.h and msg.h == t.h then M.forgetLater(key); return false end      -- (the one shown again)
+    if list and msg.h and list[1][1] == 'tile' and list[1][2].h == msg.h then releaseSlots(msg); return true end
+    M.forgetLater(key)
+    list = nil
+  elseif not list and not (msg.later and t and M.carNear(t)) then return false end
+  if type(msg.data) ~= 'table' and msg.path then      -- (read now: the server may delete the file)
+    local ok, data = pcall(jsonDecode, readFile(msg.path) or '')
+    if ok and type(data) == 'table' then msg.data = data end
+  end
+  if not list then list = {}; M._later[key] = list end
+  list[#list + 1] = { kind, msg }
+  return true
+end
+
+-- The waiting tiles no car is near any more, one a call (all: every one, whatever is near).
+function M.stepLater(currentAnchor, a, all)
+  if next(M._later) == nil then return end
+  if not all then
+    if M._laterSince and M._laterSince() < M.LATER_CHECK_S * 1000 then return end
+    M._laterSince = stopwatch.new()
+  end
+  local due = {}
+  for key in pairs(M._later) do
+    if all or not tiles[key] or not M.carNear(tiles[key]) then due[#due + 1] = key end
+  end
+  for _, key in ipairs(due) do
+    local list = M._later[key]
+    M._later[key] = nil
+    for _, e in ipairs(list) do
+      local msg = e[2]
+      if e[1] == 'skin' then M.onSkin(msg, currentAnchor)
+      elseif e[1] == 'exact' then M.onExact(msg, currentAnchor)
+      else
+        if msg.anchorId ~= currentAnchor and type(msg.exact) == 'table' then     -- (rebased meanwhile: the base shapes)
+          for w in pairs(msg.exact) do slotDrop(msgSlot(msg, 'x:' .. w)); if msg.slots then msg.slots['x:' .. w] = nil end end
+          msg.exact = nil
+        end
+        msg.later = nil
+        M.onGeoTile(msg, currentAnchor, a)
+      end
+    end
+    if not all then return end
+  end
+end
+
 -- Server message `roads_tile` for a geotile key: its content (data: the JSON; frame, h, slots, exact).
 function M.onGeoTile(msg, currentAnchor, a)
   a = a or anchorObj
   if not a then return false end
   anchorObj = a
+  if M.holdLater('tile', geoKey(msg.key), msg) then return true end
   local ok, data = true, msg.data
   if type(data) ~= 'table' then ok, data = pcall(jsonDecode, readFile(msg.path) or '') end
   if not ok or type(data) ~= 'table' then
@@ -1352,6 +1459,7 @@ end
 -- Server message `roads_skin` {anchorId, key, data / path, slots}: the draped surfaces of a geotile for this anchor.
 -- The old skin's objects stay until the new ones are made (per part; what the new skin lacks: with its road mesh).
 function M.onSkin(msg, currentAnchor)
+  if msg.swap == nil and msg.anchorId == currentAnchor and M.holdLater('skin', geoKey(msg.key), msg) then return true end
   local t = tiles[geoKey(msg.key)]
   local function release()
     if type(msg.slots) == 'table' then for w in pairs(msg.slots) do slotDrop(msgSlot(msg, w)) end end
@@ -1474,6 +1582,7 @@ end
 --   finished   swapFinish: the old objects go (under the governor: they are hidden already).
 -- swapAbort drops what was staged before a commit: the old skin is the tile's again.
 function M.swapBegin(gen)
+  M.stepLater(anchorId, anchorObj, true)      -- (its staged skins are the new contents')
   if swapState then
     if swapState.committed then M.swapUndo(swapState.gen) else M.swapAbort(swapState.gen) end
   end
@@ -1778,6 +1887,7 @@ end
 -- Server message `roads_exact` {anchorId, key, parts {what: path | false}, slots}: parts shown as their exact variant
 -- for this anchor (false: the base shape again), each swapped once its new object is made.
 function M.onExact(msg, currentAnchor)
+  if msg.anchorId == currentAnchor and M.holdLater('exact', geoKey(msg.key), msg) then return true end
   local t = tiles[geoKey(msg.key)]
   if not t or msg.anchorId ~= currentAnchor or type(msg.parts) ~= 'table' then
     if type(msg.slots) == 'table' then for w in pairs(msg.slots) do slotDrop(msgSlot(msg, w)) end end
@@ -2835,6 +2945,7 @@ function M.onDrop(msg)
   local key = geotile.isKey(msg.key) and geoKey(msg.key) or tileKey(msg.anchorId, msg.key)   -- (a geotile: any anchor's)
   local t = tiles[key]
   if t and t.ghost then return end
+  M.forgetLater(key)
   dropTile(key)
   sinceChange = stopwatch.new()
 end
@@ -3002,6 +3113,7 @@ covered0 = function(done, cx, cy)
 end
 
 local function releaseGhosts(player)
+  M.stepLater(anchorId, anchorObj)      -- (here: M.update is at LuaJIT's 60 upvalues)
   if not ghostSince then return end
   local busyKeys = {}
   for _, q in ipairs(walkQ) do busyKeys[q.key] = true end
@@ -4245,6 +4357,7 @@ end
 
 function M.clear()
   M.swapCancel()            -- (a generation swap's tiles and parts go with everything else)
+  for key in pairs(M._later) do M.forgetLater(key) end
   for key in pairs(tiles) do dropTile(key) end
   M._dropRetiring()         -- (everything goes now: no hand-over)
   speedtraps.clear()
@@ -4273,6 +4386,7 @@ end
 function M.reset()
   M._resetBuildings()
   M._contentObjs = {}
+  for key in pairs(M._later) do M.forgetLater(key) end
   M.swapCancel()            -- (a generation swap's tiles and parts go with the level)
   for _, t in pairs(tiles) do sea.release(t.waterguard) end
   for _, token in pairs(objectWater) do sea.release(token) end

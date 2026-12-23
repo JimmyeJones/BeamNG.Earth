@@ -3598,6 +3598,10 @@ class Server:
         st = Server.stale_of(self, anchor)
         jst = jobtrace.ON and bool(st)      # (BNGE_JOBTRACE: st is the stage sums past a slow tile, below)
         job = revisitmod.StaleJob(blockworker.roads_geo, st, only=True) if st else blockworker.roads_geo
+        fit = Server.blocks_shown(self, aid) if not st and (gx, gy) in (getattr(anchor, "short_geo", None) or ()) else None
+        if fit:                         # (the game has it short: is the ground its whole one needs there?)
+            job = functools.partial(job, fit=fit)
+            seen = Server.tile_ground(self, aid, [(gx, gy)]).get((gx, gy))
         lh, mph, buried, lamps, country, gzoom = self.geo_rules(gx, gy)
         pending = getattr(anchor, "short_geo", None)
         if pending is None:
@@ -3670,9 +3674,14 @@ class Server:
             late = getattr(self, "late", None)
             if content and late is not None:    # (built again later if it was not kept: latework.py)
                 late.note(gx, gy)
+        if res is not None and "ground_off" in res:     # (does it go on from its neighbours' decks as they are shown?)
+            had = getattr(anchor, "deck_edges", {}).get((gx, gy))
+            res["ground_off"] = max(res["ground_off"], blockworker.edges_off(had, res["deck_edges"]))
+            res["ground_seen"] = seen if fit else None
         if res is not None:
             short = (res.get("exact_short") or (res.get("content") and (res["content"][2] or {}).get("complete") is False) or
-                     (res.get("skin") and res["skin"][1].get("complete") is False))
+                     (res.get("skin") and res["skin"][1].get("complete") is False) or
+                     res.get("ground_off", 0.0) > roadsmod.GROUND_FIT_M)    # (kept back: GeoTracker._built)
             if short:
                 pending[gx, gy] = True
                 if len(pending) > latework.LATE_MAX:
@@ -3788,6 +3797,51 @@ class Server:
                 return None
             self.late_finishing = (gx, gy)
         return pool
+
+    def decks_shown(self, aid, key, edges):
+        """Road tile key goes to the game with its decks' heights at its border (blockworker.deck_edges): what a later
+        build of it is held against (build_roads_geo)."""
+        anchor = self.anchors.get(aid)
+        if anchor is not None:
+            anchor.__dict__.setdefault("deck_edges", {})[key] = edges
+
+    def tile_ground(self, aid, keys):
+        """{road tile key: the heights of anchor aid's block in use under it and blockworker.GROUND_FIT_PAD_M round it,
+        on the block's lattice, NaN where the block does not reach}; {} without a block (GeoTracker.ground_changed)."""
+        import geotiles
+        anchor = self.anchors.get(aid)
+        key = next((k for k in reversed(list(getattr(self, "hm_committed", ()))) if k[0] == aid), None)
+        info = self.hm.get(key) if key is not None else None
+        if anchor is None or not info or not info.get("ter"):
+            return {}
+        try:
+            had = heightmap.read_ter_heights(os.path.join(self.out_dir, info["ter"]))
+        except (OSError, ValueError):
+            return {}
+        had, n, s, out = heightmap.heights(had, info["zBase"], info["maxHeight"]), had.shape[0], heightmap.SQUARE, {}
+        i0, j0 = heightmap.lattice_index(info["cx"], n), heightmap.lattice_index(info["cy"], n)
+        for gx, gy in keys:
+            q = np.asarray(geotiles.quad(anchor.frame, gx, gy), np.float64)
+            a = np.floor((q.min(0) - blockworker.GROUND_FIT_PAD_M) / s).astype(int) - (i0, j0)
+            b = np.ceil((q.max(0) + blockworker.GROUND_FIT_PAD_M) / s).astype(int) - (i0, j0) + 1
+            g = np.full((b[1] - a[1], b[0] - a[0]), np.nan)
+            u, v = np.maximum(a, 0), np.minimum(b, n)
+            if (v > u).all():
+                g[u[1] - a[1]:v[1] - a[1], u[0] - a[0]:v[0] - a[0]] = had[u[1]:v[1], u[0]:v[0]]
+            out[gx, gy] = g
+        return out
+
+    def blocks_shown(self, aid):
+        """The terrain blocks of anchor aid the game has: the one in use and the last one sent (blockworker.ground_off)."""
+        out = []
+        for keys in (getattr(self, "hm_committed", ()), getattr(self, "hm_sent", ())):
+            key = next((k for k in reversed(list(keys)) if k[0] == aid), None)
+            info = self.hm.get(key) if key is not None else None
+            if info and info.get("ter"):
+                b = {w: info[w] for w in ("ter", "cx", "cy", "zBase", "maxHeight")}
+                if b not in out:
+                    out.append(b)
+        return out
 
     def late_finished(self, anchor, k):
         """The rebuild late_finish sent to the late pool has ended (any thread): the next tile's turn."""
@@ -12915,6 +12969,8 @@ class Connection:
             self.s.hm_committed.remove(key)
         self.s.hm_committed.append(key)
         self.s.evict_heightmaps()
+        if hasattr(getattr(self, "roads", None), "ground_changed"):
+            self.roads.ground_changed(aid, functools.partial(Server.tile_ground, self.s, aid))
 
     def behind(self):
         """Is the world behind the driving player? The next block asked CATCHUP_AFTER_S ago and not answered yet (still

@@ -155,6 +155,7 @@ class ChunkCache:
         self.geo = OrderedDict()                # (kx, ky) lattice chunk -> ((CHUNK, CHUNK) lat, (CHUNK, CHUNK) lon)
         self.dirty = set()                      # chunks computed in a build that read something short (blockcache.py:
                                                 # never kept on disk, nor any block made with them)
+        self.lidar = set()                      # (those of them in a build short of lidar heights)
         self.lock = threading.Lock()
 
     def get(self, k):
@@ -187,9 +188,16 @@ class ChunkCache:
                 self.geo.move_to_end(k)
                 self._trim_geo()
 
-    def mark_dirty(self, ks):
+    def mark_dirty(self, ks, lidar=False):
         with self.lock:
-            self.dirty.update(k for k in ks if k in self.chunks)
+            ks = [k for k in ks if k in self.chunks]
+            self.dirty.update(ks)
+            if lidar:
+                self.lidar.update(ks)
+
+    def any_lidar(self, ks):
+        with self.lock:
+            return any(k in self.lidar for k in ks)
 
     def any_dirty(self, ks):
         with self.lock:
@@ -198,6 +206,7 @@ class ChunkCache:
     def put(self, k, u, geo=None):
         with self.lock:
             self.dirty.discard(k)
+            self.lidar.discard(k)
             self.chunks[k] = u
             self.chunks.move_to_end(k)
             if geo is not None:
@@ -207,6 +216,7 @@ class ChunkCache:
                 evicted, _ = self.chunks.popitem(last=False)
                 self.geo.pop(evicted, None)
                 self.dirty.discard(evicted)
+                self.lidar.discard(evicted)
             self._trim_geo()
 
     def clear(self):
@@ -214,6 +224,7 @@ class ChunkCache:
             self.chunks.clear()
             self.geo.clear()
             self.dirty.clear()
+            self.lidar.clear()
 
 
 def block_chunks(cx, cy, size=SIZE):
@@ -319,6 +330,17 @@ def write_ter(path, qgrid, idx, materials, source_ids=None):
     with staging.staged_write(path) as tmp:
         fast._ef.block_write_ter(tmp, np.asarray(qgrid, np.uint16), None if idx is None else np.asarray(idx, np.uint8),
                                  materials, source_ids)
+
+
+def read_ter_heights(path):
+    """The uint16 heights [gy, gx] of a write_ter file (row 0 = south)."""
+    with open(path, "rb") as f:
+        head = f.read(5)
+        size = int.from_bytes(head[1:5], "little")
+        if len(head) != 5 or head[0] != TER_VERSION or not 0 < size <= 8192:
+            raise ValueError(f"not a terrain file: {path}")
+        raw = f.read(size * size * 2)
+    return np.frombuffer(raw, "<u2").reshape(size, size)
 
 
 def heights(qgrid, z_base, max_height):

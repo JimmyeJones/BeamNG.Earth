@@ -20984,6 +20984,9 @@ def fail_retry_s(fails, e):
 # does not depend on it.
 SHORT_RETRY_S = 3
 SHORT_RETRY_MAX_S = 120
+GROUND_FIT_M = 0.05     # m the ground of a tile made whole may lie from that of the block in use (GeoTracker._keep_ground)
+GROUND_SAME_M = 0.01    # m the block's ground under such a tile may move and still be the same (the .ter's steps: 1/128)
+GROUND_HELD_S = 86400   # s such a tile is left alone (until another block: ground_changed)
 # A short skin the same as the one sent for the anchor goes again this many times at its retries (tq375 round 2: the
 # mod reports no skin it failed to apply, roads.lua onSkin; the identical short retries were the only way back), then
 # no more: before, it went at every retry, every 2 min for good.
@@ -21522,6 +21525,7 @@ class GeoTracker:
             self.skin_same = {}
             self.shorts = {}            # (a new anchor: new inputs, its short tiles' waits from SHORT_RETRY_S again)
             self.short_due = {}
+            self.ground_held = {}
             if "ident" in self.__dict__:
                 self.ident = {}
             self.need = {}
@@ -21604,11 +21608,52 @@ class GeoTracker:
     def end_short_wait(self, aid, k):
         """What tile k was built short of is there now (the late work): its wait ended, its next pose builds it again.
         True when it was waiting. Any thread: one dict entry; a failure's cooldown stays."""
+        if k in self.__dict__.get("ground_held", ()):
+            return False                    # (whole already, and kept back: ground_changed alone ends that)
         due = self.__dict__.get("short_due", {}).get(k)
         if aid != self.aid or due is None or self.retry.get(k) != due:
             return False
         self.retry[k] = self.short_due[k] = 0.0
         return True
+
+    def _keep_ground(self, key, off, short=False, seen=None):
+        """Tile key, short in the game, was built again for a ground off m from the block the game has (or its decks lie
+        off m from where its neighbours' go on): the one there stays, on the ground it was made for. Whole now, it is
+        not built again until the ground under it is another (ground_changed; seen: Server.tile_ground when it was
+        measured) or the player has left it; short again (its skin's inputs, say), after a short one's wait."""
+        self.redo.add(key)
+        self.reskinning.add(key)
+        self.skins.discard(key)
+        wait = GROUND_HELD_S
+        if short:
+            shorts = self.__dict__.setdefault("shorts", {})
+            n = shorts[key] = shorts.get(key, 0) + 1
+            wait = short_retry_s(n)
+        else:
+            self.__dict__.setdefault("ground_held", {})[key] = seen
+        self.retry[key] = self.__dict__.setdefault("short_due", {})[key] = time.monotonic() + wait
+        if short:
+            return
+        log.info("road geotile %s: whole now, but the ground or the decks beside it are %.2f m from its own: it stays "
+                 "as it is until the next block", key, off)
+
+    def ground_changed(self, aid, ground=None):
+        """Another terrain block is in use: the tiles kept back for their ground (_keep_ground) are built again where
+        it changed, each once. ground(keys): {key: the block's heights under it, NaN where it has none}
+        (Server.tile_ground): a block that moved on with the car has the same ones, and nothing is built for it."""
+        held = self.__dict__.get("ground_held")
+        if not held or aid != self.aid:
+            return
+        now = ground(list(held)) if ground is not None else {}
+        for k, had in list(held.items()):
+            g = now.get(k)
+            if had is not None and g is not None and had.shape == g.shape:
+                d = np.abs(g - had)                     # (NaN where either has none)
+                if not (d > GROUND_SAME_M).any():
+                    held[k] = np.where(np.isnan(g), had, g)
+                    continue
+            del held[k]
+            self.end_short_wait(aid, k)
 
     def _forget_left_shorts(self, now):
         """The short-build state (shorts, short_due) of a tile left without a drop: the native scheduler drops only sent
@@ -21699,6 +21744,7 @@ class GeoTracker:
         self.reskinning.discard(k)
         self.redo.discard(k)
         self.info.pop(k, None)
+        self.__dict__.get("ground_held", {}).pop(k, None)
         self.shown.pop(k, None)
         self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
         # (its short builds in a row go with it: a later visit's first short build waits SHORT_RETRY_S, not the
@@ -21777,6 +21823,15 @@ class GeoTracker:
             self.retry[key] = time.monotonic() + TILE_RETRY_S
             return
         self.fails.pop(key, None)
+        if (res.get("ground_off", 0.0) > GROUND_FIT_M and aid == self.aid and key in self.sent and self.swap is None):
+            self._keep_ground(key, res["ground_off"], bool(
+                res.get("exact_short") or any((res[w][i] or {}).get("complete") is False
+                                              for w, i in (("content", 2), ("skin", 1)) if res.get(w) is not None)), res.get("ground_seen"))
+            if hasattr(s, "tile_ground"):       # (the block may have changed while this one was built)
+                self.ground_changed(aid, functools.partial(s.tile_ground, aid))
+            return
+        if "deck_edges" in res and aid == self.aid and hasattr(s, "decks_shown"):
+            s.decks_shown(aid, key, res["deck_edges"])
         gkey = geotiles.key(*key)
         out_dir = getattr(s, "out_dir", None)
         snapshots = res.get("_swap_files")
@@ -21868,12 +21923,16 @@ class GeoTracker:
         held_content = replacing and c is not None
         if c is not None:
             path, n, info = c[0], c[1], c[2]
+            # (the one the mod has was short: its decks may lie elsewhere now. The mod puts it in once no car is on it)
+            later = (self.info.get(key) or {}).get("complete") is False or (self.info.get(key) or {}).get("exact_short")
             self.sent.add(key)
             self.info[key] = info
             self.shown.pop(key, None)
             self.stats["content"] += 1
             m = {"type": "roads_tile", "anchorId": aid, "key": gkey, "path": path, "n": n,
                  "frame": list(geotiles.centre(*key)), "h": info.get("h")}
+            if later:
+                m["later"] = True
             data = staging.inline_from(pre, out_dir, path)
             if data is not None:
                 m["data"] = data
