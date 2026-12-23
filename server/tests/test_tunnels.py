@@ -196,6 +196,23 @@ class LowArch(unittest.TestCase):
 
 
 class PortalCover(unittest.TestCase):
+    def test_a_ramp_under_a_street_keeps_no_box_in_its_lanes(self):
+        # (Boston, 42.36190, -71.05589: the ramp down to I-93 boxed in from its portal, 5 m high across the street)
+        x = np.arange(0., 121., 4.)
+        xy, cover = np.c_[x, np.zeros(len(x))], x * 0.06
+        was = (cover >= 4.).astype(np.int64)
+        shut = np.ones(len(x), np.int64)
+        street = np.array([(30., -50.), (30., 50.)])
+        got = roads.ramp_streets(was, shut, xy, x, cover, [street])
+        np.testing.assert_array_equal(got, was)
+        got = roads.ramp_streets(np.zeros(len(x), int), shut, xy, x, cover, [street])
+        np.testing.assert_array_equal(got, cover >= 4.2, "covered again where it stands 1.5 m up at most")
+        beside = np.array([(10., 6.), (120., 6.)])
+        np.testing.assert_array_equal(roads.ramp_streets(was, shut, xy, x, cover, [beside]), shut)
+        own = np.array([(-60., 0.), (0., 0.)])
+        np.testing.assert_array_equal(roads.ramp_streets(was, shut, xy, x, cover, [own]), shut)
+        np.testing.assert_array_equal(roads.ramp_streets(was, shut, xy, x, cover + 6., [street]), shut)
+
     def test_a_major_road_s_shallow_open_end_is_covered_a_park_road_s_is_not(self):
         # the Gotthard road tunnel's north portal: a cut-and-cover box under ~3 m of meadow, then the mountain
         kinds = np.array([0, 0, 0, 0, 2, 2, 2, 2, 0])

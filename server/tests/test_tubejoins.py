@@ -304,6 +304,14 @@ class Joins(unittest.TestCase):
         got = floorholes.holes(scan(parts, cut=(150, 100)))
         self.assertEqual([(h[0], h[1], round(h[2], 3), round(h[3], 3)) for h in got], [("ground", 1.0, 0.5, 50.5)])
 
+    def test_a_ramp_in_a_buried_tunnel_s_lanes_comes_down_to_its_floor(self):
+        x = np.arange(0., 401., 5.)
+        ramp = {"xy": np.c_[x, np.full(len(x), 9.)], "z": np.zeros(len(x)), "shut": np.ones(len(x), bool), "w": 8.,
+                "level": -1, "ends": (0, 1), "free": (True, True)}
+        main = {**ramp, "xy": np.c_[x, np.zeros(len(x))], "z": np.full(len(x), -3.5), "w": 30., "ends": (2, 3)}
+        self.assertAlmostEqual(float(tubejoins.lowered([ramp, {**main, "deep": True}])[0][40]), 3.5, delta=0.05)
+        self.assertEqual(float(tubejoins.lowered([ramp, main])[0].max()), 0.0, "one passing over the other")
+
     def test_tubes_that_join_none_are_as_they_were(self):
         cases = {
             "one going on": [part("a.0#0", line((-100, 0, 0), (0, 0, 0)), 11.0), part("b.0#0", line((0, 0, 0), (100, 12, 0)))],
