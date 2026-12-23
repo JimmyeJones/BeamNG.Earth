@@ -3,9 +3,9 @@ text as is; only with a callback does it wrap it as an expression): each must co
 "a and a.f() or nil" there was the 3D map button's "fatal Lua error" (2026-11-08), as an add-on's page the day before."""
 import os
 import re
-import shutil
 import subprocess
 import unittest
+import luajit  # noqa: E402
 
 UI = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                   "mod", "beamng_earth", "ui")
@@ -28,7 +28,7 @@ def no_callback_calls():
                 yield os.path.relpath(p, UI), s[:m.start()].count("\n") + 1, code
 
 
-@unittest.skipUnless(shutil.which("luajit"), "luajit not installed")
+@unittest.skipUnless(luajit.CMD, "luajit not installed")
 class NoCallbackCallsCompile(unittest.TestCase):
     def test_statements(self):
         calls = list(no_callback_calls())
@@ -36,7 +36,7 @@ class NoCallbackCallsCompile(unittest.TestCase):
         script = "local bad = {}\n" + "".join(
             f"if not loadstring({code!r}) then bad[#bad + 1] = {f'{f}:{n}'!r} end\n"
             for f, n, code in calls) + "print(table.concat(bad, '\\n'))\n"
-        out = subprocess.run(["luajit", "-"], input=script, capture_output=True, text=True, timeout=30)
+        out = subprocess.run([*luajit.CMD, "-"], input=script, capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.strip(), "", "engineLua calls without a callback that are not Lua statements:\n"
                          + out.stdout)
