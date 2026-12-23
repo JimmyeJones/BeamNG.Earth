@@ -33,6 +33,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Windows: a damaged saved file for the distant pictures' colours is now deleted and made again. Before, it could not be removed, so the distant ground over it failed or was worked out again on every visit.
+- Two world servers starting for the first time at once could leave the gravity tables incomplete until a later start; they are now kept whole.
 - With BeamMP installed but no session joined, the mod took your own car for another player's. The slow-down before a bridge that is not loaded yet did nothing then; it should now work as it does without BeamMP. (Not yet tested in the game.)
 - BeamMP: a car held before a bridge that is not loaded yet should no longer lose its gravity while it stands on solid ground. (Not yet tested in the game.)
 - Houses on slopes no longer stand too tall over a blank wall. Where the ground falls more than about 1 m under a house, its height now counts from the ground it was measured from; the lower storey shows windows on the downhill side, and front doors and porches there reach the ground or get steps. Houses on flat ground are unchanged. Not yet tested in the game.

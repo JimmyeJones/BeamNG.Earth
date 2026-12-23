@@ -522,8 +522,15 @@ def ensure_egm2008(cache_dir=CACHE_DIR, log=print, net=None):
     arr[0], arr[1] = d["c"], d["s"]
     lc = tri_len(d["corr_nmax"])
     arr[2, :lc], arr[3, :lc] = d["corr_c"], d["corr_s"]
-    np.save(npy + ".tmp.npy", arr)
-    os.replace(npy + ".tmp.npy", npy)
+    tmp = f"{npy}.{os.getpid()}.tmp.npy"
+    np.save(tmp, arr)
+    try:
+        os.replace(tmp, npy)
+    except PermissionError:     # (Windows: another server converted the same meanwhile and has it mapped: its own is used)
+        os.remove(tmp)
+        if not (os.path.exists(npy) and os.path.exists(meta)):
+            raise
+        return npy
     with open(meta, "w") as f:
         json.dump({"source": EGM2008_URL, "sha256": EGM2008_SHA256, "nmax": EGM2008_NMAX,
                    "corr_nmax": d["corr_nmax"], "rows": ["c", "s", "corr_c", "corr_s"],
@@ -546,6 +553,10 @@ def _derived_dir(cache_dir, nmax, dtype):
 
 
 def _save_derived(model, d):
+    """model's tables as folder d. A whole one already there stays (another server's, made while this one built the
+    same: on Windows its mapped files cannot be removed, so replacing it took only the rest of them away)."""
+    if _load_derived(d) is not None:
+        return
     tmp = f"{d}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         os.makedirs(tmp, exist_ok=True)

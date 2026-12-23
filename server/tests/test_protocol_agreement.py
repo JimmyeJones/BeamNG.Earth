@@ -78,6 +78,7 @@ import gravity as gravitymod  # noqa: E402
 import test_weather  # noqa: E402
 import weather  # noqa: E402
 import snow as snowmod  # noqa: E402
+from onwindows import BUILD_S  # noqa: E402
 
 NUM = (int, float)
 OPT = "optional"            # may be absent
@@ -866,7 +867,7 @@ class ServerMessagesTest(test_server.ServerHarness):
         c = self.c
         seen = []
 
-        def until(pred, timeout=60):
+        def until(pred, timeout=BUILD_S):
             m, before = c.until(pred, timeout)
             seen.extend(before + [m])
             return m
@@ -901,9 +902,9 @@ class ServerMessagesTest(test_server.ServerHarness):
         c.send({"type": "commit_anchor", "anchorId": aid})
         c.send({"type": "commit_terrain", "anchorId": aid, "cx": 0, "cy": 0})
         self.pose(aid, 0, 0)
-        until(lambda m: m["type"] == "far_done" and m["anchorId"] == aid, 120)
+        until(lambda m: m["type"] == "far_done" and m["anchorId"] == aid, BUILD_S)
         self.pose(aid, 600, 0, vx=30)                   # LOD swaps (both sides) + the predicted block
-        until(lambda m: m["type"] == "far_done" and m["anchorId"] == aid, 120)
+        until(lambda m: m["type"] == "far_done" and m["anchorId"] == aid, BUILD_S)
         c.send({"type": "prepare_terrain", "requestId": 2, "anchorId": aid, "cx": 512, "cy": 0})
         until(lambda m: m["type"] == "terrain_ready")
         c.send({"type": "commit_terrain", "anchorId": aid, "cx": 512, "cy": 0})
@@ -926,7 +927,7 @@ class ServerMessagesTest(test_server.ServerHarness):
         # (held: as the mod sends farfield.heldAnchors() in every pose, the server keeps the first anchor's files, whose
         # textures are read below; without it the harness's 0.5 s prune_delay raced the reading, tq371)
         self.pose(b["anchorId"], 0, 0, held=[aid])
-        until(lambda m: m["type"] == "far_done" and m["anchorId"] == b["anchorId"], 120)
+        until(lambda m: m["type"] == "far_done" and m["anchorId"] == b["anchorId"], BUILD_S)
         seen += c.drain(0.3)
         kinds = {m["type"] for m in seen}
         # (far_retex may come here too: the far PVS sharpens a tile it hid once the anchor moves on; checked below)
@@ -1041,7 +1042,7 @@ class RetexMessagesTest(ServerMessagesTest):
         c.send({"type": "commit_anchor", "anchorId": aid})
         c.send({"type": "commit_terrain", "anchorId": aid, "cx": 0, "cy": 0})
         self.pose(aid, 0, 0)
-        m, before = c.until(lambda m: m["type"] == "far_done", 120)
+        m, before = c.until(lambda m: m["type"] == "far_done", BUILD_S)
         seen += before + [m]
         regions = {rk for t in self.server.tiles.values() for rk in t.cm_pending}
         self.assertTrue(regions)

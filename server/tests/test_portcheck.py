@@ -26,6 +26,7 @@ import msgs  # noqa: E402
 import pcommon  # noqa: E402
 import plancmp  # noqa: E402
 import session  # noqa: E402
+from onwindows import link_dir  # noqa: E402
 
 
 def quiet(fn, *a):
@@ -317,7 +318,7 @@ class SetupTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             pcommon.check_cache(os.path.expanduser("~/.cache/beamng-earth"))
         with tempfile.TemporaryDirectory() as d:
-            os.symlink(d, os.path.join(d, "link"))
+            link_dir(d, os.path.join(d, "link"))
             with self.assertRaises(SystemExit):
                 pcommon.check_cache(d)
 
@@ -399,7 +400,7 @@ who, whodir = (f"retry{retry}:{cell}", f"retry{retry}-{name}") if retry else (ce
 if complete:
     pcommon.write_json(os.path.join(fan, whodir, "facts", "ranges_14_9_9_0.json"), {"data": seen})
 rec = build._made_record({key: (path, True)}, who, {"v": 1}, script=fired or ({"cell": script} if script else None))
-rec.update(cell=cell, skipped=False, start=t0, together=together, end=time.time())
+rec.update(ppid=os.getppid(), cell=cell, skipped=False, start=t0, together=together, end=time.time())
 pcommon.write_json(os.path.join(fan, whodir + ".json"), rec)
 """
 
@@ -533,7 +534,8 @@ class FanoutTest(Base):
             self.assertEqual([d["cell"] for d in done], order, schedule)
             pids = [r["pid"] for r in recs]
             self.assertEqual(len(set(pids)), len(order), "a fresh process per cell")
-            self.assertEqual(pids, [d["pid"] for d in done])
+            for r, d in zip(recs, done):    # (a Windows venv's python.exe starts the real one as its child)
+                self.assertIn(d["pid"], (r["pid"], r["ppid"]) if os.name == "nt" else (r["pid"],))
             self.assertNotIn(os.getpid(), pids)
             if schedule == "parallel":
                 self.assertTrue(all(r["together"] for r in recs), "all cells' processes up at once")

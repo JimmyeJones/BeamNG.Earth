@@ -804,5 +804,28 @@ class TimingTest(unittest.TestCase):
         self.assertLess(1000 * float(np.median(noop)), 3.0)
 
 
+
+class DamagedRegionTest(unittest.TestCase):
+    """A region's grids cut short or emptied (a crash, a full disk): removed and computed again. On Windows too, where
+    a file numpy left open could not be (colormatch's test of the same)."""
+
+    def test_removed_and_asked_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = ds.Deshadow(tmp, dem=None, mode="full")
+            rk = (3, 5)
+            npz = d._paths(rk)[1]
+            os.makedirs(os.path.dirname(npz), exist_ok=True)
+            np.savez_compressed(npz, grids=np.arange(1000.0))
+            with open(npz, "rb") as f:
+                body = f.read()
+            for bad in (b"", body[:len(body) // 2]):
+                with open(npz, "wb") as f:
+                    f.write(bad)
+                d._params[rk] = {"ok": True}
+                self.assertIsNone(d.region(rk, wait=False))
+                self.assertFalse(os.path.exists(npz), "removed, so it is computed again")
+                self.assertNotIn(rk, d._params)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -49,7 +49,9 @@ def _layer(rows, cid=CID, fallback=None):
 ROWS_A = [("pla-ev", (100.0, 100.0), {"basic_category": "ev_charging_station", "name": "ChargePoint"}),
           ("pla-gas", (300.0, 100.0), {"basic_category": "gas_station", "name": "Sunoco"}),
           ("pla-cafe", (500.0, 100.0), {"basic_category": "cafe", "name": "Cafe"})]
-ROWS_B = [("plb-cafe", (50.0, 50.0), {"basic_category": "cafe", "name": "Cafe"}),
+# (its first row one no reader of places_slim takes, so the slim's rows are not the layer's: a cafe is taken since
+# 8838e65d6, bldpois.rows)
+ROWS_B = [("plb-atm", (50.0, 50.0), {"basic_category": "atm", "name": "ATM"}),
           ("plb-gas", (150.0, 50.0), {"basic_category": "gas_station", "name": "Exxon"}),
           ("plb-ev", (250.0, 50.0), {"basic_category": "ev_charging_station", "name": "EVgo"}),
           ("plb-ev2", (350.0, 50.0), {"basic_category": "ev_charging_station", "name": "Tesla Supercharger"})]
@@ -267,6 +269,9 @@ class SlimPlacesStandInTest(unittest.TestCase):
         self.assertEqual([x[0] for x in real.__dict__["_ev_candidates"]], [0, 1])   # (the slim's own rows)
         self.assertEqual([x[0] for x in real.__dict__["_fuel_candidates"]], [2])
         self.assertEqual(list(real.ids), ["plb-ev", "plb-ev2", "plb-gas"])
+        _clear_mem(CID)
+        cafe = mapdata.slim_places(_layer(ROWS_A))                                  # (8838e65d6: a building's class)
+        self.assertEqual([(str(cafe.ids[r]), k) for r, k in cafe.__dict__["_bld_pois"]], [("pla-cafe", "restaurant")])
 
     def test_places_slim_stand_in_faults_and_goes_stale(self):
         md = _md()

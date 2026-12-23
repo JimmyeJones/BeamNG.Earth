@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gradesep  # noqa: E402
 import mapcells  # noqa: E402
 import roads  # noqa: E402
-from test_roads import LAT, LON, M_LON, features, rules  # noqa: E402
+from test_roads import LAT, LON, M_LAT, M_LON, features, rules  # noqa: E402
 
 KEY = mapcells.cell_of(LAT, LON)
 EAST = mapcells.CellKey(KEY.z, KEY.x + 1, KEY.y)
@@ -91,10 +91,21 @@ class LaneFlowReadsTest(unittest.TestCase):
     def test_road_specs_without_a_counted_road_read_no_neighbour(self):
         md = Md()
         # (no regional class either: regional_unpaved reads the eight round a cell with one)
-        f = hooked(features([[(-300, 0), (300, 0)], [(0, -300), (0, 300)]], ["secondary", "tertiary"]), md)
-        plain = features([[(-300, 0), (300, 0)], [(0, -300), (0, 300)]], ["secondary", "tertiary"])
-        self.assertEqual(roads.road_specs(f), roads.road_specs(plain))
+        w, s = (KEY.bounds()[0] - LON) * M_LON, (KEY.bounds()[1] - LAT) * M_LAT
+        lines = [[(w + 20, 0), (300, 0)], [(0, s + 20), (0, 300)]]              # (both start in this cell)
+        f = hooked(features(lines, ["secondary", "tertiary"]), md)
+        self.assertEqual(roads.road_specs(f), roads.road_specs(features(lines, ["secondary", "tertiary"])))
         self.assertEqual(md.asked, [])
+
+    def test_road_specs_read_only_the_home_cells_for_the_ramp_junctions(self):
+        # (49b92aef8, kernel 845: a road's ramp junction as its home copy has it, the cell of its first point: that
+        # cell read, none of the other neighbours)
+        md = Md()
+        lines = [[(-300, 0), (300, 0)], [(0, -300), (0, 300)]]                  # (starting west and south of it)
+        f = hooked(features(lines, ["secondary", "tertiary"]), md)
+        self.assertEqual(roads.road_specs(f), roads.road_specs(features(lines, ["secondary", "tertiary"])))
+        self.assertEqual(sorted(md.asked), sorted([mapcells.CellKey(KEY.z, KEY.x - 1, KEY.y),
+                                                   mapcells.CellKey(KEY.z, KEY.x, KEY.y + 1)]))
 
     def test_only_a_counted_roads_home_cell_is_read(self):
         # a one-way motorway starting in the east cell (its home) and an uncounted road starting there too

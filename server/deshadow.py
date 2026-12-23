@@ -831,7 +831,7 @@ class Deshadow:
                 return Region(P, g)
         npz = self._paths(rk)[1]
         try:
-            with np.load(npz) as f:
+            with open(npz, "rb") as fh, np.load(fh) as f:     # (its own handle: a damaged file can be removed on Windows)
                 g = f["grids"]
         except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
             if isinstance(e, (EOFError, zipfile.BadZipFile)):     # (damaged: removed, computed again; colormatch's)

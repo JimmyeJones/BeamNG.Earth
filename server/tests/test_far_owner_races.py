@@ -27,10 +27,9 @@ import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
 import fast  # noqa: E402
 import farowner  # noqa: E402
+from onwindows import TICK_S  # noqa: E402
 
 SEEDS = range(6)
-# (time.monotonic's step, 15.6 ms on Windows: a loop timer may fire, and two stamps read, that much early)
-TICK_S = time.get_clock_info("monotonic").resolution
 WAIT_S = 5.0
 NONE_S = 0.4            # how long nothing may happen before it is taken not to (an expected start: WAIT_S, a busy PC)
 
@@ -1376,8 +1375,8 @@ class LeaseInterface(unittest.TestCase):
             kw.setdefault("SPECIES_ABI", 1)     # (species.rs' interface, checked by the same guard: tq1545 slice B)
             return SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2, **kw)
         m = fast.MIN_VERSION    # (698 after the friday merge's renumber: a 696 / 697 module is refused now)
-        for module, ok in ((ef(VERSION=m, FAR_LEASE_ABI=1), True), (ef(VERSION=900, FAR_LEASE_ABI=1), True),
-                           (ef(VERSION=m), False), (ef(VERSION=900), False),             # (a higher number alone)
+        for module, ok in ((ef(VERSION=m, FAR_LEASE_ABI=1), True), (ef(VERSION=m + 1000, FAR_LEASE_ABI=1), True),
+                           (ef(VERSION=m), False), (ef(VERSION=m + 1000), False),             # (a higher number alone)
                            (ef(VERSION=m, FAR_LEASE_ABI=2), False), (ef(VERSION=m - 1, FAR_LEASE_ABI=1), False),
                            (ef(VERSION=696, FAR_LEASE_ABI=1), m <= 696),
                            (ef(VERSION=m, FAR_LEASE_ABI=1, SPECIES_ABI=None), False),       # (702 without species)

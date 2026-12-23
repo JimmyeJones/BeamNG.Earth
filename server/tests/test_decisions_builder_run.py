@@ -28,6 +28,7 @@ import fast  # noqa: E402
 import test_build_decisions as tbd  # noqa: E402
 from test_build_decisions import BX, BY, HAVE_RULE2, SRC, AssembleBase  # noqa: E402
 from test_decisions import SEED  # noqa: E402
+from onwindows import posix  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("bnge_dec_run", HERE.parents[2] / "hosting" / "decisions-builder" /
                                                "run.py")
@@ -463,7 +464,7 @@ class RunTest(RunBase):
         with mock.patch.object(bd, "_write_synced", ws), mock.patch.object(bd, "_fsync_dir", fd), \
                 mock.patch.object(bd.os, "rename", rn):
             self.assertEqual(self.scratch("build", "--config", self.cfg), 0, self.out)
-        (i,) = [n for n, e in enumerate(ev) if e[0] == "rename" and "/.tmp-" in e[1]]
+        (i,) = [n for n, e in enumerate(ev) if e[0] == "rename" and "/.tmp-" in posix(e[1])]
         tmp = ev[i][1]
         self.assertTrue([e for e in ev[:i] if e[0] == "file" and e[1].endswith("gen.json") and e[1].startswith(tmp)])
         self.assertIn(("dir", tmp), ev[:i], "the generation folder fsynced before its rename")
@@ -578,10 +579,9 @@ class RunTest(RunBase):
         self.assertFalse(os.path.exists(os.path.join(self.home, "runs")))
 
     def test_lock_held_exits_2(self):
-        import fcntl
         fd = os.open(os.path.join(self.scr, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        R.lock_nb(fd)
         self.assertEqual(self.scratch("build", "--config", self.cfg), 2, self.out)
         self.assertEqual(self.tool.calls, [])
 
