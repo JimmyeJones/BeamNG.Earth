@@ -39,6 +39,8 @@ FILL_REACH_M = 4.0      # m past a tube's wall an open road's lanes get a floor 
                         # terrain's hole round the tube reaches past its wall) ...
 CURTAIN_M = 0.25        # m over that road the ground is in its way (curtain)
 FILL_UNDER_M = 0.06     # ... this far under the road
+BED_UNDER_M = 0.12      # m the bed lies under the lowest floor there (bed) ...
+BED_STEP_M = 4.0
 OPEN_SIDE_M = 0.3       # ... and past its carriageway's edges
 EPS_M = 0.03            # m the cut keeps past the other's face: the two tubes' faces overlap, no crack between them
 FLOOR_EPS_M = 0.08      # m under the other's floor its walls are cut down to
@@ -287,7 +289,8 @@ def cells(mid, u, z, sec, scale, th, ends=(0.0, 0.0)):
 def fill(line, half, mid, hw, lanes, lower=()):
     """The floor of an open road (its line (k, 3), half width) beside a tube (its rows mid (m, 2), hw m to its walls)
     where the tube is cut away for it: [polygon ((x, y, z, u, v), ...)], none over the tube's own slab (lanes: its
-    cells()) nor over the lanes of a road under it (lower: the other roads' cells()). Pure."""
+    cells()) nor over the lanes of a road under it (lower: the other roads' cells()): there it is a bed under them, as
+    those floors can end short of their whole width (bed). Pure."""
     if len(line) < 2 or len(mid) < 2:
         return []
     d, _z, beside = _onto(line[:, :2], np.c_[mid, np.zeros(len(mid))])
@@ -300,16 +303,50 @@ def fill(line, half, mid, hw, lanes, lower=()):
     for i in np.flatnonzero(on):
         quad = [(*b[i], z[i], 0.0, s[i]), (*b[i + 1], z[i + 1], 0.0, s[i + 1]),
                 (*a[i + 1], z[i + 1], 2 * half, s[i + 1]), (*a[i], z[i], 2 * half, s[i])]
-        polys = [[tuple(float(v) for v in p) for p in quad]]
+        polys, deep = [[tuple(float(v) for v in p) for p in quad]], None
         lo, hi = np.minimum(a[i:i + 2].min(0), b[i:i + 2].min(0)), np.maximum(a[i:i + 2].max(0), b[i:i + 2].max(0))
         for c in lanes:
             if (c["lo"][:2] <= hi).all() and (c["hi"][:2] >= lo).all():
                 polys = _less(polys, [(q, q[3]) for q in (c["side"][0], c["side"][-1], *c["ends"])])
+                if abs(min(c["z"]) - min(z[i], z[i + 1])) <= UNDER_M + 0.5:
+                    deep = min(*c["z"], z[i], z[i + 1], *(() if deep is None else (deep,)))
         for c in lower:
             if (c["lo"][:2] <= hi).all() and (c["hi"][:2] >= lo).all() and c["lo"][2] < min(z[i], z[i + 1]):
                 polys = _less(polys, [(q, q[3]) for q in (c["side"][0], c["side"][-1], *c["ends"])])
+                if abs(min(c["z"]) - min(z[i], z[i + 1])) <= UNDER_M + 0.5:
+                    deep = min(*c["z"], z[i], z[i + 1], *(() if deep is None else (deep,)))
+        if deep is not None:
+            out.append([(float(p[0]), float(p[1]), deep - BED_UNDER_M, float(p[3]), float(p[4])) for p in quad])
         out += [p for p in polys if _area(p) >= MIN_AREA]
     return out
+
+
+def bed(rows, half, floors):
+    """[polygon ((x, y, z, u, v), ...)] a floor over the whole width of a tube (its rows (k, 3), half (k,) m to its walls)
+    for as far as another floor lies beside or in it (floors: [(line (m, 3), half width)]), under the lowest of them all:
+    in nobody's way and out of sight under the floors, but where the pulled-in edges of three floors, or of a floor and
+    an open road's, do not meet (seams, fill) there is this and not the hole in the terrain (8 m2 in the lanes at the
+    Porte Maillot, 48.878164, 2.280169). Pure."""
+    if len(rows) < 2:
+        return []
+    p, s = _resampled(rows, BED_STEP_M)
+    w = dnp.interp(s, _arc(rows), half)
+    low, on = p[:, 2].copy(), np.zeros(len(p), bool)
+    for line, o in floors:
+        if len(line) < 2:
+            continue
+        d, z, _b = _onto(p[:, :2], line)
+        k = (d < w + o + BED_STEP_M) & (np.abs(z - p[:, 2]) <= UNDER_M + 0.5)
+        on |= k
+        low[k] = np.minimum(low[k], z[k])
+    low = np.minimum(low, np.minimum(np.r_[low[1:], low[-1]], np.r_[low[0], low[:-1]])) - BED_UNDER_M
+    u = _left(p)
+    a, b = p[:, :2] + u * w[:, None], p[:, :2] - u * w[:, None]
+    return [[(float(b[i, 0]), float(b[i, 1]), float(low[i]), 0.0, float(s[i])),
+             (float(b[j, 0]), float(b[j, 1]), float(low[j]), 0.0, float(s[j])),
+             (float(a[j, 0]), float(a[j, 1]), float(low[j]), float(2 * w[j]), float(s[j])),
+             (float(a[i, 0]), float(a[i, 1]), float(low[i]), float(2 * w[i]), float(s[i]))]
+            for i, j in zip(range(len(p) - 1), range(1, len(p))) if on[i] or on[j]]
 
 
 def seams(left, right, z, joins, cut, dz_min, gap):
