@@ -59,9 +59,10 @@ PORTAL_GRADES = (.09, PORTAL_GRADE_MAX)
 # the ground 0.7 m lower 4 m inside, the river 76 m in: 18 % asked, the westbound bore left out and US 58 ended at the
 # bank (2026-12-22). Its floor runs on a low fill there; what of it lies under water without the soil of a tube over it
 # is a box (Floors.resort: roads.TunnelProfiles._solve), never an open road under water. A floor higher over a bed than the
-# last stage's is no tunnel but a bridge: left out.
+# last stage's is no tunnel but a bridge, one higher over dry ground a portal on an elevation that is no ground there
+# (Hong Kong's Central-Wan Chai Bypass: a portal at 45 m, its floor 30 m up in the air): left out.
 LAST_ON = os.environ.get("BNE_SUBSEA_LAST", "on").strip().lower() not in ("0", "off", "false", "no")
-LAST_STAGES = ((YIELD_GRADE, GRADE, 20., 1., 0.), (YIELD_GRADE, .10, 10., 2., 2.), (.03, .10, 5., math.inf, 5.))
+LAST_STAGES = ((YIELD_GRADE, GRADE, 20., 1., 0.), (YIELD_GRADE, .10, 10., 2., 2.), (.03, .10, 5., 5., 5.))
 
 
 class Floors(dict):

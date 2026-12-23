@@ -3230,8 +3230,13 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
     if not divided:             # (planning_specs)
         k = ("undivided", k)
     got = memo.get(k)
+    if got is None:             # (made short on this layer before: that, its fault replayed. Specs made while a download
+        got = _short_get(feats.__dict__, "_road_specs", k)      # failed are not remembered as the layer's, PR #634; they
+        if got is not _MISS:                                    # were made again at every ask instead, a whole cell's for
+            return got                                          # each rail node and tunnel part on it: Boston, Hong Kong)
+        got = None
     if got is None:             # (the measured widths on the specs without them: those are asked for too, _bridge_reach)
-        keep = True             # (specs made while a download failed are not remembered: asked again, PR #634)
+        keep, short = True, None
         import germanroads
         extra = (widths is not None, bool(left_hand)) + ((MEASURED_SPECS,) if widths is not None else ()) + (
             (franceroads.VERSION,) if franceroads.ON else ()) + (
@@ -3272,6 +3277,9 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
                 # (their stored form only where it is kept)
                 _facts_store(feats, "specs", extra, _specs_json(got))
             keep = clean
+            if not clean:
+                short = ("ordinary" if revisit.thread_faults() != f0 or rd.until is not None else
+                         "lidar-rule" if feats.__dict__.get("_lidar_rule") else "lidar-transient")
             if clean:
                 if mk is not None:
                     with _FACTS_LOCK:
@@ -3282,6 +3290,8 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
             got = memo.setdefault(k, got)
             if towns is not None and len(towns) == len(feats):
                 memo.setdefault(tk, towns)
+        elif short:
+            _short_put(feats.__dict__, "_road_specs", got, short, k)
     return got
 
 
@@ -6108,7 +6118,9 @@ def _cell_memo(feats, name, make):
     """make() of a layer, remembered on it and in _FACTS_MEM by its cell (another copy of the layer, after the map
     data's memory cache reloaded it, takes it: 2026-11-02) when made with no fault of this thread. Kept on the layer as
     ONE tuple (value, rule) under name, put in one statement: a reader never sees the value without its lidar-rule
-    flag (tq456 C0: the value went in before a separate name@rule flag, and a reader between the two took it clean)."""
+    flag (tq456 C0: the value went in before a separate name@rule flag, and a reader between the two took it clean).
+    One made with a fault is kept on the layer's short side (_short_put: the fault replayed to every reader): it was
+    made again at every ask, a whole cell's specs for each of its tunnel parts."""
     st = feats.__dict__
     kept = st.get(name)
     if kept is not None:
@@ -6124,12 +6136,15 @@ def _cell_memo(feats, name, make):
         if got is not None and len(got) == len(feats):
             st[name] = (got, False)
             return got
+    got = _short_get(st, name)
+    if got is not _MISS:
+        return got
     import revisit
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
     with revisit.scope(local=True) as rd:   # (its own scope: a TTL answer read in the making sets only the scopes'
         got = make()                        # until, never the thread's count: tq427 S5, as _making)
     if revisit.thread_faults() != f0 or rd.until is not None:
-        return got
+        return _short_put(st, name, got, "ordinary")
     rule = revisit.thread_lidar_faults() != l0
     st[name] = (got, rule)              # (rule: on the lidar rule, not shared with another copy, read as short: above)
     if not rule and mk is not None and revisit.thread_faults() == f0:
