@@ -6394,8 +6394,7 @@ class Server:
             return                              # (its own photo came while this waited its turn)
         with _raised():                   # (the block may be under the car already, with no picture)
             name = self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy)
-                                    or self._quick_elsewhere(anchor, cx, cy, LANE_PREFETCH,
-                                                             getattr(self, "photo_pool", None))
+                                    or Server._quick_aside(self, anchor, cx, cy)
                                     or self.write_quick_base(anchor, cx, cy))
         conns = [c for c in list(self.connections) if getattr(c, "loop", None) is not None]
         if not name or not conns:
@@ -6470,15 +6469,24 @@ class Server:
         they cover the block (_far_quick), else in the prefetch lane's process, else here; its file name or None."""
         with _raised():       # (its block waits for it, or the car is about to: ahead of the server's other work)
             return self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy)
-                                    or self._quick_elsewhere(anchor, cx, cy, LANE_PREFETCH, self.photo_pool)
+                                    or Server._quick_aside(self, anchor, cx, cy)
                                     or self.write_quick_base(anchor, cx, cy))
+
+    def _quick_aside(self, anchor, cx, cy):
+        """_quick_elsewhere in the photos' own process where there is one and it is idle, else None (then here): behind
+        a full photo being painted there, or behind the blocks being built in the prefetch lane's, a stand-in of 1-2 s
+        of work was 20-50 s late, the car on the block without a picture (100 mph on a first visit, 2026-12-23).
+        Without a photos' process (a small machine): the prefetch lane's, as before."""
+        pool = getattr(self, "photo_pool", None)
+        if pool is not None and getattr(pool, "inflight", 0) > 0:
+            return None
+        return self._quick_elsewhere(anchor, cx, cy, LANE_PREFETCH, pool)
 
     def standin_ahead(self, anchor, blocks):
         """Event loop, each pose: the stand-in photo of the first of predicted blocks (Blocks, the next first) without
         one started before its build is, while the car moves at BOUND_STANDIN_V or faster: STANDIN_AHEAD of them, one at
-        a time (quick_early's other thread stays free for a block being built), each asked for once. From the far
-        tiles' textures alone (they, and the last photos' overlap, are all it needs): a block they do not cover yet is
-        tried again when its build starts (make_heightmap)."""
+        a time (quick_early's other thread stays free for a block being built), each asked for once: one that could not
+        be made yet is tried again when its build starts (make_heightmap)."""
         if STANDIN_AHEAD <= 0 or not self.fast or self.near_visual != "detail" or self.imagery is None or not blocks \
                 or not BOUND_STANDIN_V <= getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V:
             return
@@ -6500,8 +6508,7 @@ class Server:
         """quick_early: standin_ahead's one block."""
         if Server.is_abandoned(self, anchor.id) or Server.base_kept(self, anchor, cx, cy):
             return None                 # (left; or its own photo is on disk: the block takes that)
-        with _raised():
-            return self._quick_once(anchor, cx, cy, lambda: self._far_quick(anchor, cx, cy))
+        return self._stand_in(anchor, cx, cy)
 
     def _far_quick(self, anchor, cx, cy):
         """write_quick_base from the last photos' overlap and the far tiles' textures alone (no imagery tile read or
@@ -14765,21 +14772,13 @@ async def main_async(args, restart=None):
 
     async def loop_beat():
         notes, said = [], time.perf_counter()
-        stacks = None
-        if LAG_LOG_S:           # (every thread's stack from outside the interpreter's lock: who holds it meanwhile)
-            import faulthandler
-            stacks = open(os.path.join(args.cache_dir, "lag-stacks.txt"), "w", encoding="utf-8")
         while True:
-            if stacks is not None:
-                faulthandler.dump_traceback_later(LAG_TICK_S + LAG_LOG_S, file=stacks)
             last, now = beat[0], time.perf_counter()
             beat[0] = now
             late = now - last - LAG_TICK_S
             if late > LAG_NOTE_S:
                 notes.append(late)
             if LAG_LOG_S and late > LAG_LOG_S:
-                stacks.write(f"^ {time.strftime('%H:%M:%S')} a wait of {late * 1000:.0f} ms\n")
-                stacks.flush()
                 log.info("event loop: a wait of %.0f ms in %s", late * 1000, lag_at[1] if lag_at[0] == last else "?")
             if now - said > LAG_NOTE_EVERY_S:
                 if notes:

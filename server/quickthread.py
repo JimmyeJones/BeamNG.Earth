@@ -6,7 +6,7 @@ as long as Windows left the new thread waiting: the server's event loop stood st
 tiles' dispatch, run_in_executor) and in cache.disk_short's Thread.start, and the game dropped the connection (Norfolk,
 2026-12-22). Here start() returns when the system has made the thread; join() waits for it to have begun, as start() did.
 
-everywhere(): every threading.Thread of the process so (the world server's own, earthd.main_async). One class at a time
+everywhere(): every plain threading.Thread of the process so (the world server's own, earthd.main_async). One class at a time
 was not enough: the event loop's own small threads (the credits' provenance reader, a stuck tile's stack dump, the road
 heights' prefetch) each held it as long, up to 10.9 s, and so does a worker starting one under a lock the loop wants.
 """
@@ -63,16 +63,16 @@ def adjust_thread_count(self):
 
 
 def everywhere():
-    """threading.Thread itself starts without waiting from here on (its subclasses too, but for one with a start() of
-    its own). A thread asked to start and not begun yet is alive (Thread.is_alive says no then: "none running, start
+    """A plain threading.Thread starts without waiting from here on. Not its subclasses: a process pool's manager
+    thread must have begun when the pool's first submit returns (pools._started: else the pool counts as broken). A thread asked to start and not begun yet is alive (Thread.is_alive says no then: "none running, start
     one" would start a second)."""
     if not ON or getattr(threading.Thread.start, "quick", False):
         return
     start, join, alive = threading.Thread.start, threading.Thread.join, threading.Thread.is_alive
 
     def quick_start(self):
-        if not self._initialized or self._started.is_set():
-            start(self)                 # (its errors: Thread.__init__ not called, started already)
+        if type(self) is not threading.Thread or not self._initialized or self._started.is_set():
+            start(self)                 # (the errors too: Thread.__init__ not called, started already)
         else:
             QuickThread.start(self)
 

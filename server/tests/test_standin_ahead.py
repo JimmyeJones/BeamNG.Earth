@@ -25,10 +25,10 @@ class StandInAheadTest(unittest.TestCase):
         s = types.SimpleNamespace(fast=True, near_visual="detail", imagery=object(), speed=45.0, quick_futs={}, hm={},
                                   quick_early=pool)
 
-        def once(anchor, cx, cy, make):
+        def stand_in(anchor, cx, cy):
             self.go.wait(20)
             self.made.append(cx)
-        s._quick_once = once
+        s._stand_in = stand_in
         s._standin_ahead = lambda *a: earthd.Server._standin_ahead(s, *a)
         self.s, self.anchor = s, types.SimpleNamespace(id=1)
         for name, v in (("is_abandoned", lambda s, aid: False), ("base_kept", lambda s, a, cx, cy: cx == 384.0)):
@@ -67,6 +67,18 @@ class StandInAheadTest(unittest.TestCase):
             self.s.speed = v
             self.drain(block(128.0))
         self.assertEqual(self.made, [])
+
+    def test_never_behind_the_photos_process(self):
+        """The photos' process only while it is idle: a full photo in it takes far longer than a stand-in made here."""
+        got = []
+        s = types.SimpleNamespace(photo_pool=types.SimpleNamespace(inflight=0),
+                                  _quick_elsewhere=lambda a, cx, cy, lane, pool: got.append(pool) or "q.jpg")
+        self.assertEqual(earthd.Server._quick_aside(s, self.anchor, 0.0, 0.0), "q.jpg")
+        s.photo_pool.inflight = 1
+        self.assertIsNone(earthd.Server._quick_aside(s, self.anchor, 0.0, 0.0))
+        self.assertEqual(got, [s.photo_pool])
+        s.photo_pool = None                 # (a small machine: the prefetch lane's, as before)
+        self.assertEqual(earthd.Server._quick_aside(s, self.anchor, 0.0, 0.0), "q.jpg")
 
     def test_another_place(self):
         self.drain(block(128.0))
