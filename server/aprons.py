@@ -576,8 +576,8 @@ def _build(md, key):
         streets = np.flatnonzero(road & ~_in_set(cls, NO_ROAD | LOT_ROAD))
         rails = np.flatnonzero(line & (sub == "rail") & ~np.isin(cls, ("subway",)))
         aisle = (_col(rd, "subclass") == "parking_aisle") | (_col(rd, "osm_service") == "parking_aisle")
-        aisles = [(f"{rd.ids[i]}" + (f"-{j}" if j else ""), g.xy(part[0])) for i in np.flatnonzero(line & aisle)
-                  for j, part in enumerate(rd.parts(i)) if part and len(part[0]) >= 2]
+        aisles = [(f"{rd.ids[i]}" + (f"-{j}" if j else ""), ln) for i in np.flatnonzero(line & aisle)
+                  for j, ln in enumerate(_on_ground(rd, i, g))]
     if not len(rows) and not aisles:
         return n0
 
@@ -647,6 +647,31 @@ def _build(md, key):
     feats.attrs = {"class": mapgeom.text_column(["parking"] * len(ids)),
                    "subtype": mapgeom.text_column(["apron"] * len(ids))}
     return feats
+
+
+def _on_ground(rd, i, g):
+    """The pieces (local metres) of road i's lines on the ground: not in a tunnel nor on a deck (an underground car
+    park's aisles were asphalt on the park or the street over it)."""
+    import roads
+    off = [(float(a), float(b)) for a, b, kd in roads.tag_level_ranges(rd, i) if kd in ("tunnel", "bridge")]
+    out = []
+    for part in rd.parts(i):
+        if not part or len(part[0]) < 2:
+            continue
+        ln = g.xy(part[0])
+        if not off:
+            out.append(ln)
+            continue
+        d = np.diff(ln, axis=0)
+        s = np.concatenate(([0.0], np.cumsum(dnp.hypot(d[:, 0], d[:, 1]))))
+        at = 0.0
+        for a, b in sorted(off) + [(1.0, 1.0)]:
+            u0, u1 = at * s[-1], a * s[-1]
+            if u1 - u0 > 0.05:
+                u = np.concatenate(([u0], s[(s > u0) & (s < u1)], [u1]))
+                out.append(np.column_stack([dnp.interp(u, s, ln[:, k]) for k in (0, 1)]))
+            at = max(at, b)
+    return out
 
 
 def _area(ring):
