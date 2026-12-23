@@ -523,7 +523,7 @@ end
 function M.here()
   local core = rawget(_G, 'beamngEarth_core')
   local st = core and core._state and core._state() or nil
-  local pl = st and st.player
+  local pl = st and (core._gpsPlayer and core._gpsPlayer() or st.player)    -- (the car's, not the 3D map's view)
   if pl and pl.lat and pl.lon then return pl.lat, pl.lon end
   return nil
 end

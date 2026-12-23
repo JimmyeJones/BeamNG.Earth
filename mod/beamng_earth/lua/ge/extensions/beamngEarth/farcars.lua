@@ -82,7 +82,7 @@ end
 local function anchorOf()
   local core = rawget(_G, 'beamngEarth_core')
   local st = core and core._state and core._state()
-  return st and st.anchor
+  return st and (core._carFrame and core._carFrame() or st.anchor)    -- (the vehicles' own frame, in a view frame too)
 end
 
 -- Is a teleport under way (core.lua requestAnchor: the player is still at the old place)?

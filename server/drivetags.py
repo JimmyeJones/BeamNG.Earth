@@ -189,6 +189,6 @@ def join(t, feats, key):
                 src[i] = "S3:tracktype"
         feats.attrs["osm_surface"] = sf
         feats.attrs["surface_src"] = src
-        for memo in ("_map_surface_values", "_road_specs"):
+        for memo in ("_map_surface_values", "_road_specs", "_build_shorts", "_build_short_at"):
             feats.__dict__.pop(memo, None)
     return True

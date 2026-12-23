@@ -317,6 +317,10 @@
     "userPath": {"type": "str", "optional": true, "doc": "only to a server that answered with another folder's id: the game's own user folder (Server.other_game, GitHub #770)"}
    }
   },
+  "level_loading": {
+   "doc": "the game begins to load our level (additive; an older server ignores it): the worker processes are started, Server.start_workers",
+   "fields": {}
+  },
   "world_reset": {
    "doc": "the mod's level started again after another level in the same game: forget what was sent",
    "fields": {}

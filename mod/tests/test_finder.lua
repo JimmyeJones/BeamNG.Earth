@@ -48,6 +48,14 @@ local clock = 0
 F.now = function() return clock end
 F.carKind = function(cb) cb('ev', 0.5) end
 
+-- the 3D map looking at another town: Nearest (and the low fuel prompt's) is still for the car
+do
+  core._gpsPlayer = function() return { lat = 37.27, lon = -79.94 } end
+  F.nearest()
+  T.check(#sent == 1 and sent[1].lat == 37.27 and sent[1].lon == -79.94, "Nearest searches round the car, not the map's view")
+  F.onStations({ id = sent[1].id, items = {}, partial = false })
+  core._gpsPlayer, sent, dest, msgs = nil, {}, nil, {}
+end
 F.nearest()
 T.check(#sent == 1 and sent[1].mode == 'near' and sent[1].rKm == 25 and sent[1].kinds[1] == 'ev',
   'Nearest asks near, 25 km, the car\'s kind')

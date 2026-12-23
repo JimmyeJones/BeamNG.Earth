@@ -952,6 +952,8 @@ M._onWeather = onWeather   -- (tests)
 -- 'real-host' on the weather host: its real weather to the server, which passes it on (weather.lua's onWeather).
 M.WEATHER_MAX_BYTES = 2048
 function M.sendHostWeather(msg)
+  local c = rawget(_G, 'beamngEarth_core')      -- (the 3D map far away: that place's weather, not the car's)
+  if c and c.inViewFrame and c.inViewFrame() then return end
   local wx = rawget(_G, 'beamngEarth_weather')
   if not (rawget(_G, 'TriggerServerEvent') and wx and wx.sanitizeMsg) then return end
   local m = wx.sanitizeMsg(msg)

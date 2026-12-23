@@ -403,6 +403,11 @@ end
 do  -- the deck guard (deckguard.lua): the server's spans for the current anchor taken, its frame step without an error
   local st = core._state()
   T.check(received('hello')[1].deckGuard == 1, 'hello.deckGuard: the server sends deck_spans')
+-- our level begins to load: the server is told, to start its worker processes meanwhile (another level: not)
+core.onClientPreStartMission('/levels/gridmap_v2/info.json')
+T.check(#received('level_loading') == 0, 'another level loads: nothing sent')
+core.onClientPreStartMission('/levels/beamng_earth/info.json')
+T.check(#received('level_loading') == 1, 'our level loads: level_loading sent')
   serverSend({ type = 'deck_spans', anchorId = st.anchorId, cx = 0, cy = 0, r = 1200, spans = { { 10, 0, 70, 0 } },
     abut = { 3 } })
   frames(3)
@@ -804,6 +809,53 @@ T.check(ph.frame == frameNo and ph.terrainX == scenetree.findObject('bngEarthTer
 seen = preRenderLog[frameNo]
 T.check(seen.car.x < 1500 and seen.car.x - seen.last2.x > 1.4, 'frame N+1: car, world and camera all in the new frame, camera behind')
 gpsConsistent(gpsRebaseStart, 'known delayed rebase')
+-- the 3D map's view frame: the GPS goes on from the car, not from the place looked at (looking at the destination
+-- "arrived" there and cleared the route; Autodrive ended as if the car had been moved)
+do
+  local st = core._state()
+  local was = { st.viewFrame, st.anchor, st.cam }
+  local carAnchor = st.anchor
+  local lat, lon = carAnchor:worldToGeodetic(veh.pos.x, veh.pos.y, veh.pos.z)
+  local hidden = core._setViewHidden
+  core._setViewHidden = function() end
+  core._enterViewFrame({ apply = function(_, x, y, z) return x, y, z end })
+  st.anchor = require('beamngEarth/geodesy').newAnchor(lat + 1, lon)
+  st.player = { x = 0, y = 0, z = 0, lat = lat + 1, lon = lon, vx = 0, vy = 0, vz = 0, speed = 0, camera = true }
+  local p = core._gpsPlayer and core._gpsPlayer() or st.player
+  T.check(math.abs(p.lat - lat) < 1e-7 and math.abs(p.lon - lon) < 1e-7 and not p.camera,
+    "3D map's view frame: the GPS gets the car's place")
+  T.check(math.abs(p.y + 111000) < 1000, "... in the frame the world is in")
+  local seen
+  local before = gps.update
+  gps.update = function(_, q) seen = q end
+  st.anchor = carAnchor
+  core.onUpdate(0.05, 0.05)
+  gps.update = before
+  T.check(seen and st.player and st.player.camera and not seen.camera and math.abs(seen.lat - lat) < 1e-4,
+    '... each frame, while the world follows the view')
+  -- the car in its own frame, with that frame's origin (BeamMP: the car's packets are in it; the add-ons' pose)
+  local a, q = core._carFrame()
+  T.check(a == carAnchor and q.x == veh.pos.x and math.abs(q.lat - lat) < 1e-7, "the car's own frame")
+  local ms, bm = require('beamngEarth/mpsession'), require('beamngEarth/beammp')
+  local up, ins, isc, got = ms.update, bm.inSession, net and net.isConnected, nil
+  ms.update = function(_, an, pl) got = { an, pl } end
+  bm.inSession = function() return true end
+  st.anchor = require('beamngEarth/geodesy').newAnchor(lat + 1, lon)
+  core._updateBeamMP(0.05)
+  ms.update, bm.inSession = up, ins
+  local mpa = require('beamngEarth/mpanchor')
+  mpa.announceOwn(carAnchor.lat, carAnchor.lon)
+  core._announceAnchor()
+  T.check(mpa.own() == carAnchor.lat, 'BeamMP: our origin stays the car\'s, their cars are placed by it')
+  T.check(got and got[1] == carAnchor and got[2] and math.abs(got[2].lat - lat) < 1e-7,
+    "BeamMP: the others are told the car's place and origin, not the map's")
+  st.anchor = carAnchor
+  core._leaveViewFrame()
+  a, q = core._carFrame()
+  T.check(a == st.anchor and q == st.player, 'no view frame: the anchor and the player as they are')
+  core._setViewHidden = hidden
+  st.viewFrame, st.anchor, st.cam = was[1], was[2], was[3]
+end
 veh.engineLag = 0
 core.setRebaseDistance(10000)
 local req4 = received('prepare_anchor')[4]
