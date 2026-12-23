@@ -14635,7 +14635,7 @@ async def main_async(args, restart=None):
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
                                 logging.getLogger().level, airports_run, args.sea == "on", NICE_FAR,
-                                roadsmod.ROADS_IN_GROUND))
+                                roadsmod.ROADS_IN_GROUND, False, "off", args.surface == "on"))
         # the processes beyond the driving ones (the 3D map, the loading boost: Server.far_limit) only while used
         # (pools.ElasticPool; BNGE_FAR_ELASTIC=off: all of them for the session, as from 1.9.0 to 1.9.1)
         far_pool = (poolsmod.ElasticPool("far tile", far_base, far_n - far_base, **far_kw)

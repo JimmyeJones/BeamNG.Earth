@@ -1,6 +1,7 @@
 """lotlevel.py: mapped parking lots on level ground (the BeamMP test 2026-12-21: the Bridgewater marina's lumpy lot)."""
 import math
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,13 +74,17 @@ class LotLevelTest(unittest.TestCase):
         pts = np.array([(x, y) for x in np.linspace(2, 38, 13) for y in np.linspace(2, 28, 9)])
         la, lo = at(pts)
         raw = bumpy(pts[:, 0], pts[:, 1])
-        for holder in (SimpleNamespace(md=None, surface=lots, dem=FakeDem(bumpy)),
-                       SimpleNamespace(mapdata=None, surface=lots, dem=FakeDem(bumpy))):
+        for holder in (SimpleNamespace(md=None, lots_md=lots.md, surface=None, dem=FakeDem(bumpy)),    # (a far worker)
+                       SimpleNamespace(mapdata=None, surface=lots, dem=FakeDem(bumpy))):                # (the server)
             with mock.patch.object(lotlevel, "MapLots", lambda md: lots if md is lots.md else None):
                 far = blockworker.far_base(holder, holder.dem, blockworker.LOTS_FAR_MAX_LEVEL).sample(la, lo, 16)
-            block = blockworker._level_lots_of(holder, raw, la, lo)
+            block = blockworker._level_lots_of(SimpleNamespace(surface=lots, dem=holder.dem), raw, la, lo)
             self.assertGreater(np.abs(block - raw).max(), 0.2)
             np.testing.assert_array_equal(np.asarray(far), np.asarray(block))
+        with tempfile.TemporaryDirectory() as tmp:      # (the far pool's worker: no surface of its own, told of the lots)
+            st = blockworker._State(tmp, True, False, False, False, False, lots=True)
+            self.assertIsNotNone(blockworker._lots_md(st))
+            self.assertIsNone(blockworker._lots_md(blockworker._State(tmp, True, False, False, False, False)))
 
     def test_lot_is_its_plane_and_far_ground_kept(self):
         xs = np.linspace(2, 38, 13)

@@ -147,7 +147,7 @@ _dem_t = threading.local()
 
 class _State:
     def __init__(self, cache_dir, offline, roads, grading, road_widths, surface, airports=False, sea=False,
-                 gas_stations=False):
+                 gas_stations=False, lots=False):
         self.cache_dir = cache_dir
         import revisit
         revisit.CACHE_DIR = cache_dir
@@ -171,12 +171,13 @@ class _State:
         # runways graded in (--airports on): the rows the server loaded (airports: its run file, or AIRPORTS_POINTER: the
         # pointer's copy, tools), never refreshed here; False: none
         self.airports = load_airports(cache_dir, self.dem, airports) if airports else None
-        md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea) else None
+        md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea or lots) else None
         if md is not None:
             md.dem = self.dem       # (gradesep's ground)
         # the sea's and the lakes' floors carved in (--sea on)
         self.sea = seacarvemod.SeaCarver(md, cache_dir, dem=self.dem) if sea else None
         self.md = md if roads else None
+        self.lots_md = md if surface or lots else None      # (the blocks level the mapped lots: _lots_md)
         import fra
         self.fra = fra.Crossings(cache_dir, net) if roads else None     # (the US's level crossings' devices)
         self.grading = bool(grading) and self.md is not None
@@ -465,7 +466,7 @@ def _memattr_loop(every_s, extra_roots=None, exclude=()):
 
 
 def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_level=logging.INFO, airports=False,
-         sea=False, nice=0, roads_in_ground=None, gas_stations=False, regional_poles="off"):
+         sea=False, nice=0, roads_in_ground=None, gas_stations=False, regional_poles="off", lots=False):
     """nice: this worker's niceness on top of the server's (earthd NICE_*): the terrain blocks' workers keep the
     server's own, the road tiles' and the far field's run below them, so the ground under the car wins the server's
     few cores (2026-10-19: at 180 mph the next block waited 6 s behind the road tiles ahead and a ball fell off the
@@ -493,7 +494,8 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     import sampler
     sampler.maybe_start(f".{os.getpid()}")      # BNGE_SAMPLE: this worker's own sampling profile (debugging)
     xproc.PRIORITY = nice
-    _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
+    _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations,
+                lots)
     _s.regional_poles = regional_poles
     finish_plans_at_end()
     # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
@@ -968,9 +970,10 @@ def _level_lots_of(holder, z, la, lo):
 
 def _lots_md(holder):
     """The map data the lots under the road plans and the near far tiles come from: the worker's (md) or the server's
-    (mapdata), without the roads (--roads off: neither has any) the surface's, which levels the blocks' own lots: the
-    far tile under a level lot kept the slope there, up to 1.4 m off the block (test_integration_drive, 2026-12-23)."""
-    return (getattr(holder, "md", None) or getattr(holder, "mapdata", None)
+    (mapdata), without the roads (--roads off: neither has any) the one the blocks' own lots are levelled by (lots_md,
+    the server's surface): the far tile under a level lot kept the slope there, up to 1.4 m off the block
+    (test_integration_drive, 2026-12-23)."""
+    return (getattr(holder, "md", None) or getattr(holder, "mapdata", None) or getattr(holder, "lots_md", None)
             or getattr(getattr(holder, "surface", None), "md", None))
 
 
