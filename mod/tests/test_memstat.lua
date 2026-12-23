@@ -40,4 +40,21 @@ T.check(S.text(0):find('VRAM 5.0/8.0 GB', 1, true) ~= nil, 'no adapter info: the
 Engine = nil
 S.reset()
 T.check(S.text(0) == '' or S.text(0):find('memory:', 1, true) == 1, 'no engine: nothing or the counts only')
+-- a slow sample says so in the log, with the objects it listed; a quick one says nothing
+do
+  local lines, log0, tree0, now = {}, log, scenetree, 0
+  local sw = require('beamngEarth/stopwatch')
+  local new0 = sw.new
+  sw.new = function() local t0 = now; return function() return now - t0 end end
+  log = function(_, _, text) lines[#lines + 1] = text end
+  local cost = 1.5
+  scenetree = { findClassObjects = function() now = now + cost; return { 'a', 'b', 'c' } end }
+  S.sample(1)
+  T.check(#lines == 0, 'under 2 ms: no line')
+  cost = 7.25
+  S.sample(2)
+  T.check(#lines == 1 and lines[1]:find('7.2 ms', 1, true) and lines[1]:find('3 TSStatics', 1, true),
+    'over 2 ms: its time and the count: ' .. tostring(lines[1]))
+  log, scenetree, sw.new = log0, tree0, new0
+end
 T.done('test_memstat')

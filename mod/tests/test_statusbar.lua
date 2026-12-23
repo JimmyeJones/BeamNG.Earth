@@ -12,6 +12,14 @@ T.check(sb.compose({ place = 'Monaco', region = 'Monaco', country = 'Monaco' }) 
 T.check(sb.loadingLine('Far field loading: 150/433 tiles') == 'Loading 150/433', 'far field loading')
 T.check(sb.loadingLine('Preparing terrain at 39.1, -76.2 ...') == 'Building terrain', 'a teleport')
 T.check(sb.loadingLine('Far field ready (433 tiles)') == nil, 'ready: no loading part')
+do   -- in the player's language
+  local i18n = require('beamngEarth/i18n')
+  local t = i18n.t
+  i18n.t = function(key, p) return key .. (p and (' ' .. p.done .. ' ' .. p.total) or '') end
+  T.check(sb.loadingLine('Far field loading: 150/433 tiles') == 'hud.loading.tiles 150 433', 'the loading text from the catalog')
+  T.check(sb.loadingLine('Building terrain') == 'hud.loading.terrain', 'the terrain text from the catalog')
+  i18n.t = t
+end
 -- the loading line is its own row (the user, 2026-10-23): the location row never carries it
 T.check(sb.loading('Anchor #3', 'Loading 40%  |  trees 2/9') == 'Loading 40%  |  trees 2/9', 'the loading row: the line given')
 T.check(sb.loading('Anchor #3', false) == '', 'no load: no loading row')
@@ -98,6 +106,27 @@ do
   table.concat = realConcat
   T.check(not ok, 'compose threw (test setup)')
   T.check(sb.text() == sb.compose(sb.location(), nil, nil) and sb.text() ~= a, 'after a failed compose: the new text')
+  sb.reset()
+end
+-- an answer that comes late (a region's place names fetched first) does not put an old street back, nor one from before
+-- a teleport the old place
+do
+  sb.reset()
+  local at = { lat = 37, lon = -80 }
+  local a = sb.request(100, at, true)
+  at.lat = 37.002
+  local b = sb.request(110, at, true)
+  T.check(a and b and b.id > a.id, 'late answers: two requests (test setup)')
+  sb.onResult({ id = b.id, street = 'New St' })
+  sb.onResult({ id = a.id, street = 'Old St', place = 'Town', region = 'State', country = 'Land' })
+  T.check(sb.location().street == 'New St' and sb.location().place == 'Town', 'a late answer: its place, not its street')
+  at.lat = 37.1
+  local c = sb.request(120, at, true)
+  T.check(c and sb.location().street == '', 'a teleport empties it (test setup)')
+  sb.onResult({ id = b.id, street = 'New St', place = 'Town', region = 'State', country = 'Land' })
+  T.check(sb.location().street == '' and sb.location().place == '', 'an answer from before the teleport: nothing')
+  sb.onResult({ id = c.id, street = 'Far St', place = 'City' })
+  T.check(sb.location().street == 'Far St' and sb.location().place == 'City', 'its own answer shows')
   sb.reset()
 end
 T.done('test_statusbar')

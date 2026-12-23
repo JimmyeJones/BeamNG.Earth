@@ -85,6 +85,19 @@ def same(got, want):
     return g.dtype == w.dtype and g.shape == w.shape and g.tobytes() == w.tobytes()
 
 
+def same_sum(got, want):
+    """same; on another numpy build than the fitted one, which of two different NaNs (a +NaN, inf * 0's -NaN) a sum
+    keeps is that build's (as NaNTest): a NaN there where want has one, every other byte the same."""
+    if FITTED_BUILD or type(got) is not type(want):
+        return same(got, want)
+    g, w = np.array(got), np.array(want)
+    if g.dtype != w.dtype or g.shape != w.shape or g.dtype.kind != "f":
+        return same(got, want)
+    if not np.array_equal(np.isnan(g), np.isnan(w)):
+        return False
+    return np.where(np.isnan(g), 0, g).tobytes() == np.where(np.isnan(w), 0, w).tobytes()
+
+
 def outcome(fn, *args):
     try:
         with warnings.catch_warnings():
@@ -170,8 +183,8 @@ class ParityTest(unittest.TestCase):
                 got, want = outcome(fn, a, b), outcome(ref, a, b)
                 self.assertEqual(got[0], want[0], (a.shape, b.shape, a.dtype, b.dtype, got, want))
                 if want[0] == "ok":
-                    self.assertTrue(same(got[1], want[1]), (fn.__name__, a.shape, b.shape, a.dtype, b.dtype,
-                                                            got[1], want[1]))
+                    self.assertTrue(same_sum(got[1], want[1]), (fn.__name__, a.shape, b.shape, a.dtype, b.dtype,
+                                                                got[1], want[1]))
                     n += 1
                 else:
                     self.assertIs(got[1], want[1])
@@ -386,8 +399,8 @@ class LayoutTest(unittest.TestCase):
                 got, want = outcome(fn, a, b), outcome(ref, a, b)
                 self.assertEqual(got[0], want[0], (a.shape, b.shape, a.strides, b.strides, got, want))
                 if want[0] == "ok":
-                    self.assertTrue(same(got[1], want[1]), (fn.__name__, a.shape, b.shape, a.dtype, b.dtype,
-                                                            a.strides, b.strides, got[1], want[1]))
+                    self.assertTrue(same_sum(got[1], want[1]), (fn.__name__, a.shape, b.shape, a.dtype, b.dtype,
+                                                                a.strides, b.strides, got[1], want[1]))
                     n += 1
                 else:
                     self.assertIs(got[1], want[1])

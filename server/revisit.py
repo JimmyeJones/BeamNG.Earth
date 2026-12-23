@@ -1801,9 +1801,12 @@ def _locate(cache_dir, kind, k):
         return None
     sides = {}
     if kind in SIDE_KINDS:
+        import staging
         path = _path(cache_dir, kind, k)
         for n in SIDE_NAMES:
             sp = _side(path, n)
+            if not staging.whole(sp):
+                continue
             try:
                 os.utime(sp, None)
             except FileNotFoundError:
@@ -1821,9 +1824,10 @@ def _with_sides(path, blobs, meta):
     if isinstance(extra, dict) and extra.get(UNTIL_KEY) is not None and time.time() >= float(extra[UNTIL_KEY]):
         return None             # (built on an answer that has expired since: built again)
     side = meta.get("side") or ()
+    import staging
     for n in side:
         sp = _side(path, n)
-        if not os.path.exists(sp):
+        if not staging.whole(sp):   # (gone, or emptied by a power loss: a black texture for good)
             return None
         blobs[n] = Side(sp)
         try:

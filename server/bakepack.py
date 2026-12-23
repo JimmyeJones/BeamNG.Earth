@@ -104,8 +104,9 @@ def packs(cache_dir):
         for n in names:
             try:
                 out.append(Pack(os.path.join(d, n)))
-            except (OSError, ValueError) as e:
-                log.warning("bake pack %s: %s", n, e)
+            except (OSError, ValueError, AttributeError, struct.error, OverflowError, MemoryError) as e:
+                # (a cut-short or zeroed one too: that pack alone is not used)
+                log.warning("bake pack %s: %s: %s", n, type(e).__name__, e)
         _packs[cache_dir], _seen[cache_dir] = out, stamp
         if out:
             log.info("bake packs: %s", ", ".join(f"{os.path.basename(p.path)} ({len(p.items)} items)" for p in out))

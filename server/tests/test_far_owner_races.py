@@ -27,10 +27,9 @@ import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
 import fast  # noqa: E402
 import farowner  # noqa: E402
+from onwindows import TICK_S  # noqa: E402
 
 SEEDS = range(6)
-# (time.monotonic's step, 15.6 ms on Windows: a loop timer may fire, and two stamps read, that much early)
-TICK_S = time.get_clock_info("monotonic").resolution
 WAIT_S = 5.0
 NONE_S = 0.4            # how long nothing may happen before it is taken not to (an expected start: WAIT_S, a busy PC)
 
@@ -1376,8 +1375,8 @@ class LeaseInterface(unittest.TestCase):
             kw.setdefault("SPECIES_ABI", 1)     # (species.rs' interface, checked by the same guard: tq1545 slice B)
             return SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2, **kw)
         m = fast.MIN_VERSION    # (698 after the friday merge's renumber: a 696 / 697 module is refused now)
-        for module, ok in ((ef(VERSION=m, FAR_LEASE_ABI=1), True), (ef(VERSION=900, FAR_LEASE_ABI=1), True),
-                           (ef(VERSION=m), False), (ef(VERSION=900), False),             # (a higher number alone)
+        for module, ok in ((ef(VERSION=m, FAR_LEASE_ABI=1), True), (ef(VERSION=m + 1000, FAR_LEASE_ABI=1), True),
+                           (ef(VERSION=m), False), (ef(VERSION=m + 1000), False),             # (a higher number alone)
                            (ef(VERSION=m, FAR_LEASE_ABI=2), False), (ef(VERSION=m - 1, FAR_LEASE_ABI=1), False),
                            (ef(VERSION=696, FAR_LEASE_ABI=1), m <= 696),
                            (ef(VERSION=m, FAR_LEASE_ABI=1, SPECIES_ABI=None), False),       # (702 without species)
@@ -1607,6 +1606,67 @@ class TerminalCleanup(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no running event loop"):
             s.renew_slot(ck, info, self.h.anchor, tile)
         self.assertEqual((s.far_owner, s.renewing), ({}, set()), "a renewal with no loop left its lease behind")
+
+    # --- a build that cannot succeed: its next try waits --------------------------------------------------------
+    def test_a_failed_tile_waits_for_its_next_try(self):
+        """An offline visit at a tile without its elevation built it again at every swap of the others (60-107 whole
+        builds in a few minutes, a traceback each). Until its wait is over a request gets the same failure, said once
+        in the log; then the connection it is missing for asks again by itself, and a build that works ends it."""
+        s, tile, ck = self.s, self.tiles[0], self.cks[0]
+        tries, works, real = [], [], s.make_tile
+
+        def make_tile(anchor, t, prev=None):
+            tries.append(t.key)
+            if works:
+                return real(anchor, t, prev)
+            raise OSError("no elevation")
+        s.make_tile = make_tile
+        self.h.go("build")
+        asked = []
+
+        async def run():
+            c = self.h.connect()
+            c.failed = {tile.key}
+            c._regroup = lambda: asked.append(time.monotonic())
+            errors = []
+            for _ in range(5):
+                fut = s.tile(self.h.anchor, tile)
+                await asyncio.wait([fut])
+                errors += self.collect(1, {ck: fut}, desired=[tile.key])[1]
+            self.assertEqual(len(tries), 1, "built again before its wait was over")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("Traceback", errors[0])
+            await self.h.until(lambda: asked, "the connection asking again")
+            self.assertTrue(c.wake.is_set())
+            fut = s.tile(self.h.anchor, tile)
+            await asyncio.wait([fut])
+            errors = self.collect(1, {ck: fut}, desired=[tile.key])[1]
+            self.assertEqual((len(tries), len(errors)), (2, 1))
+            self.assertIn("try 2", errors[0])
+            self.assertNotIn("Traceback", errors[0])
+            works.append(True)
+            await self.h.until(lambda: len(asked) > 1, "the connection asking again")
+            await s.tile(self.h.anchor, tile)
+            self.assertEqual((len(tries), s.far_fails), (3, {}))
+            c.failed = set()
+        with mock.patch.object(earthd, "FAR_FAIL_S", 0.4):
+            asyncio.run(run())
+
+    def test_a_failed_tile_nobody_wants_is_forgotten(self):
+        s, tile = self.s, self.tiles[0]
+
+        def make_tile(anchor, t, prev=None):
+            raise OSError("no elevation")
+        s.make_tile = make_tile
+
+        async def run():
+            await asyncio.wait([s.tile(self.h.anchor, tile)])
+            await asyncio.sleep(0.2)            # (its wait over, no connection missing it at that moment: a swap)
+            await asyncio.wait([s.tile(self.h.anchor, tile)])
+            self.assertEqual([f[0] for f in s.far_fails.values()], [2], "the count of its tries began again")
+            await self.h.until(lambda: not s.far_fails, "the failure forgotten")
+        with mock.patch.object(earthd, "FAR_FAIL_S", 0.05), mock.patch.object(earthd, "FAR_FAIL_KEEP_S", 0.6):
+            asyncio.run(run())
 
     # --- collect: demand before a failed future -----------------------------------------------------------------
     def collect(self, aid, inflight, desired, sent=()):

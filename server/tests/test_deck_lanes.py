@@ -144,7 +144,8 @@ class GirdersClearTest(unittest.TestCase):
         n = x[x <= 40.0]
         b = deck("b", 13.0, np.c_[n, np.full(len(n), -14.0), np.full(len(n), 20.0)].tolist())[1]
         road = {"m": "x", "w": 8.0, "tl": 11.0, "p": 10, "n": [[-20.0, 8.0, road_z], [120.0, 8.0, road_z]]}
-        with mock.patch.object(roadmesh.shells, "ON", False):
+        # (SHALLOW_STREETS_ON, the deck drawn thinner over the road, would hide the girders' place alone)
+        with mock.patch.object(roadmesh.shells, "ON", False), mock.patch.object(roadmesh, "SHALLOW_STREETS_ON", False):
             pts = np.asarray(roadmesh.deck([a], (0.0, 0.0, 0.0), context=[b], ground=[road])[0], np.float64)
         over = pts[(pts[:, 1] > 4.5) & (pts[:, 1] < 11.5)]
         return float(over[:, 2].min()) if len(over) else np.inf

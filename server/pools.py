@@ -256,6 +256,29 @@ def _result_running_v2(fut, timeout, waited, abandon, pool, what):
                 raise concurrent.futures.TimeoutError(why)
 
 
+# The successor of a tasks_per_child generation's processes started while the old ones still work (RespawningPool._warm):
+# a fresh worker takes 2-4.4 s to its first job (its process, its imports, blockworker.init), and the swap made it only
+# with the first job after the old one had ended, so a compact layout's roads stood still that long every 40 jobs, every
+# 8-16 s of a first visit (the packaged app, 2026-12-23). Started once at most WARM_LEFT jobs a process are left of the
+# generation, and only while more than that wait (the swap is sure to come, no fresh process stands idle), none while
+# the server is over its limit or the machine short of memory (_warm_room). BNGE_WARM_SPARE=off: none.
+WARM_SPARE = os.environ.get("BNGE_WARM_SPARE", "on").lower() not in ("off", "0", "false", "no")
+WARM_LEFT = 12
+WARM_FREE_GB = 0.5          # GB free beyond budget.LOW_FREE_GB for it (a fresh worker: ~0.15 GB)
+
+
+def _warm_room():
+    """Room in memory for a fresh worker beside the one it replaces (read outside _L: a system call)."""
+    if budget.OVER_LIMIT:
+        return False
+    free = budget.free_gb()
+    return free is None or free >= (budget.LOW_FREE_GB or 0.0) + WARM_FREE_GB
+
+
+def _ready():
+    """A fresh worker's first job (_warm): its initializer has run once it answers."""
+
+
 def proc_name(name):
     """The worker's short process name ("bnge:roadtile"; Linux /proc/<pid>/comm, 15 bytes at most): top, htop and the
     whole-system samplers tell the pools apart (every spawned worker's command line is the same multiprocessing one).
@@ -281,27 +304,90 @@ def _named_init(name, init, *initargs):
 # without stopping it: a hung road process told where it hangs before the pool's watchdog restarts it (GitHub #1058:
 # four road processes stopped answering after a teleport, cause unknown). 0: off.
 HUNG_DUMP_S = float(os.environ.get("BNGE_HUNG_DUMP_S", "") or 240.0)
+# The dump is written by a thread of ours that holds the GIL (_HungDump): no other thread runs Python meanwhile.
+# faulthandler.dump_traceback_later writes from a thread WITHOUT the GIL, so it read the frames of threads that went on
+# working, and a job that was only slow (a first visit on a busy PC) lost its worker: c0000005 in python312's dump_frame,
+# 2026-12-23; 6 of 6 test processes with 4 working threads. It stays as the second line, HUNG_NATIVE_S later: it is only
+# reached when our thread got no turn for that long, that is when one thread keeps the GIL and no frame changes.
+HUNG_NATIVE_S = 60.0
 
 
-def _arm_dump():
-    """faulthandler's stack dump after HUNG_DUMP_S, or False (off, or no stderr: pythonw)."""
-    if HUNG_DUMP_S <= 0:
-        return False
-    try:
+class _HungDump:
+    """The process's one watch over its running job (arm before it, disarm after it)."""
+
+    def __init__(self):
+        self._l = threading.Lock()
+        self._due = None                # monotonic time at which the running job's stacks are written
+        self._thread = None
+
+    def arm(self):
+        """False: off, or no stderr (pythonw)."""
+        if HUNG_DUMP_S <= 0:
+            return False
+        try:
+            import faulthandler
+            sys.stderr.fileno()
+            with self._l:
+                self._due = time.monotonic() + HUNG_DUMP_S
+                if self._thread is None or not self._thread.is_alive():
+                    self._thread = threading.Thread(target=self._run, daemon=True, name="hung-dump")
+                    self._thread.start()
+            faulthandler.dump_traceback_later(HUNG_DUMP_S + HUNG_NATIVE_S, repeat=False, file=sys.stderr)
+            return True
+        except Exception:
+            return False
+
+    def disarm(self):
+        with self._l:
+            self._due = None
+        try:
+            import faulthandler
+            faulthandler.cancel_dump_traceback_later()
+        except Exception:
+            pass
+
+    def _run(self):
+        """(never woken by arm: a job's time is at least HUNG_DUMP_S after its start, so a sleep of at most that long
+        from any moment ends before it)"""
+        while True:
+            with self._l:
+                due = self._due
+                left = HUNG_DUMP_S if due is None else due - time.monotonic()
+                if left <= 0:
+                    self._due = None    # (once a job)
+            if left > 0:
+                time.sleep(min(left, HUNG_DUMP_S))
+                continue
+            try:
+                self._write()
+            except Exception:           # (diagnostics only)
+                pass
+
+    @staticmethod
+    def _write():
+        """Every thread's stack to stderr in one piece, past sys.stderr's own lock (a hung thread may hold it)."""
         import faulthandler
-        sys.stderr.fileno()
-        faulthandler.dump_traceback_later(HUNG_DUMP_S, repeat=False, file=sys.stderr)
-        return True
-    except Exception:
-        return False
+        import tempfile
+        faulthandler.cancel_dump_traceback_later()
+        with tempfile.TemporaryFile() as fh:
+            faulthandler.dump_traceback(file=fh, all_threads=True)      # (holds the GIL from its first frame to its last)
+            fh.seek(0)
+            text = fh.read()
+        data = memoryview(b"Timeout (a job running for %d s, process %d)!\n" % (HUNG_DUMP_S, os.getpid()) + text)
+        fd = sys.stderr.fileno()
+        while data:
+            data = data[os.write(fd, data):]
+
+
+_hung_dump = _HungDump()
 
 
 def _call(fn, args, kwargs):
     """A job in the worker, then its memory ceiling (budget.maybe_shed: on a small machine a worker over it drops its
     caches between jobs); never during an idle shed (budget.JOB_LOCK), whose clock it starts again. A job still running
-    after HUNG_DUMP_S writes the worker's stacks (_arm_dump)."""
+    after HUNG_DUMP_S writes the worker's stacks (_HungDump)."""
     import budget
-    armed = _arm_dump()
+    armed = _hung_dump.arm()
     try:
         with budget.job_lock():
             try:
@@ -310,11 +396,7 @@ def _call(fn, args, kwargs):
                 return jobtrace.job(fn, args, kwargs)       # (BNGE_JOBTRACE: the same call, its run recorded)
             finally:
                 if armed:
-                    try:
-                        import faulthandler
-                        faulthandler.cancel_dump_traceback_later()
-                    except Exception:
-                        pass
+                    _hung_dump.disarm()
                 try:
                     budget.job_ended()
                     budget.maybe_shed()
@@ -771,6 +853,10 @@ class RespawningPool:
         self._gen = collections.deque()         # _Job not handed over yet
         self._gen_active = 0                    # handed over (or on their way) and not done
         self._gen_jobs, self._gen_cell = 0, None    # jobs handed to the executor of _gen_cell so far
+        # (_warm: the generation whose successor was asked for, once each; its thread at work; is _spare's process up;
+        # backlog, the jobs waiting for this pool outside it: a SlotPool's queue, whose slots see one job at a time)
+        self._warm_cell, self._warming, self._warm_up = None, False, False
+        self.backlog = None
         # hung_s: a job running (out of the queue) this long means its process hangs: the pool is recycled whoever waits
         # for it (GitHub #1058: four road processes stopped finishing jobs after a teleport; the AI road graph's and
         # the terrain patches' bare .result() never timed out, the road geotiles behind them never left the queue to
@@ -865,10 +951,61 @@ class RespawningPool:
             if c.orphan:
                 after.extend(functools.partial(_kill, p) for p in c.running())
 
+    def _waiting(self):
+        """(under _L) Jobs waiting for this pool's processes, here or in the pool this one is a slot of (its queue's
+        length read without its lock: it paces a head start, rule 1)."""
+        return len(self._gen) + (self.backlog() if self.backlog is not None else 0)
+
+    def _warm_due(self, cell, limit):
+        """(under _L) Is this generation's successor to be started now (WARM_LEFT)?"""
+        left = limit - self._gen_jobs
+        return (WARM_SPARE and self._state == RUNNING and self._warm_cell is not cell and not self._warming
+                and self._spare is None and not cell.unusable() and self._gen_active > 0
+                and 0 <= left <= min(WARM_LEFT * self.workers, limit // 2)
+                and self._waiting() > left * (1 if self.backlog is None else self.siblings))
+
+    siblings = 1            # the slots that share a SlotPool's queue (each takes its part of it)
+
+    def _start_warm(self):
+        """(outside _L) _warm on a thread of its own: making a process waits for the system."""
+        try:
+            threading.Thread(target=self._warm, daemon=True, name=f"{self.name}-warm").start()
+        except RuntimeError:        # (no thread: the swap makes its processes as without)
+            with _L:
+                self._warming = False
+                self._cv.notify_all()
+
+    def _warm(self):
+        """The next generation's executor made and its processes started, the spare the swap installs (_install). Made
+        in vain (the generation gone meanwhile, the pool stopping, nothing waiting any more): shut down again."""
+        ex = None
+        try:
+            if _warm_room():
+                ex = self._make()
+                for _ in range(self.workers):
+                    ex.submit(_ready)
+        except Exception as e:
+            log.debug("%s: no process ahead (%s: %s)", self.name, type(e).__name__, e)
+        finally:
+            with _L:
+                self._warming = False
+                if (ex is not None and self._spare is None and self._state == RUNNING and self._cell is self._warm_cell
+                        and not getattr(ex, "_broken", False)):
+                    self._spare, self._warm_up, ex = ex, True, None
+                self._cv.notify_all()
+            if ex is not None:
+                _after([functools.partial(ex.shutdown, wait=False)])
+
+    def _drop_warm(self, after):
+        """(under _L) A spare whose processes run, not wanted now (or broken), shut down: none is kept idle."""
+        after.append(functools.partial(self._spare.shutdown, wait=False))
+        self._spare, self._warm_up = None, False
+
     def _install(self, cancel, after):
         """(under _L) The spare executor in use from now on; the old one retired and shut down once no job is on its
         way to it (rule 4). The callers decide whether one may be made (rule 5) and that a spare is there (rule 7)."""
         old, self._cell, self._spare = self._cell, _Cell(self._spare), None
+        self._warm_up = False
         self._old.append(old)
         self._close(old, cancel, after)
 
@@ -1065,6 +1202,18 @@ class RespawningPool:
             got = self._admit(fn, args, kwargs)
         return self._handover(got)
 
+    def prestart(self):
+        """Its processes started now if none was yet (Server.start_workers; not on the event loop: making a process
+        waits for the system). True when asked for."""
+        with _L:
+            fresh = self._state == RUNNING and self._gen_active == 0 and not self._waiting() \
+                and not getattr(self._cell.ex, "_processes", None)
+        if not fresh or not _warm_room():
+            return False
+        for _ in range(self.workers):
+            self.submit(_ready)
+        return True
+
     def _unhanded(self, token):
         with _L:
             self._unhand(token)
@@ -1143,6 +1292,14 @@ class RespawningPool:
             if cell is not self._gen_cell:      # (rotated, recycled or made again meanwhile: a new generation)
                 self._gen_cell, self._gen_jobs = cell, 0
             full = self._gen_jobs >= limit
+            if self._warm_up and (getattr(self._spare, "_broken", False)
+                                  or (self._gen_active == 0 and self._waiting() == 0)):
+                self._drop_warm(after)
+            if self._warm_due(cell, limit):
+                self._warm_cell, self._warming = cell, True
+                after.append(self._start_warm)
+            if full and self._warming and self._state == RUNNING and self._gen_active == 0 and not cell.unusable():
+                break                       # (its successor is on its way: sooner here than one begun now)
             if cell.unusable() and self._gen_active == 0 \
                     and (self._gen or (full and self._state == RUNNING)):
                 # A broken executor (its process died: the system short of memory, a native crash, a process that
@@ -1181,8 +1338,7 @@ class RespawningPool:
             self._state = SHUT
             self._close(self._cell, self._cancel, after)
             if self._spare is not None:         # (no executor is made in it any more: rule 5)
-                after.append(functools.partial(self._spare.shutdown, wait=False))
-                self._spare = None
+                self._drop_warm(after)
             self._cv.notify_all()
         return None
 
@@ -1573,7 +1729,8 @@ class RespawningPool:
                 self._retry(after)
                 for c in [self._cell] + self._old:
                     seen[id(c)] = c
-                done = self._state == SHUT and all(c.down for c in seen.values())
+                # (_warming: a successor's process being made now is ended by its thread, _warm; not left to the exit)
+                done = self._state == SHUT and not self._warming and all(c.down for c in seen.values())
                 if not done and not after:
                     self._cv.wait(timeout=1.0)
             _after(after)
@@ -1712,6 +1869,10 @@ class ElasticPool:
         with _L:
             ex = self.extra
             return self.base.respawns + (ex.respawns if ex is not None else 0)
+
+    def prestart(self):
+        """The base's processes started now (RespawningPool.prestart); a burst's only when it comes."""
+        return self.base.prestart()
 
     def submit(self, fn, *args, **kwargs):
         """To a base process while one is free of jobs (counted in flight: queued or running) or the caller wants no
@@ -1902,6 +2063,7 @@ class SlotPool:
         try:
             for _ in range(self.workers):
                 self.slots.append(RespawningPool(name, 1, *args, **kwargs))
+                self.slots[-1].backlog, self.slots[-1].siblings = self.waiting, self.workers
             self.lane = sched.lane(lane or name, self.workers, adaptive, False) if sched is not None else None
             if sched is None:
                 for i in range(self.workers):
@@ -1921,6 +2083,14 @@ class SlotPool:
         self.preempts = 0
         self._where = weakref.WeakKeyDictionary()      # outer future -> [slot index] while it runs
         self.cpu = self.slots[0].cpu
+
+    def prestart(self):
+        """Every slot's process started now (RespawningPool.prestart)."""
+        return any([s.prestart() for s in self.slots])
+
+    def waiting(self):
+        """The jobs waiting for a slot (read without the queue's lock: RespawningPool._waiting; sched's: not known)."""
+        return len(self._queue[0]) + len(self._queue[1])
 
     @property
     def respawns(self):

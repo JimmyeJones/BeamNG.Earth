@@ -24,6 +24,7 @@ import os
 import threading
 
 import pagesdata
+import staging
 
 log = logging.getLogger("regionaldata")
 
@@ -159,10 +160,20 @@ def cell(ds, x, y):
         got = _state["cells"].get(key)
     if got is not None:
         return got
-    body = _fetch(f"{ds}/{x}_{y}.json.gz")
-    if body is None:
-        return None
-    got = tuple(json.loads(gzip.decompress(body).decode("utf-8")))
+    rel = f"{ds}/{x}_{y}.json.gz"
+    for again in (False, True):
+        body = _fetch(rel)
+        if body is None:
+            return None
+        try:
+            got = tuple(json.loads(gzip.decompress(body).decode("utf-8")))
+            break
+        except staging.DAMAGED as e:
+            # (a damaged copy on the disk: fetched again, once; kept, the cell's rows failed every tile for good)
+            log.warning("regional data %s: %s: %s", rel, type(e).__name__, e)
+            if again or _local() is not None:
+                return None
+            staging.drop(os.path.join(_build_dir(), rel))
     with _lock:
         if len(_state["cells"]) >= 64:      # (a drive's few cells; a long one forgets the oldest)
             _state["cells"].pop(next(iter(_state["cells"])))

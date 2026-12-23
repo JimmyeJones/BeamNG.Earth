@@ -862,6 +862,9 @@ FIRST_HELPERS = 2           # processes besides the first block's cells' own tha
 FIRST_FANOUT_CPUS = 8       # threads the server's processes may run on (server_threads) for plan_first to hand cells out
 WARM_SPLIT = os.environ.get("BNE_WARM_SPLIT", "on") != "off"     # (Server.warm_roads; off: both lanes plan ahead)
 PLAN_ELSEWHERE_S = 120.0    # s a cell's plans are waited for from there before they are made here after all
+# s before a provisional block's graded one is built again after its worker process died (Connection.graded_block: that
+# many tries more); the second past pools.RESPAWN_S, within which a broken pool is not made again
+GRADED_AGAIN_S = (1.0, poolsmod.RESPAWN_S + 2.0)
 LANE_REQUEST, LANE_PREFETCH = 0, 1     # Server.block_pools: the blocks the mod asks for / the prefetch
 # A block whose deck seat was built from stand-in inputs (seatComplete False) is built again later (Server._hm_done,
 # Connection.roads_refresh): SEAT_RETRY_S after the first such build, 2 ** SEAT_RETRY_SHIFT (4) times longer after each
@@ -923,6 +926,8 @@ STANDIN_AHEAD = int(os.environ.get("BNGE_STANDIN_AHEAD", "3"))
 # BNE_PREFETCH_PROCS sets it.
 PREFETCH_PROCS_CPUS = 12
 PREFETCH_PROCS_GB = 24.0
+# Server.start_workers: the worker processes started as the game begins to load our level (off: by their first jobs)
+START_WORKERS = os.environ.get("BNGE_START_WORKERS", "on").lower() not in ("off", "0", "false", "no")
 
 
 def server_threads():
@@ -2259,8 +2264,9 @@ class Server:
         if same:
             Server.own_game_here(self)
         elif game:
-            Server.save_game_dir(self, game)
-            conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir})
+            saved = Server.save_game_dir(self, game)
+            conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir,
+                       **({"unsaved": True} if saved is None else {})})
 
     def own_game_here(self):
         """A game of our own folder: the folder is right, whatever another game said before it came."""
@@ -2277,13 +2283,14 @@ class Server:
             log.warning("could not save the game's user folder: %s", e)
 
     def save_game_dir(self, game):
-        """game (another folder than ours) saved for the next start; False when that game is a second one beside our
-        own: a game of our folder was here in this run, or a server of its own runs for it."""
+        """game (another folder than ours) saved for the next start: True. False when that game is a second one beside
+        our own: a game of our folder was here in this run, or a server of its own runs for it. None when it could not
+        be saved (the app's settings folder read-only, a full drive): the next start would use the old folder again."""
         if self.__dict__.get("own_game") or serverport.held(serverport.folder(game)):
             log.info("a game of another user folder (%s) came to this server, which works for %s", game, self.user_dir)
             return False
         log.error("the game's user folder is %s, but this server writes into %s: the game cannot find the world's "
-                  "files (GitHub #770); the next start uses the game's folder", game, self.user_dir)
+                  "files (GitHub #770)", game, self.user_dir)
         try:
             apppaths, _ = _app_modules()
             before = apppaths.app_settings().get("gameUserDir")
@@ -2292,20 +2299,22 @@ class Server:
                 self.__dict__.setdefault("dir_saved", (before, game))
                 self.dir_saved = (self.dir_saved[0], game)
         except Exception as e:
-            log.warning("could not save the game's user folder: %s", e)
+            log.error("could not save the game's user folder, so the next start would use the old one again: %s", e)
+            return None
+        log.info("the next start uses the game's folder")
         return True
 
     def other_game(self, game_path):
         """The answer to a game that found us but not our id in its folder ('server_who' with its userPath): "same" our
         folder, "moved" another one, saved for the next start (check_user_dir), "other" a second game's, "unknown" a
-        path we cannot see. Off the loop: it may ask a server."""
+        path we cannot see, "unsaved" another one that could not be saved. Off the loop: it may ask a server."""
         game, same = _game_user_dir(self.user_dir, game_path)
         if same or not game:
             return "same" if same else "unknown"
         theirs = serverport.read(serverport.folder(game))
         if theirs and serverport.ask(theirs[0], timeout=2.0) == ("new", theirs[1]):     # (a drive without locks)
             return "other"
-        return "moved" if Server.save_game_dir(self, game) else "other"
+        return {True: "moved", False: "other", None: "unsaved"}[Server.save_game_dir(self, game)]
 
     def claim_sessions(self, conn, sessions):
         """hello / pose `sessions` of a connection: the session folders whose files the game's objects
@@ -4072,6 +4081,7 @@ class Server:
             items, _custom = buildingsmod.road_tile_items(anchor.frame, tx, ty, self.mapdata, elev,
                                                  decks=blockworker._tile_decks(anchor.bridges, cells, tx, ty)
                                                  + blockworker._tile_decks(anchor.tunnels, cells, tx, ty), skip=skip,
+                                                 open_floors=blockworker._tile_open_floors(anchor.tunnels, cells, tx, ty),
                                                  cache_dir=os.path.dirname(self.out_dir), urban_fn=urban,
                                                  widths=self.road_widths, left_hand=self.left_hand(anchor))
             _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
@@ -4935,6 +4945,26 @@ class Server:
                  "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
 
+    def first_reads(self, anchor, cx, cy):
+        """The elevation tiles and land cover the road plans of a teleport's first block's cells will read, fetched
+        ahead in a thread of its own (firstreads.run) until the place is left. The thread, or None (no grading,
+        --offline)."""
+        if not self.grading or self.mapdata is None or getattr(self.net, "offline_flag", False):
+            return None
+        import firstreads
+        half = self.layout.block * heightmap.SQUARE / 2
+
+        def run():
+            try:
+                firstreads.run(self.mapdata, self.dem, blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, half),
+                               gradingmod.PROFILE_ZOOM, lambda: self.is_abandoned(anchor.id),
+                               cover=self.surface is not None)
+            except Exception as e:      # (the head start alone)
+                log.debug("anchor %d: first reads: %s: %s", anchor.id, type(e).__name__, e)
+        t = threading.Thread(target=run, name="first-reads", daemon=True)
+        t.start()
+        return t
+
     def first_roads_due(self):
         """Does a player wait for a new place's ground and first road tiles now (a teleport asked for, a place being
         prepared, the ground under the car not final, or a road tile within CATCHUP_ROADS_M of it still to come)? From
@@ -5207,6 +5237,30 @@ class Server:
             except OSError:
                 pass
             return False
+
+    def start_workers(self):
+        """The worker processes a teleport needs, started while the game loads our level (the mod's 'level_loading'):
+        each takes 2-9 s to its first job, and on a small machine all were started by the level start's teleport itself,
+        the player waiting for them; a desktop's second prefetch process came a minute later still, with a block
+        waiting for it (2026-12-23). The same processes as before, sooner; none in the menu or on another map. In a
+        thread of its own (making a process waits for the system)."""
+        pools = []
+        for p in [bp[0] for bp in self.block_pools] + [self.road_pool, self.far_pool, getattr(self, "photo_pool", None)]:
+            if hasattr(p, "prestart") and not any(p is q for q in pools):
+                pools.append(p)
+        if not (START_WORKERS and pools):
+            return None
+
+        def run():
+            t0 = time.monotonic()
+            try:
+                n = sum(bool(p.prestart()) for p in pools)
+                log.info("level loading: %d of %d worker pools started (%.1f s)", n, len(pools), time.monotonic() - t0)
+            except Exception as e:      # (the head start alone; a pool being shut down)
+                log.info("level loading: worker processes not started: %s: %s", type(e).__name__, e)
+        t = threading.Thread(target=run, name="start-workers", daemon=True)
+        t.start()
+        return t
 
     def is_abandoned(self, aid):
         """Did a teleport leave anchor aid (abandoned: its queued work is not wanted)?"""
@@ -8909,6 +8963,11 @@ class Server:
             # a restore writes the slot, or a delete of its old files runs: asked again once that is done (the
             # restored record then serves it, else a build starts), never a second writer meanwhile (farowner O3)
             fut = farowner.after(self, ck, lambda: self.tile(anchor, tile, shield=False))
+        elif prev is None and (failed := self._far_failed(ck)) is not None:
+            f = loop.create_future()        # (its last build failed a moment ago: FAR_FAIL_S)
+            f.set_exception(failed)
+            f.exception()
+            return f
         else:
             try:
                 lease = farowner.start(self, ck, "build", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
@@ -9000,6 +9059,43 @@ class Server:
             for old in list(itertools.islice(d, len(d) - LOD_ERRS_MAX * 3 // 4)):
                 del d[old]
 
+    def _far_failed(self, ck):
+        """The exception of far tile slot ck's last build while its next try is not due yet, or None."""
+        e = self.__dict__.get("far_fails", {}).get(ck)
+        return e[1] if e is not None and time.monotonic() < e[2] else None
+
+    def _far_fail(self, ck, exc):
+        """Event loop: a build of far tile slot ck failed (it has no record): not again before its wait is over
+        (FAR_FAIL_S), then asked for again by whoever still wants it. Not a build that never ran to its end (its anchor
+        gone, a worker process that ended)."""
+        if isinstance(exc, (farowner.AnchorGone, concurrent.futures.BrokenExecutor)):
+            return
+        fails = self.__dict__.setdefault("far_fails", {})
+        n = fails[ck][0] + 1 if ck in fails else 1
+        top = FAR_FAIL_OFFLINE_MAX_S if getattr(getattr(self, "net", None), "offline", False) else FAR_FAIL_MAX_S
+        wait = min(FAR_FAIL_S * 2 ** min(n - 1, 20), top)
+        fails[ck] = (n, exc, time.monotonic() + wait)
+        try:
+            exc.far_try = (n, wait)
+        except AttributeError:
+            pass
+        self.loop.call_later(wait, self._far_try_again, ck, exc)
+
+    def _far_try_again(self, ck, exc):
+        """Event loop: slot ck's wait after its failed build (exc) is over: the connections it is missing for ask again.
+        The count of its tries stays FAR_FAIL_KEEP_S more: a swap's regroup empties every connection's failed set, so
+        nobody missing it now does not mean that nobody asks for it next (forgotten here, it began at try 1 again)."""
+        fails = self.__dict__.get("far_fails", {})
+        if ck not in fails or fails[ck][1] is not exc:
+            return
+        fails[ck] = (fails[ck][0], exc, 0.0)
+        exc.__traceback__ = None
+        self.loop.call_later(FAR_FAIL_KEEP_S, lambda: fails.pop(ck, None) if ck in fails and fails[ck][1] is exc else None)
+        for c in list(self.connections):
+            if ck[0] in (GLOBAL_AID, c.active) and ck[1] in getattr(c, "failed", ()):
+                c._regroup()
+                c.wake.set()
+
     def _tile_done(self, ck, fut, lease):
         """Event loop: a write of slot ck under lease done (fut: its TileInfo). Released first, and only a lease that
         still holds the slot publishes (farowner O2): a finished writer whose lease went changes nothing."""
@@ -9023,8 +9119,11 @@ class Server:
                 prev.retex_repeat += 1
             if moved and prev is not None and prev.stale:   # (its last texture, marked stale meanwhile: queued now)
                 self.retex_request(ck)
+            if prev is None and not fut.cancelled():
+                self._far_fail(ck, fut.exception())
             self._far_redo(lease)
             return
+        self.__dict__.get("far_fails", {}).pop(ck, None)
         before = self.tiles.get(ck)
         info = self.tiles[ck] = fut.result()
         if before is not None and before is not info:
@@ -9878,9 +9977,40 @@ ANCHOR_TILE_FILES = ("roads", "road", "walks", "walkcol", "deck", "bld", "bldcol
                      "rs", "rx", "rail", "railcol", "tunnel", "buscol")
 
 
+# A far tile whose build failed is built again after FAR_FAIL_S, doubling to FAR_FAIL_MAX_S (offline, where the same read
+# fails again: FAR_FAIL_OFFLINE_MAX_S). FarState forgets a failed tile at every regroup, so each tile the game took
+# started the failed one again: 60-107 whole builds of one tile in one offline visit, each with a traceback in the log;
+# and once the rest was shown nothing asked for it any more: its place stayed as it was until the player moved on.
+FAR_FAIL_S = 2.0
+FAR_FAIL_MAX_S = 60.0
+FAR_FAIL_OFFLINE_MAX_S = 600.0
+FAR_FAIL_KEEP_S = 900.0         # (a failed tile nobody asked for again this long after its wait: its tries forgotten)
+
+
+class _FarLog:
+    """The log as FarState sees it: a failed build said once (Server.tile answers with the same exception until the
+    next try), its traceback the first time only."""
+
+    def __getattr__(self, name):
+        return getattr(log, name)
+
+    def error(self, msg, *args, exc_info=None):
+        exc = args[-1] if args else None
+        n, wait = getattr(exc, "far_try", (1, None))
+        if wait is not None:
+            if getattr(exc, "far_said", False):
+                return
+            exc.far_said = True
+            msg += " (try %d, the next in %.0f s)"
+            args += (n, wait)
+        log.error(msg, *args, exc_info=exc_info if n == 1 else None)
+        if wait is not None:
+            exc.__traceback__ = None        # (kept until its next try: not with every frame, and its arrays, of the build)
+
+
 def _far_cfg():
     """earthfast.FarState's constants and callables (Connection.far)."""
-    return {"log": log, "monotonic": lambda: time.monotonic(), "tile_of": farfield.tile_of,
+    return {"log": _FarLog(), "monotonic": lambda: time.monotonic(), "tile_of": farfield.tile_of,
             "group_deltas": farfield.group_deltas, "slot_number": matslotsmod.MatSlots.number,
             "delta_margin": DELTA_MARGIN, "global_aid": GLOBAL_AID, "imagery_prefetch": IMAGERY_PREFETCH,
             "prefetch_spare": IMAGERY_PREFETCH_SPARE, "prefetch_again": PREFETCH_AGAIN_S,
@@ -11954,6 +12084,8 @@ class Connection:
             _perf(self.s).on_setup(msg.get("setup"))      # the machine and settings, once a connection
         elif kind == "perf_summary":            # ... and a 5-minute window of frame times, scene and world generation
             _perf(self.s).on_summary(msg.get("summary"))
+        elif kind == "level_loading":           # our level begins to load: its teleport comes at the end of that
+            self.s.start_workers()
         elif kind == "world_reset":             # the mod's level started again after another one (the level took
             self.release_legacy_terrain()
             self.forget_world()                 # every tile): all sent again
@@ -12615,6 +12747,8 @@ class Connection:
                 log.warning("anchor %d: coarse far field ahead: %s: %s", anchor.id, type(e).__name__, e)
         # (the map data the first block's grading and the road tiles will ask for, fetched meanwhile)
         asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.warm_place, anchor, cx, cy)
+        if teleport:        # (and what the plans of its first cells read one after another otherwise)
+            self.s.first_reads(anchor, cx, cy)
         if teleport:        # (and the shared decision archives' blocks there: the planning reads them from the disk)
             asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.decisions_prefetch, lat, lon)
         self.status(f"Building terrain at {lat:.5f}, {lon:.5f}...")
@@ -12711,6 +12845,28 @@ class Connection:
         log.info("anchor %d: in a tunnel at (%.0f, %.0f), its floor %.1f under the ground %.1f", anchor.id, e, n, z, gz)
         self.send({"type": "tunnel_floor", "anchorId": anchor.id, "floorZ": z, "x": round(e, 3), "y": round(n, 3)})
 
+    async def graded_block(self, anchor, cx, cy, job=None):
+        """The graded block a provisional one stands in for (job: its build when one runs already), built again when
+        its worker process died: at most len(GRADED_AGAIN_S) times, after those waits, and not for a place left
+        (pools.Abandoned). Nothing else asks for it: the ungraded ground stayed for the session (2026-12-23). A block
+        whose worker dies every time is given up on: raises, the player told once."""
+        key = (anchor.id, cx, cy)
+        for wait in (*GRADED_AGAIN_S, None):
+            try:
+                return await (self.s.terrain(anchor, cx, cy) if job is None else asyncio.shield(job))
+            except poolsmod.BrokenProcessPool as e:
+                if wait is None:
+                    if not self.__dict__.get("graded_told"):
+                        self.graded_told = True
+                        self.status("The ground here could not be finished: roads may not lie flat on it. Teleporting "
+                                    "here again builds it anew.")
+                    raise
+                log.warning("graded block %s: its worker process died (%s): built again in %.0f s", key, e, wait)
+            job = None
+            await asyncio.sleep(wait)
+            if self.closing or self.s.anchors.get(anchor.id) is not anchor or Server.is_abandoned(self.s, anchor.id):
+                raise poolsmod.Abandoned(f"block {key}: its place was left")
+
     async def refine_first(self, anchor, cx, cy, provisional, t0):
         """The graded first block (roads levelled, tunnels, the sea floor) in place of the provisional one: built as
         any block, sent as terrain_refresh (the mod swaps it in while that block is still its own). The provisional
@@ -12719,7 +12875,7 @@ class Connection:
         info = None
         self.refining.add(key)              # (the loading line's ground: send_progress)
         try:
-            info = await self.s.terrain(anchor, cx, cy)
+            info = await self.graded_block(anchor, cx, cy)
         except poolsmod.Abandoned:
             log.info("graded first block %s dropped: a teleport left it", key)
             return
@@ -12859,7 +13015,7 @@ class Connection:
         key = (anchor.id, cx, cy)
         info = None
         try:
-            info = await asyncio.shield(job)
+            info = await self.graded_block(anchor, cx, cy, job)
         except poolsmod.Abandoned:
             log.info("graded block %s not built (no longer wanted): the provisional one stays", key)
             return
@@ -14765,7 +14921,7 @@ async def main_async(args, restart=None):
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
                                 logging.getLogger().level, airports_run, args.sea == "on", NICE_FAR,
-                                roadsmod.ROADS_IN_GROUND))
+                                roadsmod.ROADS_IN_GROUND, False, "off", args.surface == "on"))
         # the processes beyond the driving ones (the 3D map, the loading boost: Server.far_limit) only while used
         # (pools.ElasticPool; BNGE_FAR_ELASTIC=off: all of them for the session, as from 1.9.0 to 1.9.1)
         far_pool = (poolsmod.ElasticPool("far tile", far_base, far_n - far_base, **far_kw)

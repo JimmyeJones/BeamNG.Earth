@@ -37,13 +37,38 @@ local function world()
     env.obj = { getId = function() return id end,
       queueGameEngineLua = function(_, s) queue[#queue + 1] = s end }
     local state = { steering = 0, throttle = 0, brake = 0, parkingbrake = 0 }
-    env.input = { lastInputs = {}, event = function(k, v, _, _, _, _, source)
+    env.FILTER_KBD, env.FILTER_PAD, env.FILTER_DIRECT = 0, 1, 2
+    env.input = { state = { parkingbrake = { val = 0 } }, lastInputs = {}, event = function(k, v, _, _, _, _, source)
       source = source or 'local'
+      if k == 'parkingbrake' then env.input.state.parkingbrake.val = v end
       env.input.lastInputs[source] = env.input.lastInputs[source] or {}
       env.input.lastInputs[source][k] = v
       state[k] = v
     end }
+    -- (stock input.lua: no word of it in lastInputs)
+    env.input.toggleEvent = function(k)
+      local s = env.input.state[k]
+      s.val = s.val > 0.5 and 0 or 1
+      state[k] = s.val
+    end
+    -- (stock vehicleController.lua's smartParkingBrake: its own calls go to the local function, as there)
+    local function smart(v, filter, axis)
+      filter = filter or 2
+      local isAxis = filter == 2 or filter == 1
+      if axis ~= nil then isAxis = axis end
+      if math.abs(w.speed) > 2.8 or isAxis then env.input.event('parkingbrake', v, filter)
+      elseif v > 0.5 then env.input.toggleEvent('parkingbrake') end
+    end
+    env.controller = { mainController = { smartParkingBrake = smart } }
     c.state = state
+    function c.space(v) env.controller.mainController.smartParkingBrake(v, 0) end      -- (the action's command)
+    function c.p() env.input.toggleEvent('parkingbrake') end
+    -- (main.lua onVehicleReset: the extensions, input.reset, then the parking brake on by the controller itself)
+    function c.reset()
+      if env.beamngEarth_autodrive then env.beamngEarth_autodrive.onReset() end
+      env.input.lastInputs = {}
+      smart(1)
+    end
     function c.press(k, v) env.input.event(k, v) end
     local function drive(s, t, b, p)
       for k, v in pairs({ steering = s, throttle = t, brake = b, parkingbrake = p }) do
@@ -195,6 +220,104 @@ do
   c.veh:queueLuaCommand("beamngEarth_autodrive.drive({'b','c','d'}, 1, true, nil, 0.3)")
   w.run(2)
   T.check(not w.gps.autodrive() and c.env.ai.mode == 'disabled' and c.state.brake == 1, 'a path sent meanwhile does not take the car back')
+end
+
+-- a vehicle reset (R, or Autodrive's own recovery) empties the game's record of the player's inputs: the same wheel angle
+-- or held pedal reported again afterwards is nothing new
+do
+  for _, k in ipairs({ 'steering', 'throttle' }) do
+    local w = world()
+    local c = w.car(1)
+    c.press(k, 0.5)
+    w.gps.setDestination(0, 0.05); w.gps.startAutodrive(); w.run(3)
+    c.reset()
+    w.run(1)
+    c.press(k, 0.51); w.run(1)
+    T.check(w.gps.autodrive() and c.env.ai.mode == 'manual', k .. ' held through a reset: not a takeover')
+    c.press(k, 0); w.run(0.3); c.press(k, 1); w.run(1)
+    T.check(not w.gps.autodrive(), k .. ' ... moved anew it is')
+  end
+  -- an earlier drive's inputs are not kept for the next one
+  local w, c = driving()
+  c.press('brake', 1); w.run(1)
+  c.env.input.lastInputs = {}
+  w.gps.startAutodrive(); w.run(1)
+  T.check(w.gps.autodrive(), 'started again after a reset')
+  c.press('brake', 1); w.run(1)
+  T.check(not w.gps.autodrive(), '... the brake takes over at the first press')
+end
+
+-- the parking brake: the player's keys take over (Space, P: a toggle the game keeps no record of), the car's own
+-- controllers do not (each spawn and reset, the ignition off, low air pressure, a loader's pump off)
+do
+  local w, c = driving()
+  c.p(); w.run(0.2)
+  T.check(c.env.ai.mode == 'disabled' and c.state.parkingbrake == 1, 'P: the AI off, the parking brake on')
+  w.run(2)
+  T.check(not w.gps.autodrive() and c.state.parkingbrake == 1 and w.said('you are driving'), 'P: stays on, said')
+  c.p(); T.check(c.state.parkingbrake == 0, '... P again lets it go')
+  w.gps.startAutodrive(); w.run(2)
+  T.check(w.gps.autodrive(), '... started again')
+  c.space(1); w.run(0.2)
+  T.check(c.env.ai.mode == 'disabled' and c.state.parkingbrake == 1, '... Space takes over too')
+  c.space(0); w.run(1)
+  T.check(not w.gps.autodrive() and c.state.parkingbrake == 0, '... let go')
+  w, c = driving()
+  w.moving, w.speed = false, 0
+  c.space(1); w.run(0.2); c.space(0); w.run(1)
+  T.check(not w.gps.autodrive() and c.state.parkingbrake == 1, 'Space at a standstill: a toggle, stays on')
+  w, c = driving()
+  w.ready = false; w.run(1)
+  c.p(); w.run(1)
+  T.check(not w.gps.autodrive() and c.state.parkingbrake == 1, 'P while held')
+  w, c = driving()
+  c.space(1); c.space(0); w.run(1)
+  T.check(not w.gps.autodrive() and c.state.parkingbrake == 0, 'a tap within a frame: taken over, not left on')
+  w, c = driving()
+  c.reset(); w.run(1)
+  T.check(w.gps.autodrive() and not w.said('you are driving'), 'a reset puts the parking brake on: not the player')
+  c.p(); w.run(1)
+  T.check(not w.gps.autodrive(), '... P after it is')
+  w, c = driving()
+  for _ = 1, 40 do c.env.controller.mainController.smartParkingBrake(1, 2, true); w.run(0.05) end
+  T.check(w.gps.autodrive() and not w.said('you are driving'), 'low air pressure (airbrakes.lua, hydraulicPumpBrake.lua): not the player')
+  c.env.controller.mainController.smartParkingBrake(0, 2, false); w.run(1)
+  T.check(w.gps.autodrive() and c.env.ai.mode == 'manual', '... pressure back: Autodrive drives on')
+  c.space(1); w.run(1)
+  T.check(not w.gps.autodrive(), '... Space then takes over')
+  -- held since before the start (an analog handbrake): not a takeover until pulled anew
+  w, c = driving(); w.gps.setAutodrive(false); w.run(1)
+  c.env.controller.mainController.smartParkingBrake(0.6, 2); w.run(0.2)
+  w.gps.startAutodrive(); w.run(1)
+  c.env.controller.mainController.smartParkingBrake(0.61, 2); w.run(1)
+  T.check(w.gps.autodrive(), 'an analog handbrake held since before the start')
+  c.env.controller.mainController.smartParkingBrake(0, 2); c.env.controller.mainController.smartParkingBrake(0.7, 2); w.run(1)
+  T.check(not w.gps.autodrive() and c.state.parkingbrake == 0.7, '... pulled anew')
+end
+
+-- the car's own post-crash brake (stock controller) pulls the parking brake as if the player had
+do
+  local w, c = driving()
+  c.env.electrics = { values = { postCrashBrakeTriggered = 1 } }
+  c.press('parkingbrake', 1); w.run(1)
+  T.check(w.gps.autodrive() and not w.said('you are driving'), "the car's post-crash brake is not the player")
+  c.press('parkingbrake', 0); c.env.electrics.values.postCrashBrakeTriggered = nil; w.run(1)
+  T.check(w.gps.autodrive() and c.env.ai.mode == 'manual', '... let go: Autodrive drives on')
+  c.press('parkingbrake', 1); w.run(1)
+  T.check(not w.gps.autodrive() and w.said('you are driving'), '... the player pulls it: taken over')
+end
+
+-- the game paused for a while (the 3D map) with no loaded road: that time is no wait to tell about
+do
+  local w = driving()
+  w.ready = false; w.run(1)
+  be = { getPhysicsRunning = function() return false end }
+  w.moving, w.speed = false, 0
+  w.run(12)
+  T.check(w.gps.autodrive() and not w.said('Autodrive waits'), 'paused: no "Autodrive waits"')
+  be = nil
+  w.run(9)
+  T.check(w.said('Autodrive waits'), '... said once the game has run on that long')
 end
 
 -- held while the world is late: said once; the player can still take over; it goes on by itself

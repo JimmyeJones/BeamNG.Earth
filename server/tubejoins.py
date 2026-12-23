@@ -48,6 +48,8 @@ CAP_REACH_M = 1.0       # m a tube is taken on past its end where another's end 
 SEAM_LANE_M = 2.4       # m of floor a narrower tube keeps from its centre line to the seam with a wider one (seams)
 TIE_MIN_M = 0.05        # m of height between two tunnels' floors in each other's lanes made one (lowered) ...
 TIE_M = 2.0             # ... up to this: more is one passing over the other
+TIE_DEEP_M = 6.0        # ... or up to this where the lower one is buried under a city (subsea.buried, "deep"): no room for a
+                        # tube over its own, and no road goes over it there but at the ground
 PASS_M = 3.0            # two that come this far apart while their lanes still overlap: a ramp going over, none of it lowered
 TIE_EASE_M = 8.0        # m the lowering is eased over
 TIE_GRADE = 0.06        # the most the lower floor's way down adds to its slope
@@ -408,14 +410,14 @@ def _eased(s, v):
     return dnp.interp(s, g, np.maximum((got * w).sum(1) / w.sum(), 0.0))
 
 
-def _merging(on, dz):
-    """on (k,) without its runs where one part comes to pass over the other (more than PASS_M). Pure."""
+def _merging(on, dz, most=PASS_M):
+    """on (k,) without its runs where one part comes to pass over the other (more than most). Pure."""
     out, i = on.copy(), 0
     while i < len(on):
         j = i
         while j < len(on) and on[j]:
             j += 1
-        if j > i and np.abs(dz[i:j]).max() > PASS_M:
+        if j > i and np.abs(dz[i:j]).max() > most:
             out[i:j] = False
         i = j + 1
     return out
@@ -426,7 +428,8 @@ def lowered(parts):
     part's floor is the hull of the ground along its own line, and two that merge between their ends met with a step of
     a metre across the lanes (under the Porte Maillot). The higher one comes down (never up: the cover stays), at
     TIE_GRADE at most besides its own slope, eased over TIE_EASE_M. parts: [{"xy" (k, 2), "z" (k,), "shut" (k,) bool: a tube there, "w": its
-    width, "level", "ends": (node, node), "free": (its start may move, its end)}]; the ends at one node move as one.
+    width, "level", "ends": (node, node), "free": (its start may move, its end), "deep": TIE_DEEP_M for TIE_M over it}]; the
+    ends at one node move as one.
     Not where another part passes under it with no room for it. Pure."""
     n = len(parts)
     arcs = [_arc(np.asarray(p["xy"], np.float64)[:, :2]) for p in parts]
@@ -446,13 +449,14 @@ def lowered(parts):
             on = beside & (d < reach - 2 * LANE_IN_M)
             if on.any():
                 near.append((i, j, xa, xb, on, shut | np.asarray(a["shut"], bool), np.asarray(a["z"]) - z))
-    ties = [_merging(on, dz) & sh & (dz > TIE_MIN_M) & (dz <= TIE_M) & (parts[i]["level"] == parts[j]["level"])
-            for i, j, _xa, _xb, on, sh, dz in near]
+    most = [TIE_DEEP_M if parts[q[1]].get("deep") and not parts[q[0]].get("deep") else TIE_M for q in near]
+    ties = [_merging(on, dz, max(PASS_M, m)) & sh & (dz > TIE_MIN_M) & (dz <= m) & (parts[i]["level"] == parts[j]["level"])
+            for (i, j, _xa, _xb, on, sh, dz), m in zip(near, most)]
     if not any(m.any() for m in ties):
         return low
     room = [np.full(len(z), np.inf) for z in low]
-    for i, j, _xa, _xb, on, _sh, dz in near:
-        under = on & (dz > TIE_M)
+    for (i, j, _xa, _xb, on, _sh, dz), m in zip(near, most):
+        under = on & (dz > m)
         room[i][under] = np.minimum(room[i][under], np.maximum(dz[under] - OPEN_H - 1.5, 0.0))
     for i, p in enumerate(parts):
         for e in (0, 1):

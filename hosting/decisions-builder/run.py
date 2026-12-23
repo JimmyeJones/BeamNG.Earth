@@ -43,7 +43,6 @@ tools/build_lidarz.py too.
 """
 import argparse
 import datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -56,6 +55,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+
+try:
+    import fcntl
+except ImportError:         # (Windows: the tests and a scratch build there; the service runs on Linux)
+    fcntl = None
+    import msvcrt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME_DIR = HERE                         # (the builder's folder: runs/, gen/, cache/, .lock; tests point it elsewhere)
@@ -154,7 +159,20 @@ def native():
     return int(getattr(fast._ef, "VERSION", 0))
 
 
+def lock_nb(fd):
+    """fd's OS lock taken now, or OSError. (Windows: its first byte, this process's alone: the children do not hold it.)"""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    else:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+
 def fsync_dir(d):
+    """d's entries on the disk. Nothing on Windows: a folder cannot be opened there (os.open: PermissionError) and has
+    no fsync; the files' own fsyncs stand."""
+    if os.name == "nt":
+        return
     fd = os.open(d, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -223,7 +241,7 @@ class Ctx:
         os.makedirs(self.root, exist_ok=True)
         fd = os.open(os.path.join(self.root, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_nb(fd)
         except OSError:
             os.close(fd)
             raise Stop(EXIT_USAGE, f"{self.root}/.lock is held by another command (or its children)")
@@ -282,8 +300,8 @@ def tool(c, args, env):
     """tools/build_decisions.py <args> in the pinned checkout, the lock's fd inherited (an orphan keeps the lock);
     its stdout echoed and returned. (exit code, stdout)."""
     cmd = [PY, os.path.join(SRC, "tools", "build_decisions.py")] + list(args)
-    fds = (c.lock_fd,) if c.lock_fd is not None else ()
-    p = subprocess.Popen(cmd, env=env, cwd=c.root, pass_fds=fds, stdout=subprocess.PIPE, text=True)
+    fds = {"pass_fds": (c.lock_fd,)} if c.lock_fd is not None and fcntl is not None else {}     # (Windows: has none)
+    p = subprocess.Popen(cmd, env=env, cwd=c.root, **fds, stdout=subprocess.PIPE, text=True)
     out = []
     for line in p.stdout:
         print(line, end="", flush=True)

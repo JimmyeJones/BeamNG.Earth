@@ -61,8 +61,17 @@ LOW_ROAD_SHORE_M = 32.0         # m: a point farther than LOW_ROAD_NEAR_M with s
 # as water).
 LOW_ROAD_NEAR_M = SEA_TILE_FLOOR / SEA_FLOOR_K      # (1024 m: farther, the floor is coarser than SEA_TILE_FLOOR)
 LOW_ROAD_FLOOR_M = 16.0
-LOW_ROAD_PAD_M = 6.0            # m: the points are a centreline's every LOW_ROAD_STEP_M (half a carriageway and the
-                                # gap between two points)
+LOW_ROAD_PAD_M = 8.0            # m: the points are a centreline's every LOW_ROAD_STEP_M: half a motorway's carriageway
+                                # (7 m) and the tiles' overlap (sea.lua TILE_OVERLAP_M: 0.5 m a side). 6 m left a
+                                # motorway's outer edge in 1.8 m of water where its cut runs along the shore (the
+                                # Monitor-Merrimac tunnel's south approach, 36.94708, -76.40495, 2026-12-23)
+# ... and a road dug under the sea (graded DUG_M or more under the raw DEM, and more than LOW_ROAD_M under the sea: a
+# tunnel's way in) keeps its notch as far as low roads are looked for, its tiles split to DUG_FLOOR_M: from 1000-1200 m
+# on the coarse tiles covered the way into the Chesapeake Bay tunnels, up to 3 m over the road, while the terrain block
+# (reaching 1.4 km and more ahead) still showed the cut from the air, 2026-12-23. Roads in a polder lie as the DEM has
+# them: not dug, no more tiles.
+DUG_M = 1.0
+DUG_FLOOR_M = 32.0              # (nearer than LOW_ROAD_NEAR_M LOW_ROAD_FLOOR_M, as for every low road)
 LOW_ROAD_WAIT_M = 2 * PLAN_SQUARE   # m: a low road point this near the player on a map cell whose roads are not planned
                                 # yet (graded as the raw DEM) leaves the plan incomplete: made again (earthd sea_tiles)
 LOW_ROAD_RAW_M = 5.0            # m: only the points whose raw DEM (raw_at) is under the sea plus this are graded
@@ -166,22 +175,27 @@ def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RA
     graded, a cutting's road) lies under the sea, or less than LOW_ROAD_ABOVE_M above it, and that are not on the sea (sea_at(lat, lon) ->
     bool; a road on a pier the DEM has as water is sea), nor, farther than LOW_ROAD_NEAR_M, within LOW_ROAD_SHORE_M of
     it. raw ((n,): the raw DEM at pts, cheaper than ground_at; optional): only the points under SEA_E + LOW_ROAD_RAW_M
-    there are graded."""
+    there are graded, and those dug under the sea (DUG_M) are kept however near the sea is. -> (n, 3): x, y, 1 where dug."""
     pts = np.asarray(pts, np.float64).reshape(-1, 2)
     keep = dnp.hypot(pts[:, 0] - x, pts[:, 1] - y) <= radius
     if raw is not None:
         keep &= np.asarray(raw, np.float64).reshape(-1) < SEA_E + LOW_ROAD_RAW_M
     q = pts[keep]
     if not len(q):
-        return q
+        return np.zeros((0, 3))
     la, lo, _ = frame.enu_to_geodetic(q[:, 0], q[:, 1], np.zeros(len(q)))
     la, lo = np.asarray(la, np.float64).reshape(-1), np.asarray(lo, np.float64).reshape(-1)
-    q = q[np.asarray(ground_at(la, lo), np.float64).reshape(-1) < SEA_E + LOW_ROAD_ABOVE_M]
+    g = np.asarray(ground_at(la, lo), np.float64).reshape(-1)
+    dug = np.zeros(len(q), bool)
+    if raw is not None:
+        dug = (g < SEA_E - LOW_ROAD_M) & (g <= np.asarray(raw, np.float64).reshape(-1)[keep] - DUG_M)
+    q = np.c_[q, dug][g < SEA_E + LOW_ROAD_ABOVE_M]
     d = LOW_ROAD_SHORE_M
     for dx, dy in ((0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d), (.7 * d, .7 * d), (-.7 * d, .7 * d),
                    (.7 * d, -.7 * d), (-.7 * d, -.7 * d)):
         # (the shore's ring only past LOW_ROAD_NEAR_M; the point itself everywhere)
-        ask = np.ones(len(q), bool) if dx == dy == 0.0 else dnp.hypot(q[:, 0] - x, q[:, 1] - y) > LOW_ROAD_NEAR_M
+        ask = np.ones(len(q), bool) if dx == dy == 0.0 else ((dnp.hypot(q[:, 0] - x, q[:, 1] - y) > LOW_ROAD_NEAR_M)
+                                                            & (q[:, 2] == 0.0))
         if not ask.any():
             continue
         a, b, _ = frame.enu_to_geodetic(q[ask, 0] + dx, q[ask, 1] + dy, np.zeros(int(ask.sum())))
@@ -224,7 +238,7 @@ def plan(frame, x, y, sea_at, radius=None, ground_at=None, low_roads_xy=None):
     def low_roads():
         if low_pts[0] is None and callable(low_roads_xy):
             got = low_roads_xy()
-            low_pts[0] = np.zeros((0, 2)) if got is None else got
+            low_pts[0] = np.zeros((0, 3)) if got is None else got
         return low_pts[0]
     keep = []
     todo = list(leaves)
@@ -253,6 +267,9 @@ def plan(frame, x, y, sea_at, radius=None, ground_at=None, low_roads_xy=None):
                 # split every tile on to 200)
                 road = low_roads_xy is not None and _holds(low_roads(), x0, y0, s, LOW_ROAD_PAD_M)
                 far = SEA_FLOOR_K * _dist(x, y, x0, y0, s)
+                if road and far > DUG_FLOOR_M and low_roads().shape[1] > 2 and _holds(
+                        low_roads()[low_roads()[:, 2] > 0.0], x0, y0, s, LOW_ROAD_PAD_M):
+                    far = DUG_FLOOR_M
                 if lo.mean() <= SEA_FLOOD_SHARE and not road:
                     keep.append((x0, y0, s))
                 elif s / 2 >= max(LOW_ROAD_FLOOR_M if road and w.mean() >= 0.5 else SEA_TILE_FLOOR, far):

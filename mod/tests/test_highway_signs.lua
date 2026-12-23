@@ -150,4 +150,25 @@ T.check(not shapes()[autobahnPath], 'the switch hides Autobahn signs')
 settings.set('highwaySigns',true)
 roads.update(gov,40)
 T.check(shapes()[autobahnPath] ~= nil, 'and shows them again')
+-- a tile's direction boards: their Materials are in use while the tile is there, and go a while after it
+do
+  local ds = require('beamngEarth/dirsigns')
+  local clock = 5000
+  ds._now = function() return clock end
+  files['/t/dirs.json'] = '{ chunks = {}, dirs = { shape = "/t/dirs.cdae", pos = { 20, 30, 0 } }, ' ..
+    'dirs_faces = { bne_dir_x1 = "/t/x1.dds" } }'
+  local board = { anchorId = 40, key = 's1_0', path = '/t/dirs.json', n = 1 }
+  local function pass() for _ = 1, 200 do clock = clock + 1; roads.update(gov, 40) end end
+  roads.onTile(board, 40); roads.onTile(board, 40)       -- (sent twice: one use)
+  pass()
+  T.check(scenetree.findObject('bne_dir_x1') ~= nil, 'the board\'s Material while its tile is there')
+  roads.onDrop({ anchorId = 40, key = 's1_0' })
+  pass()
+  T.check(scenetree.findObject('bne_dir_x1') == nil, 'the tile gone: its Material and picture too')
+  roads.onTile(board, 40); pass()
+  roads.reset()
+  T.check(scenetree.findObject('bne_dir_x1') ~= nil, 'the level left: not while its objects are still there')
+  pass()
+  T.check(scenetree.findObject('bne_dir_x1') == nil, '... but in the next one')
+end
 T.done('test_highway_signs')

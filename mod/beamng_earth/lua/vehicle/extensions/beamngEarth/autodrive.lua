@@ -18,17 +18,68 @@ local seen = {}         -- the player's inputs at the last sample
 -- What the player's own devices last sent (stock input.lua keeps it by source; the AI's is under 'ai').
 local function playerInput(name)
   local l = input and input.lastInputs and input.lastInputs['local']
-  return l and tonumber(l[name]) or 0
+  return l and tonumber(l[name])
 end
-local INPUTS = { 'throttle', 'brake', 'parkingbrake', 'steering' }
-local function look(into)
-  for _, k in ipairs(INPUTS) do into[k] = playerInput(k) end
-  return into
+local INPUTS = { 'throttle', 'brake', 'steering' }
+-- The inputs now; was: the sample before (nil: none). One the game has no record of stays as it was: a vehicle reset (R, or
+-- Autodrive's own recovery) empties the record, and a wheel or a held pedal then reports the same value again.
+local function look(was)
+  local now = {}
+  for _, k in ipairs(INPUTS) do now[k] = playerInput(k) or was and was[k] or 0 end
+  return now
+end
+
+-- The parking brake is told apart where it is pulled, not by its value: the car's own controllers pull it under the
+-- player's name (on every spawn and reset, with the ignition off, on low air pressure, a loader's pump off, after a
+-- crash), and P (parkingbrake_toggle), or Space at a standstill, leaves no record in lastInputs at all. The player's:
+--   mainController.smartParkingBrake(value, filter), the parkingbrake action's command (the controllers that call it
+--     from outside give a third argument; the main controller's own calls go to its local function, not through here);
+--   input.toggleEvent, which only the actions reach;
+--   input.event('parkingbrake'), the other action's command, but not with FILTER_DIRECT (the main controller's own
+--     calls) and not while the post-crash brake acts.
+local hand              -- what the player's parking brake last sent (nil: nothing yet)
+local pulled            -- the player pulled it since Autodrive took the car
+local toggledTo         -- ... with a toggle: what it is now (it has no release)
+local sending = false   -- (giveBack's own events)
+local hooked = setmetatable({}, { __mode = 'k' })
+local function onHand(v)
+  v = tonumber(v) or 0
+  -- (nothing heard before: a full press is one, a part way is an analog lever held since before the start)
+  if want and v > M.PEDAL and (hand and hand <= M.PEDAL or not hand and v >= 1) then pulled = true end
+  hand = v
+end
+local function hookHand()
+  local c = controller and controller.mainController
+  if c and c.smartParkingBrake and not hooked[c] then
+    hooked[c] = true
+    local stock = c.smartParkingBrake
+    c.smartParkingBrake = function(v, filter, axis, ...)
+      if axis == nil then onHand(v) end
+      return stock(v, filter, axis, ...)
+    end
+  end
+  if not input or hooked[input] or not input.event then return end
+  hooked[input] = true
+  local event, toggle = input.event, input.toggleEvent
+  input.event = function(k, v, filter, angle, lock, clock, source, ...)
+    if k == 'parkingbrake' and (source == nil or source == 'local') and not sending and filter ~= (FILTER_DIRECT or 2)
+        and not (electrics and electrics.values and electrics.values.postCrashBrakeTriggered) then
+      onHand(v)
+    end
+    return event(k, v, filter, angle, lock, clock, source, ...)
+  end
+  if toggle then
+    input.toggleEvent = function(k, ...)
+      toggle(k, ...)
+      local s = k == 'parkingbrake' and want and input.state and input.state[k]
+      if s then pulled, toggledTo = true, s.val end
+    end
+  end
 end
 
 -- Pure: the input the player took over with between two samples, or nil.
 function M.takeover(was, now)
-  for i = 1, 3 do
+  for i = 1, 2 do
     local k = INPUTS[i]
     if now[k] > M.PEDAL and was[k] <= M.PEDAL then return k end
   end
@@ -36,7 +87,11 @@ function M.takeover(was, now)
 end
 
 local function mine(mode)
-  if want == nil then look(seen); since = 0 end
+  if want == nil then
+    hookHand()
+    seen = look(); since = 0
+    pulled, toggledTo = nil, nil
+  end
   want = mode
 end
 
@@ -54,17 +109,21 @@ M.onReset = M.reset
 M.onExtensionUnloaded = M.reset
 
 -- The controls the player's again. The AI's last command zeroed them, and a key held down sends nothing new: what the
--- player holds is sent again (the parking brake only when they took over with it).
+-- player holds is sent again (the parking brake only when they took over with it: as held now, or as P left it).
 local function giveBack(how)
   M.reset()
   want = nil
   ai.setMode('disabled')
   if not (input and input.event) then return end
   for _, k in ipairs(INPUTS) do
-    local v = playerInput(k)
-    if v ~= 0 and (k ~= 'parkingbrake' or how == k) then
-      input.event(k, v, math.abs(v) == 1 and (FILTER_KBD or 0) or (FILTER_PAD or 1))
-    end
+    local v = playerInput(k) or 0
+    if v ~= 0 then input.event(k, v, math.abs(v) == 1 and (FILTER_KBD or 0) or (FILTER_PAD or 1)) end
+  end
+  if how == 'parkingbrake' then
+    local v = toggledTo or hand or 0
+    sending = true
+    pcall(input.event, 'parkingbrake', v, v == 1 and (FILTER_KBD or 0) or (FILTER_PAD or 1))
+    sending = false
   end
 end
 
@@ -95,11 +154,11 @@ function M.updateGFX(dt)
     if not want then return end
   end
   since = since + dt
-  if since < M.SAMPLE_S then return end
+  if since < M.SAMPLE_S and not pulled then return end
   since = 0
-  local now = look({})
-  local how = M.takeover(seen, now)
-  seen = now
+  local now = look(seen)
+  local how = pulled and 'parkingbrake' or M.takeover(seen, now)
+  seen, pulled = now, nil
   if how then
     giveBack(how)
     ended('player')

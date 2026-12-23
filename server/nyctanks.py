@@ -26,11 +26,11 @@ import logging
 import os
 import threading
 import time
-import zipfile
 
 import numpy as np
 
 import nycshards
+import staging
 
 log = logging.getLogger("earthd.nyctanks")
 
@@ -77,7 +77,7 @@ def decode(body):
     try:
         with np.load(io.BytesIO(body), allow_pickle=False) as z:
             a = {k: z[k] for k in SHARD_KEYS}
-    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
+    except staging.DAMAGED as e:
         log.warning("nyc tanks shard unreadable: %s", e)
         return {}
     n = len(a["d"])

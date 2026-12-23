@@ -14,7 +14,10 @@ import asyncio
 from contextlib import contextmanager
 import logging
 import os
+import struct
 import threading
+import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import fast
@@ -81,33 +84,92 @@ def read_held(read):
     return _native.staging_read_held(read, READ_WAITS)
 
 
-DAMAGED_NPZ = (OSError, ValueError, EOFError, KeyError)     # (and zipfile.BadZipFile: read_npz)
+# What reading a damaged cache file raises, whatever its format: a power loss or a full disk leaves it empty (EOFError),
+# cut short (zipfile.BadZipFile; a gzip EOFError; struct.error), or of its full size with zeros where the data never
+# reached the disk (ValueError, zlib.error, BadZipFile, KeyError). The one list of them: a reader with its own had a gap
+# each (BadZipFile, EOFError and zlib.error are none of OSError, ValueError or KeyError)
+DAMAGED = (OSError, ValueError, KeyError, IndexError, TypeError, EOFError, zipfile.BadZipFile, zlib.error, struct.error,
+           NotImplementedError, OverflowError)
+
+
+def _same_file(st, path):
+    """Is the file at path still the one st (an os.fstat) was taken of?"""
+    try:
+        now = os.stat(path)
+    except OSError:
+        return False
+    return (now.st_mtime_ns, now.st_size) == (st.st_mtime_ns, st.st_size)
+
+
+def _drop_damaged(path, st, what, e):
+    """The damaged file at path removed, so that it is made again; one another process has written since stays."""
+    log.warning("%s %s damaged (%s: %s): made again", what, path, type(e).__name__, e)
+    if _same_file(st, path):
+        drop(path)                      # (Windows: open elsewhere, it stays; the new one replaces it)
+
+
+def _read_kept(path, read, what):
+    try:
+        fh = open(path, "rb")
+    except FileNotFoundError:
+        return None
+    except OSError as e:                # (held by another process, a virus scanner, no handles left: not damaged, kept)
+        log.debug("%s %s: %s", what, path, e)
+        return None
+    with fh:
+        st = os.fstat(fh.fileno())
+        try:
+            return read(fh)
+        except PermissionError as e:    # (Windows: another process's lock on its bytes)
+            log.debug("%s %s: %s", what, path, e)
+            return None
+        except DAMAGED as e:
+            err = e.with_traceback(None)        # (its frames may hold the file open)
+    _drop_damaged(path, st, what, err)
+    return None
+
+
+def drop(path):
+    """The cache file at path removed, if it can be (a damaged one, made again by the caller)."""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def read_file(path, parse, what="cache file"):
+    """parse(bytes) of the cache file at path, or None when it is missing or damaged: parse raised one of DAMAGED (a
+    file whose parse can tell should raise ValueError). A damaged one is removed, so the caller, which makes a missing
+    file, makes it again: left there it failed every visit for good."""
+    return _read_kept(path, lambda fh: parse(fh.read()), what)
+
+
+def whole(path):
+    """Does the file at path hold data: there, not empty, and not zeros from its start (as a power loss leaves a file
+    whose data never reached the disk)? For files handed on unread (linked into the session, mapped)."""
+    try:
+        with open(path, "rb") as fh:
+            return any(fh.read(16))
+    except OSError:
+        return False
+
+
+def zeroed(data):
+    """Are the bytes data none, or all zeros (whole's test of bytes whose length alone could be checked)?"""
+    return not data or data[0] == 0 and data.count(0) == len(data)
 
 
 def read_npz(path, read, what="cache file"):
-    """read(f) of the npz cache file at path (f: np.load's NpzFile), or None when the file is damaged: empty
-    (EOFError), cut short (zipfile.BadZipFile), zeroed (ValueError) or missing a member (KeyError), as a crash or power
-    loss after its write leaves it. The damaged file is removed so the caller builds it again: unread, it failed every
-    ask for good (telemetry 2026-11-08: the far tiles' EOFError, 313k times in a week from three dev builds, BadZipFile
-    beside it). Opened with its own handle, closed whatever np.load raises (numpy left a damaged file's open, and
-    Windows cannot remove an open file)."""
-    import zipfile
+    """read(f) of the npz cache file at path (f: np.load's NpzFile), or None when the file is missing or damaged
+    (read_file: removed, so the caller builds it again: unread, it failed every ask for good; telemetry 2026-11-08: the
+    far tiles' EOFError, 313k times in a week from three dev builds, BadZipFile beside it). Opened with its own handle,
+    closed whatever np.load raises (numpy left a damaged file's open, and Windows cannot remove an open file)."""
     import numpy as np
-    try:
-        with open(path, "rb") as fh, np.load(fh, allow_pickle=False) as f:
+
+    def npz(fh):
+        with np.load(fh, allow_pickle=False) as f:
             return read(f)
-    except FileNotFoundError:
-        return None
-    except PermissionError as e:        # (Windows: held by another process, a virus scanner: whole, so kept; built anew)
-        log.debug("%s %s: %s", what, path, e)
-        return None
-    except DAMAGED_NPZ + (zipfile.BadZipFile,) as e:
-        log.warning("%s %s damaged (%s: %s): built again", what, path, type(e).__name__, e)
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        return None
+    return _read_kept(path, npz, what)
 
 
 INLINE_MAX = 1 << 20        # bytes: a session file this small or smaller goes inside its message (inline_json)

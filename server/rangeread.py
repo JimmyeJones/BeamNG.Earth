@@ -260,7 +260,8 @@ class RemoteFile:
             return None
         # a damaged block (a crash after os.replace but before the data reached the disk leaves it
         # short or empty): refetched. Without the file's size only a full block can be checked.
-        if len(b) != (self._block_len(i) if self.size is not None else self.block):
+        # (or of its full length with zeros in it: no block of these compressed files is all zeros)
+        if len(b) != (self._block_len(i) if self.size is not None else self.block) or staging.zeroed(b):
             return None
         with self._lock:
             self.stats["disk_blocks"] += 1

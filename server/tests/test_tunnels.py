@@ -75,6 +75,34 @@ class Holes(unittest.TestCase):
         self.assertFalse(m[:, :ix0 - 1].any())    # the road in front: kept
         self.assertFalse(m[:, ix0 + 1:].any())    # the rock over the vault: kept
 
+    def test_level_ground_beside_a_mouth_is_no_opening(self):
+        # The Chesapeake Channel Tunnel's mouths (2026-12-23): the cut before them is wider than the tube, its ground at
+        # the floor's height beside the walls: the squares cut there had no mesh over them, a slot beside the headwall
+        n, sq = 64, 1.0
+        x0 = -n * sq / 2
+        xs = x0 + np.arange(n) * sq
+        X, Y = np.meshgrid(xs, xs)
+        part = ("t", Spec(7.0, "paved", False, "primary", False), line(0, 30), np.full(len(line(0, 30)), 10.0), 0.0)
+        hw = 3.5 + roadmesh.TUNNEL_SHOULDER
+        mid = xs + sq / 2                                       # (a square's middle)
+        u = np.where((X > 6.0) & (np.abs(Y) < 9.0), 14.0, 10.0)     # the hill's foot 6 m in from the mouth
+        u = np.where(np.abs(Y) >= 9.0, 20.0, u)                 # the cut's banks
+        m = roads.tunnel_hole_mask([part], u, 0.0, 0.0, sq)
+        near = (mid > -2.0) & (mid < roads.LEVEL_GROUND_IN)
+        beside = np.abs(mid) > hw + sq / 2 - 1e-9
+        self.assertFalse(m[np.ix_(beside, near)].any(), "level ground beside the walls stays")
+        self.assertTrue(m[np.ix_(np.abs(mid) < 3.5, (mid > 0.0) & (mid < roads.LEVEL_GROUND_IN))].all(), "the lanes: cut")
+        bank = np.where(np.abs(Y) > hw, 13.0, u)                # a bank beside the lanes: an opening, as before
+        mb = roads.tunnel_hole_mask([part], bank, 0.0, 0.0, sq)
+        self.assertTrue(mb[np.ix_((np.abs(mid) > 3.5) & (np.abs(mid) < hw), (mid > 1.0) & (mid < 5.0))].all())
+        # another tube beside it, its room over that ground: left cut
+        other = ("o", Spec(7.0, "paved", False, "primary", False), line(0, 30) + [0.0, 9.0],
+                 np.full(len(line(0, 30)), 10.0), 0.0)
+        both = roads.tunnel_hole_mask([part, other], u, 0.0, 0.0, sq)
+        alone = roads.tunnel_hole_mask([other], u, 0.0, 0.0, sq)
+        lanes = np.ix_((mid > 5.6) & (mid < 12.4), (mid > 1.0) & (mid < roads.LEVEL_GROUND_IN))
+        np.testing.assert_array_equal(both[lanes] & alone[lanes], alone[lanes])
+
     def test_portal_opening_only(self):
         n, sq = 256, 2.0
         cx = cy = 0.0
@@ -453,6 +481,50 @@ class TwinTunnels(unittest.TestCase):
         runs = roads.twin_overhangs(np.c_[b[2], b[3]], [np.array([[0.0, 4.75, 10.0], [200.0, 4.75, 11.0]])])
         self.assertEqual(len(runs), 1)
         self.assertTrue(np.allclose(runs[0][[0, -1], :2], [[0.0, 9.5], [-40.0, 9.5]]), runs[0])
+
+    def test_twins_mouths_a_step_apart_share_one_portal(self):
+        # (TWIN_EVEN, the Monitor-Merrimac tunnel's north end, 2026-12-23: one bore 2 m farther out than the other,
+        # 13 m beside it: its own 2 m tube's headwall stood in the other's outer lane)
+        sp = Spec(14.0, "paved", False, "motorway")
+
+        def tubes(step, gap=13.0, mouths=None):
+            a = ("a", sp, np.array([[0.0, 0.0], [200.0, 0.0]]), np.array([10.0, 9.0]), 0.0)
+            b = ("b", sp, np.array([[200.0, gap], [-step, gap]]), np.array([9.0, 10.0]), 0.0)
+            T = types.SimpleNamespace(parts=lambda cells, box: [a, b])
+            if mouths:
+                T.mouth = lambda fid: mouths[fid]
+            return [c for c in roads._tunnel_chunks(T, [], (-60.0, -30.0, 240.0, 40.0))
+                    if c.get("tunnel") and not c.get("no_tube")]
+
+        for step in (2.3, 2.5):
+            one, = tubes(step)
+            n = np.asarray(one["n"], np.float64)
+            self.assertAlmostEqual(float(n[:, 0].min()), -step, delta=0.25)      # (to the farther mouth, straight on)
+            self.assertTrue(np.allclose(n[:, 1], 6.5, atol=0.01), n)
+            self.assertEqual(list(one["portal"]), [True, True])
+        for step in (4.4, 30.0):        # (4.4: the south end's, clear with a portal of its own)
+            self.assertEqual(len(tubes(step)), 2, "well past the other's mouth: a tube of its own")
+        self.assertEqual(len(tubes(2.5, mouths={"a": (False, True), "b": (True, True)})), 2, "the other goes on inside")
+        with mock.patch.object(roads, "TWIN_EVEN", False):
+            self.assertEqual(len(tubes(2.5)), 2, "as before")
+
+    def test_twins_sharing_the_farther_mouth_leave_the_nearer_roads_ground(self):
+        # (even_mouths, 2026-12-23: the shared tube goes on to b's mouth beside a, whose road lies on its approach's ground
+        # there. b's own walls cut a 1 m slot into a's lane, the Monitor-Merrimac's north end; a square with a corner up
+        # on the hillside stays a hole, no wall in the lane)
+        sp = Spec(14.0, "paved", False, "motorway")
+        a = ("a", sp, np.array([[0.0, 0.0], [200.0, 0.0]]), np.array([-5.0, -5.0]), 0.0)
+        b = ("b", sp, np.array([[200.0, 13.0], [-2.5, 13.0]]), np.array([-5.0, -5.0]), 0.0)
+        x = np.arange(-64.0, 64.0)
+        X, Y = np.meshgrid(x, x)
+        lane = (Y > -7.0) & (Y < 5.9) & (X >= -2.0) & (X < -1.0)        # (a's, less b's floor from y 6 on)
+        u = np.where(X <= 0.0, -5.0, 0.0)
+        self.assertFalse((roads.tunnel_hole_mask([a, b], u, 0.0, 0.0, 1.0) & lane).any(), "a slot in a's lane")
+        u = np.where((X <= 0.0) & (Y < 6.0), -5.0, 0.0)                  # (the hill stands from b's floor on)
+        hole = roads.tunnel_hole_mask([a, b], u, 0.0, 0.0, 1.0)
+        wall = lane & (Y + 1.0 >= 6.0)
+        self.assertTrue(wall.any() and hole[wall].all(), "a wall in a's lane")
+        self.assertFalse((hole & lane & ~wall).any())
 
     def test_unequal_twins_tube_reaches_both_outer_edges(self):
         # (TWIN_SPAN, the Ted Williams Tunnel, 2026-12-21: a 30 m wide carriageway and a 13 m ramp 1.5 m off its line

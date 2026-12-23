@@ -3,7 +3,6 @@
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,11 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bc7  # noqa: E402
 import terraincache  # noqa: E402
 import terrainprefill as tp  # noqa: E402
+import luajit  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LEVEL_JSON = ROOT / "mod" / "beamng_earth" / "levels" / "beamng_earth" / "art" / "terrains" / "main.materials.json"
 TERRAIN_LUA = ROOT / "mod" / "beamng_earth" / tp.TERRAIN_LUA
-LUAJIT = shutil.which("luajit")
+LUAJIT = luajit.CMD
 # the first 148 bytes of the game's own cache file e6fcfabef688536b.dds (bngEarthGroundRock's detail colour, written
 # by BeamNG.drive 0.40 on 2026-11-14: 1024², 11 mips, DXGI_BC7_UNORM)
 GAME_HEADER = bytes.fromhex(
@@ -78,7 +78,7 @@ class CoverageTest(unittest.TestCase):
 
     @staticmethod
     def lua_rows():
-        out = subprocess.run([LUAJIT, str(ROOT / "mod" / "tests" / "dump_ground_looks.lua")], capture_output=True,
+        out = subprocess.run([*LUAJIT, str(ROOT / "mod" / "tests" / "dump_ground_looks.lua")], capture_output=True,
                              text=True, check=True, timeout=60).stdout
         rows = {}
         for line in out.splitlines():
@@ -165,7 +165,7 @@ class CoverageTest(unittest.TestCase):
                 for n, f in mats) + "}\n")
             tmp = fh.name
         try:
-            out = subprocess.run([LUAJIT, str(ROOT / "mod" / "tests" / "dump_wet_looks.lua"), tmp], capture_output=True,
+            out = subprocess.run([*LUAJIT, str(ROOT / "mod" / "tests" / "dump_wet_looks.lua"), tmp], capture_output=True,
                                  text=True, check=True, timeout=60).stdout
         finally:
             os.unlink(tmp)
@@ -310,9 +310,9 @@ class ServerWetReadyTest(unittest.TestCase):
         self.assertEqual(len(c.sent), 1, "once")
 
     def test_loop_set_before_connections(self):
-        text = (ROOT / "server" / "earthd.py").read_text()
+        text = (ROOT / "server" / "earthd.py").read_text(encoding="utf-8")
         i_loop = text.index("server.loop = loop")
-        i_serve = text.index("srv = await protocol.start_server(")
+        i_serve = text.index("srv, server.server_id = await serverport.listen(")      # (it calls protocol.start_server: c036e4d4a)
         self.assertLess(i_loop, i_serve, "the loop registered before the server accepts connections")
 
 

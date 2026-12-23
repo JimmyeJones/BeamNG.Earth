@@ -602,7 +602,10 @@ def _bare_error(e):
     never holds a reader's stack, and no two readers raise the same object (concurrent raises would rewrite one
     traceback)."""
     try:
-        out = type(e).__new__(type(e), *e.args)
+        args = e.args
+        if getattr(e, "filename2", None) is not None:       # (two names: Windows' text holds the winerror slot, set
+            args = (e.errno, e.strerror, e.filename, getattr(e, "winerror", None), e.filename2)    # by these alone)
+        out = type(e).__new__(type(e), *args)
         out.args = e.args
         out.__dict__.update(getattr(e, "__dict__", {}))
         for a in _SLOTS:

@@ -1532,21 +1532,26 @@ def _gore_clamp(rb, chunks, ground=(), context=()):
 # A deck over another one is drawn shallower where its slab and girders leave less than SHALLOW_CLEAR_M over the lower
 # deck's road, down to SHALLOW_MIN_M: the Fort Pitt Bridge's lower deck had 2.7 m under the upper one's 2.2 m of structure
 # near 40.43978, -80.00974 (its real one has the trusses beside the road, not under it). Only its underside: every deck's
-# top, width and trim as before. BNE_SHALLOW_DECKS=off: the bridge's depth everywhere
+# top, width and trim as before. Over a street too (SHALLOW_STREETS_ON): York Street under the BQE's ramp by the Brooklyn
+# Bridge (40.7018, -73.9908), 5.3 m under its road. BNE_SHALLOW_DECKS=off: the bridge's depth everywhere
 SHALLOW_ON = os.environ.get("BNE_SHALLOW_DECKS", "on") != "off"
+SHALLOW_STREETS_ON = os.environ.get("BNE_SHALLOW_STREETS", "on") != "off"
 SHALLOW_CLEAR_M = 4.5
 SHALLOW_MIN_M = 1.0
 SHALLOW_FROM_M = 3.0        # m between the two roads: nearer they are a fork's, no passing under it
 
 
-def _shallow_over(rb, context=()):
+def _shallow_over(rb, context=(), streets=()):
     """The deck ribbons rb ([(ribbon, chunk)]) with a chunk's "dd" (m of slab and girders) reduced where it stands over
-    another deck of rb or the context (SHALLOW_*). Pure."""
+    another deck of rb or the context, or one of streets (_ground_carriageways' rows; SHALLOW_*). Pure."""
     if not SHALLOW_ON or not rb:
         return rb
+    streets = [(r, c) for r, c in streets if r[5] is not None and len(r[0]) >= 2] if SHALLOW_STREETS_ON else []
     decks = [(np.asarray(r[0], np.float64)[:, :2], np.asarray(r[1], np.float64)[:, :2],
               np.asarray(r[5], np.float64).reshape(-1), c) for r, c in list(rb) + list(context)
              if r[5] is not None and r[4] in (None, "base") and c.get("deck") and not c.get("tunnel") and len(r[0]) >= 2]
+    decks += [(np.asarray(r[0], np.float64)[:, :2], np.asarray(r[1], np.float64)[:, :2],
+               np.asarray(r[5], np.float64).reshape(-1), c) for r, c in streets]
     box = [(np.minimum(a.min(0), b.min(0)), np.maximum(a.max(0), b.max(0)), float(z.min())) for a, b, z, _c in decks]
     out = []
     for r, c in rb:
@@ -2903,7 +2908,8 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     junctions = _junction_surfaces(chunks, context)
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
     _, rb = _slab_ribbons(chunks, ctx, junctions, ground)
-    rb = _shallow_over(rb, ctx)
+    rb = _shallow_over(rb, ctx, _ground_carriageways([*chunks, *ground]) if SHALLOW_ON and SHALLOW_STREETS_ON and rb
+                       else ())
     faces = [c for c in chunks if "deck_z" in c and not c.get("rs_mark")]
     if not rb and not piers and not beams and not pads and not faces:
         return None

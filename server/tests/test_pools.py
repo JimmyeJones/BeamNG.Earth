@@ -7,8 +7,10 @@ import itertools
 import os
 import sys
 import threading
+import time
 import unittest
 import unittest.mock
+from unittest import mock
 from concurrent.futures.process import BrokenProcessPool
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -32,6 +34,15 @@ def _held(gate, started=None, cap=60.0):
     end = time.monotonic() + cap
     while not os.path.exists(gate) and time.monotonic() < end:
         time.sleep(0.01)
+
+
+
+def _slow_pid(s):
+    """(pid, begun, ended) of a job of s seconds."""
+    import time
+    t = time.time()
+    time.sleep(s)
+    return os.getpid(), t, time.time()
 
 
 class _Gate:
@@ -1759,6 +1770,69 @@ class HungDumpTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Thread", r.stderr)               # (faulthandler's dump of the running threads)
         self.assertIn("None", r.stdout)                 # (and the job ran to its end: not stopped)
+        # (written by a thread that holds the GIL: faulthandler names it the current one. Its own timer has none, and
+        # read the stacks of threads at work: c0000005, 2026-12-23)
+        self.assertIn("Current thread 0x", r.stderr)
+
+    def test_the_dump_never_ends_a_working_process(self):
+        """A slow job's dump while four threads run Python: faulthandler's own timer reads their frames without the GIL
+        and ended the worker (c0000005 in dump_frame, 2026-12-23). Its output is read slowly here, so that such a
+        dump stands still in the middle of a stack while the stack changes (by chance all the same: the old code
+        failed this one run in three; test_a_long_job_writes_its_stacks fails with it every time)."""
+        import subprocess, textwrap
+        code = textwrap.dedent("""
+            import os, sys, threading, time
+            if os.name == "nt":
+                import ctypes
+                ctypes.windll.kernel32.SetErrorMode(3)          # (no Windows crash dump of a failing test)
+            sys.path.insert(0, %r)
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.02"
+            import budget, pools
+            sys.setswitchinterval(1e-4)
+            def rec(n, x):
+                return x if n == 0 else (lambda y: rec(n - 1, y))(x)
+            def work():
+                while True:
+                    for n in range(3, 60, 7):
+                        rec(n, n)
+                    ns = {}
+                    exec(compile("def f(a):\\n return [i for i in range(a)]\\n", "<gen%%d>" %% (id(ns) %% 997), "exec"), ns)
+                    ns["f"](5)
+            for _ in range(4):
+                threading.Thread(target=work, daemon=True).start()
+            for _ in range(12):
+                pools._call(time.sleep, (0.3,), {})
+            print("alive", flush=True)
+            os._exit(0)
+        """ % os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with p:
+            self.addCleanup(p.kill)
+            text = b""
+            while True:
+                part = os.read(p.stderr.fileno(), 256)
+                if not part:
+                    break
+                text += part
+                time.sleep(0.001)
+            out = p.stdout.read()
+        dumps = text.count(b"Timeout (")
+        self.assertEqual((p.returncode, out.strip()), (0, b"alive"), f"after {dumps} dumps")
+        self.assertGreater(dumps, 3)
+
+    def test_a_job_that_keeps_the_gil_is_left_to_faulthandler(self):
+        """The second line, HUNG_NATIVE_S after ours: armed with every job, off again at its end."""
+        import faulthandler
+        d = pools._HungDump()
+        d._thread = threading.current_thread()          # (alive: no watch thread is started)
+        with mock.patch.object(faulthandler, "dump_traceback_later") as later, \
+                mock.patch.object(faulthandler, "cancel_dump_traceback_later") as cancel, \
+                mock.patch.object(pools.sys, "stderr", mock.Mock(fileno=lambda: 2)):
+            self.assertTrue(d.arm())
+            self.assertEqual(later.call_args[0][0], pools.HUNG_DUMP_S + pools.HUNG_NATIVE_S)
+            d.disarm()
+            cancel.assert_called_once_with()
+        self.assertIsNone(d._due)
 
 
 class RecycleFutTest(unittest.TestCase):
@@ -2667,6 +2741,133 @@ class TasksPerChildTest(unittest.TestCase):
         finally:
             p.shutdown(wait=True)
 
+    def test_the_successor_starts_before_the_swap(self):
+        """A generation's fresh process is up when the old one has done its last job (pools.RespawningPool._warm): the
+        same jobs a process, never more than the old and the new one, none left idle once the queue is empty; also
+        with the jobs waiting in a SlotPool's or a ClassedSlotPool's queue."""
+        import smallorder
+        import time
+        for make in (pools.RespawningPool, lambda *a, **k: pools.SlotPool(None, *a, **k),
+                     lambda *a, **k: smallorder.ClassedSlotPool(None, *a, **k)):
+            made = []
+
+            class Seen(pools.ProcessPoolExecutor):
+                def __init__(self, *a, **k):
+                    made.append(self)
+                    self.at = time.time()
+                    super().__init__(*a, **k)
+            with unittest.mock.patch.object(pools, "ProcessPoolExecutor", Seen), \
+                    unittest.mock.patch.object(pools, "_warm_room", lambda: True):
+                p = make("test", 1, mp_context=SPAWN, **pools.tasks_per_child_kw(8))
+                try:
+                    most, futs = 0, [p.submit(_slow_pid, 0.4) for _ in range(20)]
+                    while not all(f.done() for f in futs):
+                        most = max(most, sum(len(pools._procs(e)) for e in made))
+                        time.sleep(0.02)
+                    got = [f.result() for f in futs]
+                    pids = [g[0] for g in got]
+                    self.assertEqual([len(set(pids[i:i + 8])) for i in (0, 8, 16)], [1, 1, 1], pids)
+                    self.assertEqual(len(set(pids)), 3, pids)
+                    self.assertLessEqual(most, 2)
+                    for i, ex in zip((8, 16), made[1:]):
+                        self.assertLess(ex.at, got[i - 1][1], "begun before the old one's last job")
+                    slot = p.slots[0] if hasattr(p, "slots") else p
+                    for _ in range(200):
+                        if slot._spare is None and not slot._warming:
+                            break
+                        time.sleep(0.05)
+                    self.assertIsNone(slot._spare, "none kept idle")
+                finally:
+                    p.shutdown(wait=True)
+
+    def test_prestart(self):
+        """The processes up before the first job (Server.start_workers), which then runs in one of them; a second call,
+        or one with processes there, starts none; none while the memory is short."""
+        import smallorder
+        for make in (lambda: pools.RespawningPool("t", 2, mp_context=SPAWN),
+                     lambda: pools.ElasticPool("t", 2, 1, mp_context=SPAWN),
+                     lambda: pools.SlotPool(None, "t", 2, mp_context=SPAWN),
+                     lambda: smallorder.ClassedSlotPool(None, "t", 2, mp_context=SPAWN)):
+            p = make()
+            p.want = lambda: 1      # (ElasticPool: as the server sets it, no burst within the base)
+            try:
+                execs = lambda: [q._pool for q in getattr(p, "slots", None) or [getattr(p, "base", p)]]   # noqa: E731
+                pids = lambda: {i for ex in execs() for i in (ex._processes or {})}     # noqa: E731
+                with unittest.mock.patch.object(pools, "_warm_room", return_value=False):
+                    self.assertFalse(p.prestart())
+                self.assertEqual(pids(), set())
+                self.assertTrue(p.prestart())
+                up = pids()
+                self.assertEqual(len(up), 2)
+                self.assertFalse(p.prestart())
+                self.assertIn(p.submit(os.getpid).result(60), up)
+                self.assertEqual(pids(), up)
+            finally:
+                p.shutdown(wait=True)
+
+    def test_no_successor_ahead_without_need(self):
+        """None is started for a queue that will not fill the generation, on a machine short of memory, or switched
+        off; the jobs run as before."""
+        for left, room, on in ((5, True, True), (20, False, True), (20, True, False)):
+            with unittest.mock.patch.object(pools, "_warm_room", lambda r=room: r), \
+                    unittest.mock.patch.object(pools, "WARM_SPARE", on), \
+                    unittest.mock.patch.object(pools.RespawningPool, "_drop_warm") as dropped:
+                p = pools.RespawningPool("test", 1, mp_context=SPAWN, **pools.tasks_per_child_kw(8))
+                try:
+                    ups = []
+                    futs = [p.submit(_slow_pid, 0.05) for _ in range(left)]
+                    for f in futs:
+                        f.result(timeout=120)
+                        ups.append(p._warm_up)
+                    self.assertFalse(any(ups), (left, room, on))
+                    dropped.assert_not_called()
+                finally:
+                    p.shutdown(wait=True)
+
+    def test_a_successor_not_wanted_any_more(self):
+        """The queue cancelled (a teleport) or the pool shut down after the fresh process was started: it ends."""
+        import time
+        for end in ("cancel", "shutdown"):
+            with unittest.mock.patch.object(pools, "_warm_room", lambda: True):
+                p = pools.RespawningPool("test", 1, mp_context=SPAWN, **pools.tasks_per_child_kw(8))
+                try:
+                    futs = [p.submit(_slow_pid, 1.0) for _ in range(20)]
+                    for _ in range(1200):
+                        if p._warm_up:
+                            break
+                        time.sleep(0.02)
+                    self.assertTrue(p._warm_up)
+                    ex = p._spare
+                    procs = pools._procs(ex)
+                    self.assertEqual(len(procs), 1)
+                    if end == "cancel":
+                        for f in futs:
+                            f.cancel()
+                    else:
+                        p.shutdown(wait=False, cancel_futures=True)
+                    for q in procs:
+                        q.join(30)
+                        self.assertIsNotNone(q.exitcode, end)
+                finally:
+                    p.shutdown(wait=True)
+
+    def test_a_dead_successor_is_not_used(self):
+        import time
+        with unittest.mock.patch.object(pools, "_warm_room", lambda: True):
+            p = pools.RespawningPool("test", 1, mp_context=SPAWN, **pools.tasks_per_child_kw(8))
+            try:
+                futs = [p.submit(_slow_pid, 0.5) for _ in range(20)]
+                for _ in range(1200):
+                    if p._warm_up:
+                        break
+                    time.sleep(0.02)
+                q = pools._procs(p._spare)[0]
+                q.kill()
+                q.join(30)
+                self.assertEqual(len({f.result(timeout=120)[0] for f in futs}), 3)
+            finally:
+                p.shutdown(wait=True)
+
     def test_two_processes_errors_and_cancels(self):
         import time
         p = pools.RespawningPool("test", 2, mp_context=SPAWN, **pools.tasks_per_child_kw(2))
@@ -2871,6 +3072,10 @@ class World:
         def wake(pool):
             w.woken.add(id(pool))
             return real_wake(pool)
+        # (the thread that starts a generation's successor: a turn of its own in pump, after the queue threads')
+        w.warms = []
+        st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_start_warm", lambda p: w.warms.append(p)))
+        st.enter_context(unittest.mock.patch.object(pools, "_warm_room", lambda: not budget.OVER_LIMIT))
         w.offloaded, w.no_offload = [], False
         st.enter_context(unittest.mock.patch.object(
             pools, "_offload", lambda fn: not w.no_offload and (w.offloaded.append(fn) or True)))
@@ -2979,6 +3184,8 @@ class World:
             if id(m) in self.woken and (getattr(m._cv, "rang", False) or m._held or m.tasks_per_child):
                 m._cv.rang = False
                 m._pump()
+        while self.warms:
+            self.warms.pop(0)._warm()
 
     def in_gap(self, top, event):
         """event played inside the next executor submit: a job submitted to top, the queue threads' turns and the

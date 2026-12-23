@@ -942,6 +942,8 @@ function M.inNightWindow(t, s, e, ext)
   return t > s or t < e
 end
 
+local COMPASS_KEYS = { N = 'weather.compass.n', NE = 'weather.compass.ne', E = 'weather.compass.e', SE = 'weather.compass.se',
+  S = 'weather.compass.s', SW = 'weather.compass.sw', W = 'weather.compass.w', NW = 'weather.compass.nw' }
 function M.compass(deg)
   local names = { 'N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW' }
   return names[math.floor(((tonumber(deg) or 0) % 360) / 45 + 0.5) % 8 + 1]
@@ -993,7 +995,11 @@ function M.trafficStateOf(m, limitM)
     deck = math.max(tonumber(cover.low) or 0, tonumber(cover.mid) or 0) / 100 }
 end
 
+-- The car's place kept while the 3D map looks far away (M.hold): { msg, gravity, cur, wet }
+local held = nil
+
 local function resetState()
+  held = nil
   S = {
     clock = 0, graceUntil = M.GRACE_S, quietUntil = 0, mission = false, bigMapUntil = 0,
     gravityOverride = nil, cur = nil, tgt = nil,
@@ -1739,7 +1745,7 @@ local function applyWind(e, dt)
 end
 
 local function applyGravity(e)
-  if S.gravityOverride or not e.setGravity then return end
+  if S.gravityOverride or held or not e.setGravity then return end      -- (held: the car's, not the view's)
   local want = S.gravity
   if M.GRAVITY_ENABLED then
     local p = playerPos()
@@ -1955,7 +1961,7 @@ local function phaseB(e, dt)
   -- aquaplaning (the player's car over the puddles shown or the rain's film): only while there is water or it has sent
   -- (the puddles' water the grip may use: wetlook.puddleRefGrip, the server's road wetness only with serverWetGrip)
   if (gripOn and (rainMmH > 0 or wetlook.puddleRefGrip() < 255)) or S.aquaActive then
-    local ok, on = pcall(aquaplane.update, dt, wetlook.puddleRefGrip(), rainMmH, gripOn)
+    local ok, on = pcall(aquaplane.update, dt, wetlook.puddleRefGrip(), rainMmH, gripOn and not held)
     S.aquaActive = ok and on == true or (not ok and stillOn(aquaplane.sent))
     if not ok then log('W', 'beamngEarth', 'weather aquaplane: ' .. tostring(on)) end
   end
@@ -2086,6 +2092,12 @@ function M.gravityLine()
   return (S.gravity and string.format('%.5f m/s2', S.gravity) or 'not set yet') .. ', ' .. src
 end
 
+-- The same for the page, which says it in the player's language: { off, default } or { value (nil: not set yet), source }.
+function M.gravityInfo()
+  if not M.GRAVITY_ENABLED then return { off = true, default = M.GRAVITY_DEFAULT } end
+  return { value = S.gravity, source = not lastGravity and 'latitude' or lastGravity.source == 'egm2008' and 'egm2008' or 'normal' }
+end
+
 -- environment.lua pushes the plain ground wind to EVERY car at any spawn / reset: all simple_traffic cars get ours again
 -- next frame (trafficwind.lua marks it; nothing happens without a wind of ours or without such a car).
 -- Still ours? the weather owns the wind while it writes it: not in manual, a mission, the quiet after someone's change,
@@ -2186,6 +2198,25 @@ end
 function M.onTeleport()
   trafficwind.mark()
   pcall(wetlook.onTeleport)
+end
+
+-- core.lua: the 3D map's view frame begins (on) or ends. The weather, the clock's zone and the gravity follow the place
+-- looked at meanwhile; the car's own come back at once with the car's frame (the server sends them again only when it has
+-- fetched them), and its road is as wet as it was. drop: it ends with a teleport, nothing of the old place put back.
+function M.hold(on, drop)
+  if on then
+    if held then return end
+    held = { msg = lastMsg, gravity = lastGravity, wet = wetlook.keep() }
+    if S.cur then held.cur = {}; for k, v in pairs(S.cur) do held.cur[k] = v end end
+    return
+  end
+  local h = held
+  held = nil
+  if not h or drop then return end
+  lastGravity = h.gravity or lastGravity
+  wetlook.putBack(h.wet)
+  if h.cur then S.cur = h.cur end
+  if h.msg then M.onWeather(h.msg) end
 end
 
 local function onLevel()
@@ -2489,6 +2520,7 @@ function M.statusLine()
   local temperature = string.format('%.0f', tonumber(m.tempC) or tonumber(m.slTempC) or 0)
   local speed = string.format('%.0f', tonumber(w.ms) or 0)
   local direction = M.compass(w.fromDeg)
+  direction = i18n.t(COMPASS_KEYS[direction], nil, direction)
   local visibility = m.visM and string.format('%.0f km', m.visM / 1000) or '?'
   local english = M.PRESET_LABELS[m.preset]
   local condition = english and presetLabel(m.preset, english:lower()) or describeWeather(m.code)

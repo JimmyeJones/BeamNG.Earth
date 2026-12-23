@@ -185,6 +185,66 @@ class Archive(unittest.TestCase):
         self.assertIsNone(cip.layer_arrays(r, mapcells.CellKey(14, 1, 1), "roads.9"))   # (outside its coverage)
         self.assertEqual(cip.side_json(r, "t:rail", KEY), {"ways": []})
 
+    def test_the_cells_on_disk_serve_without_a_network(self):
+        """latest.json alone names the build and is not kept: offline, every cell a place's visit had fetched was
+        thrown away ("no CIP build known") and the place had no roads once anything was built again."""
+        import netfetch
+        a = sample_arrays()
+        release, build = self._build({KEY: {"m:roads.9": a}})
+        raw = os.path.join(self.tmp, "cache", "mapdata", "raw")
+
+        def offline():
+            return cip.Reader(raw, netfetch.Fetcher(offline=True), release, base="https://tiles.example.org")
+        self.assertIsNone(cip.layer_arrays(offline(), KEY, "roads.9"))      # (never fetched)
+        online = cip.Reader(raw, netfetch.Fetcher(offline=True), release, base=os.path.join(self.tmp, "out"))
+        self.assertIsNotNone(cip.layer_arrays(online, KEY, "roads.9"))
+        os.makedirs(os.path.join(raw, "cip", release, "0" * 16, cip.ARCHIVE))       # (a build without its index)
+        r = offline()
+        got = cip.layer_arrays(r, KEY, "roads.9")
+        self.assertEqual(r.build, build)
+        self.assertEqual(got["lonlat"].tobytes(), a["lonlat"].tobytes())
+
+    def test_one_build_for_every_process_of_a_run(self):
+        """Each process resolved latest.json for itself: one whose request failed stayed on the build on disk while the
+        others used the new one. The first decision is the run's, whichever process makes it; the next run asks again.
+        And a build on disk that this code would refuse is never decided."""
+        import netfetch
+        import pagesdata
+        a = sample_arrays()
+        cache = os.path.join(self.tmp, "cache")
+        raw = os.path.join(cache, "mapdata", "raw")
+        out = os.path.join(self.tmp, "out")
+        code = cip.code_inputs("2026-10-21.0")
+        release, old = self._build({KEY: {"m:roads.9": a}})
+
+        def reader(lost=False):
+            """A process's reader (its own copy of the session: pagesdata._PROC); lost: its requests fail."""
+            pagesdata._PROC.clear()
+            r = cip.Reader(raw, netfetch.Fetcher(offline=True), release, base=out)
+            if lost:
+                r._latest = lambda kind: (_ for _ in ()).throw(netfetch.Offline("lost"))
+            return r
+        with mock.patch.dict(os.environ), mock.patch.dict(pagesdata._PROC, clear=True):
+            pagesdata.start_session(cache)
+            self.assertIsNotNone(cip.layer_arrays(reader(), KEY, "roads.9"))
+            _, new = self._build({KEY: {"m:roads.9": a}}, {"code": code, "data": {"rails": "r2", "lanes": "l1"}})
+            self.assertNotEqual(old, new)
+            self.assertEqual(reader()._resolve("demand"), old, "a process started later in the run took another build")
+            for lost_first in (True, False):
+                pagesdata.start_session(cache)          # (the next runs)
+                got = [reader(lost=lost)._resolve("demand") for lost in (lost_first, not lost_first)]
+                self.assertEqual(got, [old, old] if lost_first else [new, new])
+            index = os.path.join(raw, "cip", release, old, cip.ARCHIVE, "index.json")
+            with open(index, "rb") as f:
+                m = json.loads(f.read())
+            m["inputs"]["code"] = dict(code, pipeline=-1)
+            with open(index, "w") as f:
+                json.dump(m, f)
+            pagesdata.start_session(cache)
+            with self.assertRaises(cip.bnwt.Unavailable):
+                reader(lost=True)._resolve("demand")
+            self.assertEqual(reader()._resolve("demand"), new)
+
     def test_builder_packs_lidar_from_roadz_path(self):
         import netfetch
         import roads

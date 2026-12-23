@@ -3,6 +3,8 @@
 // as indexes into a list of https URLs) and downloads a release; addons.lua hands the file to the game's mod manager.
 // The game's UI browser cannot fetch anything itself: everything comes through Lua.
 import { ref, computed } from "vue"
+import { t, notice, number } from "./i18n.js"
+import { addonMessage, statusText } from "./addonMessages.js"
 import { engineLua, openLink } from "./earthSettingsStore.js"
 
 export const cards = ref([])
@@ -33,7 +35,7 @@ function call(script, cb) {
 export function poll() {
   call("uiAddons()", res => {
     if (!res || res.ok === false) {
-      listError.value = (res && res.error) || "BeamNG.Earth is not loaded"
+      listError.value = (res && res.error) || notice("common.modUnavailable")
       return
     }
     cards.value = Array.isArray(res.addons) ? res.addons : []
@@ -91,10 +93,10 @@ export function cancelConsent() { consentFor.value = "" }
 
 // Add from GitHub: the pasted repository put on the player's own list (the server reads it on GitHub)
 export function addRepo(text) {
-  const t = String(text || "").trim()
-  if (!t) return
-  call(`uiAddonAdd(${luaStr(t)})`, res => {
-    if (res && res.ok === false) adding.value = { state: "error", text: res.error || "Could not add it" }
+  const repo = String(text || "").trim()
+  if (!repo) return
+  call(`uiAddonAdd(${luaStr(repo)})`, res => {
+    if (res && res.ok === false) adding.value = { state: "error", text: res.error || notice("addons.error.couldNotAdd") }
     setTimeout(poll, 300)
   })
 }
@@ -108,7 +110,7 @@ export function saveOptions(card, values) {
 export function forget(card) {
   call(`uiAddonForget(${luaStr(card.id)})`, res => {
     answer(card.id, res)
-    back()
+    if (res && res.ok === true) back()          // (refused: the page stays, with the reason)
   })
 }
 
@@ -117,7 +119,7 @@ export function manage(card, op) {
 }
 
 function answer(id, res) {
-  actionMsg.value = { ...actionMsg.value, [id]: res && res.ok === false ? (res.error || "Could not start") : "" }
+  actionMsg.value = { ...actionMsg.value, [id]: res && res.ok === false ? (res.error || notice("addons.error.couldNotStart")) : "" }
   setTimeout(poll, 200)
 }
 
@@ -136,18 +138,15 @@ export function openDownload(url) { openLink(url) }
 
 // The card's state line: "Installed build-141 (update: build-142)", "Not installed", ...
 export function stateLine(c) {
+  const latest = c.latest, version = c.version || ""
+  const withUpdate = state => c.update && latest ? t("addons.state.update", { state, latest }) : state
   if (c.kind === "companion") {
-    if (!c.installed) return c.latest ? `Runs beside the game (latest: ${c.latest})` : "Runs beside the game"
-    let t = `Installed ${c.version || ""}`.trim() + (c.running ? ", running" : ", not running")
-    if (c.update && c.latest) t += ` (update: ${c.latest})`
-    return t
+    if (!c.installed) return latest ? t("addons.state.programLatest", { latest }) : t("addons.state.program")
+    return withUpdate(t(c.running ? "addons.state.running" : "addons.state.notRunning", { version }))
   }
-  if (c.kind !== "beamng-mod") return "Download"
-  if (!c.installed) return c.latest ? `Not installed (latest: ${c.latest})` : "Not installed"
-  let t = `Installed ${c.version || ""}`.trim()
-  if (c.active === false) t += ", turned off"
-  if (c.update && c.latest) t += ` (update: ${c.latest})`
-  return t
+  if (c.kind !== "beamng-mod") return t("addons.state.download")
+  if (!c.installed) return latest ? t("addons.state.notInstalledLatest", { latest }) : t("addons.state.notInstalled")
+  return withUpdate(t(c.active === false ? "addons.state.turnedOff" : "addons.state.installed", { version }))
 }
 
 // A list from Lua: an array, or (Lua's tables reach the page as objects when empty or sparse) the object's values
@@ -159,7 +158,7 @@ export function lines(v) {
 
 export function size(n) {
   if (!n) return ""
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`
+  if (n >= 1 << 20) return `${number(n / (1 << 20), 1)} MB`
   return `${Math.max(1, Math.round(n / 1024))} KB`
 }
 
@@ -168,11 +167,8 @@ export function day(iso) {
   return d
 }
 
-export function progressText(st) {
-  if (!st) return ""
-  if (st.state === "progress" && st.total > 0) return `${st.text} ${Math.floor((100 * st.done) / st.total)} %`
-  return st.text || ""
-}
+export const progressText = statusText
+export { addonMessage }
 
 export function start() {
   if (users++ === 0) {

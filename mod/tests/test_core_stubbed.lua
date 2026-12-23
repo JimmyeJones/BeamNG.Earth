@@ -403,6 +403,11 @@ end
 do  -- the deck guard (deckguard.lua): the server's spans for the current anchor taken, its frame step without an error
   local st = core._state()
   T.check(received('hello')[1].deckGuard == 1, 'hello.deckGuard: the server sends deck_spans')
+-- our level begins to load: the server is told, to start its worker processes meanwhile (another level: not)
+core.onClientPreStartMission('/levels/gridmap_v2/info.json')
+T.check(#received('level_loading') == 0, 'another level loads: nothing sent')
+core.onClientPreStartMission('/levels/beamng_earth/info.json')
+T.check(#received('level_loading') == 1, 'our level loads: level_loading sent')
   serverSend({ type = 'deck_spans', anchorId = st.anchorId, cx = 0, cy = 0, r = 1200, spans = { { 10, 0, 70, 0 } },
     abut = { 3 } })
   frames(3)
@@ -804,6 +809,53 @@ T.check(ph.frame == frameNo and ph.terrainX == scenetree.findObject('bngEarthTer
 seen = preRenderLog[frameNo]
 T.check(seen.car.x < 1500 and seen.car.x - seen.last2.x > 1.4, 'frame N+1: car, world and camera all in the new frame, camera behind')
 gpsConsistent(gpsRebaseStart, 'known delayed rebase')
+-- the 3D map's view frame: the GPS goes on from the car, not from the place looked at (looking at the destination
+-- "arrived" there and cleared the route; Autodrive ended as if the car had been moved)
+do
+  local st = core._state()
+  local was = { st.viewFrame, st.anchor, st.cam }
+  local carAnchor = st.anchor
+  local lat, lon = carAnchor:worldToGeodetic(veh.pos.x, veh.pos.y, veh.pos.z)
+  local hidden = core._setViewHidden
+  core._setViewHidden = function() end
+  core._enterViewFrame({ apply = function(_, x, y, z) return x, y, z end })
+  st.anchor = require('beamngEarth/geodesy').newAnchor(lat + 1, lon)
+  st.player = { x = 0, y = 0, z = 0, lat = lat + 1, lon = lon, vx = 0, vy = 0, vz = 0, speed = 0, camera = true }
+  local p = core._gpsPlayer and core._gpsPlayer() or st.player
+  T.check(math.abs(p.lat - lat) < 1e-7 and math.abs(p.lon - lon) < 1e-7 and not p.camera,
+    "3D map's view frame: the GPS gets the car's place")
+  T.check(math.abs(p.y + 111000) < 1000, "... in the frame the world is in")
+  local seen
+  local before = gps.update
+  gps.update = function(_, q) seen = q end
+  st.anchor = carAnchor
+  core.onUpdate(0.05, 0.05)
+  gps.update = before
+  T.check(seen and st.player and st.player.camera and not seen.camera and math.abs(seen.lat - lat) < 1e-4,
+    '... each frame, while the world follows the view')
+  -- the car in its own frame, with that frame's origin (BeamMP: the car's packets are in it; the add-ons' pose)
+  local a, q = core._carFrame()
+  T.check(a == carAnchor and q.x == veh.pos.x and math.abs(q.lat - lat) < 1e-7, "the car's own frame")
+  local ms, bm = require('beamngEarth/mpsession'), require('beamngEarth/beammp')
+  local up, ins, isc, got = ms.update, bm.inSession, net and net.isConnected, nil
+  ms.update = function(_, an, pl) got = { an, pl } end
+  bm.inSession = function() return true end
+  st.anchor = require('beamngEarth/geodesy').newAnchor(lat + 1, lon)
+  core._updateBeamMP(0.05)
+  ms.update, bm.inSession = up, ins
+  local mpa = require('beamngEarth/mpanchor')
+  mpa.announceOwn(carAnchor.lat, carAnchor.lon)
+  core._announceAnchor()
+  T.check(mpa.own() == carAnchor.lat, 'BeamMP: our origin stays the car\'s, their cars are placed by it')
+  T.check(got and got[1] == carAnchor and got[2] and math.abs(got[2].lat - lat) < 1e-7,
+    "BeamMP: the others are told the car's place and origin, not the map's")
+  st.anchor = carAnchor
+  core._leaveViewFrame()
+  a, q = core._carFrame()
+  T.check(a == st.anchor and q == st.player, 'no view frame: the anchor and the player as they are')
+  core._setViewHidden = hidden
+  st.viewFrame, st.anchor, st.cam = was[1], was[2], was[3]
+end
 veh.engineLag = 0
 core.setRebaseDistance(10000)
 local req4 = received('prepare_anchor')[4]
@@ -941,6 +993,124 @@ T.check(uiShows('Imagery: USGS The National Map') and uiShows('EOX') and uiShows
   'no server attribution: the built-in imagery credits shown once textured tiles arrive')
 
 -- console teleport validation
+-- the 3D map far from the car, for real (the origin to the view, a new server session there, back again), in BeamMP with
+-- a second player: what their game makes of our car's packets, and ours of theirs, stays the same place on Earth all along
+do
+  local st, geo = core._state(), require('beamngEarth/geodesy')
+  frames(30)
+  T.check(st.anchor and not st.pending and not st.viewFrame, 'view: starting from the car\'s own frame')
+  local mpa, ms, bm = require('beamngEarth/mpanchor'), require('beamngEarth/mpsession'), require('beamngEarth/beammp')
+  local loaded, pg0, mp0, ev0, ins0 = package.loaded, positionGE, MPCoreNetwork, TriggerServerEvent, bm.inSession
+  -- (a packet as BeamMP sends it, text; what our side encodes stays this test's wire tokens)
+  local dec0, mini = jsonDecode, dofile(dir .. '/minijson.lua')
+  jsonDecode = function(s) if s:sub(1, 1) == '{' then return mini.decode(s) end return dec0(s) end
+  -- the other player's game: its own copy of the converter, its own BeamMP handler
+  loaded['beamngEarth/mpanchor'] = nil
+  local theirs = require('beamngEarth/mpanchor')
+  loaded['beamngEarth/mpanchor'] = mpa
+  local now, atTheirs, atOurs = 1000, nil, nil
+  mpa.clock = function() return now end
+  theirs.clock = mpa.clock
+  positionGE = { handle = function(raw) atTheirs = raw end }
+  theirs.install()
+  local theirGame = positionGE
+  positionGE = { handle = function(raw) atOurs = raw end }
+  mpa.install()
+  local ourGame = positionGE
+  bm.inSession = function() return true end
+  local count0 = be.getObjectCount
+  be.getObjectCount = function() return 0 end
+  -- (the plugin: each pose's anchor is told to the other player)
+  local poses = {}
+  TriggerServerEvent = function(name, data)
+    if name ~= 'bngePose' then return end
+    local p = jsonDecode(data)
+    poses[#poses + 1] = p
+    theirs.setRemote(1, p.aLat, p.aLon)
+  end
+  local carA = st.anchor
+  local cLat, cLon = carA:worldToGeodetic(veh.pos.x, veh.pos.y, veh.pos.z)
+  local aLat2, aLon2 = carA.lat + 0.05, carA.lon + 0.03         -- (their origin, ~6 km from ours)
+  theirs.announceOwn(aLat2, aLon2)
+  mpa.announceOwn(carA.lat, carA.lon)
+  mpa.setRemote(2, aLat2, aLon2)
+  local theirA = geo.newAnchor(aLat2, aLon2)
+  local tLat, tLon = theirA:worldToGeodetic(120, -80, 1190)     -- (their car)
+  local function packet(pid, x, y, z)
+    return string.format('p:%d-0:{"pos":[%.6f,%.6f,%.6f],"vel":[0,0,0],"rvel":[0,0,0],"rot":[0,0,0,1],"tim":1}', pid, x, y, z)
+  end
+  local function off(raw, a, lat, lon)        -- (m between where the packet puts the car and where it is)
+    if not raw then return 'dropped' end
+    local p = jsonDecode(raw:match('^p:%d+%-%d+:(.*)$')).pos
+    local la, lo = a:worldToGeodetic(p[1], p[2], p[3])
+    return math.sqrt(((la - lat) * 111320) ^ 2 + ((lo - lon) * 111320 * math.cos(math.rad(lat))) ^ 2)
+  end
+  local function look(when)
+    for _ = 1, 4 do now = now + 0.5; core._updateBeamMP(3); frame(true) end
+    atTheirs, atOurs = nil, nil
+    theirGame.handle(packet(1, veh.pos.x, veh.pos.y, veh.pos.z))
+    ourGame.handle(packet(2, 120, -80, 1190))
+    local a, b = off(atTheirs, theirA, cLat, cLon), off(atOurs, core._carFrame(), tLat, tLon)
+    T.check(type(a) == 'number' and a < 0.5, when .. ': they see our car at its place (' .. tostring(a) .. ' m off)')
+    T.check(type(b) == 'number' and b < 0.5, when .. ': we have their car at its place (' .. tostring(b) .. ' m off)')
+    local p = poses[#poses]
+    T.check(p and math.abs(p.lat - cLat) < 1e-5 and math.abs(p.lon - cLon) < 1e-5 and p.aLat == carA.lat,
+      when .. ': the pose sent is the car\'s')
+  end
+  local function answer(purpose, id)
+    T.check(pumpUntil(function() return st.pending and last('prepare_anchor').purpose == purpose end, 60),
+      'asked for: ' .. purpose)
+    local r = last('prepare_anchor')
+    serverSend({ type = 'anchor_ready', requestId = r.requestId, anchorId = id, lat = r.lat, lon = r.lon,
+      terrain = purpose ~= 'view' and terrainMsg(r.cx, r.cy, '/temp/beamngEarth/s2/hm_view.png', 1120) or nil })
+    T.check(pumpUntil(function() return st.anchorId == id end, 60), purpose .. ': committed')
+  end
+  local vx, vy, vz = veh.vel.x, veh.vel.y, veh.vel.z
+  veh.vel = vec3(0, 0, 0)
+  local function still() veh.vel = vec3(0, 0, 0) end
+  still(); frames(3)
+  cLat, cLon = carA:worldToGeodetic(veh.pos.x, veh.pos.y, veh.pos.z)
+  look('before the view')
+  local heading0 = core.dashboardContext().player.heading
+  local w0, holds = rawget(_G, 'beamngEarth_weather'), {}
+  beamngEarth_weather = { hold = function(on, drop) holds[#holds + 1] = on and 'hold' or drop and 'drop' or 'back' end }
+  T.check(core.rebaseTo(47.4, 8.5, 'view') == true, 'the map looks at Zurich')
+  look('while the view is asked for')
+  answer('view', 101)
+  T.check(core.inViewFrame() and math.abs(st.anchor.lat - 47.4) < 1e-9, 'the world is in the view\'s frame')
+  look('in the view')
+  -- the in-car navigation screen: the car's place and heading there, not the map's
+  do
+    local gp, d = core._gpsPlayer(), core.dashboardContext()
+    T.check(d and d.player and math.abs(d.player.lat - cLat) < 1e-5 and math.abs(d.player.lon - cLon) < 1e-5,
+      'in the view: the navigation screen shows the car\'s place')
+    T.near(d.player.x, gp.x, 1, '... in the frame its roads are in')
+    T.check(heading0 and d.player.heading and math.abs((d.player.heading - heading0 + 540) % 360 - 180) < 0.01,
+      '... with its heading (' .. tostring(d.player.heading) .. ' for ' .. tostring(heading0) .. ')')
+  end
+  T.check(core.rebaseTo(-33.9, 151.2, 'view') == true, 'on to Sydney')
+  answer('view', 102)
+  look('in a second view')
+  -- the world server restarts while the map is there: a new session, and the map can still go back
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0',
+    sessionId = 's2v', farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
+  T.check(pumpUntil(function() return st.sessionId == 's2v' end, 60), 'a new server session in the view')
+  answer('view', 1)
+  T.check(st.resync == false and core.inViewFrame(), 'registered again, still the view')
+  look('after the restart')
+  T.check(core.returnToCar() == true, 'back to the car asked for')
+  answer('carback', 2)
+  T.check(not core.inViewFrame() and math.abs(st.anchor.lat - carA.lat) < 1e-9, 'the car\'s own frame again')
+  look('after the view')
+  T.check(table.concat(holds, ' ') == 'hold back', 'the car\'s weather held once over both views, then back ('
+    .. table.concat(holds, ' ') .. ')')
+  beamngEarth_weather = w0
+  veh.vel = vec3(vx, vy, vz)
+  jsonDecode, be.getObjectCount = dec0, count0
+  positionGE, MPCoreNetwork, TriggerServerEvent, bm.inSession = pg0, mp0, ev0, ins0
+  mpa.reset()
+  pcall(ms.reset)
+end
 T.check(core.teleport(91, 0) == false, 'invalid lat rejected')
 T.check(core.teleport(46.5, 7.9) == true, 'console teleport accepted')
 do
@@ -1590,7 +1760,13 @@ serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, for
 for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
 local rOrder, rMine = { 'groundGrid', 'expAiTunnels' }, { groundGrid = '1', expAiTunnels = true }
 T.check(core.restartState(rMine, rOrder).pending[1] == 'expAiTunnels', 'restart: pending after the hello')
-core.onClientEndMission()
+do    -- the level left: the road grip's state and hooks go too
+  local w0, resets = package.loaded['beamngEarth/winter'], 0
+  package.loaded['beamngEarth/winter'] = { reset = function() resets = resets + 1 end }
+  core.onClientEndMission()
+  T.check(resets == 1, 'the level left: the road grip reset')
+  package.loaded['beamngEarth/winter'] = w0
+end
 core.onClientStartMission()
 for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
 local rsL = core.restartState(rMine, rOrder)
@@ -1602,8 +1778,13 @@ T.check(next(core.restartState(rMine, rOrder, { expLeafCycle = 'expWinter' }).fi
 T.check(#core.restartState({ groundGrid = '1', expAiTunnels = false, serverCores = '2' },
   { 'groundGrid', 'expAiTunnels', 'serverCores' }).pending == 0, 'restart: ... and the fixed list')
 -- (Codex r279-flip3 #4) a user-folder mismatch: no button, the full relaunch text instead; the click still refused
+local saidUD, ghUD = nil, rawget(_G, 'guihooks')
+guihooks = { trigger = function(name, data) if name == 'Message' and data.category == 'bngEarthUserDir' then saidUD = data.msg end end }
 serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b' })
 for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
+guihooks = ghUD
+T.check(type(saidUD) == 'string' and saidUD:find('different BeamNG user folder', 1, true) and saidUD:find('(/b)', 1, true),
+  'a user-folder mismatch: the player is told, with the game\'s folder')
 local rsM = core.restartState(rMine, rOrder)
 T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM.pending == 1,
   'restart: a user-folder mismatch hides the button and says relaunch')
@@ -1613,6 +1794,18 @@ T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click
 core._resetKeepingConnection()
 T.check(core._state().userDirMismatch ~= nil and core.restartState(rMine, rOrder).restartable == false,
   'restart: a level transition on a live connection keeps the user-folder mismatch')
+do -- the server could not save the game's folder: the message must not promise that starting again helps
+  local said, oldGh = {}, rawget(_G, 'guihooks')
+  guihooks = { trigger = function(name, data)
+    if name == 'Message' and type(data) == 'table' and data.category == 'bngEarthUserDir' then said[#said + 1] = data.msg end
+  end }
+  serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b', unsaved = true })
+  serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b' })
+  for _ = 1, 60 do if #said < 2 then core.onUpdate(0.05, 0.05) end end
+  guihooks = oldGh
+  T.check(#said == 2 and said[1]:find('could not save', 1, true) and not said[1]:find('it will use', 1, true)
+    and said[2]:find('it will use the game\'s folder', 1, true), 'user folder: an unsaved one is said so')
+end
 core.reconnect()                              -- (the connection drops: the mismatch was that connection's)
 T.check(core._state().userDirMismatch == nil, 'restart: a disconnect forgets the user-folder mismatch')
 for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
@@ -1637,5 +1830,98 @@ do
   T.check(math.abs(dx - nx) < 1e-9 and math.abs(dy - ny) < 1e-9, 'heading 0: along true north at the car')
   T.check(core.headingDir(nil, x, y) == nil and core.headingDir(0 / 0, x, y) == nil, 'no heading: nothing to turn to')
   stH.anchor, veh.getDirectionVector = savedA, savedDir
+end
+-- messages at the edges: late ones after the level was left, and a teleport during a teleport. Real message orders.
+do
+  core.onClientEndMission(); core.onClientStartMission()
+  local n = #received('hello')
+  if not require('beamngEarth/net').isConnected() then
+    T.check(pumpUntil(function() return #received('hello') > n end, 10), 'edges: connected')
+  end
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, sessionId = 'edge',
+    farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
+  frames(5)
+  local st = core._state()
+  T.check(st.inOurLevel and st.sessionId == 'edge', 'edges: our level, a session')
+
+  -- 1. roads / turbines / plants of the place just left arrive after the level's end
+  local geo = geodesy.newAnchor(39.0, -76.0)
+  local roads = require('beamngEarth/roads')
+  local turbines = require('beamngEarth/turbinestream')
+  roads.replace(geo, 1)                     -- (an anchor was committed in this level)
+  -- 2. messages still queued when the level is left: handled then, in order, not after the menu's newer ones
+  local handled, origHandle = {}, core._netHandle
+  core._netHandle = function(m) if m.type == 'catchup' then handled[#handled + 1] = m.on end return origHandle(m) end
+  local nq = core._netq
+  nq.q[#nq.q + 1] = { type = 'catchup', on = true }
+  core.onClientEndMission()
+  serverSend({ type = 'catchup', on = false })
+  frames(3)
+  T.check(#handled >= 1 and handled[1] == true and nq.head > #nq.q,
+    'edges: what was queued when the level was left is handled then')
+  core._netHandle = origHandle
+
+  local asked = {}
+  local onGeo = roads.onGeoTile
+  roads.onGeoTile = function(...) local r = onGeo(...); asked[#asked + 1] = r; return r end
+  local key = 'g17_100_200'
+  serverSend({ type = 'roads_tile', key = key, anchorId = 1, h = 'x', data = { chunks = {}, frame = { 39.0, -76.0, 0 } },
+    slots = { bld = { '/temp/x/slot_77.cdae', 5 } } })
+  serverSend({ type = 'turbines_tile', key = key, anchorId = 1, frame = { 39.0, -76.0, 0 },
+    data = { sid = 'edge', turbines = { { x = 1, y = 2, z = 3 } } } })
+  frames(3)
+  roads.onGeoTile = onGeo
+  T.check(not asked[1], 'edges: a road tile that comes after the level was left is not kept')
+  local gone = roads.takeSlotsGone('edge')
+  T.check(gone[1] and gone[1][1] == 77 and gone[1][2] == 5, 'edges: ... and its shape slot goes back to the server')
+  T.check(turbines.status().tiles == 0, 'edges: ... nor a wind turbine tile')
+
+  -- 3. the road state asked in our level comes when another map is loading: its grip is not that map's
+  local W = require('beamngEarth/winter')
+  serverSend({ type = 'snowstate', v = 1, lat = 39, lon = -76, roads = {}, bridges = {} })
+  frames(3)
+  T.check(W._state() == nil, 'edges: a road state that comes after the level was left is not taken')
+  -- (a level started again at once: what was refused came before the server heard world_reset, which goes out with our
+  -- level already set and before the anchor is asked for: the server forgets it and sends it all again)
+  local sentN, seenIn, origSend = #server.sent, nil, require('beamngEarth/net').send
+  require('beamngEarth/net').send = function(m)
+    if m.type == 'world_reset' then seenIn = core._state().inOurLevel end
+    return origSend(m)
+  end
+  core.onClientStartMission()
+  require('beamngEarth/net').send = origSend
+  frames(2)
+  local iReset, iAnchor
+  for i = sentN + 1, #server.sent do
+    local ty = server.sent[i].type
+    if ty == 'world_reset' then iReset = iReset or i elseif ty == 'prepare_anchor' then iAnchor = iAnchor or i end
+  end
+  T.check(seenIn == true, 'edges: world_reset is sent once the level takes tiles')
+  T.check(iReset and iAnchor and iReset < iAnchor, 'edges: ... and before the anchor is asked for')
+  serverSend({ type = 'snowstate', v = 1, lat = 39, lon = -76, roads = {}, bridges = {} })
+  frames(3)
+  T.check(W._state() ~= nil, 'edges: ... in our level it is')
+
+  -- 4. a teleport during a teleport: the second place's graded block, then the first place's late one, both before the
+  -- second place's anchor is committed
+  st = core._state()
+  serverSend({ type = 'terrain_refresh', anchorId = 902, cx = 0, cy = 0, size = 1024, ter = 'second' })
+  serverSend({ type = 'terrain_refresh', anchorId = 901, cx = 0, cy = 0, size = 1024, ter = 'first' })
+  frames(3)
+  T.check(st.refreshLater and st.refreshLater.anchorId == 902,
+    'edges: the left place\'s late block does not take the place of the newer one\'s')
+  -- ... and a restarted server, which numbers its anchors from 1 again: nothing of the old numbers is left
+  core.reconnect()
+  local nH = #received('hello')
+  T.check(pumpUntil(function() return #received('hello') > nH end, 10), 'edges: connected to the new server')
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, sessionId = 'edge2',
+    farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
+  T.check(pumpUntil(function() return core._state().sessionId == 'edge2' end, 10), 'edges: the new server\'s hello')
+  T.check(core._state().refreshLater == nil, 'edges: a new server\'s hello forgets the old one\'s block')
+  serverSend({ type = 'terrain_refresh', anchorId = 1, cx = 0, cy = 0, size = 1024, ter = 'new server' })
+  frames(4)
+  st = core._state()
+  T.check(st.refreshLater and st.refreshLater.ter == 'new server', 'edges: the new server\'s first block is kept')
+  st.refreshLater = nil
 end
 T.done('test_core_stubbed')

@@ -364,6 +364,7 @@ local function resyncHint()
   if st.block then return st.block.cx, st.block.cy end
   return 0, 0
 end
+M._resyncHint = resyncHint
 
 -- R = I and t = 0 (a resync re-registers the same origin).
 local function isIdentity(xf)
@@ -742,7 +743,7 @@ end
 local function commitTeleport(msg)
   local tr, err = anchorTerrain(msg)
   gov:heavyNow() -- the user asked for a jump: no waiting for a calm frame
-  if st.viewFrame then M._leaveViewFrame() end   -- (the 3D map's Drive here: the car is placed in the new frame)
+  if st.viewFrame then M._leaveViewFrame(true) end   -- (the 3D map's Drive here: the car is placed in the new frame)
   local sw = stopwatch.new()
   local ok
   if tr then ok, err = loadBlock(tr, msg.anchorId) end
@@ -877,7 +878,7 @@ local function finishRebase()
   -- lookup failed) keeps the one taken, a resync (a new server session, perhaps restarted with Leaf cycle off) does not
   if type(msg.leaf) == 'table' then st.leaf = msg.leaf elseif rb.purpose == 'resync' then st.leaf = nil end
   st.anchorSession, st.resync = st.sessionId, false
-  mpanchor.announceOwn(st.anchor.lat, st.anchor.lon)
+  M._announceAnchor()
   M._apiRebased(oldAnchor, rb.purpose)
   st.block, st.terrainPending, st.terrainErrorAt = tr and { cx = tr.cx, cy = tr.cy } or nil, nil, nil
   edgeguard.newFrame(st.guard)
@@ -923,19 +924,35 @@ function M._enterViewFrame(xf)
   if not vf then
     local veh = getPlayerVehicle(0)
     local p = veh and veh:getPosition() or vec3(0, 0, 0)
-    vf = { carLat = st.anchor.lat, carLon = st.anchor.lon, block = st.block, carAt = { p.x, p.y, p.z } }
+    vf = { carLat = st.anchor.lat, carLon = st.anchor.lon, carAnchor = st.anchor, block = st.block, carAt = { p.x, p.y, p.z } }
     st.viewFrame = vf
+    vf.koppen, vf.leaf = st.koppen, st.leaf
     M._setViewHidden(vf, true)
+    M._holdPlace(true)
     if M._rim then M._rimCall('setShown', false) end
     log('I', 'beamngEarth', string.format('view frame: the car kept in %.5f, %.5f (hidden)', vf.carLat, vf.carLon))
   end
   vf.carAt = { xf:apply(vf.carAt[1], vf.carAt[2], vf.carAt[3]) }
 end
 
-function M._leaveViewFrame()
+-- The weather, the grip and the climate of the car's place kept while the view frame shows another's (weather.lua,
+-- winter.lua: M.hold; drop: a teleport ends it).
+function M._holdPlace(on, drop)
+  local wm, w = package.loaded['beamngEarth/winter'], rawget(_G, 'beamngEarth_weather')
+  for _, m in ipairs({ wm or false, w or false }) do
+    if m and m.hold then
+      local ok, err = pcall(m.hold, on, drop)
+      if not ok then log('E', 'beamngEarth', 'view frame: ' .. tostring(err)) end
+    end
+  end
+end
+
+function M._leaveViewFrame(teleport)
   local vf = st.viewFrame
   if not vf then return end
   st.viewFrame = nil
+  if not teleport then st.koppen, st.leaf = vf.koppen, vf.leaf end
+  M._holdPlace(false, teleport)
   M._setViewHidden(vf, false)
   -- (a rim installed in the view frame waits hidden: the terrain's render flag may not change, so no setShown came)
   if M._rim then M._rimCall('setShown', terrain.isRenderEnabled()) end
@@ -944,6 +961,12 @@ end
 
 -- (map3d.lua) is the world in a view frame; ask to go back to the car's frame (true when asked or nothing to do)
 function M.inViewFrame() return st.viewFrame ~= nil end
+-- A new server session is asked for our anchor again. In a view frame as a view: updateWorld commits nothing else there,
+-- a 'resync' stayed pending for good, and the 3D map could not be closed any more (returnToCar waits for it).
+function M._requestResync()
+  if st.viewFrame then return requestAnchor(st.anchor.lat, st.anchor.lon, 'view', 0, 0) end
+  return requestAnchor(st.anchor.lat, st.anchor.lon, 'resync', M._resyncHint())
+end
 function M.returnToCar()
   local vf = st.viewFrame
   if not vf then return true end
@@ -1484,8 +1507,18 @@ function M._noAnswer(kind, id)
   end
 end
 
+-- Answers to what our level asked that come after it was left (its tiles in flight, the road state being fetched): not
+-- taken in the menus or on another map. The server forgets what it sent at our next level (world_reset), so a tile kept
+-- until then was never dropped, and the road state's grip stayed on the other map.
+M._LEVEL_ONLY = { roads_tile = true, bldfar_tile = true, bldsky_tile = true, brfar_tile = true, bldpack_tile = true,
+  bldhz_tile = true, turbines_tile = true, plants_tile = true, sea = true, snowstate = true }
+
 local function onMessage(msg)
   local t = msg.type
+  if M._LEVEL_ONLY[t] and not st.inOurLevel and not st.active then
+    roads.refuse(msg)       -- (its shape slots, if any)
+    return
+  end
   if type(t) == 'string' and t:byte(1) ~= 95 then   -- (from the server: not our own '_connected' and kin)
     st.serverHeardAt = st.clock                       -- (it answers: updateBanner's silence)
     -- The pending terrain request's own progress (terrainStuck: late, not stuck, while it comes): a load_progress of its
@@ -1541,6 +1574,7 @@ local function onMessage(msg)
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
     setStatus('Connected to companion server', "settings.status.connected")
   elseif t == '_disconnected' then
+    if net.isCurrent(msg) then M._addons.onDisconnect() end
     -- (only this connection's: an earlier one's, queued behind tiles while the game reconnected in the menu and handled
     -- when the level drained that queue, discarded the new connection's checked offer, Codex r2 P3 on #1484)
     if net.isCurrent(msg) then M._forgetCheckedOffer() end
@@ -1778,7 +1812,7 @@ local function onMessage(msg)
         lost.n, lost.at, lost.firstAt = 0, st.clock, st.clock
         st.teleportRetry = lost
       else
-        requestAnchor(st.anchor.lat, st.anchor.lon, 'resync', resyncHint())
+        M._requestResync()
       end
     elseif st.inOurLevel and not st.anchor and not st.autoTeleportDone then
       st.autoTeleportDone = true
@@ -1797,11 +1831,19 @@ local function onMessage(msg)
   elseif t == 'user_dir_mismatch' then  -- the server writes its files where this game does not look (GitHub #770)
     st.userDirMismatch = msg
     log('E', 'beamngEarth', 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses '
-      .. tostring(msg.game) .. ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)')
+      .. tostring(msg.game) .. (msg.unsaved and ', and could not save the game\'s folder for its next start'
+        or ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)'))
+    local i18n = require('beamngEarth/i18n')   -- (literal: BBCode in the game's message list)
+    local folder = tostring(msg.game)
     guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning',
-      msg = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
+      msg = i18n.literal(msg.unsaved and i18n.t('hud.userFolderUnsaved', { folder = folder },
+        'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map cannot load, '
+        .. 'and it could not save the game\'s folder (' .. folder .. ') in its settings. Check that the drive is not full '
+        .. 'and that BeamNG.Earth may write its settings, then start the game and BeamNG.Earth again.')
+        or i18n.t('hud.userFolderMismatch', { folder = folder },
+        'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
         .. 'cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
-        .. '(' .. tostring(msg.game) .. ').' })
+        .. '(' .. folder .. ').')) })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
     st.loadProgress = msg
   elseif t == 'share_info' then        -- BeamMP shared generation v2: our share code and weight (mpsession poses)
@@ -1894,7 +1936,10 @@ local function onMessage(msg)
       -- with them in one frame (the frame's swap step); one of a swap not running is not wanted
       if st.swap and st.swap.gen == msg.swap then st.swap.terrains[#st.swap.terrains + 1] = msg end
     elseif msg.anchorId ~= st.anchorId then
-      st.refreshLater = msg
+      -- (a teleport during a teleport: the first place's block can be done after the second's, and is not kept over it;
+      -- the server numbers its anchors upwards)
+      local rl = st.refreshLater
+      if not rl or (tonumber(msg.anchorId) or 0) >= (tonumber(rl.anchorId) or 0) then st.refreshLater = msg end
     elseif st.block and msg.cx == st.block.cx and msg.cy == st.block.cy and msg.size == terrain.SIZE then
       -- (not the block loaded already, its .ter a revision's own path: a refresh repeated after its answer took it imported
       -- it again, an extra reloadCollision hitch, tq187 final review #6)
@@ -2272,6 +2317,37 @@ local function updatePlayer(dt)
   st.slowFor = st.player.speed < SLOW_SPEED and (st.slowFor + dt) or 0
 end
 
+-- The player for the GPS: the car, also while the 3D map's view frame makes the place looked at the player (updatePlayer).
+-- Looking at the destination there "arrived" (the route cleared), a waypoint was passed, a new route began at the view,
+-- and Autodrive ended as if the car had been moved. The car keeps its coordinates in its own frame (_enterViewFrame);
+-- here its place in the frame the world is in now.
+-- Everything that means the player's car goes through here (the GPS, the maps' mark, the station finder, saved places,
+-- the add-ons, BeamMP); what shows or loads the world round the view (sky, weather, tiles, poses) stays on st.player.
+function M._gpsPlayer()
+  local a, pl = M._carFrame()
+  if a == st.anchor or not pl then return pl end
+  local x, y = st.anchor:geodeticToEnu(pl.lat, pl.lon, 0)
+  pl.x, pl.y, pl.dist = x, y, hypot(x, y)
+  return pl
+end
+-- The car in the frame its coordinates are in: that frame's anchor, and the player there (st.anchor and st.player
+-- themselves without a view frame).
+function M._carFrame()
+  local vf, pl = st.viewFrame, st.player
+  if not vf or not vf.carAnchor or not st.anchor then return st.anchor, pl end
+  local veh = getPlayerVehicle(0)
+  if not veh then return st.anchor, pl end
+  local p, v = veh:getPosition(), veh:getVelocity()
+  local lat, lon = vf.carAnchor:worldToGeodetic(p.x, p.y, p.z)
+  return vf.carAnchor, { x = p.x, y = p.y, z = p.z, vx = v.x, vy = v.y, vz = v.z, lat = lat, lon = lon,
+    dist = hypot(p.x, p.y), speed = v:length(), vehicleId = veh:getID() }
+end
+-- BeamMP: our origin, by which the others place our cars and we theirs: the car's frame's. Not a view frame's, where
+-- no vehicle moves (the others saw our car jump to the place looked at, or go, while the 3D map was far away).
+function M._announceAnchor()
+  if not st.viewFrame then mpanchor.announceOwn(st.anchor.lat, st.anchor.lon) end
+end
+
 -- Drop hold (drophold.lua): a car dropped far off the block (the game's drop-at-camera) is held at rest where it was
 -- dropped until the block that follows it is committed and has ground under it.
 local dropHold = drophold.new()
@@ -2627,7 +2703,7 @@ local function updateWorld(dt)
 
   -- a resync the server could not build (anchor_error: offline, never visited) is asked again
   if st.resync and not st.pending and st.sessionId and st.clock >= st.retryAt and not st.releaseHold then
-    requestAnchor(st.anchor.lat, st.anchor.lon, 'resync', resyncHint())
+    M._requestResync()
   end
 
   -- origin rebase first: when it commits, the terrain-follow state belongs to the old frame
@@ -3259,7 +3335,8 @@ local function updateBeamMP(dt)
     if not ok then beammpBroken = true; log('E', 'beamngEarth', 'BeamMP window: ' .. tostring(err)) end
   end
   if not mpsessionBroken and st.inOurLevel and net.isConnected() and beammp.inSession() then
-    local ok, err = pcall(mpsession.update, dt, st.anchor, st.player or st.cam)
+    local a, pl = M._carFrame()
+    local ok, err = pcall(mpsession.update, dt, a, pl or st.cam)
     if not ok then mpsessionBroken = true; log('E', 'beamngEarth', 'BeamMP session: ' .. tostring(err)) end
   end
   -- far players' cars not spawned here (mpdefer.lua; from the level's start, before the world server is up: the cars
@@ -3277,6 +3354,7 @@ local function updateBeamMP(dt)
     end
   end
 end
+M._updateBeamMP = updateBeamMP      -- (tests)
 
 -- Hitch attribution (the user, 2026-10-14: "there's definitely some performance issues sometimes"): each frame
 -- times the mod's own parts; a frame over HITCH_MS keeps them and the engine's per-subsystem breakdown, so a
@@ -3665,6 +3743,15 @@ function M._netHandle(msg)
   end
 end
 
+-- The level was left: the messages still queued from it are handled now, in their order. Kept, they were handled at the
+-- next level's start, after the newer ones the menu had handled at once.
+function M._netFlush()
+  local nq = M._netq
+  local q, head = nq.q, nq.head
+  nq.q, nq.head = {}, 1
+  for k = head, #q do M._netHandle(q[k]) end
+end
+
 local function onUpdate(dtReal, dtSim)
   -- The previous frame has finished using its messages and applying the TerrainBlock.
   M._terrainReleaseIn = (M._terrainReleaseIn or 0) - (dtReal or 0)
@@ -3850,7 +3937,7 @@ local function onUpdate(dtReal, dtSim)
   updatePlayer(dtReal)
   -- Rebase commits can change the anchor after the previous frame's player sample. Route only with
   -- this frame's position, once the vehicle move has become visible in the matching world frame.
-  if st.inOurLevel and not st.lagProbe then gps.update(st.anchor, st.player) end
+  if st.inOurLevel and not st.lagProbe then gps.update(st.anchor, M._gpsPlayer()) end
   if st.active then
     if not dropHoldFailed and (not st.paused or dropHold.active) then     -- (it runs on while it paused the game)
       local ok, err = pcall(updateDropHold, dtReal)
@@ -4095,6 +4182,10 @@ local function onLevelStart()
   -- the player's traffic / parked cars choice, before freeroam spawns them on a map without our roads yet
   navgraph.takeChoice(rawget(_G, 'freeroam_freeroam') and freeroam_freeroam.spawningOptionsHelper)
 
+  -- what the last level's end took with it (matload.lua), or a hello in the main menu came too early for
+  require('beamngEarth/clifftalus').onMissionStart(function(g) trees.CATALOG[g] = nil end)
+  require('beamngEarth/cliffmaterials').onMissionStart()
+  do local wl = package.loaded['beamngEarth/winterlook'] if wl then pcall(wl.resume) end end
   activateWorld()
   -- the connected server's shape materials (its hello came at the main menu, before this level's objects)
   if lastHello and lastHello.prewarm then roads.prewarm(lastHello.prewarm) end
@@ -4154,6 +4245,8 @@ function M.hudApp(name, on) return hudapps.setMounted(name, on) end
 local function onClientPreStartMission(levelPath)
   if type(levelPath) == 'string' and levelPath:find('/' .. LEVEL_ID .. '/', 1, true) then
     navgraph.takeChoice(rawget(_G, 'freeroam_freeroam') and freeroam_freeroam.spawningOptionsHelper)
+    -- the server starts its worker processes while the level loads (they took 2-9 s after the teleport at its end)
+    net.send({ type = 'level_loading' })
   end
 end
 
@@ -4200,7 +4293,12 @@ local function onClientEndMission()
   parking.reset()
   navgraph.reset()
   M._trafficvisuals.reset()
+  -- (the level left from the 3D map's view frame: nothing kept for the car; and the road grip, whose state, AI caution
+  -- and hooks went on into the next visit)
+  if st.viewFrame then M._holdPlace(false, true) end
+  do local wm = package.loaded['beamngEarth/winter'] if wm and wm.reset then pcall(wm.reset) end end
   M._resetKeepingConnection()
+  M._netFlush()
 end
 
 local function onExtensionLoaded()
@@ -4818,7 +4916,7 @@ function M.restartState(values, order, needs)
   return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed, needs),
     fixedParents = fp,
     restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
-    relaunch = st.userDirMismatch and M.RELAUNCH_TEXT or nil,
+    relaunch = st.userDirMismatch and sr.reason(M.RELAUNCH_TEXT) or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),
     mp = require('beamngEarth/simhold').mpSession() }
 end
@@ -4898,7 +4996,7 @@ function M._governor() return gov end
 -- settings.mapTiles(list), which requests files under /temp rather than using CEF HTTP.
 function M.dashboardContext()
   local player
-  local pl = st.player
+  local pl = M._gpsPlayer()
   if pl then
     -- x, y: the world frame (the road graph's: the screens draw its roads round the car); north: true north's angle
     -- clockwise from the frame's +y at the car (radians)
@@ -4912,7 +5010,13 @@ function M.dashboardContext()
     if veh then
       local ok, dir = pcall(function() return veh:getDirectionVector() end)
       if ok and dir and math.abs(dir.x) + math.abs(dir.y) >= 1e-6 then
-        local heading = math.deg(math.atan2(dir.x, dir.y)) - math.deg(player.north)
+        -- (the car's direction is in its own frame: that frame's north, in the 3D map's view frame too)
+        local north, a, own = player.north, M._carFrame()
+        if a and a ~= st.anchor and a.northAt then
+          local okC, cx, cy = pcall(a.northAt, a, own.x, own.y)
+          if okC and tonumber(cx) and tonumber(cy) then north = math.atan2(cx, cy) end
+        end
+        local heading = math.deg(math.atan2(dir.x, dir.y)) - math.deg(north)
         player.heading = (heading + 360) % 360 -- degrees clockwise from true north
       end
     end

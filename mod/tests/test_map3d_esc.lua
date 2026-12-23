@@ -34,6 +34,35 @@ m3.onUiChangedState(m3.ROUTE)
 m3.onMenuToggled(true)
 T.check(exits == 0, 'the menu opening is no Esc back')
 
+-- a menu or box open on the map (the page's setBox): the back closes that alone and the map's screen is shown again
+do
+  local realClock, now = os.clock, 1000
+  os.clock = function() return now end
+  local function reshow()
+    for i = 1, 60 do
+      local n, v = debug.getupvalue(m3.onMenuToggled, i)
+      if n == 'reshowAt' then return v end
+    end
+  end
+  exits = 0
+  m3.onUiChangedState(m3.ROUTE)
+  m3.setBox(true)
+  m3.onUiChangedState('play')
+  m3.onMenuToggled(false)
+  T.check(exits == 0 and reshow() and reshow() > now, 'Esc with a box open: the map stays, its screen shown again')
+  m3.onUiChangedState(m3.ROUTE)
+  m3.onMenuToggled(false)
+  T.check(exits == 1, 'the next Esc closes the map')
+  m3.setBox(true); now = now + 5
+  m3.setBox(false); now = now + 0.1        -- (the page's own Esc closed it just before the hook)
+  m3.onMenuToggled(false)
+  T.check(exits == 1, 'the box closed by the same press: the map stays')
+  m3.setBox(true); m3.setBox(false); now = now + 1
+  m3.onMenuToggled(false)
+  T.check(exits == 2, 'closed a second ago: Esc closes the map')
+  exits, os.clock = 0, realClock
+end
+
 setUp('active', false)
 m3.onMenuToggled(false)
 T.check(exits == 0, 'the map closed already: nothing')

@@ -501,6 +501,7 @@ class DriveBase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)       # (the last cleanup: Windows removes no open file, run_drive's built_log)
         self.user = self.tmp.name
         self.errlog = open(os.path.join(self.user, "earthd.log"), "w+")
         script = SERVER_DIR / self.launcher if self.launcher == "earthd.py" else Path(__file__).parent / self.launcher
@@ -512,7 +513,7 @@ class DriveBase(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=self.errlog, text=True)
         self.addCleanup(stop_server, self.proc)     # a failed start too: no server or workers left behind
         line = self.proc.stdout.readline()
-        self.assertIn("listening on 127.0.0.1:", line)
+        self.assertIn("listening on 127.0.0.1:", line, Path(self.errlog.name).read_text(errors="replace")[-3000:])
         self.c = Client(int(line.split("127.0.0.1:")[1].split()[0]))
 
     def tearDown(self):
@@ -524,7 +525,6 @@ class DriveBase(unittest.TestCase):
         if keep:
             Path(f"{keep}.{self.near_visual}{'' if self.cells == 32 else self.cells}{'' if self.block == 1024 else f'_b{self.block}'}"
                  ).write_text(Path(self.errlog.name).read_text())
-        self.tmp.cleanup()
 
     def fs(self, vfs):
         return os.path.join(self.user, vfs.lstrip("/"))
@@ -676,7 +676,10 @@ class DriveBase(unittest.TestCase):
         def handle(m):
             t = m["type"]
             aid = m.get("anchorId")
-            if t in ("anchor_error", "terrain_error"):
+            if t == "terrain_error" and m["error"].startswith("Abandoned") \
+                    and not (st["tp"] and m["requestId"] == st["tp"]["requestId"]):
+                stats["replaced"] = stats.get("replaced", 0) + 1    # (a request replaced since: core.lua ignores it too)
+            elif t in ("anchor_error", "terrain_error"):
                 stats["errors"].append(m)
             elif t == "status" and "mismatch" in m["text"]:
                 stats["errors"].append(m)
@@ -1206,7 +1209,13 @@ class DriveBase(unittest.TestCase):
             # (frame, sim, units, imports, est ms, spent ms, heavy kind, loading, b, wall)
             frame_log.append((clock["frame"], clock["sim"], far_units, imports, est, gov.frame_spent, heavy["kind"],
                               gov.loading, gov.b, wall))
-            stats["max_lag_s"] = max(stats["max_lag_s"], time.monotonic() - (clock["wall0"] + clock["sim"] / self.speedup))
+            # (a frame the PC was late with is not made up for, as in the game: the clock moves with it. Behind its plan
+            # the drive ran flat out, 45 simulated s while a block took 11 s: late blocks at 4x, not at self.speedup)
+            lag = time.monotonic() - (clock["wall0"] + clock["sim"] / self.speedup)
+            if lag > 0:
+                stats["max_lag_s"] = max(stats["max_lag_s"], lag)
+                stats["lag_s"] = stats.get("lag_s", 0.0) + lag
+                clock["wall0"] += lag
             self.assertFalse(stats["errors"], stats["errors"])
 
         # --- run ---------------------------------------------------------------------------
@@ -1306,7 +1315,7 @@ class DriveBase(unittest.TestCase):
         late = far.counters["late_tiles"]
         mat_used = {i.mat for i in far.live.values() if i.mat}
 
-        print(f"\n  speed-up {self.speedup:g} (max client lag {stats['max_lag_s']:.2f} s wall), rebase at "
+        print(f"\n  speed-up {self.speedup:g} (client lag {stats.get('lag_s', 0.0):.0f} s wall, at most {stats['max_lag_s']:.2f} a frame), rebase at "
               f"{REBASE_M:.0f} m, drove {km:.2f} km, {clock['frame']} frames ({clock['sim']:.0f} s simulated)\n"
               f"  initial far set {stats['initial']['tiles']} tiles, shown by sim {stats['initial']['sim']:.1f} s "
               f"({stats['initial']['wall']:.1f} s wall)\n"
@@ -1578,16 +1587,26 @@ class MeshDrive64Block2048Test(DriveBase):
 class _NoFarConnection(earthd.Connection):
     """A server connection without the far field (no tile selection or streaming), for the
     terrain-only follow drives; `anchor_delay` / `terrain_delay` (s) hold back the server's
-    anchor / terrain answers like a cold DEM cache."""
+    anchor / terrain answers like a cold DEM cache. An anchor's answer goes anchor_delay after its request, the build
+    in that time (the wait and then the build made a 3 s anchor one of 4.1 s on a busy PC: another case), and BUILD_S,
+    what the build takes on a free core."""
+    BUILD_S = 0.45
     anchor_delay = 0.0
+    anchor_due = 0.0
 
     def update_far(self):
         pass
 
     async def prepare_anchor(self, msg):
-        if self.anchor_delay:
-            await asyncio.sleep(self.anchor_delay)
+        self.anchor_due = time.monotonic() + self.anchor_delay + self.BUILD_S
         await super().prepare_anchor(msg)
+
+    def send(self, msg):
+        left = self.anchor_due - time.monotonic()
+        if msg["type"] == "anchor_ready" and self.anchor_delay and left > 0:
+            asyncio.get_running_loop().call_later(left, super().send, msg)
+            return None
+        return super().send(msg)
 
 
 # Messages the server sends on every pose however settled it is (the altitude rule's ground_ahead,
@@ -1600,13 +1619,17 @@ def busy_msgs(log):
 
 
 class _SlowServer(earthd.Server):
-    """make_heightmap takes `terrain_delay` s longer (a cold DEM: every request and prefetch)."""
+    """make_heightmap takes `terrain_delay` s and BUILD_S, what it takes on a free core (a cold DEM: every request and
+    prefetch), the build in that time: a busy PC's slower one is no longer added."""
+    BUILD_S = 0.2
     terrain_delay = 0.0
 
     def make_heightmap(self, anchor, cx, cy, progress, *args):
+        due = time.monotonic() + self.terrain_delay + self.BUILD_S
+        got = super().make_heightmap(anchor, cx, cy, progress, *args)
         if self.terrain_delay:
-            time.sleep(self.terrain_delay)
-        return super().make_heightmap(anchor, cx, cy, progress, *args)
+            time.sleep(max(0.0, due - time.monotonic()))
+        return got
 
 
 @unittest.skipIf(os.environ.get("BNGE_SKIP_DRIVE") == "1", "BNGE_SKIP_DRIVE=1")

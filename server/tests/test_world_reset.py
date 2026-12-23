@@ -2,9 +2,11 @@
 none of the tiles this connection sent. The geotile trackers keep what they sent across anchors and the far field
 keeps its global tiles at a commit: after a stock map and back, the roads and buildings stayed missing until a teleport
 (game perf report 2026-11-12, #10). Every tracker forgets, and the next commit starts with no previous frame."""
+import concurrent.futures
 import os
 import sys
 import unittest
+import unittest.mock
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -43,6 +45,48 @@ class WorldResetTest(unittest.TestCase):
         f = conn.far
         self.assertEqual((f.shown, f.sent, conn.desired, f.groups, f.queue, f.qi), ({}, {}, {}, [], [], 0))
         self.assertEqual((conn.refined, conn.node_changed, f.failed), (set(), {}, set()))
+
+    def test_a_build_in_flight_is_not_counted_as_sent(self):
+        """A build started for the level left that ends between world_reset and the next anchor's commit: the mod has no
+        anchor to put it in (trees.lua drops it), and counted as sent it was missing until the car had driven away."""
+        for kind in ("veg", "bldfar", "turbines"):
+            tr = vegetation.Tracker(kind=kind, geo=True)
+            tr.aid = 7
+            jobs, sent = [], []
+            loop = SimpleNamespace(run_in_executor=lambda *_a: jobs.append(concurrent.futures.Future()) or jobs[-1])
+            conn = SimpleNamespace(s=SimpleNamespace(out_dir=None), send=sent.append)
+            tr._start(conn, loop, lambda *_a: None, (1, 2))
+            tr.forget()
+            if not jobs[0].cancelled():
+                jobs[0].set_result(vegetation.staging.Inlined(("/temp/x.json", 1, (39.0, -76.0), 0.0), None))
+            self.assertEqual((sent, tr.sent, tr.building, tr.futs), ([], set(), set(), {}), kind)
+            tr._start(conn, loop, lambda *_a: None, (1, 2))         # (asked for again at the new anchor's first pose)
+            jobs[1].set_result(vegetation.staging.Inlined(("/temp/x.json", 1, (39.0, -76.0), 0.0), None))
+            self.assertEqual((len(sent), tr.sent), (1, {(1, 2)}), kind)
+
+
+class LevelLoadingTest(unittest.TestCase):
+    """'level_loading': the worker processes started while our level loads, each pool once (Server.start_workers)."""
+
+    def test_every_pool_once(self):
+        asked = []
+        pool = lambda name: SimpleNamespace(prestart=lambda: asked.append(name) or True)    # noqa: E731
+        block, road, far = pool("block"), pool("road"), pool("far")
+        # (a small machine: one block process for both lanes; the v2 host's pools have no prestart)
+        s = SimpleNamespace(block_pools=[(block, None), (block, None)], road_pool=road, far_pool=far, photo_pool=None)
+        earthd.Server.start_workers(s).join(10)
+        self.assertEqual(asked, ["block", "road", "far"])
+        with unittest.mock.patch.object(earthd, "START_WORKERS", False):
+            self.assertIsNone(earthd.Server.start_workers(s))
+        s = SimpleNamespace(block_pools=[], road_pool=object(), far_pool=None)
+        self.assertIsNone(earthd.Server.start_workers(s))
+        self.assertEqual(len(asked), 3)
+
+    def test_the_message_starts_them(self):
+        calls = []
+        conn = SimpleNamespace(closing=False, lease=object(), s=SimpleNamespace(start_workers=lambda: calls.append(1)))
+        earthd.Connection.dispatch(conn, {"type": "level_loading"})
+        self.assertEqual(calls, [1])
 
 
 if __name__ == "__main__":

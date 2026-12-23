@@ -31,6 +31,10 @@ local M = {}
 M.CONSENT_FILE = '/settings/beamngEarth_addons.json'   -- (beside beamngEarth_places.json: no folder to make)
 M.APPLY_WAIT_S = 60          -- the mod manager busy (a level loading) this long: the hand-over fails
 M.MOUNT_CHECK_S = 3          -- after the rename the file watcher has this long to mount the file, then we ask
+M.ANSWER_WAIT_S = 200        -- no word from the server about a step this long (it asks GitHub 3 times, 60 s each; a
+                             -- download reports twice a second): it is given up, said, and the buttons are back
+M.LIST_WAIT_S = 60           -- the list / an add-on's page not there after this long: said (an answer still counts)
+M.NO_ANSWER = 'No answer from the server'
 M.FILE = '^[%w][%w%._%-]*%.zip$'
 M.TMP_SUFFIX = '.bnge-tmp'
 M.RELOAD_UI_S = 1.5          -- after a hand-over that changed a mod with UI files: the UI reloaded this much later
@@ -44,6 +48,8 @@ local consent = nil           -- id -> the author the player agreed to
 local clock, serial = 0, 0
 local reloadAt = nil          -- clock at which the UI is reloaded (a mod with UI files changed)
 local adding = nil            -- Add from GitHub: { state = 'progress' | 'done' | 'error', text, id }
+local listAt, detailAt = nil, nil     -- clock when the list / wanted's page was asked for, while no answer came
+local wanted = nil            -- the add-on whose details were asked for last (asked again after a lost connection)
 local optKnown = {}           -- id -> the option values the mods last saw (the addonOptions event)
 
 -- (fields: the tests replace them)
@@ -67,8 +73,10 @@ local function entry(id)
   for _, a in ipairs(list or {}) do if a.id == id then return a end end
 end
 
-local function setStatus(id, state, text, done, total)
-  status[id] = { state = state, text = text or '', done = done or 0, total = total or 0 }
+-- messages: { { key, params }, ... } for the page when the text is made of several sentences (DONE); the page has the
+-- catalog keys of the other texts (addonMessages.js)
+local function setStatus(id, state, text, done, total, messages)
+  status[id] = { state = state, text = text or '', done = done or 0, total = total or 0, messages = messages, at = clock }
   serial = serial + 1
 end
 
@@ -102,12 +110,17 @@ end
 function M.request(refresh)
   if not net.isConnected() then return false end
   listAsked = true
+  listAt = listAt or clock
   net.send({ type = 'addons_list', refresh = refresh == true })
   return true
 end
 
 function M.requestDetail(id, refresh)
-  if type(id) ~= 'string' or not net.isConnected() then return false end
+  if type(id) ~= 'string' then return false end
+  wanted = id
+  detailAt = nil
+  if not net.isConnected() then return false end
+  detailAt = clock
   net.send({ type = 'addon_detail', id = id, refresh = refresh == true })
   return true
 end
@@ -159,7 +172,7 @@ function M.add(repo)
   if type(repo) ~= 'string' or #repo < 3 or #repo > 300 then return false, 'paste a GitHub repository' end
   if M.inMp() then return false, 'not while a BeamMP server is joined: leave it first' end
   if not net.isConnected() then return false, 'the BeamNG.Earth app is not connected' end
-  adding = { state = 'progress', text = 'Reading it on GitHub...' }
+  adding = { state = 'progress', text = 'Reading it on GitHub...', at = clock }
   serial = serial + 1
   net.send({ type = 'addon_add', repo = repo })
   return true
@@ -195,12 +208,59 @@ function M.forget(id)
   return true
 end
 
+-- The server went (a restart, the app closed): what it was doing for us gets no answer any more, and its "progress" kept
+-- the add-on's buttons off until the game was started again. The list (which program runs, which is installed) and the
+-- open add-on's details are asked again once there is a server. A hand-over waiting for the game's mod manager goes on.
+function M.onDisconnect()
+  local ours = {}
+  for _, job in ipairs(queue) do ours[job.id] = true end
+  for id, s in pairs(status) do
+    if s.state == 'progress' and not ours[id] then
+      setStatus(id, 'error', 'The BeamNG.Earth app was disconnected before this finished: try it again.')
+    end
+  end
+  if adding and adding.state == 'progress' then
+    adding = { state = 'error', text = 'The BeamNG.Earth app was disconnected before this finished: try it again.' }
+    serial = serial + 1
+  end
+  listAsked, listAt, detailAt = false, nil, nil
+end
+
+-- An answer that never comes ends with a reason: a page must not say "Asking GitHub..." or "Loading..." for ever (an
+-- error inside the server's answer, a message lost). The hand-overs have their own limit (APPLY_WAIT_S).
+local function giveUp()
+  local ours = {}
+  for _, job in ipairs(queue) do ours[job.id] = true end
+  for id, s in pairs(status) do
+    if (s.state == 'progress' or s.state == 'ready') and not ours[id] and clock - (s.at or 0) > M.ANSWER_WAIT_S then
+      setStatus(id, 'error', M.NO_ANSWER)
+    end
+  end
+  if adding and adding.state == 'progress' and clock - (adding.at or 0) > M.ANSWER_WAIT_S then
+    adding = { state = 'error', text = M.NO_ANSWER }
+    serial = serial + 1
+  end
+  if listAt and clock - listAt > M.LIST_WAIT_S then
+    listAt = nil
+    if not list then listError = M.NO_ANSWER end
+    serial = serial + 1
+  end
+  if detailAt and clock - detailAt > M.LIST_WAIT_S then
+    detailAt = nil
+    if wanted and not details[wanted] then
+      serial = serial + 1
+      details[wanted] = { id = wanted, readme = '', readmeLinks = {}, releases = {}, error = M.NO_ANSWER, serial = serial, silent = true }
+    end
+  end
+end
+
 ------------------------------------------------------------------------------------------
 -- the server's messages
 
 function M.onMessage(msg)
   local t = msg.type
   if t == 'addons' then
+    listAt = nil
     list = type(msg.addons) == 'table' and msg.addons or {}
     -- (an add-on's options changed since the mods last saw them: told, beamngEarth_api's addonOptions event; the first
     -- time an add-on's values come is no change)
@@ -223,6 +283,7 @@ function M.onMessage(msg)
       serial = serial + 1
       d.serial = serial
       details[msg.id] = d
+      if msg.id == wanted then detailAt = nil end
     end
   elseif t == 'addon_status' then
     if type(msg.id) == 'string' then
@@ -238,7 +299,10 @@ function M.onMessage(msg)
     -- only the file the list names for this add-on, and its download beside it
     if not a or a.file ~= file or type(file) ~= 'string' or not file:match(M.FILE) or tmp ~= file .. M.TMP_SUFFIX then
       logI('refused a hand-over for ' .. tostring(msg.id) .. ' (' .. tostring(file) .. ')')
-      if type(msg.id) == 'string' then applied(msg.id, 'install', false, 'refused by the mod') end
+      if type(msg.id) == 'string' then 
+        setStatus(msg.id, 'error', 'Could not finish: refused by the mod')      -- (it said "installing..." for ever)
+        applied(msg.id, 'install', false, 'refused by the mod')
+      end
       return
     end
     local old = {}
@@ -264,11 +328,15 @@ local function dbEntry(mm, name)
   return ok and type(e) == 'table' and e or nil
 end
 
-local function appsHint(apps)
-  if type(apps) ~= 'table' or #apps == 0 then return '' end
+-- One sentence of a status: its English text and { key, params } for the page, put on out
+local function say(out, text, key, params) out[#out + 1] = { text = text, key = key, params = params } end
+
+local function appsHint(out, apps)
+  if type(apps) ~= 'table' or #apps == 0 then return end
   local names = {}
   for _, n in ipairs(apps) do if type(n) == 'string' then names[#names + 1] = n end end
-  return ' Turn on its UI app (' .. table.concat(names, ', ') .. ') in the game\'s UI Apps menu.'
+  local list = table.concat(names, ', ')
+  say(out, 'Turn on its UI app (' .. list .. ') in the game\'s UI Apps menu.', 'addons.done.uiApp', { apps = list })
 end
 
 -- The mod's own code taken out of the running game (before an update / turning off / removing): its extensions
@@ -297,8 +365,7 @@ function M.unloadCode(code)
 end
 
 -- After a hand-over: the UI reloaded when the mod has UI files (its apps come or go); what still needs a restart.
-local function afterCode(job)
-  local note = ''
+local function afterCode(out, job)
   local codes = { job.code, job.oldCode }
   local ui, over, veh = false, 0, false
   for _, c in ipairs(codes) do
@@ -310,11 +377,13 @@ local function afterCode(job)
   end
   if ui then
     reloadAt = clock + M.RELOAD_UI_S
-    note = note .. ' The UI reloads in a moment so its apps update.'
+    say(out, 'The UI reloads in a moment so its apps update.', 'addons.done.uiReload')
   end
-  if over > 0 then note = note .. ' It changes ' .. over .. ' of the game\'s own files: restart BeamNG.drive for those.' end
-  if veh then note = note .. ' Vehicle changes apply when the vehicle is spawned again.' end
-  return note
+  if over > 0 then
+    say(out, 'It changes ' .. over .. ' of the game\'s own files: restart BeamNG.drive for those.', 'addons.done.gameFiles',
+      { count = over })
+  end
+  if veh then say(out, 'Vehicle changes apply when the vehicle is spawned again.', 'addons.done.vehicles') end
 end
 
 -- One hand-over: true, or false and why.
@@ -365,16 +434,20 @@ local function run(job, mm, f)
   end
 end
 
-local DONE_TEXT = {
-  install = function(job) return 'Installed ' .. job.tag .. '.' .. appsHint(job.apps) end,
-  update = function(job) return 'Updated to ' .. job.tag .. '.' end,
-  uninstall = function() return 'Removed.' end,
-  enable = function() return 'Turned on.' end,
-  disable = function() return 'Turned off.' end,
+local DONE = {
+  install = function(out, job)
+    say(out, 'Installed ' .. job.tag .. '.', 'addons.done.installed', { version = job.tag })
+    appsHint(out, job.apps)
+  end,
+  update = function(out, job) say(out, 'Updated to ' .. job.tag .. '.', 'addons.done.updated', { version = job.tag }) end,
+  uninstall = function(out) say(out, 'Removed.', 'addons.status.removed') end,
+  enable = function(out) say(out, 'Turned on.', 'addons.done.turnedOn') end,
+  disable = function(out) say(out, 'Turned off.', 'addons.done.turnedOff') end,
 }
 
 function M.tick(dt)
   clock = clock + (tonumber(dt) or 0)
+  giveUp()
   if reloadAt and clock >= reloadAt and #queue == 0 and #checks == 0 then
     reloadAt = nil
     logI('reloading the UI (an add-on with UI files changed)')
@@ -390,7 +463,12 @@ function M.tick(dt)
       local ok, done, why = pcall(run, job, mm, f)
       if not ok then done, why = false, tostring(done) end
       logI(job.op .. ' ' .. job.id .. ': ' .. (done and 'done' or ('failed: ' .. tostring(why))))
-      if done then setStatus(job.id, 'done', DONE_TEXT[job.op](job) .. afterCode(job))
+      if done then
+        local out, text = {}, {}
+        DONE[job.op](out, job)
+        afterCode(out, job)
+        for i, s in ipairs(out) do text[i], s.text = s.text, nil end
+        setStatus(job.id, 'done', table.concat(text, ' '), nil, nil, out)
       else setStatus(job.id, 'error', 'Could not finish: ' .. tostring(why)) end
       applied(job.id, job.op, done, not done and tostring(why) or nil)
     elseif clock - job.since > M.APPLY_WAIT_S then
@@ -421,7 +499,7 @@ end
 
 -- { addons = [card + active (the mod manager's), consented, status], error, asked, connected, mp, serial }
 function M.uiState()
-  if not listAsked then M.request(false) end
+  if not listAsked and M.request(false) and wanted and (not details[wanted] or details[wanted].silent) then M.requestDetail(wanted, false) end
   local mm = M.modmanager()
   local out = {}
   for _, a in ipairs(list or {}) do
@@ -444,7 +522,7 @@ function M.uiDetail(id) return details[id] end
 
 function M.reset()
   list, listError, listAsked, details, status, queue, checks, consent, serial = nil, nil, false, {}, {}, {}, {}, nil, 0
-  reloadAt, adding, optKnown = nil, nil, {}
+  reloadAt, adding, optKnown, wanted, listAt, detailAt = nil, nil, {}, nil, nil, nil
 end
 
 return M

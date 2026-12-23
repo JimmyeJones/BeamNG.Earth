@@ -17,6 +17,7 @@ import grading  # noqa: E402
 import mapcells  # noqa: E402
 import plancache  # noqa: E402
 import xproc  # noqa: E402
+from onwindows import read_replaced  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
 
@@ -189,6 +190,24 @@ class PlanCacheTest(unittest.TestCase):
             return plancache.for_grader(self.dir, g, None, None).signature
         self.assertNotEqual(sig(None), sig(object()))
         self.assertEqual(sig(object()), "w0s0", "the usual server's plans stay valid")
+
+    def test_a_far_worker_shares_the_blocks_plans(self):
+        """The far pool's processes (earthd far_kw: no surface, lots) read and keep the road plans of the block and road
+        processes, planned by the same land cover; with --surface off all of them share the other key."""
+        import blockworker
+
+        def grader(surface, lots, geotile=False):
+            st = blockworker._State(self.dir, True, True, True, False, surface, airports=False, lots=lots)
+            if not geotile:
+                return st.anchor(1, FRAME.lat0, FRAME.lon0)[0]
+            with mock.patch.object(blockworker, "_s", st), mock.patch.dict(blockworker._geo_graders, clear=True):
+                return blockworker._frame_grader(FRAME)
+        block = grader(True, False)
+        for geotile in (False, True):
+            far = grader(False, True, geotile)
+            self.assertEqual(far.shared.dir, block.shared.dir, "one plan of a cell, not one of each pool")
+            self.assertIsNotNone(far.store.surface, "planned by the land cover")
+            self.assertEqual(grader(False, False, geotile).shared.signature, "w0s0n")
 
     def test_no_run_no_cache(self):
         os.environ.pop(plancache.RUN_ENV, None)
@@ -2009,16 +2028,6 @@ class _Holder:
             self.p.stdout.close()
 
 
-def _read(path):
-    """path's text, or None when it is not there yet (Windows: nor while the rename that makes it is under way, a
-    PermissionError; one that stays is a wait that runs out)."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except (FileNotFoundError, PermissionError):
-        return None
-
-
 class LockTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -2150,7 +2159,7 @@ class LockTest(unittest.TestCase):
                      result, result, result, self.lock)
         h = _Holder(code)
         h.go = lambda: open(go, "w").close()
-        return h, (lambda: _read(result))
+        return h, (lambda: read_replaced(result))
 
     @staticmethod
     def finish_after(h, ready, after_s, when=lambda: True):
@@ -2466,8 +2475,9 @@ class LockTest(unittest.TestCase):
     def test_put_off_releases_never_starve_the_held_locks(self):
         # many releases put off behind busy guards: a beat still touches the held locks first and takes no longer
         # than its batch (25 busy guards cost 5 s each before, the held locks went stale past STALE_S)
-        locks = [os.path.join(self.dir, f"p{n}.lock") for n in range(25)]
-        active = os.path.join(self.dir, "active.lock")
+        # (their files as xproc keeps them, xproc.where: test_xproc_local runs this with them in the local folder)
+        locks = [xproc.where(os.path.join(self.dir, f"p{n}.lock")) for n in range(25)]
+        active = xproc.where(os.path.join(self.dir, "active.lock"))
         held = {}
         try:
             for lk in locks:
@@ -2492,7 +2502,7 @@ class LockTest(unittest.TestCase):
             n = 0
             while xproc._guard_path(active) in held:        # (one whose own guard is free: not needed by a touch)
                 n += 1
-                active = os.path.join(self.dir, f"active{n}.lock")
+                active = xproc.where(os.path.join(self.dir, f"active{n}.lock"))
             self.assertTrue(self.take(active))
             for _ in range(3):
                 old = time.time() - 30
@@ -2516,10 +2526,17 @@ class LockTest(unittest.TestCase):
 
     def test_waiter_reads_the_holders_urgency_once(self):
         self.assertTrue(xproc.take(self.lock, "demand"))
-        with mock.patch.object(xproc, "_holder_at", wraps=xproc._holder_at) as lu:    # (once's: the lock mapped once)
+        read, real = [], xproc._holder_at
+
+        def holder_at(lock):
+            read.append(os.stat(lock).st_mtime_ns)
+            return real(lock)
+        with mock.patch.object(xproc, "_holder_at", holder_at):    # (once's: the lock mapped once)
             got, mine = xproc.once(self.lock, lambda: None, 0.3, "demand")
         self.assertEqual((got, mine), (None, False), "waited out wait_s")
-        self.assertEqual(lu.call_count, 1)
+        # (once a time of the lock file: this process's heartbeat may touch it in between, HEARTBEAT_S)
+        self.assertIn(len(read), (1, 2))
+        self.assertEqual(len(set(read)), len(read), "read again at a later poll, the lock untouched")
         xproc.release(self.lock)
 
 
@@ -2577,12 +2594,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 221 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 48
+        """PLANS_FORMAT 226 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 49
         stay, and cells keep the very key dev gave them (literals made on dev d8f3237ec's plancache, the format marker
         pinned: plans_switches_key reads BNE_*); the runway's cells the dev formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (221, 48))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (226, 49))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))

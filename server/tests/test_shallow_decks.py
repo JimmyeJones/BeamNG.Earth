@@ -29,6 +29,13 @@ class ShallowDeckTest(unittest.TestCase):
     def test_a_deck_of_the_next_tile_under_it(self):
         self.assertEqual(depths([ribbon(2, 15.7)], [ribbon(0, 10.0)]), [1.2])
 
+    def test_over_a_street(self):
+        street = [ribbon(0, 10.0, half=3.0)]
+        got = lambda z: [c["dd"] for _r, c in roadmesh._shallow_over([ribbon(2, z)], (), street)]
+        self.assertEqual([got(15.7), got(14.9), got(17.0), got(11.5)], [[1.2], [roadmesh.SHALLOW_MIN_M], [2.2], [2.2]])
+        with mock.patch.object(roadmesh, "SHALLOW_STREETS_ON", False):
+            self.assertEqual(got(15.7), [2.2])
+
     def test_room_enough_beside_it_or_a_fork(self):
         self.assertEqual(depths([ribbon(0, 10.0), ribbon(2, 17.0)]), [2.2, 2.2])
         self.assertEqual(depths([ribbon(0, 10.0), ribbon(30, 15.0)]), [2.2, 2.2])

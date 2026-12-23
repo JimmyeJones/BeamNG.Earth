@@ -317,6 +317,10 @@
     "userPath": {"type": "str", "optional": true, "doc": "only to a server that answered with another folder's id: the game's own user folder (Server.other_game, GitHub #770)"}
    }
   },
+  "level_loading": {
+   "doc": "the game begins to load our level (additive; an older server ignores it): the worker processes are started, Server.start_workers",
+   "fields": {}
+  },
   "world_reset": {
    "doc": "the mod's level started again after another level in the same game: forget what was sent",
    "fields": {}
@@ -1008,7 +1012,7 @@
    "doc": "the answer to 'server_who' (serverport.py): id is the one in this server's <user folder>/temp/beamngEarth/server.json, by which a game knows its own folder's server",
    "fields": {
     "id": {"type": "str", "optional": true, "doc": "absent: the file could not be written"},
-    "folder": {"type": "str", "optional": true, "doc": "the answer to userPath: same, moved (saved for the app's next start), other (a second game's) or unknown (a path the server cannot see)"}
+    "folder": {"type": "str", "optional": true, "doc": "the answer to userPath: same, moved (saved for the app's next start), other (a second game's), unsaved (another one, but it could not be saved) or unknown (a path the server cannot see)"}
    }
   },
   "hello": {
@@ -1351,7 +1355,8 @@
    "doc": "the loading line's counts (Connection.send_progress, the mod's loadprogress.lua): [done, wanted] each the server writes where the game does not look (Server.check_user_dir, GitHub #770)",
    "fields": {
     "game": {"type": "str"},
-    "server": {"type": "str"}
+    "server": {"type": "str"},
+    "unsaved": {"type": "bool", "optional": true, "doc": "true: the game's folder could not be saved, so a new start would not use it"}
    }
   },
   "load_progress": {

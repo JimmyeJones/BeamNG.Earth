@@ -686,6 +686,7 @@ run(2)
 local gNormal = W.gravityAt(36.58, 4000)
 near(-env.gravity, gNormal, W.GRAVITY_EPS, 'override cleared: normal gravity')
 check(W.gravityLine():find('no server value', 1, true) ~= nil, 'gravity line: normal by latitude')
+check(W.gravityInfo().source == 'latitude', 'gravity info: the same for the page')
 local gmsg = { type = 'gravity', v = 1, g = gNormal + 0.0035, h = 3900, lat = 36.58, lon = -118.29, source = 'egm2008' }
 local gWant = W.gravityFrom(gmsg, 4000)
 W.onGravity(gmsg)
@@ -696,6 +697,16 @@ near(-env.gravity, gNormal + 2 * W.GRAVITY_STEP, 1e-9, 'server gravity: one step
 run(5)
 near(-env.gravity, gWant, 1e-12, 'server gravity reached (free air for the 100 m since)')
 check(W.gravityLine():find('EGM2008', 1, true) ~= nil, 'gravity line: EGM2008')
+check(W.gravityInfo().source == 'egm2008' and type(W.gravityInfo().value) == 'number', 'gravity info: EGM2008, a number')
+do   -- the wind's direction in the player's language
+  local i18n = require('beamngEarth/i18n')
+  local t, asked = i18n.t, {}
+  i18n.t = function(key, p, fallback) asked[key] = p or true return fallback end
+  W.statusLine()
+  i18n.t = t
+  local p = asked['weather.status.conditions']
+  check(p and asked['weather.compass.' .. p.direction:lower()], 'the status line: its compass point from the catalog')
+end
 local nGrav = env.calls.gravity
 W.onGravity({ g = 'x' })
 W.onGravity({ g = 1.62 })
@@ -1732,6 +1743,42 @@ do
   check(not W.holdsOurs(1.2, 0 / 0), 'holdsOurs: NaN as ours never matches')
   check(not W.holdsOurs('1e999 0.5', '1.2 0.5'), 'holdsOurs: an overflowing component is not ours')
   check(not W.holdsOurs('0.5 1e999', '0.5 1e999'), 'holdsOurs: an infinite component, even the same text, is not ours')
+end
+
+-- the 3D map over a rainy place for ten minutes (the weather runs on while the game is paused): the car's dry road is dry
+-- after, its weather, gravity and clock zone are its own again at once
+do
+  local wl = require('beamngEarth/wetlook')
+  local DRY = { cover = { low = 0, mid = 0, high = 0 }, rainMmH = 0, snowCmH = 0, visM = 80000, slTempC = 30, code = 0,
+    lat = 33.4, lon = -112, utcOffsetS = -25200 }
+  local WET = { cover = { low = 100, mid = 90, high = 50 }, rainMmH = 9, snowCmH = 0, visM = 5000, slTempC = 9, code = 65,
+    lat = 51.5, lon = 0, utcOffsetS = 0 }
+  W.onClientStartMission()
+  W.setMode('real')
+  W.onWeather(DRY); W.onGravity({ g = 9.795, h = 300, source = 'egm2008' })
+  run(W.GRACE_S + 60)
+  T.check(wl.wetness() == 0, 'the car\'s road: dry')
+  local g0 = W.gravityLine()
+  W.hold(true)
+  W.onWeather(WET); W.onGravity({ g = 9.812, h = 0, source = 'egm2008' })
+  run(600)
+  T.check(wl.wetness() > 0.5, 'the place looked at is wet (' .. tostring(wl.wetness()) .. ')')
+  T.check(W.gravityLine() == g0, 'the gravity stays the car\'s')
+  local n = #sky.offsets
+  W.hold(false)
+  run(3)
+  T.check(wl.wetness() == 0 and wl.grip() == nil, 'back at the car: dry (' .. tostring(wl.wetness()) .. ')')
+  T.check(#sky.offsets > n and sky.offsets[#sky.offsets][1] == -7, '... its clock\'s zone')
+  T.check(W.current().lat == 33.4 and W.gravityLine() == g0, '... its weather and gravity')
+  -- the other way: a wet road at the car is still wet after a look at the desert
+  W.onWeather(WET); run(600)
+  local wet = wl.wetness()
+  W.hold(true); W.onWeather(DRY); run(1800); W.hold(false); run(3)
+  T.check(wet > 0.5 and math.abs(wl.wetness() - wet) < 0.05, 'a wet road at the car: wet as before')
+  -- Drive here: nothing of the old place comes back
+  W.hold(true); W.onWeather(DRY); W.onTeleport(); W.hold(false, true); run(3)
+  T.check(W.current().lat == 33.4 and wl.wetness() < 0.05, 'Drive here: the new place\'s weather, dry')
+  W.onClientEndMission()
 end
 
 T.done('test_weather')

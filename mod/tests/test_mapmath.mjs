@@ -80,3 +80,14 @@ console.log("mapmath fallback ok:", fb.length, "stand-ins for", tiles.length, "t
   assert.strictEqual(mm.weatherIcon(61, true), mm.weatherIcon(61))
   console.log("mapmath night icon ok")
 }
+
+// the map shown again right after an Esc is where it was; one opened later starts at the car
+{
+  assert.strictEqual(mm.takeView(0), null)
+  mm.keepView({ view: { lat: 1, lon: 2, z: 9 }, follow: false }, 1000)
+  assert.deepStrictEqual(mm.takeView(1500).view, { lat: 1, lon: 2, z: 9 })
+  assert.strictEqual(mm.takeView(1500), null, "once")
+  mm.keepView({ view: {} }, 1000)
+  assert.strictEqual(mm.takeView(1000 + mm.KEEP_MS), null, "too old")
+  console.log("mapmath kept view ok")
+}

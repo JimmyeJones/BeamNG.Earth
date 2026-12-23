@@ -11,6 +11,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 EXT = os.path.join(ROOT, "mod", "beamng_earth", "lua", "ge", "extensions", "beamngEarth")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import teleport_time  # noqa: E402
+import luajit  # noqa: E402
 
 
 def lua(name):
@@ -41,7 +42,7 @@ GUARD = {
     ("farfield.lua", "traceBaseline"): r"^\s*if traceBase then traceBaseline\(gov\) end\s*$",
 }
 LUAC = shutil.which("luac")
-LUAJIT = shutil.which("luajit")
+LUAJIT = luajit.CMD
 # luac (5.x) counts _ENV as an upvalue where LuaJIT does not: LuaJIT's limit is 60, so luac's is 61 (dev's M.update: 61)
 LUAC_LIMIT = 61
 
@@ -67,7 +68,7 @@ class UpvalueTest(unittest.TestCase):
     @unittest.skipUnless(LUAJIT, "luajit missing")
     def test_modules_load_in_luajit(self):
         for name in ("roads.lua", "farfield.lua"):
-            r = subprocess.run([LUAJIT, "-bl", os.path.join(EXT, name)], capture_output=True, text=True)  # (parse only)
+            r = subprocess.run([*LUAJIT, "-bl", os.path.join(EXT, name)], capture_output=True, text=True)  # (parse only)
             self.assertEqual(r.returncode, 0, r.stderr)
 
 

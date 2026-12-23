@@ -1,5 +1,5 @@
 <template>
-  <div class="earth-map" :dir="direction" :class="{ embedded }" @keydown.esc.stop="onEscape" tabindex="-1" ref="rootEl"
+  <div class="earth-map" :dir="direction" :class="{ embedded }" @keydown.esc.stop="onEscape" tabindex="-1" ref="rootEl" :style="{ '--map-top': topY + 'px', '--below-gps': gpsY + 'px' }"
        v-bng-on-ui-nav:action_2,context="onNavDeclared">
     <!-- the map itself: tiles, the lat/lon grid, markers -->
     <div
@@ -20,6 +20,7 @@
           :src="t.src"
           :style="{ left: t.left + 'px', top: t.top + 'px', width: t.size + (L.overlay ? 0 : 1) + 'px', height: t.size + (L.overlay ? 0 : 1) + 'px' }"
           draggable="false"
+          @error="onTileError($event, t)"
         />
         <img
           v-for="t in L.tiles"
@@ -29,7 +30,7 @@
           :src="t.src"
           :style="{ left: t.left + 'px', top: t.top + 'px', width: t.size + (L.overlay ? 0 : 1) + 'px', height: t.size + (L.overlay ? 0 : 1) + 'px' }"
           draggable="false"
-          @load="onTileLoad"
+          @load="onTileLoad($event, t)"
           @error="onTileError($event, t)"
         />
       </template>
@@ -46,7 +47,7 @@
       <div v-if="selecting" class="pad-hint" :class="{ 'below-gps': !!state.gps }">{{ selectHint }}</div>
       <!-- a controller: the point A picks (the centre; padTick) -->
       <div v-if="padMode" class="pad-cross" />
-      <div v-if="padMode && !selecting" class="pad-hint" :class="{ 'below-gps': !!state.gps }">{{ t('map.rightStickMoveLTRT', { state: state.gps ? "clear GPS" : "set GPS here", state2: state.gps &&
+      <div v-if="padMode && !selecting" class="pad-hint" :class="{ 'below-gps': !!state.gps }">{{ t('map.rightStickMoveLTRT', { state: state.gps ? t('map.clearGPS') : t('map.setGPS'), state2: state.gps &&
         state.gps.autodrive ? t('map.hintStopAutodrive') : t('map.hintAutodrive') }) }}</div>
       <svg class="map-grid" :width="w" :height="h">
         <g v-if="layersOn" :transform="lineTransform">
@@ -117,7 +118,7 @@
         :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
         :title="mp.title(m, t, number)"
         @mousedown.stop
-        @click.stop="setGps(m.lat, m.lon, m.name || 'Power plant')"
+        @click.stop="setGps(m.lat, m.lon, m.name || t('map.powerPlants.name'))"
       >
         <div class="station-icon">{{ mp.ICON[m.fuel] }}</div>
         <div v-if="m.showLabel" class="marker-label">{{ m.name }}</div>
@@ -168,7 +169,7 @@
     </div>
 
     <!-- top bar: title, search, buttons -->
-    <div class="map-top">
+    <div class="map-top" ref="topEl">
       <div class="map-title">{{ t('map.beamNGEarthMap') }}</div>
       <!-- the player's local time + weather (settings.uiMapState's weather: sky.lua's real clock for the lat/lon,
            weather.lua's last message), 2026-10-27 -->
@@ -243,7 +244,7 @@
           <span v-if="followedPlayer" class="following">{{ t('map.following', { name: followedPlayer.name }) }}</span>
           <template v-else>{{ t('map.players', { length: otherList.length }) }}</template>
         </button>
-        <div v-if="playersPanel" class="layers-panel players-panel" :style="{ maxHeight: `calc(${h}px - 74px - 6.5vh)` }"
+        <div v-if="playersPanel" class="layers-panel players-panel" :style="{ maxHeight: `calc(${h}px - ${topY + 18}px - 6.5vh)` }"
              @mousedown.stop @wheel.stop @dblclick.stop>
           <div class="players-head">
             <span class="panel-sub">{{ t('map.otherPlayers') }}</span>
@@ -326,7 +327,7 @@
     </div>
 
     <!-- status: tiles unavailable / not connected -->
-    <div v-if="notice" class="map-notice">{{ notice }}</div>
+    <div v-if="notice" class="map-notice" :class="{ 'below-gps': !!state.gps }">{{ notice }}</div>
     <div v-if="toast" class="map-toast">{{ mapMessage(toast) }}</div>
 
     <!-- right-click menu -->
@@ -343,13 +344,13 @@
 
     <!-- the GPS destination -->
     <div v-if="state.gps" class="gps-stack" @mousedown.stop>
-    <div class="gps-chip">
+    <div class="gps-chip" ref="gpsEl">
       <div class="gps-chip-row">
-        <span>{{ t('map.routeDestination', { state: state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }) }}</span>
+        <span class="gps-name" :title="state.gps.name || ''">{{ t('map.routeDestination', { state: state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }) }}</span>
         <span v-if="state.gps.planning && !routePts.length" class="gps-dist">{{ t('map.planningRoute') }}</span>
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
           v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
-          v-if="state.gps.queue"> {{ t('map.stops.next') }}</template></span>
+          v-if="state.gps.queue">{{ ' ' + t('map.stops.next') }}</template></span>
         <span v-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
         <span v-else-if="state.gps.avoidHighways && state.gps.avoided === false && routePts.length" class="gps-warn"
               :title="t('map.onlyAMotorwayReachesThis')">{{ t('map.noRouteWithoutHighways') }}</span>
@@ -437,10 +438,10 @@
         <div class="confirm-where"><template v-if="areaAsk.plan.km != null">{{ t('map.ofRoute', { fmtMiles: fmtMiles(areaAsk.plan.km * 1000) }) }}
           </template><span data-area-estimate>{{ areaEstimate || criticalText('map.preCacheDetailsUnavailable', 'Download details are unavailable. Try again when the translations load.') }}</span></div>
         <div v-for="hst in areaHosts" :key="hst[0]" class="area-host">{{ t('map.requests', { hst: hst[0], hst2: hst[1].toLocaleString() }) }}<template
-          v-if="hst[2] > 1"> {{ t('map.aboutDaysItsDailyLimit', { Math: Math.ceil(hst[2]) }) }}</template></div>
+          v-if="hst[2] > 1">{{ ' ' + t('map.aboutDaysItsDailyLimit', { Math: Math.ceil(hst[2]) }) }}</template></div>
         <div v-if="areaAsk.plan.excluded && areaAsk.plan.excluded.length" class="confirm-warn">{{ t('map.notIncludedTheseSourcesAre', { areaAsk: areaAsk.plan.excluded.join(", ") }) }}</div>
         <div v-if="areaAsk.plan.worldTiles" class="confirm-where">{{ t('map.buildsRoadTilesAheadNot', { areaAsk: areaAsk.plan.worldTiles.toLocaleString(), areaAsk2: areaAsk.plan.worldMissing.toLocaleString() }) }}</div>
-        <div class="area-note">{{ criticalText("map.itDownloadsInTheBackground", "It downloads in the background, slower while you drive, and the data is kept when the cache is cleared or full.") }}<template v-if="!areaWorld"> {{ t('map.theWorldItselfIsStill') }}</template></div>
+        <div class="area-note">{{ criticalText("map.itDownloadsInTheBackground", "It downloads in the background, slower while you drive, and the data is kept when the cache is cleared or full.") }}<template v-if="!areaWorld">{{ ' ' + t('map.theWorldItselfIsStill') }}</template></div>
         <div class="panel-row area-name-row">
           <input v-model="areaName" class="panel-input" @focus="typing(true)" @blur="typing(false)" :placeholder="t('map.nameOptional')"
                  maxlength="60" @keydown.enter.stop.prevent="confirmArea" @keydown.esc.stop.prevent="cancelSelect" @mousedown.stop />
@@ -512,8 +513,8 @@
         <div class="panel-sub">{{ t('map.preCachedAreas') }} <span class="layer-hint">{{ t('map.preCacheAreaPreCache') }}</span></div>
         <div v-for="a in areaList" :key="'a' + a.id" class="panel-item area-item">
           <div class="item-text" @click="showArea(a)" :title="t('map.showOnTheMap')">
-            <div class="item-name">{{ a.name }}<span v-if="a.route" class="layer-hint"> {{ t('map.route') }}</span><span
-              v-if="a.mode === 'world'" class="layer-hint"> {{ t('map.worldBuilt') }}</span></div>
+            <div class="item-name">{{ a.name }}<span v-if="a.route" class="layer-hint">{{ ' ' + t('map.route') }}</span><span
+              v-if="a.mode === 'world'" class="layer-hint">{{ ' ' + t('map.worldBuilt') }}</span></div>
             <div class="item-sub">{{ areaStateText(a) }}</div>
             <div class="area-bar"><span class="area-bar-fill" :class="a.state" :style="{ width: areaPct(a) + '%' }"></span></div>
           </div>
@@ -528,7 +529,7 @@
           </div>
         </div>
         <div v-if="!areaList.length" class="panel-empty">{{ t('map.nothingPreCachedYet') }}</div>
-        <div v-if="areaMsg" class="panel-msg" :class="{ warn: areaMsgError }">{{ messageText(areaMsg) }}</div>
+        <div v-if="areaMsg" class="panel-msg" :class="{ warn: areaMsgError }">{{ mapMessage(areaMsg) }}</div>
 
         <div class="panel-sub">{{ t('map.recentPlaces') }}</div>
         <div v-for="r in recentList" :key="'r' + r.index + '_' + r.lat" class="panel-item">
@@ -577,9 +578,10 @@ const embedded = props.embedded
 
 const rootEl = ref(null), viewEl = ref(null), searchEl = ref(null)
 const w = ref(1280), h = ref(720)
-const view = ref({ lat: 20, lon: 0, z: 3 })
+const kept = mm.takeView(performance.now())        // (the map shown again right after an Esc: where it was)
+const view = ref(kept ? kept.view : { lat: 20, lon: 0, z: 3 })
 // what the view follows until the user pans: true the car, a player's pid (the Players list) that player, false nothing
-const follow = ref(true)
+const follow = ref(kept ? kept.follow : true)
 // (loading: no answer from Lua yet: no "not connected" notice for that, the first open showed one for its first poll)
 const state = ref({ places: [], recent: [], loading: true })
 const target = ref(null)              // { lat, lon, name } waiting for "Teleport here?"
@@ -590,7 +592,7 @@ const results = ref([])
 const searchMsg = ref("")
 const cursor = ref(null)
 const tileErrors = ref(0), tileLoads = ref(0)
-const seenPlayer = ref(false)
+const seenPlayer = ref(!!kept && kept.seen)
 let pollTimer = null, resizeObs = null
 let drag = null
 
@@ -705,24 +707,45 @@ const tileLayers = computed(() => activeLayers.value.map(L => {
   // (a "sat" tile with only its stand-in there, "satp": shown from its own file until the real one comes, which is
   // still asked for: missingTiles looks at "sat" alone)
   const stand = L === "sat" ? readySet("satp") : NONE
-  const src = t => {
+  const from = t => {
     const k = `${t.z}/${t.x}/${t.y}`
-    return mm.tilePath(TILE_DIR, ready.has(k) || !stand.has(k) ? L : "satp", t.z, t.x, t.y)
+    return ready.has(k) || !stand.has(k) ? L : "satp"
   }
+  const file = (t, layer) => ({ ...t, layer, src: mm.tilePath(TILE_DIR, layer, t.z, t.x, t.y) })
   return {
     id: L, overlay: L === "labels",
     tiles: wanted.value.filter(t => ready.has(`${t.z}/${t.x}/${t.y}`) || stand.has(`${t.z}/${t.x}/${t.y}`))
-      .map(t => ({ ...t, src: src(t) })),
+      .map(t => file(t, from(t))),
     // loaded coarser tiles stretched over the ones still coming (mapmath.fallbackTiles)
-    fallback: mm.fallbackTiles(wanted.value, ready).map(t => ({ ...t, src: mm.tilePath(TILE_DIR, L, t.z, t.x, t.y) })),
+    fallback: mm.fallbackTiles(wanted.value, ready).map(t => file(t, L)),
   }
 }))
 
-function onTileLoad() { tileLoads.value++ }
+// A tile whose file is gone or unreadable (Clear cache or the server's own clean-up while the map is open) stayed grey
+// until the map was opened again: "its file is there" is forgotten and the server asked for it again, TILE_RETRIES times
+// (2, 4, 8 s apart: a file that never loads is not asked for for ever), counted afresh once it loads.
+const TILE_RETRIES = 3, TILE_RETRY_MS = 2000
+const tileTries = new Map(), tileTimers = new Map()          // "layer/z/x/y" -> errors since it last loaded / the wait
+function onTileLoad(ev, t) {
+  tileLoads.value++
+  tileTries.delete(`${t.layer}/${t.z}/${t.x}/${t.y}`)
+  if (ev && ev.target) ev.target.style.visibility = ""         // (the stand-in failed, the real one came)
+}
 function onTileError(ev, t) {
   tileErrors.value++
   if (ev && ev.target) ev.target.style.visibility = "hidden"   // grey background shows; grid stays
+  const zxy = `${t.z}/${t.x}/${t.y}`, key = `${t.layer}/${zxy}`, tries = tileTries.get(key) || 0
+  if (tries >= TILE_RETRIES || tileTimers.has(key)) return
+  tileTries.set(key, tries + 1)
+  tileTimers.set(key, setTimeout(() => {
+    tileTimers.delete(key)
+    const left = new Set(readySet(t.layer))
+    if (!left.delete(zxy)) return
+    readyTiles.value = { ...readyTiles.value, [t.layer]: left }
+    scheduleAsk(0)
+  }, TILE_RETRY_MS * 2 ** tries))
 }
+onUnmounted(() => { for (const id of tileTimers.values()) clearTimeout(id) })
 
 const notice = computed(() => {
   const s = state.value
@@ -1182,7 +1205,8 @@ function buttonFocused() {
 function padSelect() {
   // A on a focused button is the button's (the menu's own 'ok')
   if (buttonFocused()) return
-  if (selecting.value && !areaAsk.value) {          // picking an area: the crosshair is a corner
+  if (areaAsk.value) return                         // (the pre-cache box is open, an area's or the route's: X or B)
+  if (selecting.value) {          // picking an area: the crosshair is a corner
     padMode.value = true
     const v = view.value
     if (!boxStart.value) { boxStart.value = boxEnd.value = { lat: v.lat, lon: v.lon }; return }
@@ -1198,7 +1222,8 @@ function padSelect() {
 
 // X: teleport to the GPS destination, else to the crosshair (the stock map's quick travel)
 function padTeleport() {
-  if (selecting.value) { if (areaAsk.value) confirmArea(); return }      // X: download the picked area
+  if (areaAsk.value) { confirmArea(); return }      // X: download the picked area, or along the route
+  if (selecting.value) return
   if (state.value.cannotGo || busy.value) return
   const g = state.value.gps
   if (g) teleportNow(g.lat, g.lon, g.name)
@@ -1207,7 +1232,7 @@ function padTeleport() {
 
 // Y: the autodrive on or off; with no destination, to the crosshair
 function padAutodrive() {
-  if (selecting.value) return
+  if (selecting.value || areaAsk.value) return
   const g = state.value.gps
   if (g) setAutodrive(!g.autodrive)
   else if (padMode.value) setGps(view.value.lat, view.value.lon, "", () => setAutodrive(true))
@@ -1245,7 +1270,7 @@ mapEvents.on("BeamNGEarthMapInput", d => {
 })
 mapEvents.on("UINavigation", (name, value) => {
   if (FOCUS_MOVES.has(name)) { if (Number(value)) showSelected(); return }
-  if (selecting.value && (name === "back" || name === "cancel" || name === "menu_back") && Number(value)) { cancelSelect(); return }
+  if ((selecting.value || areaAsk.value) && (name === "back" || name === "cancel" || name === "menu_back") && Number(value)) { cancelSelect(); return }
   padButton(name, value)
 })
 // declared to the menus (v-bng-on-ui-nav on the root) so the UI keeps X / Y on while the map is open; the presses
@@ -1778,7 +1803,7 @@ function askRoute(half) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : res.error || translatedNotice('map.area.notPossible') }
       })
     }
     setTimeout(poll, 100)
@@ -1805,7 +1830,7 @@ function askArea(again) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : res.error || translatedNotice('map.area.notPossible') }
       })
     }
     setTimeout(poll, 100)
@@ -1837,7 +1862,7 @@ function confirmArea() {
         if (!areaLive(seq)) return
         if (!res) { if (++tries < 60) setTimeout(poll, 150); else areaAsk.value = { ...a, busy: false, error: t('common.companionTimeout') }; return }
         if (!res.ok && res.stale && a.route) { askRoute(a.half); return }   // (another leg since: estimated again)
-        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: String(res.error || "Not saved") }; return }
+        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: res.error || translatedNotice('map.area.notSaved') }; return }
         cancelSelect()
         panelOpen.value = true
         areaMsg.value = areaFast.value ? translatedNotice('map.preCacheFastRunning')
@@ -2507,15 +2532,47 @@ function close() {
             "if beamngEarth_settings and beamngEarth_settings.navigate then beamngEarth_settings.navigate('play') else guihooks.trigger('ChangeState', {state = 'play'}) end")
 }
 
+// Esc: an open menu, box or list first, then the map. The game's own back sees Esc too (settings.lua onMenuToggled): it is
+// told whether something is open, so it does not close the map either (it shows the map again; mm.keepView: where it was).
+const boxOpen = computed(() => !!(playersPanel.value || ctx.value || selecting.value || areaAsk.value || layersPanel.value ||
+  target.value || results.value.length || searching.value || query.value || categoriesOpen.value))
+if (!embedded) watch(boxOpen, on => sayBox(on), { flush: "sync" })
+function sayBox(on) {
+  engineLua(`if beamngEarth_settings and beamngEarth_settings.mapBox then beamngEarth_settings.mapBox(${on}) end`)
+}
 function onEscape() {
   if (playersPanel.value) { closePlayers(); return }
-  if (selecting.value) { cancelSelect(); return }
+  if (ctx.value) { closeCtx(); return }
+  if (selecting.value || areaAsk.value) { cancelSelect(); return }      // (the route's pre-cache box too)
   if (layersPanel.value) { layersPanel.value = false; return }
   if (target.value) { target.value = null; return }
   if (results.value.length || searching.value || query.value) { clearSearch(); return }
   if (categoriesOpen.value) { categoriesOpen.value = false; return }
   if (!embedded) close()
 }
+
+// The bars: the top one takes a second row where its buttons do not fit in one (German at 1280 px), the GPS box as many as
+// it needs; what is under them starts where they end (--map-top, --below-gps).
+const topEl = ref(null), gpsEl = ref(null)
+const topY = ref(56), gpsY = ref(100)
+let barObs = null
+function measureBars() {
+  topY.value = Math.max(56, 20 + ((topEl.value && topEl.value.offsetHeight) || 0))
+  gpsY.value = topY.value + ((gpsEl.value && gpsEl.value.offsetHeight) || 36) + 8
+}
+watch(gpsEl, (el, old) => {
+  if (barObs && old) barObs.unobserve(old)
+  if (barObs && el) barObs.observe(el)
+  measureBars()
+}, { flush: "post" })
+onMounted(() => {
+  measureBars()
+  if (!window.ResizeObserver) return
+  barObs = new ResizeObserver(measureBars)
+  if (topEl.value) barObs.observe(topEl.value)
+  if (gpsEl.value) barObs.observe(gpsEl.value)
+})
+onUnmounted(() => { if (barObs) barObs.disconnect() })
 
 function measure() {
   const el = viewEl.value
@@ -2540,6 +2597,10 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearInterval(pollTimer)
+  if (!embedded) {
+    mm.keepView({ view: view.value, follow: follow.value, seen: seenPlayer.value }, performance.now())
+    if (boxOpen.value) sayBox(false)
+  }
   if (resizeObs) resizeObs.disconnect()
   window.removeEventListener("mousemove", onMove)
   window.removeEventListener("mouseup", onUp)
@@ -2565,7 +2626,7 @@ const fmtLatLon = mm.fmtLatLon
 .pad-cross::before { left: 15px; top: -9px; width: 2px; height: 50px; }
 .pad-cross::after { top: 15px; left: -9px; height: 2px; width: 50px; }
 .pad-hint {
-  position: absolute; left: 50%; top: 3.4em; transform: translateX(-50%); padding: 0.35em 0.9em;
+  position: absolute; left: 50%; top: var(--map-top); transform: translateX(-50%); padding: 0.35em 0.9em;
   background: rgba(0, 0, 0, 0.6); color: #fff; border-radius: 4px; font-size: 0.9em; pointer-events: none;
   white-space: nowrap; z-index: 5;
 }
@@ -2575,8 +2636,8 @@ const fmtLatLon = mm.fmtLatLon
   outline: 3px solid #ffb54a !important; outline-offset: 2px; box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.55), 0 0 14px 4px rgba(255, 181, 74, 0.7) !important;
 }
 .earth-map .map-btn.focus-visible { background: rgba(224, 118, 28, 0.9); border-color: #ffb54a; }
-/* under the GPS box (left: 10px, top: 56px, one row of buttons), which it partly covered (the user, 2026-10-21) */
-.pad-hint.below-gps { top: 100px; }
+/* under the GPS box, which it partly covered (the user, 2026-10-21) */
+.pad-hint.below-gps, .map-notice.below-gps { top: var(--below-gps); }
 .earth-map {
   position: absolute;
   inset: 0;
@@ -2738,7 +2799,7 @@ const fmtLatLon = mm.fmtLatLon
 }
 
 .map-top {
-  position: absolute; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; align-items: flex-start; z-index: 10;
+  position: absolute; left: 12px; right: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; z-index: 10;
 }
 .map-title {
   padding: 7px 12px; background: rgba(0, 0, 0, 0.7); border-radius: 4px; font-weight: 600; white-space: nowrap;
@@ -2800,10 +2861,10 @@ const fmtLatLon = mm.fmtLatLon
   font-size: 12px; overflow-wrap: anywhere; }
 .search-preview.outside .preview-name { max-width: 140px; }
 @media (max-width: 1100px) { .map-title { display: none; } .search { min-width: 210px; } }
-@media (max-width: 850px) { .map-top { flex-wrap: wrap; } .search { order: -1; flex-basis: 100%; max-width: none; }
+@media (max-width: 850px) { .search { order: -1; flex-basis: 100%; max-width: none; }
   .search-panel { width: 100%; } }
 .map-btn {
-  padding: 7px 12px; min-width: 34px; font-size: 14px; color: #fff; cursor: pointer;
+  white-space: nowrap; padding: 7px 12px; min-width: 34px; font-size: 14px; color: #fff; cursor: pointer;
   background: rgba(0, 0, 0, 0.7); border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px;
 }
 .map-btn:hover { background: rgba(60, 60, 60, 0.9); }
@@ -2829,13 +2890,13 @@ const fmtLatLon = mm.fmtLatLon
 .map-btn.danger { background: #a3302a; border-color: #a3302a; }
 
 .places-panel {
-  position: absolute; right: 10px; top: 56px; z-index: 6; display: flex; flex-direction: column; align-items: flex-end;
+  position: absolute; right: 10px; top: var(--map-top); z-index: 6; display: flex; flex-direction: column; align-items: flex-end;
   /* ends above the game's info bar (controller hints: 6.5vh, as .map-bottom) */
-  max-height: calc(100% - 56px - 6.5vh - 24px);
+  max-height: calc(100% - var(--map-top) - 6.5vh - 24px);
 }
 .panel-toggle { margin-bottom: 6px; }
 .panel-body {
-  width: 340px; overflow-y: auto; padding: 10px 12px; background: rgba(15, 18, 22, 0.88);
+  width: 368px; overflow-y: auto; padding: 10px 12px; background: rgba(15, 18, 22, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 6px; user-select: text; cursor: default;
 }
 .panel-sub { margin: 10px 0 5px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #9aa4ae; }
@@ -2848,13 +2909,13 @@ const fmtLatLon = mm.fmtLatLon
 .panel-msg { margin-bottom: 6px; font-size: 12px; color: #9fd3ff; }
 .panel-msg.warn { color: #ffb08a; }
 .panel-item {
-  display: flex; gap: 8px; align-items: center; padding: 6px 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
-.item-text { flex: 1; min-width: 0; cursor: pointer; }
+.item-text { flex: 1 1 150px; min-width: 150px; cursor: pointer; }     /* (no room for the name beside the buttons: they go under it) */
 .item-text:hover .item-name { color: #ffc28a; }
 .item-name { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item-sub { font-size: 11px; color: #9aa4ae; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.item-btns { display: flex; gap: 4px; flex-shrink: 0; }
+.item-btns { display: flex; gap: 4px; flex-shrink: 0; margin-left: auto; }
 .panel-empty { padding: 6px 4px; font-size: 12px; color: #9aa4ae; }
 .search-result.active { background: rgba(224, 118, 28, 0.6); }
 .search-credit { flex-shrink: 0; padding: 7px 10px; font-size: 10px; color: #b0bec9; border-top: 1px solid rgba(255, 255, 255, 0.08); }
@@ -2869,7 +2930,7 @@ const fmtLatLon = mm.fmtLatLon
 .ctx-item.disabled { opacity: 0.45; cursor: default; }
 .ctx-item.disabled:hover { background: none; }
 .gps-stack {
-  position: absolute; left: 10px; top: 56px; z-index: 6; display: flex; flex-direction: column; gap: 6px;
+  position: absolute; left: 10px; top: var(--map-top); max-width: calc(100% - 408px); z-index: 6; display: flex; flex-direction: column; gap: 6px;
   align-items: flex-start;
 }
 .gps-chip {
@@ -2882,7 +2943,9 @@ const fmtLatLon = mm.fmtLatLon
 }
 .elev-title { font-size: 12px; color: #c8d2dc; }
 .elev-climb { margin-left: 6px; color: #9aa4ae; }
-.gps-chip-row { display: flex; gap: 8px; align-items: center; }
+.gps-chip-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.gps-name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gps-chip-row .map-btn, .gps-dist { white-space: nowrap; }
 .gps-dist { color: #9fd3ff; }
 .elev-profile { display: flex; gap: 8px; align-items: flex-end; }
 .elev-svg { display: block; flex-shrink: 0; }
@@ -2926,7 +2989,7 @@ const fmtLatLon = mm.fmtLatLon
 }
 
 .map-notice {
-  position: absolute; left: 50%; top: 60px; transform: translateX(-50%); z-index: 9;
+  position: absolute; left: 50%; top: var(--map-top); transform: translateX(-50%); z-index: 9;
   padding: 7px 14px; background: rgba(120, 40, 30, 0.85); border-radius: 4px; font-size: 13px;
 }
 .map-toast {

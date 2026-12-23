@@ -76,6 +76,140 @@ class CrossedLevelTest(unittest.TestCase):
         self.assertEqual(self.stale(25.8, None), [])
 
 
+class OnCrossedRoadTest(unittest.TestCase):
+    """The ramp bc06d6f1 at I-610 / I-69 in Houston read 17 m where it crosses two streets, themselves at 17 m: its lidar is
+    from before it was built. It also crosses a cut 7 m deep, so it does not lie on the ground all along."""
+
+    def stale(self, raw, z=25.0, ground=None, ang=90.0, at=0.0, half_len=60.0):
+        u = np.array([np.cos(np.radians(ang)), np.sin(np.radians(ang))]) * half_len
+        deck = flat((-200, 0), (200, 0))
+        road = flat(np.array([at, 0.0]) - u, np.array([at, 0.0]) + u)
+        n = len(deck)
+        return roads._on_crossed_road([deck], [None if raw is None else np.broadcast_to(np.asarray(raw, float), (n,))],
+                                      [np.broadcast_to(np.asarray(z, float), (n,))], [6.5], [road],
+                                      ground or (lambda xy: np.full(len(xy), 17.0)))
+
+    def test_level_with_the_street_it_crosses(self):
+        self.assertEqual(self.stale(17.2), [0])
+
+    def test_clear_of_it(self):
+        self.assertEqual(self.stale(22.5), [])
+
+    def test_an_elevation_that_holds_the_bridge(self):
+        # (its ground under the deck is the deck: the street's own either side is lower)
+        self.assertEqual(self.stale(22.5, z=29.0, ground=lambda xy: np.where(np.abs(xy[:, 1]) < 10.0, 22.5, 17.0)), [])
+
+    def test_met_by_its_end(self):
+        self.assertEqual(self.stale(17.2, at=190.0), [])
+
+    def test_a_road_along_it_or_ending_under_it(self):
+        self.assertEqual(self.stale(17.2, ang=8.0), [])
+        self.assertEqual(self.stale(17.2, half_len=12.0), [])
+
+    def test_solved_level_too_or_unmeasured(self):
+        self.assertEqual(self.stale(17.2, z=18.0), [])
+        self.assertEqual(self.stale(None), [])
+        self.assertEqual(self.stale(np.nan), [])
+
+    def heights(self, cls, under=False, low=0.0):
+        """under: another deck, read 5 m higher, over it from end to end; low: the ground this much lower."""
+        deck, street = flat((-200, 0), (200, 0)), flat((0, -60), (0, 60))
+        k = ("ramp", 0)
+        pool = {k: (spec(13.0), deck, 0.0, 1.0)}
+        # (the cut it crosses 100 m on: 7 m over the ground there)
+        ground = lambda xy: np.where(np.abs(np.asarray(xy)[:, 0] - 100.0) < 15.0, 10.0, 17.0) - low
+        if under:
+            pool["upper", 0] = (spec(20.0), deck, 0.0, 2.0)
+        bp = roads.BridgeProfiles.__new__(roads.BridgeProfiles)
+        # (a frame whose heights are 5 m off the measured ones': they are compared in one frame)
+        bp.frame = types.SimpleNamespace(enu_to_geodetic=lambda x, y, z: (y, x, z),
+                                         geodetic_to_enu=lambda a, o, h: (o, a, np.asarray(h) - 5.0))
+        bp.wet = None
+        bp._gcls = {("street", "g"): cls}
+        bp._ground = ground
+        s = np.abs(deck[:, 0])
+        solved = 17.0 + 8.0 * np.clip((200.0 - s) / 120.0, 0.0, 1.0)
+        prov = types.SimpleNamespace(enabled=True, observed=lambda f, xy, half, *a, **kw: np.full(
+            len(deck), 27.2 if half == 10.0 else 22.2))
+        with mock.patch.object(roadz, "PROVIDER", prov):
+            return bp._observed([k], pool, [deck], [solved], pins=[], streets=[street],
+                                ground={("street", "g"): [street]})[0], solved
+
+    def test_the_decks_heights(self):
+        got, solved = self.heights("secondary")
+        np.testing.assert_allclose(got, solved)
+
+    def test_a_footway_tells_nothing(self):
+        got, _ = self.heights("footway")
+        self.assertLess(float(got[len(got) // 2]), 18.0)
+
+    def test_wins_over_the_storey_under_a_higher_deck(self):
+        """Read 5 m under the higher deck, a storey's height (_own_runs), but level with the street: the street."""
+        got, solved = self.heights("secondary", under=True)
+        np.testing.assert_allclose(got, solved)
+        got, _ = self.heights("secondary", under=True, low=5.0)     # (5 m over it: the storey itself, as measured,
+        self.assertAlmostEqual(float(got[len(got) // 2]), 17.6, places=1)   # raised to OBS_STOREY_CLEAR_M)
+
+
+class SteepJointTest(unittest.TestCase):
+    """A busway under Houston's I-69, mapped in parts: the 14 m one read 27 m, something over it. Left out as too steep, it
+    still set its joint's height: the parts on both sides climbed 10 m to it and fell again within 50 m. The part beside
+    it had read the ground, 8 m, and was left out for that."""
+
+    def heights(self, raws, xs=(0.0, 60.0, 74.0), z=16.0):
+        lines = [flat((a, 0), (b, 0), 3.5) for a, b in zip(xs, xs[1:])]
+        comp = [("part%d" % i, 0) for i in range(len(lines))]
+        pool = {k: (spec(7.0), ln, 0.0, 1.0) for k, ln in zip(comp, lines)}
+        raw = {ln[:, :2].tobytes(): None if r is None else np.full(len(ln), r) for ln, r in zip(lines, raws)}
+        bp = roads.BridgeProfiles.__new__(roads.BridgeProfiles)
+        bp.frame = types.SimpleNamespace(enu_to_geodetic=lambda x, y, z: (y, x, z), geodetic_to_enu=lambda a, o, h: (o, a, h))
+        bp.wet = None
+        bp._ground = lambda xy: np.full(len(xy), 8.0)
+        prov = types.SimpleNamespace(enabled=True, observed=lambda fr, xy, *a, **k: raw[np.asarray(xy).tobytes()])
+        with mock.patch.object(roadz, "PROVIDER", prov):
+            return bp._observed(comp, pool, lines, [np.full(len(ln), z) for ln in lines], pins=[])
+
+    def test_the_part_beside_a_reading_left_out(self):
+        for z in self.heights([8.5, 27.0]):
+            np.testing.assert_allclose(z, 16.0)
+
+    def test_a_reading_the_part_beside_it_shares_is_kept(self):
+        # (Seattle's SR 99: both read the same at the joint, the steep one's own end is what is off)
+        a, b = self.heights([24.0, 24.0])
+        self.assertAlmostEqual(float(a[-1]), 24.0)
+        self.assertAlmostEqual(float(b[0]), 24.0)
+
+    def test_one_other_that_agrees_is_enough(self):
+        lines = [flat((0, 0), (60, 0)), flat((60, 0), (74, 0)), flat((60, 0), (60, 80))]
+        raws = [np.full(len(ln), h) for ln, h in zip(lines, (8.5, 27.0, 26.0))]
+        zs, ends = [np.full(len(ln), 16.0) for ln in lines], [(0, 1), (1, 2), (1, 3)]
+        self.assertEqual(roads._alone_at_joint(lines, raws, [None] + raws[1:], zs, ends), set())
+        self.assertEqual(roads._alone_at_joint(lines[:2], raws[:2], [None, raws[1]], zs[:2], ends[:2]), {1})
+
+    def test_a_neighbours_reading_that_stops_before_the_joint(self):
+        # (the busway's: the last 11 m under the flyover unread)
+        lines = [flat((0, 0), (60, 0)), flat((60, 0), (74, 0))]
+        for last, want in ((48.0, {1}), (30.0, set())):
+            raws = [np.where(lines[0][:, 0] <= last, 14.0, np.nan), np.full(len(lines[1]), 27.0)]
+            zs = [np.full(len(ln), 16.0) for ln in lines]
+            self.assertEqual(roads._alone_at_joint(lines, raws, [None, raws[1]], zs, [(0, 1), (1, 2)]), want)
+
+    def test_nor_one_with_nothing_beside_it_to_tell(self):
+        self.assertAlmostEqual(float(self.heights([None, 27.0])[0][-1]), 27.0)
+
+    def test_the_measured_part_beside_it_keeps_its_own(self):
+        # (it is steep with it only: the steepest goes first)
+        a, b = self.heights([17.0, 27.0])
+        self.assertLess(max(float(a.max()), float(b.max())), 17.01)
+        self.assertAlmostEqual(float(a[len(a) // 2]), 17.0)
+        self.assertAlmostEqual(float(a[-1]), 17.0)
+
+    def test_a_good_measurement_sets_its_joint(self):
+        a, b = self.heights([None, 16.5])
+        self.assertAlmostEqual(float(a[-1]), 16.5)
+        self.assertAlmostEqual(float(b[0]), 16.5)
+
+
 class OwnUnderTest(unittest.TestCase):
     """A ramp read beside the higher deck over it (Fort Pitt's east merge) keeps its own readings."""
     def setUp(self):
@@ -104,6 +238,29 @@ class OwnUnderTest(unittest.TestCase):
         z[6] = np.nan
         self.assertEqual(roads._own_under(z, self.cov, np.full(10, 238.0), self.xy).tolist(), [False] * 6 + [True] * 4)
 
+    def test_a_deck_covered_from_end_to_end(self):
+        xy = np.c_[np.arange(0., 100., 5.), np.zeros(20)]
+        z, cov, top = 14.0 - 0.03 * xy[:, 0], np.ones(20, bool), np.full(20, 18.0)
+        run = lambda z, top: roads._own_runs(z, cov, top, xy)
+        self.assertTrue(run(z, top).all())
+        self.assertFalse(run(z - 6.0, top).any(), "the street under both")
+        self.assertFalse(run(np.full(20, 17.5), top).any(), "the higher deck's girders or top")
+        self.assertFalse(run(z, np.full(20, np.nan)).any())
+        self.assertFalse(run(z + 2.0 * (np.arange(20) % 4 == 0), top).any(), "no smooth run of 30 m")
+        z[12:] = np.nan
+        self.assertEqual(run(z, top).tolist(), [True] * 12 + [False] * 8)
+
+    def test_a_storey_keeps_its_headroom_over_a_street(self):
+        xy = np.c_[np.arange(0., 200., 5.), np.zeros(40)]
+        street = np.array([[50., 3.], [80., 3.]])
+        at = lambda h, y=0.0: roads._over_streets(xy, np.full(40, 5.0), 5.0, [street + [0.0, y]], lambda p: np.full(len(p), h))
+        got = at(0.0)
+        self.assertAlmostEqual(float(got[12]), 5.6)
+        self.assertLessEqual(float(np.abs(np.diff(got)).max()), 5.0 * roads.OBS_STOREY_GRADE + 1e-9)
+        self.assertEqual((got[0], got[-1]), (5.0, 5.0))
+        for same in (at(-2.0), at(4.0), at(0.0, 6.0)):      # (room enough; a ground model holding a deck; beside it)
+            np.testing.assert_array_equal(same, np.full(40, 5.0))
+
     def test_tops_over(self):
         sp = lambda w: type("S", (), {"width": w})()
         ln = np.array([[0., 2.], [40., 2.]])
@@ -111,6 +268,14 @@ class OwnUnderTest(unittest.TestCase):
         zs = {"b": np.array([238., 242.]), "c": np.array([250., 250.])}
         got = roads._tops_over(self.xy, 4., 1.0, "a", pool, zs.get)
         np.testing.assert_allclose(got, 238. + self.xy[:, 0] / 10)
+        ln5 = np.c_[np.arange(0., 121., 10.), np.full(13, 2.)]
+        for n, known in ((4, True), (7, False)):            # (a gap of 50 m in its readings, one of 80 m)
+            z = 238. + ln5[:, 0] / 10
+            z[2:2 + n] = np.nan
+            pool["b"], zs["b"] = (sp(12.), ln5, 0., 2.0), z
+            got = roads._tops_over(self.xy, 4., 1.0, "a", pool, zs.get)
+            self.assertEqual(bool(np.isfinite(got).all()), known)
+            np.testing.assert_allclose(got[:2], 238. + self.xy[:2, 0] / 10)
         zs["c"] = None
         self.assertTrue(np.isnan(roads._tops_over(self.xy, 4., 1.0, "a", pool, zs.get)).all())
 

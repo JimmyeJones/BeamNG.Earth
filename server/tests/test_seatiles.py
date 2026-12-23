@@ -89,7 +89,7 @@ class PlanTest(unittest.TestCase):
         before = seatiles.plan(f, 0.0, 0.0, east, ground_at=ground)
         self.assertTrue(any(abs(t.x) <= t.size / 2 and abs(t.y) <= t.size / 2 for t in before), "flooded before")
         tiles = seatiles.plan(f, 0.0, 0.0, east, ground_at=ground, low_roads_xy=low)
-        for x, y in low:
+        for x, y in low[:, :2]:
             self.assertFalse([t for t in tiles if abs(x - t.x) <= t.size / 2 and abs(y - t.y) <= t.size / 2], (x, y))
         self.assertTrue([t for t in tiles if t.x - t.size / 2 > 400.0], "the harbour keeps its water")
         self.assertEqual(sorted(t.key for t in seatiles.plan(f, 0.0, 0.0, east, ground_at=ground,
@@ -119,6 +119,34 @@ class PlanTest(unittest.TestCase):
                         "the sea beside it keeps its water")
         self.assertLessEqual(len(tiles), seatiles.SEA_MAX_TILES)
 
+    def test_a_motorways_cut_below_the_sea_is_dry_to_its_edges(self):
+        # The rule for a tunnel's approach cut below the sea on an island (the Chesapeake Bay Bridge-Tunnel, the
+        # Monitor-Merrimac tunnel's south portal, 2026-12-23): no water tile over any part of its carriageway, however
+        # the road lies to the tiles' lattice and wherever in the shore's tile it runs; the sea past it keeps its water
+        f = geodesy.EnuFrame(36.95, -76.4)
+        half, over = 7.0, 0.5                                                    # (sea.lua: TILE_OVERLAP_M / 2)
+        for turn in (0.0, 30.0, 45.0, 90.0):
+            c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+            for at in np.arange(448.0, 464.0, 1.3):
+                def across(la, lo):                                              # m from the road's middle, to the sea
+                    e, n, _u = f.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+                    return np.asarray(e) * c + np.asarray(n) * s - at
+                sea = lambda la, lo, z=None: across(la, lo) > half + 1.0         # noqa: E731
+                ground = lambda la, lo, z: np.where(sea(la, lo), -10.0, 0.0)     # noqa: E731
+                cut = lambda la, lo: np.full(np.shape(la), -3.0)                 # noqa: E731
+                t = np.linspace(-100.0, 100.0, 40)
+                la, lo, _h = f.enu_to_geodetic(at * c - t * s, at * s + t * c, np.zeros(len(t)))
+                road = [np.c_[lo, la]]
+                tiles = seatiles.plan(f, 0.0, 0.0, sea, ground_at=ground,
+                                      low_roads_xy=seatiles.low_roads(f, 0.0, 0.0, road, cut, sea))
+                for q in np.arange(-90.0, 91.0, 3.0):
+                    for w in (-half, 0.0, half):
+                        x, y = (at + w) * c - q * s, (at + w) * s + q * c
+                        self.assertFalse([t_ for t_ in tiles if abs(x - t_.x) <= t_.size / 2 + over
+                                          and abs(y - t_.y) <= t_.size / 2 + over], (turn, at, q, w))
+                x, y = (at + 60.0) * c, (at + 60.0) * s
+                self.assertTrue([t_ for t_ in tiles if abs(x - t_.x) <= t_.size / 2 and abs(y - t_.y) <= t_.size / 2])
+
     def test_a_road_at_the_seas_level_on_an_island_is_not_flooded(self):
         # The Chesapeake Bay Bridge-Tunnel's portal islands: the DEM flattens them to 0 m, their roads graded 0.0 m;
         # the island is land in the map, but no lower than the sea, so the 2048 m tile round it was kept at 0 m over
@@ -145,6 +173,32 @@ class PlanTest(unittest.TestCase):
         self.assertLessEqual(len(tiles), seatiles.SEA_MAX_TILES)
         up = lambda la, lo: np.full(np.shape(la), seatiles.LOW_ROAD_ABOVE_M + 0.5)  # noqa: E731
         self.assertEqual(len(seatiles.low_roads(f, 0.0, 0.0, road, up, sea)), 0, "a road well above the sea: dry")
+
+    def test_a_road_dug_under_the_sea_is_dry_from_afar(self):
+        # The rule for a tunnel's way in, dug 3 m under the sea on a small island (the Chesapeake Bay Bridge-Tunnel,
+        # 2026-12-23): no water tile over it from any distance low roads are looked for, for a few tiles more; a road
+        # as low that the DEM has there (a polder's) takes none
+        f = geodesy.EnuFrame(37.0, -76.1)
+        en = lambda la, lo: f.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)[:2]      # noqa: E731
+        at = (1000.0, 1000.0)
+        sea = lambda la, lo, s=None: np.hypot(en(la, lo)[0] - at[0], en(la, lo)[1] - at[1]) > 40.0    # noqa: E731
+        ground = lambda la, lo, s: np.where(sea(la, lo), -10.0, 0.0)                        # noqa: E731
+        la, lo, _h = f.enu_to_geodetic(np.linspace(970.0, 1030.0, 8), np.full(8, 1003.0), np.zeros(8))
+        cut = lambda la, lo: np.full(np.shape(la), -3.0)                                    # noqa: E731
+
+        def tiles(x, raw):
+            low = seatiles.low_roads(f, x, 1000.0, [np.c_[lo, la]], cut, sea, raw_at=lambda a, b: np.full(np.shape(a), raw))
+            return seatiles.plan(f, x, 1000.0, sea, ground_at=ground, low_roads_xy=low)
+
+        def over(ts):
+            return [t for t in ts for q in np.arange(972.0, 1029.0, 4.0) for w in (-7.0, 0.0, 7.0)
+                    if abs(q - t.x) <= t.size / 2 + 0.5 and abs(1003.0 + w - t.y) <= t.size / 2 + 0.5]
+        for d in (0.0, 600.0, 1100.0, 1500.0, 1900.0):
+            dug = tiles(1000.0 - d, 0.0)
+            self.assertFalse(over(dug), d)
+            as_dem = tiles(1000.0 - d, -3.0)
+            self.assertLessEqual(len(dug), len(as_dem) + 24, d)
+        self.assertTrue(over(as_dem), "far off, a road the DEM has that low: the coarse tile stays whole")
 
     def test_low_roads_leave_out_the_dry_far_and_shore(self):
         f = geodesy.EnuFrame(40.7, -74.0)

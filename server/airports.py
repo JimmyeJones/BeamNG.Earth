@@ -72,6 +72,7 @@ import airportsmooth
 import mapcells
 import netfetch
 import runwaygeom
+import staging
 
 log = logging.getLogger("earthd.airports")
 
@@ -1176,6 +1177,24 @@ class Store:
                 log.warning("airports: refresh failed (%s); using the copy from %s", e,
                             time.strftime("%Y-%m-%d", time.gmtime(p.get("downloaded", 0))))
                 p = self.pointer() or p
+        db = self._read_gen(p)
+        if db is None:
+            # (the copy on the disk is damaged: now as if there were none, so it is downloaded again)
+            p = self.pointer()
+            if p is None or self._read_gen(p) is None:
+                try:
+                    p = self.refresh(kind=kind or "demand", force=True)
+                except (netfetch.FetchError, DataError, OSError, EOFError) as e:
+                    raise AirportsUnavailable(f"OurAirports: the copy on disk is damaged and the download failed: "
+                                              f"{e}") from e
+            db = self._read_gen(p)
+            if db is None:
+                raise AirportsUnavailable("OurAirports: the copy on disk is damaged")
+        return db
+
+    def _read_gen(self, p):
+        """The AirportDB of pointer p's copy, or None when its files are damaged (their hash is not the pointer's:
+        removed, so pointer() finds no copy)."""
         with self._lock:
             if self._db is not None and self._db[0] == p["gen"]:
                 return self._db[1]
@@ -1186,6 +1205,11 @@ class Store:
                     a = f.read()
                 with open(os.path.join(d, "runways.csv"), "rb") as f:
                     r = f.read()
+                if p.get("snapshot") not in (None, snapshot_id(a, r)):
+                    log.warning("airports: the copy in %s is damaged: downloaded again", d)
+                    for n in FILES:
+                        staging.drop(os.path.join(d, n))
+                    return None
                 db = AirportDB.from_csv(a, r)
                 self._keep_parsed(d, db)
             self._db = (p["gen"], db)
@@ -1203,8 +1227,9 @@ class Store:
             with open(path, "rb") as f:
                 db = pickle.load(f)
             return db if isinstance(db, AirportDB) else None
-        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError, TypeError, ValueError,
-                OverflowError):         # (OverflowError: a row id past int64 in an older copy, Codex r2 #9)
+        except Exception as e:          # (a damaged pickle raises nearly anything; an older copy OverflowError: a row
+            # id past int64, Codex r2 #9; any: read from the CSV files, and written again)
+            log.debug("airports: %s: %s: %s", path, type(e).__name__, e)
             return None
 
     def _keep_parsed(self, d, db):

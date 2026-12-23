@@ -116,7 +116,8 @@ def check_cache(path):
     if os.path.isdir(path):
         for d, dirs, files in os.walk(path):
             for n in dirs + files:
-                if os.path.islink(os.path.join(d, n)):
+                p = os.path.join(d, n)          # (a Windows junction too: islink is False for one, as cache._linked)
+                if os.path.islink(p) or getattr(os.path, "isjunction", lambda _p: False)(p):
                     raise SystemExit(f"refusing {path}: it holds a link ({os.path.join(d, n)}); a corpus cache must "
                                      "be real files")
     return real

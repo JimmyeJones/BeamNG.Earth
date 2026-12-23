@@ -62,8 +62,10 @@ end
 local cached, sampledAt, lastPageIn, lastPageAt = '', nil, nil, nil
 
 -- One sample with the engine (every call guarded: an API missing on this game version leaves its fields out).
+M.SLOW_MS = 2             -- a sample over this is logged, with the object list's part of it and the count
 function M.sample(now)
   local s = {}
+  local ms = require('beamngEarth/stopwatch').new()
   local plat = rawget(_G, 'Engine') and Engine.Platform
   if plat and plat.getMemoryInfo then
     local ok, m = pcall(plat.getMemoryInfo, true)
@@ -100,9 +102,16 @@ function M.sample(now)
     end
   end
   local tree = rawget(_G, 'scenetree')
+  local before, listed = ms(), nil
   if tree and tree.findClassObjects then
     local ok, names = pcall(tree.findClassObjects, 'TSStatic')
     if ok and type(names) == 'table' then s.statics = #names end
+    listed = ms() - before
+  end
+  local total = ms()
+  if total > M.SLOW_MS and log then
+    log('I', 'beamngEarth', string.format('memstat: a sample took %.1f ms (listing the objects %.1f ms, %s TSStatics)',
+      total, listed or 0, tostring(s.statics or 'no')))
   end
   return s
 end

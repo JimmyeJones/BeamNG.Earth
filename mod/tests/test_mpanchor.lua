@@ -178,4 +178,18 @@ T.check(not ma.knows(4), 'reset: the anchors forgotten')
 local resetBefore = #got
 positionGE.handle('p:4-0:{"pos":[100,200,30]}')
 T.check(#got == resetBefore + 1, 'session reset clears expired-peer quarantine')
+
+-- each frame in the level, and again in the next level: wrapped once (a second wrap would convert a position twice);
+-- BeamMP's extension loaded again (another table): wrapped too
+do
+  local once = positionGE.handle
+  for _ = 1, 3 do ma.install() end
+  T.check(positionGE.handle == once, 'the same table: not wrapped again')
+  local raw = {}
+  positionGE = { handle = function(r) raw[#raw + 1] = r end }
+  ma.install()
+  ma.setRemote(4, 36.52, -118.08)
+  positionGE.handle('p:4-0:{"pos":[100,200,30]}')
+  T.check(#raw == 1 and raw[1] ~= 'p:4-0:{"pos":[100,200,30]}', 'BeamMP loaded again: its new handler converts too')
+end
 T.done('test_mpanchor')

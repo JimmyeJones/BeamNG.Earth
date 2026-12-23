@@ -1879,6 +1879,61 @@ class NamelessCarriagewaysTest(unittest.TestCase):
         pinch = self.motorways([[(0, 0), (0, 400)], [(5, 400), (5, 0)]], [3, 3])
         self.assertGreaterEqual(min(s.width for s in pinch), 3 * 3.0)
 
+    @staticmethod
+    def ramps(lines, lanes, cls="motorway", up=None, order=None, joined=False):
+        """{id: bridge spec} of one-way decks (up: the features on a bridge, None: all)."""
+        n = len(lines)
+        order = list(range(n)) if order is None else order
+        f = features([lines[k] for k in order], [cls] * n, ids=["r%d" % k for k in order],
+                     levels=[(i, 1.0) for i, k in enumerate(order) if up is None or k in up])
+        f.rules["oneway"] = rules([(k, 1.0) for k in range(n)], "float")
+        if joined:
+            f.rules["connectors"] = rules([(k, "fork", 0.0, 0.0) for k in range(n)])
+        f.attrs["name"] = np.array([""] * n, dtype=object)
+        f.attrs["osm_lanes"] = np.array([str(lanes[k]) for k in order], dtype=object)
+        return dict(zip(f.ids.tolist(), roads.bridge_specs(f)))
+
+    def test_decks_drawn_into_each_other_share_the_room(self):
+        """The Zakim Bridge's approach (42.3755, -71.0735): two lanes and one, 5.6 m apart: a wall in the lane."""
+        def edge(sp):
+            drive, n = roads.lane_layout(sp)
+            return max(roads.outer_lane_mid(sp)) + 0.5 * drive / n
+        two = [[(0, 0), (0, 200)], [(5.6, 0), (5.6, 200)]]
+        far = self.ramps([two[0], [(40, 0), (40, 200)]], [2, 1])
+        got = self.ramps(two, [2, 1])
+        self.assertGreater(edge(far["r0"]) + edge(far["r1"]), 5.6, "the bug")
+        self.assertLessEqual(edge(got["r0"]) + edge(got["r1"]), 5.6 + 0.15)
+        self.assertGreaterEqual(got["r0"].width, 2 * roads.MW_LANE_M)
+        self.assertGreaterEqual(got["r1"].width, roads.MW_LANE_M)
+        self.assertEqual({k: v.width for k, v in self.ramps(two, [2, 1], order=[1, 0]).items()},
+                         {k: v.width for k, v in got.items()}, "whichever comes first")
+        with mock.patch.object(roads, "bridge_specs", roads.BridgeProfiles.specs_of):
+            wide = self.ramps(two, [2, 1])["r0"]
+        self.assertEqual(wide.width, far["r0"].width, "the heights' solve: full widths")
+        with mock.patch.object(roads, "bridge_specs", lambda f: [got["r0"]]):
+            for cls, w in ((roads.BridgeProfiles, got["r0"].width), (roads.TunnelProfiles, wide.width)):
+                self.assertEqual(cls._drawn_spec(mock.Mock(ROOMS=cls.ROOMS), wide, object(), 0).width, w, "as drawn")
+        with mock.patch.object(roads, "DECK_ROOM_ON", False):
+            self.assertEqual(self.ramps(two, [2, 1])["r0"].width, far["r0"].width)
+
+    def test_decks_beside_each_other_with_room_keep_their_widths(self):
+        a = [(0, 0), (0, 300)]
+        for name, b, lanes in (("their lanes apart", [(13, 0), (13, 300)], (2, 1)),
+                               ("one over the other", [(2, 0), (2, 300)], (2, 1)),
+                               ("a gore that opens", [(0, 0), (30, 200)], (2, 1)),
+                               ("a short stretch", [(6, 0), (6, 40), (90, 160)], (2, 1))):
+            far = self.ramps([a, [(60, 0), (60, 300)]], lanes)
+            got = self.ramps([a, b], lanes)
+            self.assertEqual(got["r0"].width, far["r0"].width, name)
+        far = self.ramps([a, [(60, 0), (60, 300)]], (3, 3))
+        got = self.ramps([a, [(11.7, 0), (11.7, 300)]], (3, 3))
+        self.assertEqual(got["r0"].width, far["r0"].width, "a viaduct's two sides (SR 99 at Seattle)")
+        far = self.ramps([a, [(60, 0), (60, 300)]], (2, 1))
+        got = self.ramps([a, [(5.6, 0), (5.6, 300)]], (2, 1), up=[0])
+        self.assertEqual(got["r0"].width, far["r0"].width, "beside a road on the ground")
+        got = self.ramps([a, [(5.6, 0), (5.6, 300)]], (2, 1), joined=True)
+        self.assertEqual(got["r0"].width, far["r0"].width, "a fork's two branches")
+
     def test_a_fast_carriageway_past_houses_has_no_sidewalks(self):
         sp = roads.Spec(7.0, "paved", True, "primary", True, 2.5, 1, 100.0)
         self.assertFalse(roads.has_sidewalks(sp))

@@ -47,7 +47,6 @@ import math
 import os
 import struct
 import re
-import shutil
 import subprocess
 import zipfile
 import sys
@@ -78,6 +77,8 @@ import gravity as gravitymod  # noqa: E402
 import test_weather  # noqa: E402
 import weather  # noqa: E402
 import snow as snowmod  # noqa: E402
+from onwindows import BUILD_S  # noqa: E402
+import luajit  # noqa: E402
 
 NUM = (int, float)
 OPT = "optional"            # may be absent
@@ -521,13 +522,13 @@ class ConstantsTest(unittest.TestCase):
         core = (LUA / "core.lua").read_text(encoding="utf-8")
         self.assertIn("farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)", core)
 
-    @unittest.skipIf(shutil.which("luajit") is None, "luajit not installed")
+    @unittest.skipIf(luajit.CMD is None, "luajit not installed")
     def test_default_err_and_exact_level_in_lua(self):
         """crossover.defaultErr after setCells (from hello.cells) and farfield.exactLevelFor agree
         with the server's layout for both cell counts: a quarter of the layout's vertex spacing,
         and the level on the physics lattice."""
-        lua = (f"package.path = '{modsim.MOD_DIR.parent}/?.lua;' .. package.path\n"
-               f"dofile('{modsim.MOD_ROOT.parent / 'tests' / 'stubs.lua'}')\n"
+        lua = (f"package.path = '{modsim.MOD_DIR.parent.as_posix()}/?.lua;' .. package.path\n"
+               f"dofile('{(modsim.MOD_ROOT.parent / 'tests' / 'stubs.lua').as_posix()}')\n"
                "local X = require('beamngEarth/crossover')\n"
                "local F = require('beamngEarth/farfield')\n"
                "for _, c in ipairs({ 32, 64 }) do\n"
@@ -537,7 +538,7 @@ class ConstantsTest(unittest.TestCase):
                "end\n"
                "X.setCells(nil)\n"
                "print(0, 0, string.format('%.9f', X.defaultErr(0)))\n")
-        out = subprocess.run(["luajit", "-e", lua], capture_output=True, text=True, timeout=60)
+        out = subprocess.run([*luajit.CMD, "-e", lua], capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         rows = [ln.split("\t") for ln in out.stdout.splitlines()]
         for c, lvl, v in rows:
@@ -621,7 +622,8 @@ class ConstantsTest(unittest.TestCase):
         on_msg = lua_function(core, "onMessage")
         hello = on_msg[on_msg.index("t == 'hello'"):]
         self.assertLess(hello.index("M.setBlockSize(msg.blockSize or 1024, msg.squareSize or 2.0)"),
-                        hello.index("requestAnchor("))
+                        hello.index("M._requestResync()"))
+        self.assertIn("requestAnchor(", lua_function(core, "M._requestResync"))
         setter = lua_function(core, "setBlockSize")
         for call in ("lattice.configure(", "follow.configure()", "terrain.configure(n)", "rebase.configure(width)"):
             self.assertIn(call, setter)
@@ -866,7 +868,7 @@ class ServerMessagesTest(test_server.ServerHarness):
         c = self.c
         seen = []
 
-        def until(pred, timeout=60):
+        def until(pred, timeout=BUILD_S):
             m, before = c.until(pred, timeout)
             seen.extend(before + [m])
             return m
@@ -901,9 +903,9 @@ class ServerMessagesTest(test_server.ServerHarness):
         c.send({"type": "commit_anchor", "anchorId": aid})
         c.send({"type": "commit_terrain", "anchorId": aid, "cx": 0, "cy": 0})
         self.pose(aid, 0, 0)
-        until(lambda m: m["type"] == "far_done" and m["anchorId"] == aid, 120)
+        until(lambda m: m["type"] == "far_done" and m["anchorId"] == aid, BUILD_S)
         self.pose(aid, 600, 0, vx=30)                   # LOD swaps (both sides) + the predicted block
-        until(lambda m: m["type"] == "far_done" and m["anchorId"] == aid, 120)
+        until(lambda m: m["type"] == "far_done" and m["anchorId"] == aid, BUILD_S)
         c.send({"type": "prepare_terrain", "requestId": 2, "anchorId": aid, "cx": 512, "cy": 0})
         until(lambda m: m["type"] == "terrain_ready")
         c.send({"type": "commit_terrain", "anchorId": aid, "cx": 512, "cy": 0})
@@ -926,7 +928,7 @@ class ServerMessagesTest(test_server.ServerHarness):
         # (held: as the mod sends farfield.heldAnchors() in every pose, the server keeps the first anchor's files, whose
         # textures are read below; without it the harness's 0.5 s prune_delay raced the reading, tq371)
         self.pose(b["anchorId"], 0, 0, held=[aid])
-        until(lambda m: m["type"] == "far_done" and m["anchorId"] == b["anchorId"], 120)
+        until(lambda m: m["type"] == "far_done" and m["anchorId"] == b["anchorId"], BUILD_S)
         seen += c.drain(0.3)
         kinds = {m["type"] for m in seen}
         # (far_retex may come here too: the far PVS sharpens a tile it hid once the anchor moves on; checked below)
@@ -1041,7 +1043,7 @@ class RetexMessagesTest(ServerMessagesTest):
         c.send({"type": "commit_anchor", "anchorId": aid})
         c.send({"type": "commit_terrain", "anchorId": aid, "cx": 0, "cy": 0})
         self.pose(aid, 0, 0)
-        m, before = c.until(lambda m: m["type"] == "far_done", 120)
+        m, before = c.until(lambda m: m["type"] == "far_done", BUILD_S)
         seen += before + [m]
         regions = {rk for t in self.server.tiles.values() for rk in t.cm_pending}
         self.assertTrue(regions)

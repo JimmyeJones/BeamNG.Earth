@@ -356,6 +356,35 @@ class ShardsMatchLayercakeTest(unittest.TestCase):
         got = osmtags.from_tile(self.shards(cache, f).tile(k), k.bounds())
         self.assertEqual(canon(got), canon(want))
 
+    def test_damaged_directories_on_disk_are_read_again(self):
+        """A head or leaf directory a power loss emptied, cut short or zeroed: fetched again, the cell's tags whole."""
+        import shutil
+        from test_damaged_files import damaged
+        with tempfile.TemporaryDirectory() as d:
+            f = FakeFetcher(self.files())
+            k = self.cells()[24]
+
+            def visit():
+                return canon(osmtags.from_tile(self.shards(d, f).tile(k), k.bounds()))
+            want = visit()
+            sh = self.shards(d, f)
+            sh.manifest()
+            paths = self.cached(sh, "head.bin") + [os.path.join(x, n) for x in self.cached(sh, "leaf")
+                                                   for n in os.listdir(x)]
+            self.assertEqual(len(paths), 2)
+            for path in paths:
+                with open(path, "rb") as fh:
+                    body = fh.read()
+                for how, bad in damaged(body[:200] if path.endswith("head.bin") else body).items():
+                    with self.subTest(file=os.path.basename(path), how=how):
+                        for x in self.cached(sh, "tiles"):
+                            shutil.rmtree(x, ignore_errors=True)
+                        with open(path, "wb") as fh:
+                            fh.write(bad)
+                        self.assertEqual(visit(), want)
+                        with open(path, "rb") as fh:
+                            self.assertEqual(fh.read(), body, "whole again")
+
     def test_an_archive_that_changed_is_dropped(self):
         f = FakeFetcher(self.files())
         cache = os.path.join(self.tmp, "c4")

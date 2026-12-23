@@ -37,6 +37,7 @@ import numpy as np
 
 import dmath
 import fast
+import staging
 
 log = logging.getLogger("earthd.snowfield")
 
@@ -211,27 +212,29 @@ class SnowField:
         if hit is not None and hit[3] == box:
             return hit
         path = os.path.join(self.dir, "ims", os.path.basename(ims_url(day)))
-        body = None
-        if os.path.exists(path):
-            with open(path, "rb") as f:
-                body = f.read()
-        else:
-            body = self.fetch_bytes(ims_url(day))
-            if body is None:
-                return None
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = f"{path}.{os.getpid()}.part"
-            with open(tmp, "wb") as f:
-                f.write(body)
-            os.replace(tmp, path)
-            self._prune_ims()
         r0, r1, c0, c1 = box
-        win = self.ims_reader(body, [box])[0]
+        win = self._kept_or_fetched(path, ims_url(day), lambda body: self.ims_reader(body, [box])[0], self._prune_ims)
+        if win is None:
+            return None
         out = (r0, c0, fast._ef.snowobs_classes(win.ravel(), "ims").reshape(win.shape), box)
         self.ims[day] = out
         while len(self.ims) > IMS_KEEP:
             self.ims.pop(min(self.ims))
         return out
+
+    def _kept_or_fetched(self, path, url, parse, kept=None):
+        """parse(bytes) of the file at path, or of url's (kept there; kept() after), None when url has none (a 404). A
+        damaged one on the disk is fetched again (staging.read_file)."""
+        got = staging.read_file(path, parse, "snow field file")
+        if got is None:
+            body = self.fetch_bytes(url)
+            if body is None:
+                return None
+            got = parse(body)               # (read before it is kept: a bad answer is asked again)
+            self._keep(path, body)
+            if kept is not None:
+                kept()
+        return got
 
     def _prune_ims(self):
         d = os.path.join(self.dir, "ims")
@@ -269,10 +272,9 @@ class SnowField:
         ci, cj = cell.key
         zoom, res = (FAR_GROUND_ZOOM, FAR_GROUND_RES) if cell.far else (GROUND_ZOOM, GROUND_RES)
         path = os.path.join(self.dir, "ground", f"v{GROUND_VERSION}_{NATIVE}_z{zoom}", f"{ci}_{cj}.npz")
-        if os.path.exists(path):
-            with np.load(path) as g:
-                cell.ground = tuple(g[k] for k in ("z", "aspect", "lat", "lon", "n", "r", "c")) + \
-                    (int(g["zmin"]), int(g["zmax"]))
+        cell.ground = staging.read_npz(path, lambda g: tuple(g[k] for k in ("z", "aspect", "lat", "lon", "n", "r", "c")) +
+                                       (int(g["zmin"]), int(g["zmax"])), "snow field ground")
+        if cell.ground is not None:
             return cell.ground
         s, w, n, e = cell_box(ci, cj)
         m = 2 * res
@@ -314,24 +316,26 @@ class SnowField:
             return cm
         import xml.etree.ElementTree as ET
         path = os.path.join(self.dir, "gibs", "MODIS_NDSI_Snow_Cover.xml")
-        if os.path.exists(path):
-            with open(path, "rb") as f:
-                body = f.read()
-        else:
-            body = self.fetch_bytes(GIBS_CMAP_URL)
-            if body is None:
-                raise IOError("snow field: no GIBS colour map")
-            self._keep(path, body)
-        rgb, val = [], []
-        for e in ET.fromstring(body).iter():
-            if e.tag.endswith("ColorMapEntry"):
-                sv = (e.get("sourceValue") or "").strip("[]")
-                r, g, b = (int(x) for x in e.get("rgb").split(","))
-                if sv.isdigit() and int(sv) <= 255:
-                    rgb.append(r << 16 | g << 8 | b)
-                    val.append(int(sv))
-        self._cmap_cache = (rgb, val)
-        return self._cmap_cache
+
+        def parse(body):
+            rgb, val = [], []
+            try:
+                root = ET.fromstring(body)
+            except ET.ParseError as e:      # (a SyntaxError)
+                raise ValueError(f"not a colour map: {e}") from None
+            for e in root.iter():
+                if e.tag.endswith("ColorMapEntry"):
+                    sv = (e.get("sourceValue") or "").strip("[]")
+                    r, g, b = (int(x) for x in e.get("rgb").split(","))
+                    if sv.isdigit() and int(sv) <= 255:
+                        rgb.append(r << 16 | g << 8 | b)
+                        val.append(int(sv))
+            return rgb, val
+        cm = self._kept_or_fetched(path, GIBS_CMAP_URL, parse)
+        if cm is None:
+            raise IOError("snow field: no GIBS colour map")
+        self._cmap_cache = cm
+        return cm
 
     def _keep(self, path, body):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -350,18 +354,12 @@ class SnowField:
         if k in cache:
             return cache[k]
         path = os.path.join(self.dir, "gibs", layer, day.isoformat(), f"{row}_{col}.png")
-        if os.path.exists(path):
-            with open(path, "rb") as f:
-                body = f.read()
-        else:
-            body = self.fetch_bytes(GIBS_URL.format(layer=layer, date=day.isoformat(), row=row, col=col))
-            if body is None:
-                cache[k] = None
-                return None
-            self._keep(path, body)
-        rgb, val = self._cmap()
-        v = fast._ef.snowobs_gibs_values(body, rgb, val)
-        cache[k] = v
+        rgb, val = self._cmap()             # (first: its own failure is no damage of the tile's file)
+        v = cache[k] = self._kept_or_fetched(
+            path, GIBS_URL.format(layer=layer, date=day.isoformat(), row=row, col=col),
+            lambda body: fast._ef.snowobs_gibs_values(body, rgb, val))
+        if v is None:
+            return None
         while len(cache) > 64:
             cache.pop(next(iter(cache)))
         return v
@@ -389,9 +387,9 @@ class SnowField:
             return cell.gground
         ci, cj = cell.key
         path = os.path.join(self.dir, "ground", f"v{GROUND_VERSION}_{NATIVE}_gibs_z{GROUND_ZOOM}", f"{ci}_{cj}.npz")
-        if os.path.exists(path):
-            with np.load(path) as g:
-                cell.gground = tuple(g[k] for k in ("z", "aspect", "lat", "lon", "n", "r", "c"))
+        cell.gground = staging.read_npz(path, lambda g: tuple(g[k] for k in ("z", "aspect", "lat", "lon", "n", "r", "c")),
+                                        "snow field ground")
+        if cell.gground is not None:
             return cell.gground
         s, w, n, e = cell_box(ci, cj)
         res, m = GROUND_RES, 2 * GROUND_RES

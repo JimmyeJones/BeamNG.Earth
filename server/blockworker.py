@@ -147,7 +147,7 @@ _dem_t = threading.local()
 
 class _State:
     def __init__(self, cache_dir, offline, roads, grading, road_widths, surface, airports=False, sea=False,
-                 gas_stations=False):
+                 gas_stations=False, lots=False):
         self.cache_dir = cache_dir
         import revisit
         revisit.CACHE_DIR = cache_dir
@@ -171,12 +171,13 @@ class _State:
         # runways graded in (--airports on): the rows the server loaded (airports: its run file, or AIRPORTS_POINTER: the
         # pointer's copy, tools), never refreshed here; False: none
         self.airports = load_airports(cache_dir, self.dem, airports) if airports else None
-        md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea) else None
+        md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea or lots) else None
         if md is not None:
             md.dem = self.dem       # (gradesep's ground)
         # the sea's and the lakes' floors carved in (--sea on)
         self.sea = seacarvemod.SeaCarver(md, cache_dir, dem=self.dem) if sea else None
         self.md = md if roads else None
+        self.lots_md = md if surface or lots else None      # (the blocks level the mapped lots: _lots_md)
         import fra
         self.fra = fra.Crossings(cache_dir, net) if roads else None     # (the US's level crossings' devices)
         self.grading = bool(grading) and self.md is not None
@@ -189,6 +190,10 @@ class _State:
             roadwidthmod.store_dir(cache_dir, md)).get
             if road_widths and self.md is not None else None)
         self.surface = surfacemod.Surface(md) if surface else None
+        # the land cover the road plans' town test reads (PlanStore.surface): the far pool's processes, with no surface
+        # of their own (lots alone), plan by it too. Without it their plans had a key of their own (plancache.signature_of's
+        # n): every cell planned twice, the far ground laid out for other road widths than the blocks beside it
+        self.town_surface = self.surface or (surfacemod.Surface(md) if lots else None)
         if self.surface is not None:    # gas station forecourts painted asphalt (--gas-stations on)
             self.surface.gas_pads = bool(gas_stations)
             if self.airports is not None:   # ... and the runways (GitHub #337)
@@ -271,7 +276,7 @@ class _State:
                     # (one store for every anchor: the plans are the planning regions', whatever the anchor)
                     self.plan_store = gradingmod.PlanStore(
                         self.md, plan_elev, self.widths)
-                    self.plan_store.surface = getattr(self, "surface", None)
+                    self.plan_store.surface = getattr(self, "town_surface", None) or getattr(self, "surface", None)
                     # (its tunnels' drowned question asked of the road tiles' chain store: resolved once for both)
                     self.plan_store.tunnel_store = lambda: self.__dict__.get("chain_stores", {}).get("tunnels")
                 grader = (gradingmod.Grader(frame, self.md, self.plan_store.elev, self.widths,
@@ -465,7 +470,7 @@ def _memattr_loop(every_s, extra_roots=None, exclude=()):
 
 
 def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_level=logging.INFO, airports=False,
-         sea=False, nice=0, roads_in_ground=None, gas_stations=False, regional_poles="off"):
+         sea=False, nice=0, roads_in_ground=None, gas_stations=False, regional_poles="off", lots=False):
     """nice: this worker's niceness on top of the server's (earthd NICE_*): the terrain blocks' workers keep the
     server's own, the road tiles' and the far field's run below them, so the ground under the car wins the server's
     few cores (2026-10-19: at 180 mph the next block waited 6 s behind the road tiles ahead and a ball fell off the
@@ -493,7 +498,8 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     import sampler
     sampler.maybe_start(f".{os.getpid()}")      # BNGE_SAMPLE: this worker's own sampling profile (debugging)
     xproc.PRIORITY = nice
-    _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
+    _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations,
+                lots)
     _s.regional_poles = regional_poles
     finish_plans_at_end()
     # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
@@ -966,11 +972,20 @@ def _level_lots_of(holder, z, la, lo):
     return grader.apply(la, lo, z)
 
 
+def _lots_md(holder):
+    """The map data the lots under the road plans and the near far tiles come from: the worker's (md) or the server's
+    (mapdata), without the roads (--roads off: neither has any) the one the blocks' own lots are levelled by (lots_md,
+    the server's surface): the far tile under a level lot kept the slope there, up to 1.4 m off the block
+    (test_integration_drive, 2026-12-23)."""
+    return (getattr(holder, "md", None) or getattr(holder, "mapdata", None) or getattr(holder, "lots_md", None)
+            or getattr(getattr(holder, "surface", None), "md", None))
+
+
 def _plan_lots_of(holder, z, la, lo):
     """The road plans' ground z with the mapped lots levelled, as the ground under the roads is (_level_lots_of), their
     cells waited for (lotlevel.MapLots); holder: the worker's state (md) or earthd.Server (mapdata)."""
     import lotlevel
-    md = getattr(holder, "md", None) or getattr(holder, "mapdata", None)
+    md = _lots_md(holder)
     if not lotlevel.ON or md is None:
         return z
     grader = getattr(holder, "plan_lot_grader", None)
@@ -2326,6 +2341,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         # cutting stood over the cut; hashk014's PR #69)
         items, _custom = buildingsmod.road_tile_items(frame, tx, ty, _s.md, elev,
                                                       decks=_tile_decks(bridges, cells, tx, ty) + _tile_decks(tunnels, cells, tx, ty),
+                                                      open_floors=_tile_open_floors(tunnels, cells, tx, ty),
                                                       skip=skip, cache_dir=cache_dir, urban_fn=urban, widths=_s.widths,
                                                       left_hand=left_hand, custom=_custom)
         if bands:
@@ -2872,7 +2888,7 @@ def _frame_grader(frame):
         if getattr(_s, "plan_store", None) is None:     # (one store for every frame: _State.anchor's)
             _s.plan_store = gradingmod.PlanStore(
                 _s.md, plan_elev, _s.widths)
-            _s.plan_store.surface = getattr(_s, "surface", None)
+            _s.plan_store.surface = getattr(_s, "town_surface", None) or getattr(_s, "surface", None)
             _s.plan_store.tunnel_store = lambda: _s.__dict__.get("chain_stores", {}).get("tunnels")
     gr = gradingmod.Grader(frame, _s.md, _s.plan_store.elev, _s.widths, store=_s.plan_store)
     gr.wet = _s.sea.depth if getattr(_s, "sea", None) is not None else None
@@ -4740,6 +4756,21 @@ def _tile_decks(bridges, cells, tx, ty):
         return []
 
 
+def _tile_open_floors(tunnels, cells, tx, ty):
+    """_tile_decks of the tunnels' open sections (roads.TunnelProfiles.open_parts): the road at a mouth whose first
+    metres are a cut, which the building over it stands clear of (buildings._portal_lift). They cut no way."""
+    if tunnels is None or not hasattr(tunnels, "open_parts"):
+        return []
+    import roads as roadsmod
+    x0, y0, x1, y1 = roadsmod.tile_bbox(tx, ty)
+    try:
+        return [(np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), float(spec.width))
+                for _, spec, xy, z, _ in tunnels.open_parts(cells, (x0 - 20, y0 - 20, x1 + 20, y1 + 20))]
+    except Exception as e:      # the clearance over the ground alone rather than no buildings
+        log.debug("tile open floors: %s: %s", type(e).__name__, e)
+        return []
+
+
 def _open_tunnels(g, keep):
     """The tunnels' open sections over a block (grading.Grader.open_tunnels; none without a grader)."""
     if g is None:
@@ -5282,9 +5313,10 @@ def _far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     """What a far tile's geometry is built from (the revisit cache's key): the frame exactly (revisit.frame_parts). A
     level past airportgrade.MAX_GRADED_LEVEL reads the bare DEM: the airports-off key (False)."""
     import revisit
+    md = _lots_md(_s)
     return (*revisit.frame_parts(lat, lon), (tile.level, tile.i, tile.j), zoom,
             None if q is None else float(q), ref_zoom, bool(with_sink), repr(layout),
-            _s.md.versions() if _s.md is not None else None, _s.sea is not None, seacarvemod.SINK_RULE,
+            md.versions() if md is not None else None, _s.sea is not None, seacarvemod.SINK_RULE,
             far_tag(_s.airports, lat, lon, tile, grading=bool(getattr(_s, "grading", False)), rules=_ground_rules))
 
 
@@ -5971,7 +6003,7 @@ def _ground_state(st):
     if embankfield.of(st) is not None:
         out += ("embank", "widths" if (getattr(st, "widths", None) or getattr(st, "road_widths", None)) else "")
     import lotlevel
-    if lotlevel.ON and (getattr(st, "md", None) or getattr(st, "mapdata", None)) is not None:
+    if lotlevel.ON and _lots_md(st) is not None:
         out += ("lots",)
     if seaislands.ON and getattr(st, "sea", None) is not None:      # (plan_elev lifts them only where the sea is on)
         out += ("islands",)

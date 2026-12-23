@@ -125,6 +125,37 @@ local PHASE_KEYS = {
   loading = 'restart.phase.loading', done = 'restart.phase.done',
 }
 
+-- The refusals and failures (core.restartServer's, the server's (earthd.restart_refusal, srvrestart.budget_refusal), this
+-- file's) in the player's language; any other text as it is. The texts themselves stay English (the log's).
+local REASONS = {
+  ['a restart is under way'] = 'restart.error.underWay',
+  ['the world server is not connected'] = 'map.error.disconnected',
+  ['this world server was not started by the BeamNG.Earth app: restart it by hand'] = 'restart.error.startedElsewhere',
+  ['this world server was not started by the BeamNG.Earth app (its launcher or start.py), so it cannot start itself again: '
+    .. 'stop it and start it again by hand'] = 'restart.error.startedElsewhere',
+  ['The world server uses a different BeamNG user folder: close the game and BeamNG.Earth and start BeamNG.Earth again.']
+    = 'restart.error.otherFolder',
+  ['the restart key of the world server is not in this game\'s folder (does the server use another one?)'] = 'restart.error.key',
+  ['the request did not carry this world server\'s restart key (the game reads it from its temp/beamngEarth folder: does '
+    .. 'the server write to another user folder?)'] = 'restart.error.key',
+  ['the world server is still starting'] = 'restart.error.stillStarting',
+  ['no answer from the world server'] = 'restart.error.noAnswer',
+  ['the world server did not stop'] = 'restart.error.didNotStop',
+  ['the world server did not come back: its BeamNG.Earth window says why (start BeamNG.Earth again if it stays away)']
+    = 'restart.error.didNotReturn',
+  ['the world server refused'] = 'restart.error.refused',
+  ['the restart did not work'] = 'restart.error.failed',
+}
+M.REASONS = REASONS
+function M.reason(why)
+  if type(why) ~= 'string' then return why end
+  if REASONS[why] then return i18n.t(REASONS[why], nil, why) end
+  local count, minutes, wait = why:match('^the world server was restarted (%d+) times in the last (%d+) minutes: '
+    .. 'try again in (%d+) min, or start BeamNG%.Earth again$')
+  if count then return i18n.t('restart.error.tooOften', { count = count, minutes = minutes, wait = wait }, why) end
+  return why
+end
+
 -- The line for the banner and the settings page (nil when nothing is under way); held: the car is held now. Asked
 -- every frame: a failure's line (a parameter substituted into its catalog text) is kept on r for its reason and the
 -- language (Codex r1 P3 on #1484: 1,000 translations in 1,000 frames).
@@ -135,7 +166,7 @@ function M.text(r, held)
     -- (the catalog revision too: a catalog read again under the same language, English text before it)
     local why, language = tostring(r.error), i18n.language() .. '#' .. tostring(i18n.revision or 0)
     if r.failedText == nil or r.failedFor ~= why or r.failedLanguage ~= language then
-      r.failedText = i18n.t('restart.failedDetail', { error = why }, 'World server restart: ' .. why)
+      r.failedText = i18n.t('restart.failedDetail', { error = M.reason(why) }, 'World server restart: ' .. why)
       r.failedFor, r.failedLanguage = why, language
     end
     return r.failedText

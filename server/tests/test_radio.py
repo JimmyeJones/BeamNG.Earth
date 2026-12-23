@@ -22,6 +22,7 @@ import earthd  # noqa: E402
 import liveaudio  # noqa: E402
 import netfetch  # noqa: E402
 import radio  # noqa: E402
+from onwindows import WAIT_S  # noqa: E402
 
 FIX = Path(__file__).resolve().parents[2] / "native/radio/tests/fixtures/sources"
 LL = (39.3, -76.6)
@@ -278,7 +279,7 @@ class DirectoryTests(unittest.TestCase):
                 def headers():
                     if mode == "headers":
                         cancel.set()
-                        self.assertTrue(shutdown.wait(1))
+                        self.assertTrue(shutdown.wait(WAIT_S))
                     return response
                 conn.getresponse.side_effect = headers
                 response.status, response.length = 200, None
@@ -288,13 +289,13 @@ class DirectoryTests(unittest.TestCase):
                     self.assertLessEqual(size, 65536)
                     if mode == "cancel":
                         cancel.set()
-                    shutdown.wait(0.005)
+                    shutdown.wait(0.02)
                     return b"x"
                 response.read1.side_effect = read_chunk
                 sem = s.net.host(RB).sem
                 if mode == "admission":
                     self.assertTrue(sem.acquire(blocking=False))
-                with patch.object(radio, "REFRESH_SECONDS", 0.12), \
+                with patch.object(radio, "REFRESH_SECONDS", 1.0), \
                      patch.object(s.net.transport, "_resolve_proxy", return_value=None), \
                      patch.object(s.net.transport, "_take", return_value=conn), \
                      patch.object(s.net.transport, "_give") as pool, \
@@ -775,15 +776,15 @@ class SharedChildTests(unittest.TestCase):
             self.assertFalse(child.radio_start(conn))
             child.radio_line(conn, {"on": True})
             child.on_message(conn, {"mode": "live", "thunders": [{"id": "t"}]})
-            self.assertTrue(ready.wait(3))
+            self.assertTrue(ready.wait(WAIT_S))         # (a Python started: seconds on a busy PC)
             self.assertEqual(capabilities[0], {"slots": []})
-            self.assertTrue(weather.wait(3))
+            self.assertTrue(weather.wait(WAIT_S))
             self.assertNotIn("radio", conn.last)
             ready.clear()
             child.on_message(conn, {"mode": "prerecorded"})
             self.assertTrue(child.radio_start(conn))
             child.radio_line(conn, {"on": True})
-            self.assertTrue(received.wait(3))
+            self.assertTrue(received.wait(WAIT_S))
             child.radio_stop(conn)
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][2], "--radio-fixture")

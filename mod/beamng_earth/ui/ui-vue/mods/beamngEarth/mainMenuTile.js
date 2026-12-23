@@ -88,16 +88,23 @@ function paintServer() {
 // Started from the menu, the level loads behind it and the UI stays on the menu route (the level list leaves the
 // menu first). So: once the game state is freeroam, go to the play route, as the level list's start ends up.
 const STATE_LUA = "(core_gamestate and core_gamestate.state and core_gamestate.state.state) or ''"
+// A double click started the level twice: the second call waited behind the first load, then ended that level and loaded
+// it again. One start until the game has answered after it (or START_MS without an answer).
+const START_MS = 180000
+let startedAt = -Infinity
 function start() {
   const a = api()
   if (!a || !a.engineLua) return
-  a.engineLua(START_LUA)
   const t0 = Date.now()
+  if (t0 - startedAt < START_MS) return
+  startedAt = t0
+  a.engineLua(START_LUA)
   const poll = () => a.engineLua(STATE_LUA, st => {
+    startedAt = -Infinity
     const r = window.vueRouter
     if (!r || !isMenuRoute(r.currentRoute.value)) return          // the player went elsewhere: leave it
     if (st === "freeroam") { r.push({ name: "play" }); return }
-    if (Date.now() - t0 < 180000) setTimeout(poll, 500)
+    if (Date.now() - t0 < START_MS) setTimeout(poll, 500)
   })
   setTimeout(poll, 1500)
 }

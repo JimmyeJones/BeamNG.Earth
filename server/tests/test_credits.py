@@ -36,6 +36,7 @@ import polardem  # noqa: E402
 import test_server  # noqa: E402
 import test_weather  # noqa: E402
 import weather  # noqa: E402
+from onwindows import BUILD_S, TICK_S  # noqa: E402
 
 LAT, LON = test_server.LAT, test_server.LON
 
@@ -613,7 +614,7 @@ class SessionCreditsTest(test_server.ServerHarness):
         self.pose(aid, 50000, 0)
         # (300 s: the whole far field of a new place, built beside the gate's other test servers; it ran out at 120 s
         # in three parallel gates of 2026-11-08 and passed alone each time)
-        _, moving = c.until(lambda m: m["type"] == "far_done", 300)
+        _, moving = c.until(lambda m: m["type"] == "far_done", BUILD_S)
         self.pose(aid, 50000, 0)
         later = self.credits_msgs(moving + c.drain(3 * self.INTERVAL))
         self.assertTrue(later)
@@ -653,7 +654,7 @@ class SessionCreditsTest(test_server.ServerHarness):
         self.hello()
         aid = self.prepare_anchor(1, LAT, LON)["anchorId"]
         c.send({"type": "commit_anchor", "anchorId": aid})
-        end = time.monotonic() + 120                # (a hang guard only)
+        end = time.monotonic() + BUILD_S            # (a hang guard only)
         i = 0
         # 10 poses a second, the tiles swapping under the car, until the throttle has folded pokes into a few checks
         while i < 30 or not (len(checks) >= 4 and sum(pokes) >= 8 and sent):
@@ -663,10 +664,12 @@ class SessionCreditsTest(test_server.ServerHarness):
             i += 1
         c.drain(3 * self.INTERVAL)
         self.assertTrue(all(by_check for _, by_check in sent), "credits sent outside a throttled check")
+        # (the timer may fire, and a stamp be read, one step of the clock early: 15.6 ms on Windows)
+        least = self.INTERVAL * 0.95 - TICK_S
         gaps = [b - a for a, b in zip(checks, checks[1:])]
-        self.assertGreaterEqual(min(gaps), self.INTERVAL * 0.95, gaps)
+        self.assertGreaterEqual(min(gaps), least, gaps)
         gaps = [b - a for (a, _), (b, _) in zip(sent, sent[1:])]
-        self.assertGreaterEqual(min(gaps, default=self.INTERVAL), self.INTERVAL * 0.95, gaps)
+        self.assertGreaterEqual(min(gaps, default=self.INTERVAL), least, gaps)
 
 
 class DefaultServerTest(test_server.ServerHarness):

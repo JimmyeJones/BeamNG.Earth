@@ -19,6 +19,7 @@ import blockcache  # noqa: E402
 import dem  # noqa: E402
 import plancache  # noqa: E402
 import xproc  # noqa: E402
+from onwindows import WAIT_S, deny_writes, link_dir  # noqa: E402
 from test_plancache import LockTest  # noqa: E402
 
 
@@ -240,7 +241,8 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(xproc.where(os.path.join(self.tmp, "a.lock")), os.path.join(self.tmp, "a.lock"))
 
     def test_on_uses_the_temporary_folder(self):
-        with mock.patch("tempfile.gettempdir", return_value=self.tmp):
+        with mock.patch("tempfile.gettempdir", return_value=self.tmp), \
+                mock.patch.object(xproc, "_shared", return_value=False):    # (a PC sharing this drive: SharedDriveTest)
             d = xproc.local_locks(os.path.join(self.tmp, "cache"), "on")
         self.assertTrue(d.startswith(self.tmp))
         self.assertTrue(os.path.isdir(d))
@@ -327,6 +329,12 @@ class _Servers:
             getattr(xproc._MINE, "held", set()).clear()
         self.addCleanup(back)
 
+    def not_shared(self):
+        """The test's drive as one no other PC reaches, whatever this PC shares (xproc._shared; the child servers')."""
+        p = mock.patch.object(xproc, "_shared", return_value=False)
+        p.start()
+        self.addCleanup(p.stop)
+
     def server(self, cache, mode, temp, work, host=None):
         """Another server (a child process): local_locks(cache, mode) with temp as its temporary folder, then
         take(work); runs until its stdin closes. -> (its local folder or "None", "taken"/"held")."""
@@ -336,6 +344,7 @@ class _Servers:
             if {host!r} is not None:
                 socket.gethostname = lambda: {host!r}
             import xproc
+            xproc._shared = lambda *a: False
             d = xproc.local_locks({cache!r}, {mode!r})
             print(d, "taken" if xproc.take({work!r}) else "held", flush=True)
             sys.stdin.read()
@@ -370,13 +379,13 @@ class _Servers:
             return xproc.local_locks(cache, mode)
 
 
-@unittest.skipIf(os.name == "nt", "the other server's temporary folder is set by TMPDIR (Linux)")
 class SharedCacheTest(_Servers, unittest.TestCase):
     """Codex 1672 r1 P2 #1: servers sharing a cache see each other's claims, whatever their temporary folders,
     their switches or their spelling of the cache (a link to it)."""
 
     def setUp(self):
         self.servers_setup()
+        self.not_shared()
         self.work = os.path.join(self.cache, "dem", "locks", "14-1-2.lock")
 
     def test_on_here_with_another_temporary_folder(self):
@@ -400,7 +409,7 @@ class SharedCacheTest(_Servers, unittest.TestCase):
 
     def test_a_link_to_the_cache_is_the_same_cache(self):
         alias = os.path.join(self.tmp, "alias")
-        os.symlink(self.cache, alias)
+        link_dir(self.cache, alias)
         d, got = self.server(alias, "on", self.temp_a, os.path.join(alias, "dem", "locks", "14-1-2.lock"))
         self.assertEqual(got, "taken")
         self.here(self.cache, "on", self.temp_a)
@@ -439,13 +448,13 @@ class SharedCacheTest(_Servers, unittest.TestCase):
                          [os.path.basename(xproc._SERVER[0])], "the ended server's entry removed, this one's written")
 
 
-@unittest.skipIf(os.name == "nt", "the other server's temporary folder is set by TMPDIR (Linux)")
 class RegistryRound2Test(_Servers, unittest.TestCase):
     """Codex 1672 r2 P2 #2, #3: a running server is seen by every later one (its liveness an OS lock, not a heartbeat's
     freshness), and a server that cannot read or write the cache's registry does not guess where the locks are."""
 
     def setUp(self):
         self.servers_setup()
+        self.not_shared()
         self.work = os.path.join(self.cache, "dem", "locks", "14-1-2.lock")
         self.reg = os.path.join(self.cache, xproc.SERVERS_DIR)
 
@@ -472,7 +481,7 @@ class RegistryRound2Test(_Servers, unittest.TestCase):
         os.makedirs(self.reg)
         ghost = os.path.join(self.reg, f"{xproc._host()}-{os.getppid()}.json")
         with open(ghost, "w") as fh:
-            fh.write('{"host": "%s", "pid": %d, "dir": "%s"}' % (xproc._host(), os.getppid(), self.temp_a))
+            xproc.json.dump({"host": xproc._host(), "pid": os.getppid(), "dir": self.temp_a}, fh)
         self.assertIsNone(self.here(self.cache, "off", self.temp_b))
         self.assertFalse(os.path.exists(ghost))
 
@@ -485,6 +494,33 @@ class RegistryRound2Test(_Servers, unittest.TestCase):
         with mock.patch.object(xproc, "DECIDE_WAIT_S", 0.1), mock.patch.object(xproc, "DECIDE_GIVEUP_S", 30.0, create=True):
             self.assertIsNone(self.here(self.cache, "off", self.temp_b))
         self.assertEqual(len(self.entries()), 1)
+
+
+def lock_call(name, err):
+    """The OS lock call (fcntl.flock, on Windows msvcrt.locking) raising err (an errno) for the file named name, held
+    or not; every other file's as it is."""
+    def fails(fd):
+        try:
+            return os.path.samestat(os.fstat(fd), os.stat(name))
+        except OSError:
+            return False
+    if os.name == "nt":
+        import msvcrt
+        real = msvcrt.locking
+
+        def locking(fd, mode, n):
+            if mode == msvcrt.LK_NBLCK and fails(fd):
+                raise OSError(err, os.strerror(err))
+            return real(fd, mode, n)
+        return mock.patch("msvcrt.locking", locking)
+    import fcntl
+    real_flock = fcntl.flock
+
+    def flock(fd, op):
+        if op & fcntl.LOCK_EX and fails(fd):
+            raise OSError(err, os.strerror(err))
+        return real_flock(fd, op)
+    return mock.patch("fcntl.flock", flock)
 
 
 class _Registry(_Servers):
@@ -507,8 +543,6 @@ class _Registry(_Servers):
             self.hold_live(os.path.join(self.reg, name + ".live"))
 
 
-@unittest.skipIf(os.name == "nt", "flock: a second open of a file in this process is refused its lock (Linux); "
-                                  "msvcrt's byte locks on Windows not tried here")
 class FallBackLoudlyTest(_Registry, unittest.TestCase):
     """Round 3 (the user, 2026-12-15): a server that cannot tell where the cache's other servers keep their lock files
     (the registry not made or listed, its guard not had, a running server's entry unreadable, its own entry not
@@ -519,11 +553,9 @@ class FallBackLoudlyTest(_Registry, unittest.TestCase):
 
     def setUp(self):
         self.servers_setup()
+        self.not_shared()
         self.work = os.path.join(self.cache, "dem", "locks", "14-1-2.lock")
         self.reg = os.path.join(self.cache, xproc.SERVERS_DIR)
-        p = mock.patch.object(xproc, "_shared", return_value=False)     # (on would move them: the faults below don't)
-        p.start()
-        self.addCleanup(p.stop)
 
     def falls_back(self, why, mode="on"):
         """here(mode) starts (no exception), one warning naming why, the locks beside their work."""
@@ -602,7 +634,7 @@ class FallBackLoudlyTest(_Registry, unittest.TestCase):
         os.makedirs(theirs)
         me = xproc._host()
         self.entry(f"{me}-1", '{"host": "%s", "pid": 1, "dir": ""}' % me)
-        self.entry(f"{me}-2", '{"host": "%s", "pid": 2, "dir": "%s"}' % (me, theirs))
+        self.entry(f"{me}-2", xproc.json.dumps({"host": me, "pid": 2, "dir": theirs}))
         self.falls_back("different places")
 
     def own_entry_dir(self):
@@ -614,30 +646,18 @@ class FallBackLoudlyTest(_Registry, unittest.TestCase):
         its .live fails with ENOLCK or EIO (not contention). Whether it runs cannot be told: one warning, the locks in
         the cache, no refusal."""
         import errno
-        import fcntl
         self.entry("other-pc-998", '{"host": "other-pc", "pid": 998, "dir": "/tmp/bnge-xproc-1000/locks"}', live=False)
-        open(os.path.join(self.reg, "other-pc-998.live"), "w").close()
-        real = fcntl.flock
+        live = os.path.join(self.reg, "other-pc-998.live")
+        open(live, "w").close()
         for code in (errno.ENOLCK, errno.EIO):
-            def flock(fd, op, code=code):
-                if os.readlink(f"/proc/self/fd/{fd}").endswith("other-pc-998.live") and op & fcntl.LOCK_EX:
-                    raise OSError(code, os.strerror(code))
-                return real(fd, op)
             for mode in ("on", "off"):
-                with self.subTest(code=errno.errorcode[code], mode=mode), mock.patch("fcntl.flock", flock):
+                with self.subTest(code=errno.errorcode[code], mode=mode), lock_call(live, code):
                     self.falls_back("may be running", mode)
 
     def test_the_decision_guard_failing_to_lock_is_not_waited_for(self):
         """(The same distinction for the cache's decision guard: ENOLCK is not another server deciding.)"""
         import errno
-        import fcntl
-        real = fcntl.flock
-
-        def flock(fd, op):
-            if os.readlink(f"/proc/self/fd/{fd}").endswith("decide.guard") and op & fcntl.LOCK_EX:
-                raise OSError(errno.ENOLCK, "no locks")
-            return real(fd, op)
-        with mock.patch("fcntl.flock", flock), mock.patch.object(xproc, "DECIDE_WAIT_S", 0.1), \
+        with lock_call(os.path.join(self.reg, "decide.guard"), errno.ENOLCK), mock.patch.object(xproc, "DECIDE_WAIT_S", 0.1), \
                 mock.patch.object(xproc, "DECIDE_GIVEUP_S", 0.4):
             self.falls_back("cannot be locked")
 
@@ -664,7 +684,7 @@ class FallBackLoudlyTest(_Registry, unittest.TestCase):
         theirs = os.path.join(self.temp_a, f"bnge-xproc-{user}", "locks")
         os.makedirs(theirs)
         me = xproc._host()
-        self.entry(f"{me}-2", '{"host": "%s", "pid": 2, "dir": "%s"}' % (me, theirs))
+        self.entry(f"{me}-2", xproc.json.dumps({"host": me, "pid": 2, "dir": theirs}))
         p = os.path.join(self.reg, f"{me}-2.json")
         real_stat, once = os.stat, []
 
@@ -706,7 +726,6 @@ class FallBackLoudlyTest(_Registry, unittest.TestCase):
         self.assertIn("cannot be written in", w)
 
 
-@unittest.skipIf(os.name == "nt", "flock: a second open of a file in this process is refused its lock (Linux)")
 class FallBackRefusalTest(_Registry, unittest.TestCase):
     """Round 3: the one refusal left. Another PC's server positively running on this cache (its .live lock held), its
     entry readable and saying its locks are in its own temporary folder: this server cannot see them, so it does not
@@ -737,18 +756,13 @@ class FallBackRefusalTest(_Registry, unittest.TestCase):
             self.here(self.cache, "off", self.temp_b)
 
     def test_contention_on_a_live_file_is_running(self):
-        """(Codex 1672 r3 P2 #1, the other side: EWOULDBLOCK on the .live is a held lock, so the refusal stands.)"""
+        """(Codex 1672 r3 P2 #1, the other side: EWOULDBLOCK (Windows: EACCES, the CRT's lock violation) on the .live is
+        a held lock, so the refusal stands.)"""
         import errno
-        import fcntl
         self.entry("other-pc-998", '{"host": "other-pc", "pid": 998, "dir": "/tmp/bnge-xproc-1000/locks"}', live=False)
-        open(os.path.join(self.reg, "other-pc-998.live"), "w").close()
-        real = fcntl.flock
-
-        def flock(fd, op):
-            if os.readlink(f"/proc/self/fd/{fd}").endswith("other-pc-998.live") and op & fcntl.LOCK_EX:
-                raise BlockingIOError(errno.EWOULDBLOCK, "busy")
-            return real(fd, op)
-        with mock.patch("fcntl.flock", flock), self.assertRaises(xproc.Refused):
+        live = os.path.join(self.reg, "other-pc-998.live")
+        open(live, "w").close()
+        with lock_call(live, errno.EACCES if os.name == "nt" else errno.EWOULDBLOCK), self.assertRaises(xproc.Refused):
             self.here(self.cache, "off", self.temp_b)
 
     def test_the_same_entry_not_running_refuses_nothing(self):
@@ -761,7 +775,8 @@ class FallBackRefusalTest(_Registry, unittest.TestCase):
 class LiveProbeTest(unittest.TestCase):
     """Codex 1672 r3 P2 #1: only contention on a .live file's lock says its server runs (flock: EWOULDBLOCK/EAGAIN,
     EACCES; msvcrt.locking LK_NBLCK: EACCES, the CRT's lock violation); any other failure of the lock call cannot
-    tell (None). The Windows branch with a stand-in msvcrt (not run on Windows here)."""
+    tell (None). Each system's branch with a stand-in for its lock module, so both are looked at on either; test_the_real_lock
+    with this one's own."""
 
     def setUp(self):
         fd, self.path = tempfile.mkstemp()
@@ -776,17 +791,37 @@ class LiveProbeTest(unittest.TestCase):
             fake = SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=locking)
             with mock.patch.object(xproc.sys, "platform", "win32"), mock.patch.dict(sys.modules, {"msvcrt": fake}):
                 return xproc._live(self.path)
-        import fcntl
-        real = fcntl.flock
-
         def flock(fd, op):
-            if op & fcntl.LOCK_EX and err is not None:
+            if op & fake.LOCK_EX and err is not None:
                 raise OSError(err, os.strerror(err))
-            return real(fd, op)
-        with mock.patch("fcntl.flock", flock):
+        fake = SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=flock)
+        with mock.patch.object(xproc.sys, "platform", "linux"), mock.patch.dict(sys.modules, {"fcntl": fake}):
             return xproc._live(self.path)
 
-    @unittest.skipIf(os.name == "nt", "fcntl")
+    def test_the_real_lock(self):
+        """Held through another open file of this process, then by another process, then by none; the holder killed:
+        the system lets its lock go."""
+        self.assertIs(xproc._live(self.path), False)
+        fd = os.open(self.path, os.O_RDWR)
+        self.assertTrue(xproc._try_lock(fd))
+        self.assertIs(xproc._live(self.path), True)
+        xproc._unlock(fd)
+        self.assertIs(xproc._live(self.path), False)
+        code = (f"import os, sys\nsys.path.insert(0, {os.path.join(HERE, '..')!r})\nimport xproc\n"
+                f"fd = os.open({self.path!r}, os.O_RDWR)\nprint(xproc._try_lock(fd), flush=True)\nsys.stdin.read()")
+        with subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as p:
+            try:
+                self.assertEqual(p.stdout.readline().strip(), "True")
+                self.assertIs(xproc._live(self.path), True)
+            finally:
+                p.kill()
+                p.wait()
+        end = time.monotonic() + WAIT_S
+        while xproc._live(self.path) is not False and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertIs(xproc._live(self.path), False, "a dead process's lock still held")
+
     def test_flock(self):
         import errno
         for err, want in ((None, False), (errno.EWOULDBLOCK, True), (errno.EAGAIN, True), (errno.EACCES, True),
@@ -878,7 +913,8 @@ class PruneGrammarTest(_Local, unittest.TestCase):
         outside = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, outside, True)
         keep.append(self.old(os.path.join(outside, "0123456789abcdef-y.lock")))
-        os.symlink(outside, os.path.join(self.local, "cd"))                                    # a shard's name, a link
+        free = next(n for n in ("cd", "ce", "cf") if not os.path.exists(os.path.join(self.local, n)))   # (no lock's shard)
+        link_dir(outside, os.path.join(self.local, free))                                      # a shard's name, a link
         self.assertEqual(xproc.prune_local(), 2)
         self.assertFalse(os.path.exists(lock))
         self.assertFalse(os.path.exists(claim))
@@ -886,21 +922,21 @@ class PruneGrammarTest(_Local, unittest.TestCase):
             self.assertTrue(os.path.exists(p), p)
 
 
-@unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "a folder denied by its mode")
+@unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root: no folder is denied to it")
 class UnwritableGuardsTest(_Servers, unittest.TestCase):
     """Codex 1672 r2 P2 #4: the local folder took the probe file but its guards folder (or an existing shard) did not:
     take() worked unlocked, no lock file at all. Probed too: the locks stay beside their work."""
 
     def setUp(self):
         self.servers_setup()
+        self.not_shared()
         user = os.getuid() if hasattr(os, "getuid") else 0
         self.d = os.path.join(self.temp_b, f"bnge-xproc-{user}", "locks")
 
     def denied(self, sub):
         p = os.path.join(self.d, sub)
         os.makedirs(p)
-        os.chmod(p, 0o500)
-        self.addCleanup(os.chmod, p, 0o700)
+        self.addCleanup(deny_writes(p))
 
     def check(self):
         with self.assertLogs("earthd.xproc", "WARNING"):
@@ -922,7 +958,7 @@ class UnwritableGuardsTest(_Servers, unittest.TestCase):
         os.makedirs(os.path.join(self.d, xproc.GUARDS))
         g = os.path.join(self.d, xproc.GUARDS, "17.guard")
         open(g, "w").close()
-        os.chmod(g, 0o400)
+        self.addCleanup(deny_writes(g))
         self.check()
 
 
@@ -980,20 +1016,20 @@ class PruneRaceTest(_Local, unittest.TestCase):
         self.assertTrue(os.path.exists(guard), "a guard file is never pruned")
 
 
-@unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "a folder denied by its mode")
+@unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root: no folder is denied to it")
 class UnwritableLocalTest(_Servers, unittest.TestCase):
     """Codex 1672 r1 P2 #3: an existing local folder that cannot be written in kept every lock unmade (take: True,
     no lock) and the DEM mirror unwritten. Probed at the start: the locks stay beside their work, said loudly."""
 
     def setUp(self):
         self.servers_setup()
+        self.not_shared()
 
     def test_an_unwritable_local_folder_keeps_the_locks_in_the_cache(self):
         user = os.getuid() if hasattr(os, "getuid") else 0
         d = os.path.join(self.temp_b, f"bnge-xproc-{user}", "locks")
         os.makedirs(d)
-        os.chmod(d, 0o500)
-        self.addCleanup(os.chmod, d, 0o700)
+        self.addCleanup(deny_writes(d))
         with self.assertLogs("earthd.xproc", "WARNING"):
             self.assertIsNone(self.here(self.cache, "on", self.temp_b))
         work = os.path.join(self.cache, "dem", "locks", "x.lock")
@@ -1087,10 +1123,6 @@ class LocalLockTest(_Local, LockTest):
     def tearDown(self):
         self.forget_held(self.dir, self.local)
         super().tearDown()
-
-    def test_put_off_releases_never_starve_the_held_locks(self):
-        self.skipTest("reads xproc's own tables (_PENDING, _guard_path) by the work paths it takes; with local locks they are keyed "
-                      "by the local file. The heartbeat's batching is the same code either way (test_plancache runs it)")
 
 
 del LockTest            # (run once, in test_plancache)

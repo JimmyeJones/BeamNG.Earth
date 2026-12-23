@@ -592,4 +592,19 @@ do
   beamngEarth_core.apiCaps = saved
 end
 
+do    -- the 3D map far from the car: pose, position are the car's, in the car's own frame
+  local pl0 = st.player
+  local own = geodesy.newAnchor(37.0, -80.0)
+  setPlayer(0, 0, 0, 0, 0, 0, true)
+  local car = { x = 100, y = 0, z = 300, vx = 0, vy = 20, vz = 0, speed = 20, lat = 37.0, lon = -79.9989 }
+  beamngEarth_core._carFrame = function() return own, car end
+  beamngEarth_core._gpsPlayer = function() return car end
+  local q = api.pose()
+  T.check(q and q.lat == 37.0 and q.camera == false and q.anchorLat == 37.0 and q.x == 100 and q.speed == 20,
+    "a view frame: the pose is the car's")
+  local la, lo = api.position()
+  T.check(la == 37.0 and lo == -79.9989, '... the position too')
+  beamngEarth_core._carFrame, beamngEarth_core._gpsPlayer, st.player = nil, nil, pl0
+end
+
 T.done('test_api')

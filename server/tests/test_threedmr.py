@@ -945,7 +945,7 @@ class FetchModelTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             cache = os.path.join(d, "threedmr_cache")
             os.makedirs(cache)
-            payload = b"x" * 2000
+            payload = b"glTF" + struct.pack("<II", 2, 2000) + b"x" * 1988     # (a whole GLB by its own header)
             with open(os.path.join(cache, "999.glb"), "wb") as f:
                 f.write(payload)
             data = threedmr.fetch_model("999", d)

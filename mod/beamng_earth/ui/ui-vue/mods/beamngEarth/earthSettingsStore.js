@@ -6,6 +6,7 @@ import { ref, computed } from "vue"
 import { t, criticalText, confirmationShown, startLocalization, watchLocale, readyLocalization, number, readable } from "./i18n.js"
 export { startLocalization, watchLocale, readyLocalization, t as translateUI }
 import { restartView } from "./earthRestart.js"
+import { mapMessage } from "./mapMessages.js"
 import { consentNeeded, pendingActive } from "./airConsentView.js"
 
 // The settings the world server reads only when it starts (server/srvrestart.py): the page offers "Restart world server"
@@ -55,9 +56,9 @@ export const settingsSchema = [
         options: [ { label: "settings.option.low", value: "low" }, { label: "settings.option.medium", value: "medium" }, { label: "settings.option.high", value: "high" } ] },
       { id: "nightLights", type: "select", default: "normal", name: "settings.item.nightLights.name", desc: "settings.item.nightLights.desc",
         options: [ { label: "settings.option.few", value: "few" }, { label: "settings.option.normal", value: "normal" }, { label: "settings.option.many", value: "many" } ] },
-      { id: "streetLampBrightness", type: "float", min: 0, max: 100, step: 1, default: 100, name: "Street lamp brightness (%)", desc: "Light cast onto the road by street lamps." },
-      { id: "streetLampGlow", type: "float", min: 0, max: 100, step: 1, default: 100, name: "Street lamp glow (%)", desc: "Glow from lamp lenses, lantern glass and distant halos." },
-      { id: "streetLampBeam", type: "float", min: 50, max: 150, step: 5, default: 100, name: "Street lamp beam width (%)", desc: "Width of the illuminated patch under each lamp. 100% uses its original beam angles." },
+      { id: "streetLampBrightness", type: "float", min: 0, max: 100, step: 1, default: 100, name: "settings.item.streetLampBrightness.name", desc: "settings.item.streetLampBrightness.desc" },
+      { id: "streetLampGlow", type: "float", min: 0, max: 100, step: 1, default: 100, name: "settings.item.streetLampGlow.name", desc: "settings.item.streetLampGlow.desc" },
+      { id: "streetLampBeam", type: "float", min: 50, max: 150, step: 5, default: 100, name: "settings.item.streetLampBeam.name", desc: "settings.item.streetLampBeam.desc" },
       { id: "roadDetail", type: "select", default: "full", name: "settings.item.roadDetail.name", desc: "settings.item.roadDetail.desc",
         options: [ { label: "settings.option.off", value: "off" }, { label: "settings.option.basic", value: "basic" }, { label: "settings.option.full", value: "full" } ] },
       { id: "distantTraffic", type: "bool", default: false, name: "settings.item.distantTraffic.name", desc: "settings.item.distantTraffic.desc" },
@@ -404,6 +405,7 @@ export const cacheBusy = ref(false)    // Clear cache: sent, waiting for the ser
 export const cacheResult = ref("")     // "Freed 1.2 GB" / an error
 let cacheClearsAt = 0                  // status.cache.clears when the clear was sent
 let cacheSentAt = 0
+let cacheSession, pathSession          // the server's session each was sent to (status.session)
 let lastWriteAt = 0 // a poll answered just after a uiSet may carry the value from before it
 export const pathText = ref({ cache: "", beammp: "" }) // the typed paths
 export const pathBusy = ref("")   // the path ('cache' / 'beammp') whose answer is awaited (its window open, or typed)
@@ -452,10 +454,19 @@ settingsSchema.forEach(cat => {
   cat.items.forEach(item => { if (item.default !== undefined && !item.virtual) defaultSettings[item.id] = item.default })
 })
 
+// (net.lua's states; an unknown one as it came)
+function connectionWord(state) {
+  if (state === "connected") return t("settings.connection.connected")
+  if (state === "connecting") return t("settings.connection.connecting")
+  if (state === "checking") return t("settings.connection.checking")
+  if (state === "disconnected") return t("settings.connection.disconnected")
+  return state
+}
+
 export const connectionText = computed(() => {
   const s = status.value
   if (!s.connection) return t('settings.modUnavailable')
-  let label = s.connection
+  let label = connectionWord(s.connection)
   if (s.session) label += " (" + t('settings.connectionSession', { id: s.session }) + ")"
   if (s.lastError) label += ` - ${s.lastError}`
   return label
@@ -485,12 +496,22 @@ export const restart = computed(() => {
   const p = status.value.paths      // (the cache folder chosen for the next start: a restart takes it too)
   const more = p && p.cacheNext && p.cacheDir && p.cacheNext !== p.cacheDir ? [t('settings.downloadCacheFolder')] : []
   const v = restartView(status.value.restart, id => settingText(settingNames[id]), more, t)
-  return restartSent.value && !v.busy ? { ...v, show: true, level: "warn", note: restartSent.value } : v
+  return restartSent.value && !v.busy ? { ...v, show: true, level: "warn", note: mapMessage(restartSent.value) } : v
 })
+// Pressed twice: once. The second request was refused ("a restart is under way") and that line stayed on the page after
+// the restart had worked. A press counts for RESTART_ASK_MS (the poll shows the restart by then), a refusal ends it.
+const RESTART_ASK_MS = 3000, RESTART_ERROR_MS = 30000
+let restartAskedAt = -Infinity, restartErrorAt = 0
 export function restartServer() {
+  if (restart.value.busy || Date.now() - restartAskedAt < RESTART_ASK_MS) return
+  restartAskedAt = Date.now()
   restartSent.value = ""
   engineLua("beamngEarth_settings and beamngEarth_settings.uiRestartServer and beamngEarth_settings.uiRestartServer() or nil", res => {
-    if (!res || !res.ok) restartSent.value = (res && res.error) || t('settings.modUnavailableLower')
+    if (!res || !res.ok) {
+      restartSent.value = (res && res.error) || t('settings.modUnavailableLower')
+      restartAskedAt = -Infinity
+      restartErrorAt = Date.now()
+    }
     refresh()
   })
 }
@@ -512,7 +533,7 @@ export function openLink(url) {
 
 export function openUpdate() {
   const url = update.value && update.value.url
-  if (url) engineLua(`openWebBrowser(${JSON.stringify(url)})`)
+  if (url) openLink(url)      // (a GitHub page: the game's own openWebBrowser refuses it)
 }
 
 export function fmt(v, digits) {
@@ -533,6 +554,41 @@ function weatherSoundText(text) {
   return text
 }
 
+// The memory, cache and gravity lines, from the numbers settings.lua sends (uiState). bytes: decimal units, as the cap.
+function bytes(b, whole) {
+  if (b < 0.1e9) return `${number(Math.round(b / 1e6))} MB`
+  const gb = Math.round(b / 1e8) / 10
+  return `${number(gb, whole && Number.isInteger(gb) ? 0 : 1)} GB`
+}
+export function memoryText(m) {
+  if (!m || typeof m !== "object") return t("settings.serverNoInfo")
+  const gb = mb => `${number((Number(mb) || 0) / 1024, 1)} GB`
+  const p = { used: gb(m.usedMB), limit: gb(m.limitMB), processes: Number(m.processes) || 0 }
+  const out = [Number(m.setting) > 0 ? t("settings.memory.used", p) : t("settings.memory.usedAuto", p)]
+  if (m.effMB > 0 && m.effMB < (Number(m.limitMB) || 0) - 1) out.push(t("settings.memory.lowered", { size: gb(m.effMB) }))
+  if (m.tooLow) out.push(t("settings.memory.tooLow"))
+  if (m.restart) out.push(t("settings.memory.restart"))
+  return out.join("; ")
+}
+export function cacheText(c) {
+  if (!c || typeof c !== "object") return t("settings.serverNoInfo")
+  const used = bytes(Number(c.usedBytes) || 0), files = Number(c.files) || 0
+  if (!c.ready) return t("settings.cache.counting", { used })
+  if (!c.managed) return t("settings.cache.newer", { used, files })
+  const out = [c.capBytes > 0 ? t("settings.cache.used", { used, cap: bytes(c.capBytes, true), files })
+    : t("settings.cache.unlimited", { used, files })]
+  if (c.pinnedBytes > 0) out.push(t("settings.cache.pinned", { size: bytes(c.pinnedBytes) }))
+  return out.join("; ")
+}
+export function gravityText(g) {
+  if (!g || typeof g !== "object") return "-"
+  if (g.off) return t("settings.gravity.off", { gravity: number(g.default, 5) })
+  const source = g.source === "egm2008" ? t("settings.gravity.egm2008")
+    : g.source === "latitude" ? t("settings.gravity.latitude") : t("settings.gravity.normal")
+  return typeof g.value === "number" ? t("settings.gravity.value", { gravity: number(g.value, 5), source })
+    : t("settings.gravity.notSet", { source })
+}
+
 export function infoValue(item) {
   const s = status.value
   if (item.id === "connection") return connectionText.value
@@ -543,14 +599,14 @@ export function infoValue(item) {
   if (item.id === "weatherSounds") return t("settings.weatherSound.credits")
   if (item.id === "credits") return s.credits || "-"
   if (item.id === "weather" || item.id === "weatherNow") return s.weather || "-"
-  if (item.id === "gravity") return s.gravity || "-"
+  if (item.id === "gravity") return gravityText(s.gravityInfo)
   if (item.id === "airTrafficNow") {
     const message = s.airTrafficMessage
     return message?.key ? t(message.key, message.params) : s.airTraffic || t("settings.option.off")
   }
-  if (item.id === "airTrafficCredit") return "Aircraft data: adsb.lol (ODbL), airplanes.live and adsb.fi (https://adsb.fi), live from their volunteer receivers. Flight routes: adsbdb.com. Aircraft models, sounds and the add-on's code: devo343 (Live Air Traffic). Close-up jet sound: Pixabay. If you can, support these networks by feeding them with an ADS-B receiver."
-  if (item.id === "cacheUsage") return (s.cache && s.cache.line) || "-"
-  if (item.id === "memoryUsage") return (s.memory && s.memory.line) || "-"
+  if (item.id === "airTrafficCredit") return t("settings.airTraffic.credits")
+  if (item.id === "cacheUsage") return s.cache ? cacheText(s.cache.info) : "-"
+  if (item.id === "memoryUsage") return s.memory ? memoryText(s.memory.info) : "-"
   return ""
 }
 
@@ -580,11 +636,18 @@ export function applyState(state) {
   if (!state) return
   if (state.settings && Date.now() - lastWriteAt > 1000) config.value = { ...defaultSettings, ...state.settings }
   if (state.status) status.value = state.status
+  if (restartSent.value && Date.now() - restartErrorAt > RESTART_ERROR_MS) restartSent.value = ""     // (as srvrestart FAILED_S)
+  // (the server gone, or already another one, since the press: no answer comes any more)
+  const gone = sentTo => status.value.connection !== undefined
+    && (status.value.connection !== "connected" || (sentTo && status.value.session && status.value.session !== sentTo))
   const c = status.value.cache
   if (cacheBusy.value && c && c.clears > cacheClearsAt) { // the server's answer to our clear
     cacheBusy.value = false
     cacheResult.value = t('settings.cacheFreed', { size: c.clearedText || "0 MB" })
-  } else if (cacheBusy.value && Date.now() - cacheSentAt > 120000) { // a server without the cache, or gone
+  } else if (cacheBusy.value && gone(cacheSession)) {
+    cacheBusy.value = false
+    cacheResult.value = t('common.interrupted')
+  } else if (cacheBusy.value && Date.now() - cacheSentAt > 120000) { // a server without the cache
     cacheBusy.value = false
     cacheResult.value = t('settings.serverTimeout')
   }
@@ -592,6 +655,9 @@ export function applyState(state) {
   if (pathBusy.value && p && p.answers > pathAnswers && p.result) { // the server's answer to our choice
     pathMsg.value = { ...pathMsg.value, [p.result.what]: p.result }
     if (p.result.ok) pathText.value = { ...pathText.value, [p.result.what]: "" }
+    pathBusy.value = ""
+  } else if (pathBusy.value && gone(pathSession)) {
+    pathMsg.value = { ...pathMsg.value, [pathBusy.value]: { ok: false, text: t('common.interrupted') } }
     pathBusy.value = ""
   } else if (pathBusy.value && Date.now() - pathSentAt > (pathPick.value ? 960000 : 30000)) {
     pathMsg.value = { ...pathMsg.value, [pathBusy.value]: { ok: false, text: t('settings.serverTimeout') } }
@@ -615,12 +681,18 @@ export function pathNote(item) {
 }
 
 export function sendPath(item, pick, text) {
+  if (pathBusy.value) return            // (a second press before the answer opened nothing but an error)
+  pathBusy.value = item.what
+  pathPick.value = pick
+  pathSentAt = Date.now()
+  pathSession = status.value.session
   pathMsg.value = { ...pathMsg.value, [item.what]: null }
   pathAnswers = (status.value.paths && status.value.paths.answers) || 0
   const script = `beamngEarth_settings and beamngEarth_settings.uiPathSet(${JSON.stringify(item.what)}, ${pick ? "true" : "false"}, ${JSON.stringify(text || "")}) or nil`
   engineLua(script, res => {
-    if (res && res.ok) { pathBusy.value = item.what; pathPick.value = pick; pathSentAt = Date.now() }
-    else pathMsg.value = { ...pathMsg.value, [item.what]: { ok: false, text: (res && res.error) || t('settings.modUnavailableLower') } }
+    if (res && res.ok) return
+    pathBusy.value = ""
+    pathMsg.value = { ...pathMsg.value, [item.what]: { ok: false, text: mapMessage(res && res.error) || t('settings.modUnavailableLower') } }
   })
 }
 
@@ -639,10 +711,12 @@ export function refresh() {
 // The settings file's last failed write, said on the page (settings.lua M.commit: a setting read at the server's start
 // keeps its saved value; Codex r279-flip3 #3: the answer's error was dropped here). Cleared by the next answer.
 const lastSaveError = ref("")
-export const saveError = computed(() => lastSaveError.value || status.value.lampSaveError || "")
+export const saveError = computed(() => lastSaveError.value ? lastSaveError.value() : mapMessage(status.value.lampSaveError) || "")
+// (name: a function, so the line follows a language change)
 function saveAnswer(name, res) {
-  if (res && typeof res.error === "string" && res.error) lastSaveError.value = `${name}: ${res.error}.`
-  else if (res) lastSaveError.value = ""
+  if (res && typeof res.error === "string" && res.error) {
+    lastSaveError.value = () => t("settings.saveError", { name: name(), error: mapMessage(res.error) })
+  } else if (res) lastSaveError.value = ""
 }
 
 export function updateSetting(key) {
@@ -651,7 +725,7 @@ export function updateSetting(key) {
   engineLua(script, res => {
     if (res && res.value !== undefined) config.value[key] = res.value // the Lua side clamps (or kept the saved value)
     if (res && res.quality) config.value.quality = res.quality         // (a graphics knob moved: Custom, or a preset)
-    saveAnswer(settingText(settingNames[key]) || key, res)
+    saveAnswer(() => settingText(settingNames[key]) || key, res)
   })
 }
 
@@ -735,11 +809,12 @@ export function confirmClearCache(root) {
   cacheConfirm.value = false
   cacheBusy.value = true
   cacheSentAt = Date.now()
+  cacheSession = status.value.session
   cacheClearsAt = (status.value.cache && status.value.cache.clears) || 0
   engineLua("beamngEarth_settings and beamngEarth_settings.uiCacheClear() or nil", res => {
     if (!res?.ok) {
       cacheBusy.value = false
-      cacheResult.value = (res && res.error) || t('settings.modUnavailableLower')
+      cacheResult.value = mapMessage(res && res.error) || t('settings.modUnavailableLower')
     }
   })
 }
@@ -774,7 +849,7 @@ export function setQuality(id) {
   config.value.quality = id
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiSet("quality", ${JSON.stringify(id)}) or nil`, res => {
     if (res && res.settings) config.value = { ...defaultSettings, ...res.settings }
-    saveAnswer("Quality preset", res)
+    saveAnswer(() => t("settings.qualityPreset"), res)
   })
 }
 

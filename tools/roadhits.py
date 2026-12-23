@@ -8,7 +8,8 @@ A hit: between two samples DS_M apart something stands across the car's front RI
 drives on: a wall, a slab's edge, a kerbed island, a terrain point sticking up through the road. A slope is none until
 it is a wall. A void: nothing at all under a lane. Hits within CLUSTER_M are one line:
 
-  kind of road, class, id, lat,lon, heading, what it is (mesh / material), its height, how many of the road's lanes
+  kind of road, class, id, lat,lon, heading, what it is (mesh / material), its height, how many of the lines LANE_M apart
+  over the whole carriageway, shoulders too, and of a deck's lanes as painted and driven by the AI
 
 Buildings and props (poles, trees, signs) are not looked at: tools/bldroadscan.py. A lane is LANE_IN_M inside the drawn
 edge at least, so a parapet or kerb along the road is none. A hit is a place to look at, not proof of a fault: a road
@@ -182,6 +183,13 @@ def lanes_of(roads_, i):
     return X, np.interp(q, s, z), np.c_[-T[:, 1], T[:, 0]], np.interp(q, s, half), np.interp(q, s, shift)
 
 
+def lane_mids(roads, spec):
+    """[m left of its line] of a road's lanes' middles, as painted and driven by the AI."""
+    left, right = roads.outer_lane_mid(spec)
+    n = roads.lane_layout(spec)[1]
+    return [-right + (left + right) * k / max(n - 1, 1) for k in range(n)]
+
+
 def scan(roads_, tris, R, rise=RISE_M):
     """The hits of every road within R m of (0, 0), clustered: [{road, x, y, heading, what, rise, lanes, of}]. Pure."""
     import numpy as np
@@ -195,8 +203,8 @@ def scan(roads_, tris, R, rise=RISE_M):
         X, z, N, half, shift = got
         w = float(np.max(half)) - LANE_IN_M
         offs = np.arange(-math.floor(max(w, 0) / LANE_M), math.floor(max(w, 0) / LANE_M) + 1) * LANE_M
-        hits = []
-        for off in offs:
+        hits, mids = [], r.get("mids")
+        for off in offs if mids is None else [*offs, *mids]:
             Y = X + N * (shift + off)[:, None]
             ok = (np.abs(off) <= np.maximum(half - LANE_IN_M, 0.0)) & (np.hypot(*X.T) <= R)
             idx = np.flatnonzero(ok)
@@ -208,6 +216,7 @@ def scan(roads_, tris, R, rise=RISE_M):
                     for k, up, what in drive(Y[rr], z[rr], tris, rise):
                         t = (Y[rr[k]] - Y[rr[k - 1]])
                         hits.append((Y[rr[k]], math.degrees(math.atan2(t[0], t[1])) % 360, what, up, off, sgn))
+        real = set(mids or ())
         while hits:
             p, hd, what, up, off, sgn = hits[0]
             near = [h for h in hits if np.hypot(*(h[0] - p)) <= CLUSTER_M and h[5] == sgn and (h[2] is None) == (what is None)]
@@ -215,7 +224,8 @@ def scan(roads_, tris, R, rise=RISE_M):
             hits = [h for h in hits if not any(h is n for n in near)]
             out.append(dict(kind=r["kind"], cls=r["cls"], id=r["id"], x=float(top[0][0]), y=float(top[0][1]),
                             heading=round(top[1]), what=top[2] or "void", rise=round(float(top[3]), 2),
-                            lanes=len({h[4] for h in near}), of=len(offs)))
+                            lanes=len({h[4] for h in near if h[4] in offs}), of=len(offs),
+                            driven=None if mids is None else len({h[4] for h in near if h[4] in real}), have=len(real)))
     return out
 
 
@@ -280,22 +290,23 @@ def built(lat, lon, R, cache, offline=False):
     out = []
     b = revisit.begin()                 # (the lines of the roads, decks and tunnels: one build)
 
-    def add(kind, rid, cls, xy, z, half, shift=None):
+    def add(kind, rid, cls, xy, z, half, shift=None, spec=None):
         xy, z = np.asarray(xy, float)[:, :2], np.asarray(z, float)
         if len(xy) >= 2 and np.isfinite(z).all():
             m = len(xy)
             out.append(dict(kind=kind, id=str(rid), cls=str(cls), xy=xy, z=z, half=np.broadcast_to(half, (m,)).astype(float),
-                            shift=np.zeros(m) if shift is None else np.broadcast_to(shift, (m,)).astype(float)))
+                            shift=np.zeros(m) if shift is None else np.broadcast_to(shift, (m,)).astype(float),
+                            mids=None if spec is None else lane_mids(roads, spec)))
     for p in g.plans(la, lo, roads_only=True):
         if p.rank >= 0:
-            add("ground", p.rid, p.rank, p.xy, p.z, float(p.road_half))
+            add("ground", p.rid, p.rank, p.xy, p.z, drawn_half(p))
     el0 = deckseat.tile_elev(fr, s.dem.sample, 16, g, bw.ground)
     shift_of = roads.deck_shift_fn(fr, feats, s.surface.urban if s.surface is not None else None, s.widths, False)
     width_of = roads.deck_width_fn(fr, feats)
     for fid, spec, xy, z, _ in bw._bridges(None, fr, el0).parts(feats, (-W, -W, W, W)):
         w = width_of(fid, np.asarray(xy, float))
         add("deck", fid, spec.cls, xy, z, (spec.width if w is None else np.asarray(w, float)) / 2.0,
-            shift_of(fid, np.asarray(xy, float)))
+            shift_of(fid, np.asarray(xy, float)), spec)
     tun = bw.tunnel_profiles(None, fr, el0, g)
     for part in list(tun.parts(feats, (-W, -W, W, W))) + list(tun.open_parts(feats, (-W, -W, W, W))):
         fid, spec, xy, z = part[:4]
@@ -330,6 +341,14 @@ def built(lat, lon, R, cache, offline=False):
                 tris.append(tr)
                 what += [f"{nm} {mats[k] if k < len(mats) else ''}".strip() for k in mi]
     return fr, out, Tris(np.concatenate(tris), what), (ax, ax, u, hole)
+
+
+def drawn_half(plan):
+    """Half the carriageway a ground road's plan is drawn with (grading.Plan.fit: heights and clearances are planned with
+    the widest its class can have, road_half: 21.6 m for a road drawn 12 m wide beside a ramp in Houston, whose deck then
+    counted as an edge in a lane)."""
+    fit = getattr(plan, "fit", None)
+    return float(plan.road_half) if fit is None or fit[1] is None else float(fit[1])
 
 
 def heightmap_zoom(lat):
@@ -367,11 +386,12 @@ def main():
     for h in hits:
         la, lo, _ = fr.enu_to_geodetic(np.array([h["x"]]), np.array([h["y"]]), 0.0)
         h["lat"], h["lon"] = round(float(la[0]), 6), round(float(lo[0]), 6)
-    hits.sort(key=lambda h: (-h["lanes"], -h["rise"] if h["rise"] == h["rise"] else 0.0))
+    hits.sort(key=lambda h: (-(h["driven"] or 0), -h["lanes"], -h["rise"] if h["rise"] == h["rise"] else 0.0))
     km = sum(float(_arc(r["xy"])[-1]) for r in roads_) / 1000.0
     for h in hits:
-        print("%-6s %-12s %-10s %.6f,%.6f hd %3d  %-34s %5.2f m  %d of %d lanes" % (
-            h["kind"], h["cls"], h["id"][:10], h["lat"], h["lon"], h["heading"], h["what"], h["rise"], h["lanes"], h["of"]))
+        print("%-6s %-12s %-10s %.6f,%.6f hd %3d  %-34s %5.2f m  %d of %d lanes%s" % (
+            h["kind"], h["cls"], h["id"][:10], h["lat"], h["lon"], h["heading"], h["what"], h["rise"], h["lanes"], h["of"],
+            "" if h["driven"] is None else "  AI lanes %d of %d" % (h["driven"], h["have"])))
     print("RESULT %d places on %.1f km of roads (%d on tunnels and decks), built in %.0f s, driven in %.0f s" % (
         len(hits), km, sum(h["kind"] != "ground" for h in hits), t1 - t0, time.time() - t1))
     if args.json:

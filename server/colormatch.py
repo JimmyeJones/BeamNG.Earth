@@ -69,6 +69,7 @@ import logging
 import math
 import os
 import zipfile
+import zlib
 import threading
 import time
 from collections import OrderedDict
@@ -957,12 +958,14 @@ class ColorMatch:
         if not os.path.exists(npz):
             return None
         try:
-            with np.load(npz) as f:
+            # (its own handle, closed whatever np.load raises: numpy leaves a damaged file's open, and Windows cannot
+            # remove an open file)
+            with open(npz, "rb") as fh, np.load(fh) as f:
                 m = self._read_meta(str(f["meta"]))
                 if m is None:
                     return None
                 a = {k: f[k] for k in f.files if k != "meta"}
-        except (zipfile.BadZipFile, EOFError) as e:
+        except (zipfile.BadZipFile, zlib.error, EOFError) as e:
             # (damaged, as a crash or a full disk leaves it: removed so it is computed again, not read and failed at
             # every far tile over it for good; telemetry 2026-11-09: far tiles' BadZipFile ~1.1 M times in a week)
             log.warning("colormatch: damaged %s (%s): computed again", npz, type(e).__name__)
