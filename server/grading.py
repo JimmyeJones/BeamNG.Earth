@@ -227,6 +227,7 @@ WALL_FLAT_M = roadsmod.roadmesh.GRID_M  # ... after one terrain grid step (heigh
                             # top (roadmesh.WALL_THICK_M) covers the strip
 OPEN_TUNNEL_EASE = os.environ.get("BNE_OPEN_TUNNEL_EASE", "on") != "off"    # (_make_cell: Plan.open_tunnel)
 TUNNEL_TAG = ":tun"          # in the fid of the tunnels' own plans (open sections, mouths): apply(roads_only) skips them
+MOUTH_LID_M = 1.0           # m that plan stops short of a road over the tunnel (_mouth_plans, roads.ROAD_LID)
 MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a grading plan too (Grader._mouth_plans)
 # (t1j, subsea.ONE_PROFILE) a free underwater portal's approach is solved with its floor as one profile and handed to
 # the road plans along it (_Planner._approach_profiles / _approach_plans, earthfast tunnel_approach_apply): a plan's
@@ -3073,12 +3074,15 @@ def _fit_beside(plans, todo):
     return out
 
 
-def _twin_trimmed(secs):
+def _twin_trimmed(secs, lids=None):
     """secs ([(fid, spec, xy, z, kind)]) with the covered sections of twin tunnels (roads.twin_tunnels: side by side,
     one tube round both) cut to the stretch they share: one twin's portal a few metres deeper than the other's, the
     other's ground kept as it is over it (TUNNEL_KEEP_M wide) left the deeper one's approach on the hill there, its road
-    mesh a wedge up into their shared mouth (Réunion's Route des Tamarins, GitHub #84). Pure."""
-    cov = [n for n, sec in enumerate(secs) if sec[4] and len(sec[2]) >= 2]
+    mesh a wedge up into their shared mouth (Réunion's Route des Tamarins, GitHub #84). lids: _tunnel_sections'; a section
+    that is only the roof under a road over an open tunnel (roads.ROAD_LID) is no twin's portal: beside one of 15 m, a
+    219 m tunnel's cover was cut to those 15 m, the street over the rest pulled down (Porte Maillot). Pure."""
+    cov = [n for n, sec in enumerate(secs) if sec[4] and len(sec[2]) >= 2
+           and not (lids or {}).get(sec[0], (0, 0, False))[2]]
     if len(cov) < 2:
         return secs
     parts = [(secs[n][0], secs[n][1], np.asarray(secs[n][2], np.float64), np.asarray(secs[n][3], np.float64), 0.0)
@@ -3505,7 +3509,8 @@ class _Planner:
             portals = {}
             uw = set()
             trench = []         # (the portals' trenches: (xy, z, carriageway half width, rank), _approach_yield)
-            secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw)
+            lids = {}
+            secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw, lids=lids)
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
@@ -3526,8 +3531,8 @@ class _Planner:
                 plans = self._approach_plans(plans, self._approach_profiles(key), trench)
             elif trench:
                 plans = self._approach_yield(plans, trench, set())
-            plans.extend(self._mouth_plans(secs, portals))
-            covers = _uw_covers(_twin_trimmed(secs), uw)
+            plans.extend(self._mouth_plans(secs, portals, lids))
+            covers = _uw_covers(_twin_trimmed(secs, lids), uw)
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -8493,12 +8498,13 @@ class _Planner:
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
 
-    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, subsea=None):
+    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, subsea=None, lids=None):
         """[(fid, spec, xy, z, kind)] of the tunnels' sections, as the tunnel networks have them (_tunnel_chains: the
         floor and the sections the road tiles draw and the terrain blocks cut their holes for): kind 0 an open road at
         z, 1 a low arch, 2 a full tunnel; z the plans' (the terrain's datum: the floor less ROAD_LIFT, which apply
         adds). portals ({(fid, an end's xy rounded): is a portal}): filled for the covered sections' ends
-        (_mouth_plans). A part left out by the networks (under water, GitHub #128) has none."""
+        (_mouth_plans); lids: the sections made for the roads over them (roads.TunnelProfiles.lids). A part
+        left out by the networks (under water, GitHub #128) has none."""
         import geotiles
         import pools
         import xproc
@@ -8551,6 +8557,8 @@ class _Planner:
                     out.append((str(sub), ts[i], pxy, np.asarray(h, np.float64) - ROAD_LIFT, kind))
                     if subsea is not None and kind and str(sub).split("#")[0] in st._subsea:
                         subsea.add(str(sub))
+                    if lids is not None and str(sub) in st.lids:
+                        lids[str(sub)] = st.lids[str(sub)]
                     if kind and portals is not None:
                         for at, is_mouth in zip((0, -1), st.mouth(sub)):
                             portals[(str(sub), tuple(np.round(pxy[at], 3)))] = bool(is_mouth)
@@ -8809,12 +8817,13 @@ class _Planner:
         return out
 
     @staticmethod
-    def _mouth_plans(secs, portals=None):
+    def _mouth_plans(secs, portals=None, lids=None):
         """(fid, Plan) of the covered sections' mouths: the floor MOUTH_PLAN_M into the tube from a portal (where an
         open section or nothing comes before / after it): the ground at the portal graded to the road on both sides
         of it (the grading faded from the road's plan into the ungraded hill there, and the road tile and the
         terrain block, sampled at different zooms, came out a few cm apart: the block poked through the road
-        outside 97th Street's arch, 2026-10-17)."""
+        outside 97th Street's arch, 2026-10-17). lids (_tunnel_sections'): under a road over the tunnel near its mouth
+        it stops MOUTH_LID_M short of that road's carriageway (the ground there is that road's)."""
         out = []
         for n, (fid, spec, xy, z, kind) in enumerate(secs):
             if not kind or len(xy) < 2:
@@ -8829,12 +8838,17 @@ class _Planner:
                 nb = n - 1 if at_start else n + 1
                 if same(nb) and secs[nb][4] != 0:
                     continue                    # inside the hill: a full tunnel goes on
+                into = MOUTH_PLAN_M
+                if lids and fid in lids:
+                    into = min(into, lids[fid][0 if at_start else 1] - MOUTH_LID_M)
+                    if into < 0.5:
+                        continue
                 if at_start:
-                    m = s <= MOUTH_PLAN_M
-                    t = dnp.interp(MOUTH_PLAN_M, s, np.arange(len(s)))
+                    m = s <= into
+                    t = dnp.interp(into, s, np.arange(len(s)))
                 else:
-                    m = s >= s[-1] - MOUTH_PLAN_M
-                    t = dnp.interp(s[-1] - MOUTH_PLAN_M, s, np.arange(len(s)))
+                    m = s >= s[-1] - into
+                    t = dnp.interp(s[-1] - into, s, np.arange(len(s)))
                 i0 = int(np.floor(t))
                 p = xy[i0] + (t - i0) * (xy[min(i0 + 1, len(xy) - 1)] - xy[i0])
                 pz = z[i0] + (t - i0) * (z[min(i0 + 1, len(z) - 1)] - z[i0])
