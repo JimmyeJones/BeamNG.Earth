@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildings as bld  # noqa: E402
 import cdae  # noqa: E402
+import geodesy  # noqa: E402
 import revisit  # noqa: E402
 import threedmr  # noqa: E402
 
@@ -2620,6 +2621,50 @@ class BridgePassageTest(unittest.TestCase):
         R2, *_ = bld._passages([ring], [{"height": 1.7}], ["k"], [73.0], [d[0] for d in deck2], deck2, lambda c: 0.0)
         for r in [r for r in R2 if np.abs(r[:, 0]).min() > 1.0]:
             self.assertGreaterEqual(np.abs(r[:, 0]).min(), 11.0 + bld.PASSAGE_MARGIN_M - 1e-6)
+
+    def test_a_portal_building_by_the_water_stands_over_its_road(self):
+        """The portal buildings of the Chesapeake Bay Bridge-Tunnel (2026-12-23): the lowest ground along the tunnel
+        near them is the bay's bed past the island, not the road at the mouth: 2.3 m over the lanes. Over a hill the
+        road at the mouth is the lowest: as before."""
+        ring = np.array([[0.0, -12.0], [25.0, -12.0], [25.0, 12.0], [0.0, 12.0]])
+        line = [np.array([[0.0, 0.0], [300.0, 0.0]])]
+        floor = (np.array([[0.0, 0.0], [300.0, 0.0]]), np.array([-3.0, -15.0]), 9.6)
+        frame = geodesy.EnuFrame(37.0, -76.0)
+
+        def at(profile):
+            def elev(la, lo):
+                e, _n, _u = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+                return profile(np.asarray(e))
+            return elev
+        bay = at(lambda x: np.where(x < 35.0, 5.0, -6.0))
+        old = bld._portal_lift(frame, ring, 0.0, 0.0, line, bay)
+        self.assertLess(5.0 + old, 3.0 + 3.0)                       # (what the ground alone gives)
+        for floors in ([floor], [(floor[0] + [0.0, 40.0], floor[1] + 9.0, 9.6), floor]):       # (another's beside it)
+            lift = bld._portal_lift(frame, ring, 0.0, 0.0, line, bay, floors)
+            self.assertAlmostEqual(5.0 + lift, max(5.0, -3.0 + bld.OVER_TUNNEL_CLEAR_M), places=2)
+        low = at(lambda x: np.where(x < 35.0, -1.8, -6.0))          # (the approach's cut under it)
+        lift = bld._portal_lift(frame, ring, 0.0, 0.0, line, low, [floor])
+        self.assertAlmostEqual(-1.8 + lift, -3.0 + bld.OVER_TUNNEL_CLEAR_M, places=2)
+        self.assertLess(-1.8 + bld._portal_lift(frame, ring, 0.0, 0.0, line, low), 2.0)
+        hill = at(lambda x: np.where(x < 5.0, 0.0, 20.0))
+        self.assertEqual(bld._portal_lift(frame, ring, 0.0, 0.0, line, hill, [(floor[0], np.zeros(2), 9.6)]),
+                         bld._portal_lift(frame, ring, 0.0, 0.0, line, hill))
+
+    def test_the_open_sections_floors_reach_the_portal_buildings(self):
+        """(2026-12-23) The first metres of a tunnel are open to the sky, and no floor of the closed tube: three of the
+        Chesapeake Bay Bridge-Tunnel's portal buildings stand over them. Their floors are in no list of the ways cut."""
+        import types
+        import blockworker
+        spec = types.SimpleNamespace(width=9.6)
+        xy, z = np.array([[0.0, 0.0], [30.0, 0.0]]), np.array([-3.0, -4.0])
+
+        class Tunnels:
+            parts = staticmethod(lambda cells, box: [])
+            open_parts = staticmethod(lambda cells, box: [("t#0", spec, xy, z, 0.0)])
+        got = blockworker._tile_open_floors(Tunnels, [], 0, 0)
+        self.assertEqual([(a.tolist(), b.tolist(), w) for a, b, w in got], [(xy.tolist(), z.tolist(), 9.6)])
+        self.assertEqual(blockworker._tile_decks(Tunnels, [], 0, 0), [])
+        self.assertEqual(blockworker._tile_open_floors(None, [], 0, 0), [])
 
     def test_a_tunnel_through_a_portal_building_gets_its_way(self):
         """Fort Pitt Tunnel's east portal building (2026-11-09): on the hill over the mouth, from its lowest ground (a

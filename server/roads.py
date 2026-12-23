@@ -14984,8 +14984,8 @@ class ChainView:
 
     mapper = staticmethod(lambda src, dst: _Mapper(src, dst))
 
-    def __getattr__(self, name):        # wet, infra_fn, water_fn, raw, ends, stage: the stores' settings (setup)
-        if name in ("wet", "infra_fn", "water_fn", "raw", "ends", "stage"):
+    def __getattr__(self, name):        # wet, water, infra_fn, water_fn, raw, ends, stage: the stores' settings (setup)
+        if name in ("wet", "water", "infra_fn", "water_fn", "raw", "ends", "stage"):
             st = list(self.cs.stores.values())
             return getattr(st[0], name, None) if st else None
         raise AttributeError(name)
@@ -15409,7 +15409,56 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
             mask = whole
     if MOUTH_HANDOVER and subsea:
         _spare_mouth_ground(mask, parts, n_own, x0, y0, square, heights, mouths, subsea)
+    _spare_level_ground(mask, u, parts, x0, y0, square, heights, mouths)
     return mask
+
+
+LEVEL_GROUND_IN = 5.0           # m in from a full tube's mouth its level ground is spared (_spare_level_ground) ...
+LEVEL_GROUND_UP = 0.1           # ... the ground no more than this over the tube's floor
+
+
+def _spare_level_ground(mask, u, parts, x0, y0, square, heights, mouths):
+    """mask (tunnel_hole_mask's, in place) with no hole beside a full tube's wall where the ground is no higher than its
+    floor: a hole opens the hillside, and there is none in a cut dug wider than the tube. Beside the wall, in front of
+    the headwall, there was nothing at all under a wheel (3-4 m2 at each mouth of the Chesapeake Channel Tunnel,
+    6.6-6.9 m off its middle, 2026-12-23). Not in the lanes: ground kept there stands 4-9 cm over the tube's floor, a
+    bump across them. Another tube's own room is left cut."""
+    import roadmesh
+    if not mask.any():
+        return
+    ny, nx = mask.shape
+    lines = [(np.asarray(p[2], np.float64)[:, :2], p[1].width / 2 + roadmesh.TUNNEL_SHOULDER) for p in parts]
+    for k_, (fid, _spec, _xy, z, _lon) in enumerate(parts):
+        (xy, hw), z = lines[k_], np.asarray(z, np.float64)
+        if len(xy) < 2 or not (np.isfinite(xy).all() and np.isfinite(z).all()) or \
+                (heights or {}).get(fid, roadmesh.TUNNEL_H) < roadmesh.TUNNEL_H - 0.05:
+            continue
+        for on, line, zs in zip((mouths or {}).get(fid, (True, True)), (xy, xy[::-1]), (z, z[::-1])):
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+            far = np.flatnonzero(s > 0.5)
+            if not on or not len(far):
+                continue
+            p, tin = line[0], line[far[0]] - line[0]
+            tin = tin / float(dnp.hypot(*tin))                  # (into the tube)
+            reach = dnp.hypot(LEVEL_GROUND_IN, hw + TUNNEL_HOLE_MARGIN) + square
+            i0, j0 = (max(int(np.floor((p[a] - reach - o) / square)), 0) for a, o in ((0, x0), (1, y0)))
+            i1, j1 = (min(int(np.ceil((p[a] + reach - o) / square)), n - 2) for a, o, n in ((0, x0, nx), (1, y0, ny)))
+            if i1 < i0 or j1 < j0:
+                continue
+            iy, ix = np.nonzero(mask[j0:j1 + 1, i0:i1 + 1])
+            iy, ix = iy + j0, ix + i0
+            q = np.c_[x0 + (ix + 0.5) * square, y0 + (iy + 0.5) * square]       # (the squares' middles)
+            dx, dy = (q - p).T
+            along = dx * tin[0] + dy * tin[1]
+            lat = np.abs(dx * tin[1] - dy * tin[0])
+            top = np.maximum.reduce([u[iy + a, ix + b] for a in (0, 1) for b in (0, 1)])
+            r = square * math.sqrt(0.5)                         # (a square's reach round its middle, however it lies)
+            ok = (along < LEVEL_GROUND_IN) & (along > -reach) & (lat >= hw + square / 2) & \
+                (top <= dnp.interp(along, s, zs) + LEVEL_GROUND_UP)
+            for m, (other, w) in enumerate(lines):
+                if m != k_ and ok.any() and len(other) >= 2 and np.isfinite(other).all():
+                    ok[ok] = [_line_dist(v, other) >= w + r for v in q[ok]]
+            mask[iy[ok], ix[ok]] = False
 
 
 MOUTH_GROUND_SQUARES = 1.5      # lattice squares in from a box's mouth the ground is the road's (handover.rs D0_SQUARES)
@@ -15914,7 +15963,14 @@ def _no_roads_ground(tunnels, u, iy, ix, box, square, line):
         return np.zeros(len(iy), bool)
     e, n = box[0] + (ix + 0.5) * square, box[1] + (iy + 0.5) * square
     la, lo, _ = tunnels.frame.enu_to_geodetic(e, n, 0.0)
-    z = tunnels.frame.geodetic_to_enu(la, lo, np.asarray(stage(la, lo), np.float64))[2]
+    h = np.asarray(stage(la, lo), np.float64)
+    raw, water = getattr(tunnels, "raw", None), getattr(tunnels, "water", None)
+    if raw is not None and water is not None:
+        # (the stage's ground leaves the man-made islands' lift out, the terrain has it: on the Monitor-Merrimac tunnel's
+        # south island a bank 5 m high in the lanes, 0.2 m from the elevation's own 0 m, passed for a road's surface)
+        import seaislands
+        h = np.where(np.abs(h - np.asarray(raw(la, lo), np.float64)) < 1e-6, seaislands.lift(water, la, lo, h), h)
+    z = tunnels.frame.geodetic_to_enu(la, lo, h)[2]
     off = np.abs(np.stack([u[iy + a, ix + b] for a in (0, 1) for b in (0, 1)]) - z)
     its = np.abs(z - tubejoins._onto(np.c_[e, n], line)[1]) < STAGE_OFF_M
     return np.isfinite(z) & (np.where(its, off.max(0), off.min(0)) > STAGE_OFF_M)

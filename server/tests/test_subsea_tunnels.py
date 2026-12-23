@@ -15,6 +15,7 @@ import grading
 import geotiles
 import roadmesh
 import roadz
+import seaislands
 from test_roads import FRAME, LON, M_LON, features
 from test_server import ServerHarness
 
@@ -356,6 +357,37 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertLessEqual(float(z[mid].max()), -2. - roads.TUNNEL_COVER + .02, "away from its portals: its cover")
         wet = np.abs(xy[:, 0]) < 1100.
         self.assertLessEqual(float(z[wet].max()), -2. + .02, "never over the bed")
+
+    def test_a_bore_from_an_unmeasured_island_leaves_it_at_the_least_grade(self):
+        # (the Chesapeake Bay Bridge-Tunnel's portals, 2026-12-23: pinned at the elevation's 0 m, which nobody measured
+        # there, the floor fell at up to 8 % to its cover under the bed; the real tunnels are 4 % at most)
+        f = features([[(-900., 0.), (900., 0.)]], ["trunk"], flags=[(0, "is_tunnel")])
+        x_of = lambda lon: np.abs((np.asarray(lon) - LON) * M_LON)
+
+        def ground(lat, lon):       # (the bed from the shore, 70 m out of the portal: 2 m down, 12 m at 250 m)
+            d = 900. - x_of(lon)
+            return np.where(d <= 70., 0., np.maximum(-12., -2. - (d - 70.) * 10. / 180.))
+
+        def water(lat, lon):
+            z = ground(lat, lon)
+            return np.maximum(0., -z), np.where(z < 0, 0., np.nan)
+
+        def steepest(portal):
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+            tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+            with patch.object(seaislands, "portal_z", lambda w, la, lo: portal):
+                self.assertTrue(tp.parts([f], (-1000., -100., 1000., 100.)))
+            (_sp, xy, z, _lo), = tp.done.values()
+            s = np.r_[0., np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+            wet = 900. - np.abs(xy[:, 0]) > 71.
+            self.assertTrue((z[wet] <= ground(0., LON + xy[wet, 0] / M_LON) + .02).all(), "never over the bed")
+            return float(z[0]), float(np.abs(np.diff(z) / np.diff(s)).max())
+        z0, g = steepest(-3.)
+        self.assertAlmostEqual(z0, -3., delta=.1)      # (the frame: 0.06 m of the earth's curve)
+        self.assertLessEqual(g, .0451)
+        z0, g = steepest(None)          # (any other portal: on the elevation, its floor to its cover as before)
+        self.assertAlmostEqual(z0, 0., delta=.1)
+        self.assertGreater(g, .06)
 
     def test_terrain_painted_surfaces_still_have_an_underground_collision_floor(self):
         for surface in ("grass", "rock"):

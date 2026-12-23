@@ -61,8 +61,10 @@ LOW_ROAD_SHORE_M = 32.0         # m: a point farther than LOW_ROAD_NEAR_M with s
 # as water).
 LOW_ROAD_NEAR_M = SEA_TILE_FLOOR / SEA_FLOOR_K      # (1024 m: farther, the floor is coarser than SEA_TILE_FLOOR)
 LOW_ROAD_FLOOR_M = 16.0
-LOW_ROAD_PAD_M = 6.0            # m: the points are a centreline's every LOW_ROAD_STEP_M (half a carriageway and the
-                                # gap between two points)
+LOW_ROAD_PAD_M = 8.0            # m: the points are a centreline's every LOW_ROAD_STEP_M: half a motorway's carriageway
+                                # (7 m) and the tiles' overlap (sea.lua TILE_OVERLAP_M: 0.5 m a side). 6 m left a
+                                # motorway's outer edge in 1.8 m of water where its cut runs along the shore (the
+                                # Monitor-Merrimac tunnel's south approach, 36.94708, -76.40495, 2026-12-23)
 LOW_ROAD_WAIT_M = 2 * PLAN_SQUARE   # m: a low road point this near the player on a map cell whose roads are not planned
                                 # yet (graded as the raw DEM) leaves the plan incomplete: made again (earthd sea_tiles)
 LOW_ROAD_RAW_M = 5.0            # m: only the points whose raw DEM (raw_at) is under the sea plus this are graded
