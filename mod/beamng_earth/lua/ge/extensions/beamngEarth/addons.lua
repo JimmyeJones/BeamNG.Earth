@@ -68,8 +68,10 @@ local function entry(id)
   for _, a in ipairs(list or {}) do if a.id == id then return a end end
 end
 
-local function setStatus(id, state, text, done, total)
-  status[id] = { state = state, text = text or '', done = done or 0, total = total or 0 }
+-- messages: { { key, params }, ... } for the page when the text is made of several sentences (DONE); the page has the
+-- catalog keys of the other texts (addonMessages.js)
+local function setStatus(id, state, text, done, total, messages)
+  status[id] = { state = state, text = text or '', done = done or 0, total = total or 0, messages = messages }
   serial = serial + 1
 end
 
@@ -285,11 +287,15 @@ local function dbEntry(mm, name)
   return ok and type(e) == 'table' and e or nil
 end
 
-local function appsHint(apps)
-  if type(apps) ~= 'table' or #apps == 0 then return '' end
+-- One sentence of a status: its English text and { key, params } for the page, put on out
+local function say(out, text, key, params) out[#out + 1] = { text = text, key = key, params = params } end
+
+local function appsHint(out, apps)
+  if type(apps) ~= 'table' or #apps == 0 then return end
   local names = {}
   for _, n in ipairs(apps) do if type(n) == 'string' then names[#names + 1] = n end end
-  return ' Turn on its UI app (' .. table.concat(names, ', ') .. ') in the game\'s UI Apps menu.'
+  local list = table.concat(names, ', ')
+  say(out, 'Turn on its UI app (' .. list .. ') in the game\'s UI Apps menu.', 'addons.done.uiApp', { apps = list })
 end
 
 -- The mod's own code taken out of the running game (before an update / turning off / removing): its extensions
@@ -318,8 +324,7 @@ function M.unloadCode(code)
 end
 
 -- After a hand-over: the UI reloaded when the mod has UI files (its apps come or go); what still needs a restart.
-local function afterCode(job)
-  local note = ''
+local function afterCode(out, job)
   local codes = { job.code, job.oldCode }
   local ui, over, veh = false, 0, false
   for _, c in ipairs(codes) do
@@ -331,11 +336,13 @@ local function afterCode(job)
   end
   if ui then
     reloadAt = clock + M.RELOAD_UI_S
-    note = note .. ' The UI reloads in a moment so its apps update.'
+    say(out, 'The UI reloads in a moment so its apps update.', 'addons.done.uiReload')
   end
-  if over > 0 then note = note .. ' It changes ' .. over .. ' of the game\'s own files: restart BeamNG.drive for those.' end
-  if veh then note = note .. ' Vehicle changes apply when the vehicle is spawned again.' end
-  return note
+  if over > 0 then
+    say(out, 'It changes ' .. over .. ' of the game\'s own files: restart BeamNG.drive for those.', 'addons.done.gameFiles',
+      { count = over })
+  end
+  if veh then say(out, 'Vehicle changes apply when the vehicle is spawned again.', 'addons.done.vehicles') end
 end
 
 -- One hand-over: true, or false and why.
@@ -386,12 +393,15 @@ local function run(job, mm, f)
   end
 end
 
-local DONE_TEXT = {
-  install = function(job) return 'Installed ' .. job.tag .. '.' .. appsHint(job.apps) end,
-  update = function(job) return 'Updated to ' .. job.tag .. '.' end,
-  uninstall = function() return 'Removed.' end,
-  enable = function() return 'Turned on.' end,
-  disable = function() return 'Turned off.' end,
+local DONE = {
+  install = function(out, job)
+    say(out, 'Installed ' .. job.tag .. '.', 'addons.done.installed', { version = job.tag })
+    appsHint(out, job.apps)
+  end,
+  update = function(out, job) say(out, 'Updated to ' .. job.tag .. '.', 'addons.done.updated', { version = job.tag }) end,
+  uninstall = function(out) say(out, 'Removed.', 'addons.status.removed') end,
+  enable = function(out) say(out, 'Turned on.', 'addons.done.turnedOn') end,
+  disable = function(out) say(out, 'Turned off.', 'addons.done.turnedOff') end,
 }
 
 function M.tick(dt)
@@ -411,7 +421,12 @@ function M.tick(dt)
       local ok, done, why = pcall(run, job, mm, f)
       if not ok then done, why = false, tostring(done) end
       logI(job.op .. ' ' .. job.id .. ': ' .. (done and 'done' or ('failed: ' .. tostring(why))))
-      if done then setStatus(job.id, 'done', DONE_TEXT[job.op](job) .. afterCode(job))
+      if done then
+        local out, text = {}, {}
+        DONE[job.op](out, job)
+        afterCode(out, job)
+        for i, s in ipairs(out) do text[i], s.text = s.text, nil end
+        setStatus(job.id, 'done', table.concat(text, ' '), nil, nil, out)
       else setStatus(job.id, 'error', 'Could not finish: ' .. tostring(why)) end
       applied(job.id, job.op, done, not done and tostring(why) or nil)
     elseif clock - job.since > M.APPLY_WAIT_S then

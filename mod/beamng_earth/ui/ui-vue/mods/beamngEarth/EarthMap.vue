@@ -20,6 +20,7 @@
           :src="t.src"
           :style="{ left: t.left + 'px', top: t.top + 'px', width: t.size + (L.overlay ? 0 : 1) + 'px', height: t.size + (L.overlay ? 0 : 1) + 'px' }"
           draggable="false"
+          @error="onTileError($event, t)"
         />
         <img
           v-for="t in L.tiles"
@@ -29,7 +30,7 @@
           :src="t.src"
           :style="{ left: t.left + 'px', top: t.top + 'px', width: t.size + (L.overlay ? 0 : 1) + 'px', height: t.size + (L.overlay ? 0 : 1) + 'px' }"
           draggable="false"
-          @load="onTileLoad"
+          @load="onTileLoad($event, t)"
           @error="onTileError($event, t)"
         />
       </template>
@@ -117,7 +118,7 @@
         :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
         :title="mp.title(m, t, number)"
         @mousedown.stop
-        @click.stop="setGps(m.lat, m.lon, m.name || 'Power plant')"
+        @click.stop="setGps(m.lat, m.lon, m.name || t('map.powerPlants.name'))"
       >
         <div class="station-icon">{{ mp.ICON[m.fuel] }}</div>
         <div v-if="m.showLabel" class="marker-label">{{ m.name }}</div>
@@ -705,24 +706,45 @@ const tileLayers = computed(() => activeLayers.value.map(L => {
   // (a "sat" tile with only its stand-in there, "satp": shown from its own file until the real one comes, which is
   // still asked for: missingTiles looks at "sat" alone)
   const stand = L === "sat" ? readySet("satp") : NONE
-  const src = t => {
+  const from = t => {
     const k = `${t.z}/${t.x}/${t.y}`
-    return mm.tilePath(TILE_DIR, ready.has(k) || !stand.has(k) ? L : "satp", t.z, t.x, t.y)
+    return ready.has(k) || !stand.has(k) ? L : "satp"
   }
+  const file = (t, layer) => ({ ...t, layer, src: mm.tilePath(TILE_DIR, layer, t.z, t.x, t.y) })
   return {
     id: L, overlay: L === "labels",
     tiles: wanted.value.filter(t => ready.has(`${t.z}/${t.x}/${t.y}`) || stand.has(`${t.z}/${t.x}/${t.y}`))
-      .map(t => ({ ...t, src: src(t) })),
+      .map(t => file(t, from(t))),
     // loaded coarser tiles stretched over the ones still coming (mapmath.fallbackTiles)
-    fallback: mm.fallbackTiles(wanted.value, ready).map(t => ({ ...t, src: mm.tilePath(TILE_DIR, L, t.z, t.x, t.y) })),
+    fallback: mm.fallbackTiles(wanted.value, ready).map(t => file(t, L)),
   }
 }))
 
-function onTileLoad() { tileLoads.value++ }
+// A tile whose file is gone or unreadable (Clear cache or the server's own clean-up while the map is open) stayed grey
+// until the map was opened again: "its file is there" is forgotten and the server asked for it again, TILE_RETRIES times
+// (2, 4, 8 s apart: a file that never loads is not asked for for ever), counted afresh once it loads.
+const TILE_RETRIES = 3, TILE_RETRY_MS = 2000
+const tileTries = new Map(), tileTimers = new Map()          // "layer/z/x/y" -> errors since it last loaded / the wait
+function onTileLoad(ev, t) {
+  tileLoads.value++
+  tileTries.delete(`${t.layer}/${t.z}/${t.x}/${t.y}`)
+  if (ev && ev.target) ev.target.style.visibility = ""         // (the stand-in failed, the real one came)
+}
 function onTileError(ev, t) {
   tileErrors.value++
   if (ev && ev.target) ev.target.style.visibility = "hidden"   // grey background shows; grid stays
+  const zxy = `${t.z}/${t.x}/${t.y}`, key = `${t.layer}/${zxy}`, tries = tileTries.get(key) || 0
+  if (tries >= TILE_RETRIES || tileTimers.has(key)) return
+  tileTries.set(key, tries + 1)
+  tileTimers.set(key, setTimeout(() => {
+    tileTimers.delete(key)
+    const left = new Set(readySet(t.layer))
+    if (!left.delete(zxy)) return
+    readyTiles.value = { ...readyTiles.value, [t.layer]: left }
+    scheduleAsk(0)
+  }, TILE_RETRY_MS * 2 ** tries))
 }
+onUnmounted(() => { for (const id of tileTimers.values()) clearTimeout(id) })
 
 const notice = computed(() => {
   const s = state.value
@@ -1780,7 +1802,7 @@ function askRoute(half) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : res.error || translatedNotice('map.area.notPossible') }
       })
     }
     setTimeout(poll, 100)
@@ -1807,7 +1829,7 @@ function askArea(again) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : res.error || translatedNotice('map.area.notPossible') }
       })
     }
     setTimeout(poll, 100)
@@ -1839,7 +1861,7 @@ function confirmArea() {
         if (!areaLive(seq)) return
         if (!res) { if (++tries < 60) setTimeout(poll, 150); else areaAsk.value = { ...a, busy: false, error: t('common.companionTimeout') }; return }
         if (!res.ok && res.stale && a.route) { askRoute(a.half); return }   // (another leg since: estimated again)
-        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: String(res.error || "Not saved") }; return }
+        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: res.error || translatedNotice('map.area.notSaved') }; return }
         cancelSelect()
         panelOpen.value = true
         areaMsg.value = areaFast.value ? translatedNotice('map.preCacheFastRunning')

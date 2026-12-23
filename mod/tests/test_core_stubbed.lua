@@ -1778,8 +1778,13 @@ T.check(next(core.restartState(rMine, rOrder, { expLeafCycle = 'expWinter' }).fi
 T.check(#core.restartState({ groundGrid = '1', expAiTunnels = false, serverCores = '2' },
   { 'groundGrid', 'expAiTunnels', 'serverCores' }).pending == 0, 'restart: ... and the fixed list')
 -- (Codex r279-flip3 #4) a user-folder mismatch: no button, the full relaunch text instead; the click still refused
+local saidUD, ghUD = nil, rawget(_G, 'guihooks')
+guihooks = { trigger = function(name, data) if name == 'Message' and data.category == 'bngEarthUserDir' then saidUD = data.msg end end }
 serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b' })
 for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
+guihooks = ghUD
+T.check(type(saidUD) == 'string' and saidUD:find('different BeamNG user folder', 1, true) and saidUD:find('(/b)', 1, true),
+  'a user-folder mismatch: the player is told, with the game\'s folder')
 local rsM = core.restartState(rMine, rOrder)
 T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM.pending == 1,
   'restart: a user-folder mismatch hides the button and says relaunch')

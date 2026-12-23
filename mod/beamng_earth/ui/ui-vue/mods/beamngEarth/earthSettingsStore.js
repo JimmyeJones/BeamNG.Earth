@@ -405,6 +405,7 @@ export const cacheBusy = ref(false)    // Clear cache: sent, waiting for the ser
 export const cacheResult = ref("")     // "Freed 1.2 GB" / an error
 let cacheClearsAt = 0                  // status.cache.clears when the clear was sent
 let cacheSentAt = 0
+let cacheSession, pathSession          // the server's session each was sent to (status.session)
 let lastWriteAt = 0 // a poll answered just after a uiSet may carry the value from before it
 export const pathText = ref({ cache: "", beammp: "" }) // the typed paths
 export const pathBusy = ref("")   // the path ('cache' / 'beammp') whose answer is awaited (its window open, or typed)
@@ -559,7 +560,7 @@ export function infoValue(item) {
     const message = s.airTrafficMessage
     return message?.key ? t(message.key, message.params) : s.airTraffic || t("settings.option.off")
   }
-  if (item.id === "airTrafficCredit") return "Aircraft data: adsb.lol (ODbL), airplanes.live and adsb.fi (https://adsb.fi), live from their volunteer receivers. Flight routes: adsbdb.com. Aircraft models, sounds and the add-on's code: devo343 (Live Air Traffic). Close-up jet sound: Pixabay. If you can, support these networks by feeding them with an ADS-B receiver."
+  if (item.id === "airTrafficCredit") return t("settings.airTraffic.credits")
   if (item.id === "cacheUsage") return (s.cache && s.cache.line) || "-"
   if (item.id === "memoryUsage") return (s.memory && s.memory.line) || "-"
   return ""
@@ -592,11 +593,17 @@ export function applyState(state) {
   if (state.settings && Date.now() - lastWriteAt > 1000) config.value = { ...defaultSettings, ...state.settings }
   if (state.status) status.value = state.status
   if (restartSent.value && Date.now() - restartErrorAt > RESTART_ERROR_MS) restartSent.value = ""     // (as srvrestart FAILED_S)
+  // (the server gone, or already another one, since the press: no answer comes any more)
+  const gone = sentTo => status.value.connection !== undefined
+    && (status.value.connection !== "connected" || (sentTo && status.value.session && status.value.session !== sentTo))
   const c = status.value.cache
   if (cacheBusy.value && c && c.clears > cacheClearsAt) { // the server's answer to our clear
     cacheBusy.value = false
     cacheResult.value = t('settings.cacheFreed', { size: c.clearedText || "0 MB" })
-  } else if (cacheBusy.value && Date.now() - cacheSentAt > 120000) { // a server without the cache, or gone
+  } else if (cacheBusy.value && gone(cacheSession)) {
+    cacheBusy.value = false
+    cacheResult.value = t('common.interrupted')
+  } else if (cacheBusy.value && Date.now() - cacheSentAt > 120000) { // a server without the cache
     cacheBusy.value = false
     cacheResult.value = t('settings.serverTimeout')
   }
@@ -604,6 +611,9 @@ export function applyState(state) {
   if (pathBusy.value && p && p.answers > pathAnswers && p.result) { // the server's answer to our choice
     pathMsg.value = { ...pathMsg.value, [p.result.what]: p.result }
     if (p.result.ok) pathText.value = { ...pathText.value, [p.result.what]: "" }
+    pathBusy.value = ""
+  } else if (pathBusy.value && gone(pathSession)) {
+    pathMsg.value = { ...pathMsg.value, [pathBusy.value]: { ok: false, text: t('common.interrupted') } }
     pathBusy.value = ""
   } else if (pathBusy.value && Date.now() - pathSentAt > (pathPick.value ? 960000 : 30000)) {
     pathMsg.value = { ...pathMsg.value, [pathBusy.value]: { ok: false, text: t('settings.serverTimeout') } }
@@ -631,6 +641,7 @@ export function sendPath(item, pick, text) {
   pathBusy.value = item.what
   pathPick.value = pick
   pathSentAt = Date.now()
+  pathSession = status.value.session
   pathMsg.value = { ...pathMsg.value, [item.what]: null }
   pathAnswers = (status.value.paths && status.value.paths.answers) || 0
   const script = `beamngEarth_settings and beamngEarth_settings.uiPathSet(${JSON.stringify(item.what)}, ${pick ? "true" : "false"}, ${JSON.stringify(text || "")}) or nil`
@@ -656,10 +667,12 @@ export function refresh() {
 // The settings file's last failed write, said on the page (settings.lua M.commit: a setting read at the server's start
 // keeps its saved value; Codex r279-flip3 #3: the answer's error was dropped here). Cleared by the next answer.
 const lastSaveError = ref("")
-export const saveError = computed(() => lastSaveError.value || status.value.lampSaveError || "")
+export const saveError = computed(() => lastSaveError.value ? lastSaveError.value() : mapMessage(status.value.lampSaveError) || "")
+// (name: a function, so the line follows a language change)
 function saveAnswer(name, res) {
-  if (res && typeof res.error === "string" && res.error) lastSaveError.value = `${name}: ${res.error}.`
-  else if (res) lastSaveError.value = ""
+  if (res && typeof res.error === "string" && res.error) {
+    lastSaveError.value = () => t("settings.saveError", { name: name(), error: mapMessage(res.error) })
+  } else if (res) lastSaveError.value = ""
 }
 
 export function updateSetting(key) {
@@ -668,7 +681,7 @@ export function updateSetting(key) {
   engineLua(script, res => {
     if (res && res.value !== undefined) config.value[key] = res.value // the Lua side clamps (or kept the saved value)
     if (res && res.quality) config.value.quality = res.quality         // (a graphics knob moved: Custom, or a preset)
-    saveAnswer(settingText(settingNames[key]) || key, res)
+    saveAnswer(() => settingText(settingNames[key]) || key, res)
   })
 }
 
@@ -752,6 +765,7 @@ export function confirmClearCache(root) {
   cacheConfirm.value = false
   cacheBusy.value = true
   cacheSentAt = Date.now()
+  cacheSession = status.value.session
   cacheClearsAt = (status.value.cache && status.value.cache.clears) || 0
   engineLua("beamngEarth_settings and beamngEarth_settings.uiCacheClear() or nil", res => {
     if (!res?.ok) {
@@ -791,7 +805,7 @@ export function setQuality(id) {
   config.value.quality = id
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiSet("quality", ${JSON.stringify(id)}) or nil`, res => {
     if (res && res.settings) config.value = { ...defaultSettings, ...res.settings }
-    saveAnswer("Quality preset", res)
+    saveAnswer(() => t("settings.qualityPreset"), res)
   })
 }
 

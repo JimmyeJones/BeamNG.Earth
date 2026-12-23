@@ -100,4 +100,25 @@ do
   T.check(sb.text() == sb.compose(sb.location(), nil, nil) and sb.text() ~= a, 'after a failed compose: the new text')
   sb.reset()
 end
+-- an answer that comes late (a region's place names fetched first) does not put an old street back, nor one from before
+-- a teleport the old place
+do
+  sb.reset()
+  local at = { lat = 37, lon = -80 }
+  local a = sb.request(100, at, true)
+  at.lat = 37.002
+  local b = sb.request(110, at, true)
+  T.check(a and b and b.id > a.id, 'late answers: two requests (test setup)')
+  sb.onResult({ id = b.id, street = 'New St' })
+  sb.onResult({ id = a.id, street = 'Old St', place = 'Town', region = 'State', country = 'Land' })
+  T.check(sb.location().street == 'New St' and sb.location().place == 'Town', 'a late answer: its place, not its street')
+  at.lat = 37.1
+  local c = sb.request(120, at, true)
+  T.check(c and sb.location().street == '', 'a teleport empties it (test setup)')
+  sb.onResult({ id = b.id, street = 'New St', place = 'Town', region = 'State', country = 'Land' })
+  T.check(sb.location().street == '' and sb.location().place == '', 'an answer from before the teleport: nothing')
+  sb.onResult({ id = c.id, street = 'Far St', place = 'City' })
+  T.check(sb.location().street == 'Far St' and sb.location().place == 'City', 'its own answer shows')
+  sb.reset()
+end
 T.done('test_statusbar')

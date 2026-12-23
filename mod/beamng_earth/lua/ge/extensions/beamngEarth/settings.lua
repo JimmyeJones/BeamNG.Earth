@@ -1168,7 +1168,7 @@ function M.uiRestartServer()
   local core = ext('beamngEarth_core')
   if not (core and core.restartServer) then return { ok = false, error = 'mod not loaded' } end
   local ok, why = core.restartServer()
-  return { ok = ok == true, error = why }
+  return { ok = ok == true, error = require('beamngEarth/srvrestart').reason(why) }
 end
 
 -- "Clear cache" (the page asked for confirmation): the server removes every download but this

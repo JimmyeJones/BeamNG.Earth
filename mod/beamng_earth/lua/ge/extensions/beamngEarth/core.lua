@@ -1833,13 +1833,17 @@ local function onMessage(msg)
     log('E', 'beamngEarth', 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses '
       .. tostring(msg.game) .. (msg.unsaved and ', and could not save the game\'s folder for its next start'
         or ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)'))
+    local i18n = require('beamngEarth/i18n')   -- (literal: BBCode in the game's message list)
+    local folder = tostring(msg.game)
     guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning',
-      msg = msg.unsaved and ('BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the '
-        .. 'map cannot load, and it could not save the game\'s folder (' .. tostring(msg.game) .. ') in its settings. '
-        .. 'Check that the drive is not full and that BeamNG.Earth may write its settings, then start the game and '
-        .. 'BeamNG.Earth again.') or 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
+      msg = i18n.literal(msg.unsaved and i18n.t('hud.userFolderUnsaved', { folder = folder },
+        'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map cannot load, '
+        .. 'and it could not save the game\'s folder (' .. folder .. ') in its settings. Check that the drive is not full '
+        .. 'and that BeamNG.Earth may write its settings, then start the game and BeamNG.Earth again.')
+        or i18n.t('hud.userFolderMismatch', { folder = folder },
+        'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
         .. 'cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
-        .. '(' .. tostring(msg.game) .. ').' })
+        .. '(' .. folder .. ').')) })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
     st.loadProgress = msg
   elseif t == 'share_info' then        -- BeamMP shared generation v2: our share code and weight (mpsession poses)
@@ -4912,7 +4916,7 @@ function M.restartState(values, order, needs)
   return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed, needs),
     fixedParents = fp,
     restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
-    relaunch = st.userDirMismatch and M.RELAUNCH_TEXT or nil,
+    relaunch = st.userDirMismatch and sr.reason(M.RELAUNCH_TEXT) or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),
     mp = require('beamngEarth/simhold').mpSession() }
 end

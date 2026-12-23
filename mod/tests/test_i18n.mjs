@@ -332,9 +332,9 @@ test("settings use current localized names in save and restart notices", () => {
     .replace(/^export \{.*$/gm, "")
     .replace(/^export /gm, "")
   const window = { bngApi: { engineLua: (_script, cb) => cb({ error: "Write failed" }) } }
-  const store = new Function("ref", "computed", "t", "restartView", "window",
+  const store = new Function("ref", "computed", "t", "restartView", "mapMessage", "window",
     source + "\nreturn { config, status, restart, saveError, updateSetting, defaultSettings, categoryNamed, visibleItems }")
-    (value => ({ value }), get => ({ get value() { return get() } }), ui.t, restartView, window)
+    (value => ({ value }), get => ({ get value() { return get() } }), ui.t, restartView, text => text, window)
   const experimental = store.categoryNamed("Experimental")
   for (const id of ["roadSigns", "expDropRails", "expCliffWalls"]) {
     assert.equal(store.defaultSettings[id], true, id)

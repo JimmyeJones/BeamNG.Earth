@@ -1,7 +1,7 @@
 <template>
   <!-- the 3D map screen (map3d.lua): transparent over the game; the mouse moves the orbit camera (the UI takes it from
        the camera, as the vanilla big map's screen), the controls as the 2D map's -->
-  <div class="earth-map3d" :dir="direction" tabindex="-1" ref="rootEl" @keydown.esc.stop="back"
+  <div class="earth-map3d" :dir="direction" tabindex="-1" ref="rootEl" @keydown.esc.stop="onEscape"
        @keydown="onKey($event, true)" @keyup="onKey($event, false)"
        @mousedown="onDown" @wheel.prevent="onWheel" @contextmenu.prevent @click="ctx = null">
     <!-- the labels (map3dLabels.js: projected each frame from map3d.lua's camera, no overlaps, fading) -->
@@ -234,7 +234,7 @@ function goPlace(p) {
 }
 function saveView() {
   if (st.value.lat == null) return
-  const name = saveName.value.trim() || (place.value || "").split(",")[0] || "Saved view"
+  const name = saveName.value.trim() || (place.value || "").split(",")[0] || t("map3d.savedViewName")
   const text = `${st.value.lat.toFixed(6)}, ${st.value.lon.toFixed(6)}`
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlaceAdd and beamngEarth_settings.uiPlaceAdd(${luaStr(name)}, ${luaStr(text)}) or nil`, res => {
     loadPlaces(res)
@@ -500,6 +500,17 @@ function keyStep() {
 function zoom(n) { engineLua(`beamngEarth_map3d.zoom(${n})`) }
 function north() { engineLua("beamngEarth_map3d.setHeading(0, true)") }   // (turned smoothly, the short way)
 function back() { engineLua("beamngEarth_map3d.exit()") }
+// Esc: an open menu, box or list first (as the 2D map's), then the map. The game's own back sees Esc too (map3d.lua
+// onMenuToggled): it is told whether something is open, so it does not close the map either.
+const boxOpen = computed(() => !!(ctx.value || target.value || panel.value || query.value || results.value.length))
+watch(boxOpen, on => engineLua(`if beamngEarth_map3d and beamngEarth_map3d.setBox then beamngEarth_map3d.setBox(${on}) end`), { flush: "sync" })
+function onEscape() {
+  if (ctx.value) { closeCtx(); return }
+  if (target.value) { setTarget(null); return }
+  if (panel.value) { panel.value = ""; return }
+  if (query.value || results.value.length) { query.value = ""; results.value = []; searchMsg.value = ""; return }
+  back()
+}
 function to2d() { engineLua("beamngEarth_map3d.to2d()") }
 
 onMounted(() => {
@@ -524,6 +535,7 @@ onUnmounted(() => {
   clearTimeout(toastTimer)
   if (keyTimer) clearInterval(keyTimer)
   engineLua("if beamngEarth_map3d and beamngEarth_map3d.setMarker then beamngEarth_map3d.setMarker(nil) end")
+  if (boxOpen.value) engineLua("if beamngEarth_map3d and beamngEarth_map3d.setBox then beamngEarth_map3d.setBox(false) end")
   onUp()
 })
 </script>

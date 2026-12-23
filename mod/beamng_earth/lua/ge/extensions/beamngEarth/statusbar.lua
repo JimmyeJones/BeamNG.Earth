@@ -27,6 +27,7 @@ M.FPS_ALPHA = 0.05
 local loc = { street = '', place = '', region = '', country = '' }
 local last = nil           -- { x, y, t, px, py, pt } of the last request (street / place)
 local nextId = 0
+local validFrom, streetId, placeId = 0, 0, 0      -- (ids: the first request at this place, the newest answers taken)
 local fps = nil
 M.SHOW_FPS = false     -- (the user, 2026-10-15: Steam has an fps overlay, we do not need our own counter)
 local textU32, backU32, vecs = nil, nil, nil
@@ -86,17 +87,25 @@ function M.request(now, player, online)
     pt = last and last.pt }
   if placeDue then last.plat, last.plon, last.pt = player.lat, player.lon, now end
   -- a jump (a teleport): the old street and place go at once
-  if moved ~= math.huge and moved > M.JUMP_M then loc = { street = '', place = '', region = '', country = '' } end
+  if moved ~= math.huge and moved > M.JUMP_M then
+    loc = { street = '', place = '', region = '', country = '' }
+    validFrom = nextId + 1
+  end
   nextId = nextId + 1
   M.requests = M.requests + 1
   return { type = 'where', id = nextId, lat = player.lat, lon = player.lon, online = placeDue and true or false }
 end
 
--- The server's where_result: the street always, the place parts when it sent them.
+-- The server's where_result: the street always, the place parts when it sent them. A region's place names can come
+-- seconds after their request (the server fetches them first), with the street of then: an answer older than the one
+-- shown, or from before a teleport, changes nothing.
 function M.onResult(msg)
   if type(msg) ~= 'table' then return end
-  if msg.street ~= nil then loc.street = tostring(msg.street) end
-  if msg.place ~= nil or msg.country ~= nil then
+  local id = tonumber(msg.id) or math.max(nextId, validFrom)
+  if id < validFrom then return end
+  if msg.street ~= nil and id >= streetId then loc.street, streetId = tostring(msg.street), id end
+  if (msg.place ~= nil or msg.country ~= nil) and id >= placeId then
+    placeId = id
     local was = loc.place
     loc.place, loc.region, loc.country = msg.place or '', msg.region or '', msg.country or ''
     if loc.place ~= was and loc.place ~= '' then         -- (add-ons: api contentChanged's 'town')
@@ -112,6 +121,7 @@ function M.location() return loc end
 function M.reset()
   loc = { street = '', place = '', region = '', country = '' }
   last = nil
+  validFrom = nextId + 1
 end
 
 local function u32(im, c) return im.GetColorU322(im.ImVec4(c[1], c[2], c[3], c[4])) end
