@@ -237,6 +237,13 @@ class _State:
     def _clear_scene_memory(self):
         for im in tuple(self.image_sources.values()):
             im.clear_memory()
+        store = self.__dict__.get("plan_store")
+        if store is not None and store.shared is not None:
+            store.clear_memory()
+            with self.lock:
+                graders = [g for g in self.graders.values() if g is not None]
+            for g in graders:
+                g.clear_memory()
         with _geo_lock:
             _geo_inputs.clear()        # reread the skin inputs from their session files on demand
             _geo_graders.clear()       # the PlanStore retains the shared plans

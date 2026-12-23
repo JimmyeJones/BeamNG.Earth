@@ -13,6 +13,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Driving fast, ground the game asked for and then gave up on (the car had already passed it) is no longer built: the next piece of ground no longer waits behind it. After a slow download this skipped up to 13 pieces in a row that would each have taken about 10 s. Not yet tested in the game.
 
 ### Fixed
+- The world server's processes let go of more memory when it runs short: finished road plans, which are read back from the disk cache when needed, and map data that the last log message had kept in memory. In a test in central Richmond, a road process kept 430 MB instead of 611 MB after making nine tiles.
 - Loading a new city: when the server replaces a worker process to save memory, the road plans that process is still making are now finished before it ends. Before, they failed ("cannot schedule new futures after shutdown" in the server's log) and the roads waiting for them began again.
 - Slow internet: a worker process waiting for a download, its own or another process's, is no longer taken for a hung one and restarted after five minutes. One that really hangs still is, and it alone: before, one stuck road tile restarted all the road processes, which lost what they had loaded.
 - Windows: starting while a screensaver is showing no longer crashes BeamNG.drive at its main menu. The app says so and waits until the screensaver is closed (two minutes at most). When the game does crash at its start, the app now says that it crashed and where its log is.

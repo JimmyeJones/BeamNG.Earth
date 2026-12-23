@@ -8886,7 +8886,11 @@ class _Planner:
             return src.planned(key)
         with self.lock:
             f = self.failed.get(key)
-            return key in self.cells or (f is not None and time.monotonic() - f < RETRY_S)
+            return key in self.cells or (f is not None and time.monotonic() - f < RETRY_S) or self._was_planned(key)
+
+    def _was_planned(self, key):
+        """Were cell key's plans let go by a memory shed (PlanStore.clear_memory; _cell_plans reads them again)?"""
+        return key in getattr(self.store, "let_go", ())
 
     def warm(self, key):
         """Make cell key's plans now (worker threads: the lookahead ahead of the player)."""
@@ -8942,7 +8946,7 @@ class _Planner:
     def _planned_keys(self, keys):
         """The cells of keys planned already (here, or a neighbouring region's planned there: read in by _cell_plans)."""
         with self.lock:
-            have = {k for k in keys if k in self.cells}
+            have = {k for k in keys if k in self.cells or self._was_planned(k)}
         for k in keys:
             src = None if k in have else self._foreign(k)
             if src is not None:
@@ -9626,6 +9630,7 @@ class PlanStore:
         self.delegate = None
         self.lock = threading.Lock()
         self.planners = OrderedDict()   # (rx, ry) -> _Planner, the least recently used first
+        self.let_go = set()     # the cells whose plans clear_memory let go: planned still (_Planner.planned)
 
     @staticmethod
     def frame_of(region):
@@ -9648,6 +9653,27 @@ class PlanStore:
             else:
                 self.planners.move_to_end(region)
             return got
+
+    def clear_memory(self):
+        """The plans kept in memory let go (budget.register_shed), with what is made of them: read again from the run's
+        folder where asked for (plancache), as the regions far behind are; the cells stay known as planned (planned_only
+        grades under them as before). Without that folder they are kept: they would be planned again. A thread planning
+        meanwhile goes on in the planner it has. (A Richmond road process, 2026-12-23: 115-130 of the 590 MB a shed left
+        after nine geotiles were these, growing with every cell; the tunnel networks' store holds the plans too, through
+        its portals' ground.)"""
+        if self.shared is None:
+            return
+        with self.lock:
+            held = list(self.planners.values())
+        for p in held:              # (a planner's lock never inside the store's)
+            with p.lock:
+                self.let_go.update(p.cells)
+        with self.lock:
+            self.planners.clear()
+            self.__dict__.pop("_tunnel_cs", None)
+            views = list(self.__dict__.get("_frame_views", {}).values())
+        for g in views:
+            g.clear_memory()
 
     def planner_of_cell(self, key):
         import geotiles
@@ -9750,6 +9776,11 @@ class Grader:
         self.md, self.elev, self.widths = self.store.md, self.store.elev, self.store.widths
         self.lock = threading.Lock()
         self._mapped = OrderedDict()        # cell key -> its plans in this frame
+
+    def clear_memory(self):
+        """This frame's copies of the plans let go (PlanStore.clear_memory)."""
+        with self.lock:
+            self._mapped.clear()
 
     def _set(name):
         return property(lambda self: getattr(self.store, name), lambda self, v: setattr(self.store, name, v))

@@ -29,6 +29,34 @@ class ServerLogTest(unittest.TestCase):
         serverlog.configure(logging.DEBUG, capacity)
         return logging.getLogger("earthd.test")
 
+    def test_a_written_record_is_let_go(self):
+        """The last record of an idle process is not kept until the next one: an exception it names holds every frame
+        it came through, and all they hold."""
+        import gc
+        import weakref
+
+        class Cell:
+            pass
+        refs = []
+
+        def failing():
+            cell = Cell()
+            refs.append(weakref.ref(cell))
+            raise ValueError("no such tile")
+        stream = io.StringIO()
+        log = self.install(logging.StreamHandler(stream))
+        try:
+            failing()
+        except ValueError as e:
+            log.warning("a fallback after %s", e)
+        serverlog._active.queue.join()
+        end = time.monotonic() + 30             # (the listener's own thread lets it go just after)
+        while refs[0]() is not None and time.monotonic() < end:
+            gc.collect()
+            time.sleep(0.01)
+        self.assertIn("a fallback after no such tile", stream.getvalue())
+        self.assertIsNone(refs[0]())
+
     def test_slow_writes_and_shutdown(self):
         stream = io.StringIO()
         started = threading.Event()

@@ -90,6 +90,35 @@ class PlanCacheTest(unittest.TestCase):
         self.assertEqual(md.calls, 0, "planned in the last run: read from the revisit cache")
         self.assertTrue(np.array_equal(za, zb))
 
+    def test_a_memory_shed_lets_the_plans_go_and_reads_them_again(self):
+        """PlanStore.clear_memory / Grader.clear_memory (budget.register_shed): nothing of the plans is held any more;
+        the cells still count as planned (planned_only grades under them) and are read again, not planned: the same
+        heights to the bit. Without a plan cache the plans stay."""
+        import gc
+        import weakref
+        f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        a = self.grader(FakeMD(f))
+        za = a.apply(la, lo, np.zeros(50))
+        self.assertTrue(a.plans(la, lo))
+        cells = [k for p in a.store.planners.values() for k in p.cells]
+        held = [weakref.ref(q.xy) for p in a.store.planners.values() for plans in p.cells.values() for _fid, q in plans]
+        self.assertTrue(held)
+        a.store.clear_memory()
+        a.clear_memory()
+        gc.collect()
+        self.assertEqual([r for r in held if r() is not None], [], "nothing holds them")
+        self.assertTrue(all(a.planned(k) for k in cells), "still planned")
+        with mock.patch.object(grading._Planner, "_make_cell", side_effect=AssertionError("planned again")):
+            zp = a.apply(la, lo, np.zeros(50), planned_only=True)
+            zb = a.apply(la, lo, np.zeros(50))
+        np.testing.assert_array_equal(za, zp)
+        np.testing.assert_array_equal(za, zb)
+        alone = self.grader(FakeMD(f), shared=False)
+        alone.apply(la, lo, np.zeros(50))
+        alone.store.clear_memory()
+        self.assertTrue(alone.store.planners, "no run folder to read them from: kept")
+
     def test_has(self):
         """PlanCache.has: a cell's plans on disk, this run's or (a later run) the revisit cache's; nothing read."""
         f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
