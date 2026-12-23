@@ -26,6 +26,7 @@ const texts = new Map([
   ["Starts only when you press Start.", "addons.status.autostartOff"],
   // refusals and errors
   ["The BeamNG.Earth app was disconnected before this finished: try it again.", "common.interrupted"],
+  ["No answer from the server", "settings.serverTimeout"],
   ["mod not loaded", "settings.modUnavailableLower"],
   ["BeamNG.Earth is not loaded", "common.modUnavailable"],
   ["the BeamNG.Earth app is not connected", "addons.error.appDisconnected"],
@@ -48,6 +49,7 @@ const texts = new Map([
   ["the downloaded file is gone", "addons.error.fileGone"],
   ["the mod manager did not take the new file", "addons.error.modManager"],
   ["the mod manager did not change it", "addons.error.modManager"],
+  ["refused by the mod", "addons.error.modManager"],
   ["could not replace the old file", "addons.error.modsFolder"],
   ["could not move the file into place", "addons.error.modsFolder"],
   ["the file could not be removed", "addons.error.modsFolder"],
