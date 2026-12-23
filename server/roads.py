@@ -14423,8 +14423,8 @@ class ChainView:
 
     mapper = staticmethod(lambda src, dst: _Mapper(src, dst))
 
-    def __getattr__(self, name):        # wet, infra_fn, water_fn, raw, ends: the stores' settings (setup)
-        if name in ("wet", "infra_fn", "water_fn", "raw", "ends"):
+    def __getattr__(self, name):        # wet, infra_fn, water_fn, raw, ends, stage: the stores' settings (setup)
+        if name in ("wet", "infra_fn", "water_fn", "raw", "ends", "stage"):
             st = list(self.cs.stores.values())
             return getattr(st[0], name, None) if st else None
         raise AttributeError(name)
@@ -15282,14 +15282,15 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
             return None
     if not parts and not rail:
         return None
-    mask = None
+    mask = cut = None
     if parts:
         mask = tunnel_hole_mask(parts, u, cx, cy, square, getattr(tunnels, "heights", None),
                                 getattr(tunnels, "mouths", None), _subsea_of(tunnels))
         if mask is not None and mask.any():
+            cut = mask.copy()
             mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square)
         if mask is not None and tubejoins.ON:
-            _join_holes(mask, u, tunnels, cells, parts, box, square)
+            _join_holes(mask, u, tunnels, cells, parts, box, square, cut)
     if rail:
         import railways
         rm = railways.tunnel_hole_mask(rail, u, cx, cy, square)
@@ -15297,11 +15298,14 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
     return mask
 
 
-def _join_holes(mask, u, tunnels, cells, parts, box, square):
+def _join_holes(mask, u, tunnels, cells, parts, box, square, cut=None):
     """(tubejoins) mask (a block's, in place) with the squares cut where the ground over a tube stands across the lanes of
     a road out of another tunnel's mouth, for as far as the tube is open to that road (it has a floor of the tube's mesh
     there: tubejoins.fill). The slope from the road up to the ground over the tube ran through the opened wall, 5 m high
-    in the middle of the lanes (Pittsburgh, ba39f86a's mouth beside 9bd8406f)."""
+    in the middle of the lanes (Pittsburgh, ba39f86a's mouth beside 9bd8406f). cut: the mask before spare_carriageways:
+    at such a mouth its squares are cut again where the ground in the tube's own lanes is no road's surface either (a
+    street 7 m over that mouth kept a bank 3-5 m high across all of its lanes). Nor does the soil over a tube stand in
+    the lanes of another tunnel beside it that has none over it there (fd9d20e8 beside 65734b7a, 5 m high)."""
     import roadmesh
     try:
         open_ = tunnels.open_parts(cells, box)
@@ -15310,18 +15314,53 @@ def _join_holes(mask, u, tunnels, cells, parts, box, square):
     except Exception as e:      # (the tunnels' own holes rather than none)
         log.debug("tunnel holes: roads out of a mouth: %s: %s", type(e).__name__, e)
         return
-    n = u.shape[0]
+    tubes = [(str(p[0]).split("#")[0], p[1].width / 2, ln) for p, ln in zip(parts, own)
+             if len(ln) >= 2 and np.isfinite(ln).all()]
     for line, w in near:
-        for p, tube in zip(parts, own):
-            if len(tube) < 2 or not np.isfinite(tube).all():
-                continue
-            half = p[1].width / 2 + roadmesh.TUNNEL_SHOULDER
-            for iy, ix in [tubejoins.curtain(u, line, w / 2, tube, half, box[0], box[1], square)]:
-                ok = (iy >= 0) & (iy < n) & (ix >= 0) & (ix < n)
-                mask[iy[ok], ix[ok]] = True
+        for _fid, half, tube in tubes:
+            iy, ix = tubejoins.curtain(u, line, w / 2, tube, half + roadmesh.TUNNEL_SHOULDER, box[0], box[1], square)
+            mask[iy, ix] = True
+            if cut is None or float(dnp.hypot(*(tube[[0, -1], :2] - line[0, :2]).T).min()) > HOLE_JOIN_M:
+                continue            # (not the tunnel this road comes out of)
+            _cut_banks(mask, tunnels, u, tube, half, tube, half, box, square, cut)
+    for n, (fid, half, tube) in enumerate(tubes):
+        for m, (other, reach, ln) in enumerate(tubes):
+            gap = half + reach + 10.0
+            if n != m and fid != other and (tube[:, :2].min(0) < ln[:, :2].max(0) + gap).all() and \
+                    (ln[:, :2].min(0) < tube[:, :2].max(0) + gap).all():
+                _cut_banks(mask, tunnels, u, tube, half, ln, reach, box, square)
+
+
+def _cut_banks(mask, tunnels, u, line, half, tube, reach, box, square, among=None):
+    """mask (in place) with the squares cut where the ground stands in the lanes of a tunnel (line, its half width) beside
+    or in a tube, and is no road's surface: a street over a tunnel with little soil on it keeps its ground. among: only
+    squares of this mask."""
+    import roadmesh
+    iy, ix = tubejoins.curtain(u, line, half, tube, reach + roadmesh.TUNNEL_SHOULDER, box[0], box[1], square)
+    k = ~mask[iy, ix] if among is None else among[iy, ix] & ~mask[iy, ix]
+    iy, ix = iy[k], ix[k]
+    if len(iy):
+        k = _no_roads_ground(tunnels, u, iy, ix, box, square, line)
+        mask[iy[k], ix[k]] = True
+
+
+def _no_roads_ground(tunnels, u, iy, ix, box, square, line):
+    """Whether the ground of a block's squares is a bank, not a road's surface: where the road stage is at the height of
+    the tunnel's own road (line (k, 3)), a corner is more than STAGE_OFF_M off it; elsewhere (a street above) every
+    corner is (False without a road stage)."""
+    stage = getattr(tunnels, "stage", None)
+    if stage is None:
+        return np.zeros(len(iy), bool)
+    e, n = box[0] + (ix + 0.5) * square, box[1] + (iy + 0.5) * square
+    la, lo, _ = tunnels.frame.enu_to_geodetic(e, n, 0.0)
+    z = tunnels.frame.geodetic_to_enu(la, lo, np.asarray(stage(la, lo), np.float64))[2]
+    off = np.abs(np.stack([u[iy + a, ix + b] for a in (0, 1) for b in (0, 1)]) - z)
+    its = np.abs(z - tubejoins._onto(np.c_[e, n], line)[1]) < STAGE_OFF_M
+    return np.isfinite(z) & (np.where(its, off.max(0), off.min(0)) > STAGE_OFF_M)
 
 
 HOLE_ROAD_MARGIN = 0.3      # m past another road's carriageway no tunnel hole is cut (spare_carriageways)
+STAGE_OFF_M = 1.0           # m off the road stage the ground is no road's surface (_no_roads_ground)
 HOLE_JOIN_M = 3.0           # m: a road with an end this near a tunnel part's end is its approach (its mouth cut)
 
 

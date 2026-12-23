@@ -526,12 +526,12 @@ def _area(poly):
         n[0] += e[1] * f[2] - e[2] * f[1]
         n[1] += e[2] * f[0] - e[0] * f[2]
         n[2] += e[0] * f[1] - e[1] * f[0]
-    return 0.5 * math.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2)
+    return 0.5 * math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
 
 
 def _floor_near(own, x, y):
     """A tube's floor (own: (mid, z)) at its row nearest (x, y)."""
-    d = (own[0][:, 0] - x) ** 2 + (own[0][:, 1] - y) ** 2
+    d = dnp.sq(own[0][:, 0] - x) + dnp.sq(own[0][:, 1] - y)
     return float(own[1][int(d.argmin())])
 
 

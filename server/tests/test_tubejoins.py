@@ -224,6 +224,32 @@ class Joins(unittest.TestCase):
         self.assertFalse(got[32 + 5:].any())                # not outside the lanes
         self.assertEqual(len(tubejoins.curtain(u, road + [0, 0, 4.0], 5.0, tube, 5.0, -32.0, -32.0, 1.0)[0]), 0)
 
+    def test_the_blocks_view_has_the_road_stage(self):
+        # (without it no bake read the roads' own height: the view passes on only the settings it names)
+        class Store:
+            stage = staticmethod(lambda la, lo: la)
+
+        class Chains:
+            cls, cell_fn, elev, stores = roads.TunnelProfiles, None, None, {0: Store()}
+        self.assertIs(roads.ChainView(Chains, None).stage, Store.stage)
+
+    def test_a_bank_between_roads_is_told_from_a_roads_surface(self):
+        class Frame:
+            enu_to_geodetic = staticmethod(lambda e, n, u: (n, e, u))
+            geodetic_to_enu = staticmethod(lambda la, lo, z: (lo, la, z))
+
+        class View:
+            frame, stage = Frame, staticmethod(lambda la, lo: np.full(np.shape(la), 10.0))
+        u = np.full((8, 8), 10.2)
+        u[:, 4:] = 13.0
+        iy, ix = np.array([2, 2, 2]), np.array([1, 3, 5])       # the surface, a square rising from it, the bank
+        own, below = line((-9, 2, 10), (20, 2, 10)), line((-9, 2, 7), (20, 2, 7))
+        got = [roads._no_roads_ground(View, u, iy, ix, (0, 0, 8, 8), 1.0, ln).tolist() for ln in (own, below)]
+        self.assertEqual(got[0], [False, True, True])       # the stage there is the tunnel's road
+        self.assertEqual(got[1], [False, False, True])      # ... or a street's 3 m over it: its edge stays
+        View.stage = None
+        self.assertFalse(roads._no_roads_ground(View, u, iy, ix, (0, 0, 8, 8), 1.0, own).any())
+
     def test_tubes_that_join_none_are_as_they_were(self):
         cases = {
             "one going on": [part("a.0#0", line((-100, 0, 0), (0, 0, 0)), 11.0), part("b.0#0", line((0, 0, 0), (100, 12, 0)))],
