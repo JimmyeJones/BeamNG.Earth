@@ -304,27 +304,90 @@ def _named_init(name, init, *initargs):
 # without stopping it: a hung road process told where it hangs before the pool's watchdog restarts it (GitHub #1058:
 # four road processes stopped answering after a teleport, cause unknown). 0: off.
 HUNG_DUMP_S = float(os.environ.get("BNGE_HUNG_DUMP_S", "") or 240.0)
+# The dump is written by a thread of ours that holds the GIL (_HungDump): no other thread runs Python meanwhile.
+# faulthandler.dump_traceback_later writes from a thread WITHOUT the GIL, so it read the frames of threads that went on
+# working, and a job that was only slow (a first visit on a busy PC) lost its worker: c0000005 in python312's dump_frame,
+# 2026-12-23; 6 of 6 test processes with 4 working threads. It stays as the second line, HUNG_NATIVE_S later: it is only
+# reached when our thread got no turn for that long, that is when one thread keeps the GIL and no frame changes.
+HUNG_NATIVE_S = 60.0
 
 
-def _arm_dump():
-    """faulthandler's stack dump after HUNG_DUMP_S, or False (off, or no stderr: pythonw)."""
-    if HUNG_DUMP_S <= 0:
-        return False
-    try:
+class _HungDump:
+    """The process's one watch over its running job (arm before it, disarm after it)."""
+
+    def __init__(self):
+        self._l = threading.Lock()
+        self._due = None                # monotonic time at which the running job's stacks are written
+        self._thread = None
+
+    def arm(self):
+        """False: off, or no stderr (pythonw)."""
+        if HUNG_DUMP_S <= 0:
+            return False
+        try:
+            import faulthandler
+            sys.stderr.fileno()
+            with self._l:
+                self._due = time.monotonic() + HUNG_DUMP_S
+                if self._thread is None or not self._thread.is_alive():
+                    self._thread = threading.Thread(target=self._run, daemon=True, name="hung-dump")
+                    self._thread.start()
+            faulthandler.dump_traceback_later(HUNG_DUMP_S + HUNG_NATIVE_S, repeat=False, file=sys.stderr)
+            return True
+        except Exception:
+            return False
+
+    def disarm(self):
+        with self._l:
+            self._due = None
+        try:
+            import faulthandler
+            faulthandler.cancel_dump_traceback_later()
+        except Exception:
+            pass
+
+    def _run(self):
+        """(never woken by arm: a job's time is at least HUNG_DUMP_S after its start, so a sleep of at most that long
+        from any moment ends before it)"""
+        while True:
+            with self._l:
+                due = self._due
+                left = HUNG_DUMP_S if due is None else due - time.monotonic()
+                if left <= 0:
+                    self._due = None    # (once a job)
+            if left > 0:
+                time.sleep(min(left, HUNG_DUMP_S))
+                continue
+            try:
+                self._write()
+            except Exception:           # (diagnostics only)
+                pass
+
+    @staticmethod
+    def _write():
+        """Every thread's stack to stderr in one piece, past sys.stderr's own lock (a hung thread may hold it)."""
         import faulthandler
-        sys.stderr.fileno()
-        faulthandler.dump_traceback_later(HUNG_DUMP_S, repeat=False, file=sys.stderr)
-        return True
-    except Exception:
-        return False
+        import tempfile
+        faulthandler.cancel_dump_traceback_later()
+        with tempfile.TemporaryFile() as fh:
+            faulthandler.dump_traceback(file=fh, all_threads=True)      # (holds the GIL from its first frame to its last)
+            fh.seek(0)
+            text = fh.read()
+        data = memoryview(b"Timeout (a job running for %d s, process %d)!\n" % (HUNG_DUMP_S, os.getpid()) + text)
+        fd = sys.stderr.fileno()
+        while data:
+            data = data[os.write(fd, data):]
+
+
+_hung_dump = _HungDump()
 
 
 def _call(fn, args, kwargs):
     """A job in the worker, then its memory ceiling (budget.maybe_shed: on a small machine a worker over it drops its
     caches between jobs); never during an idle shed (budget.JOB_LOCK), whose clock it starts again. A job still running
-    after HUNG_DUMP_S writes the worker's stacks (_arm_dump)."""
+    after HUNG_DUMP_S writes the worker's stacks (_HungDump)."""
     import budget
-    armed = _arm_dump()
+    armed = _hung_dump.arm()
     try:
         with budget.job_lock():
             try:
@@ -333,11 +396,7 @@ def _call(fn, args, kwargs):
                 return jobtrace.job(fn, args, kwargs)       # (BNGE_JOBTRACE: the same call, its run recorded)
             finally:
                 if armed:
-                    try:
-                        import faulthandler
-                        faulthandler.cancel_dump_traceback_later()
-                    except Exception:
-                        pass
+                    _hung_dump.disarm()
                 try:
                     budget.job_ended()
                     budget.maybe_shed()
