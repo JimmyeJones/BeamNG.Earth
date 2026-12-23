@@ -175,7 +175,9 @@ end
 local function player()
   local core = M.core()
   local st = core and core._state and core._state()
-  return st, st and st.player
+  -- (the car's place, also while the 3D map looks at another town: "Nearest" is for the car's tank, and the low fuel
+  -- prompt too; the map's right-click has "Nearest station from here" for the place looked at)
+  return st, st and (core._gpsPlayer and core._gpsPlayer() or st.player)
 end
 
 -- Nearest station for the car being driven (its kind: a charger for an electric car), the GPS set to it.

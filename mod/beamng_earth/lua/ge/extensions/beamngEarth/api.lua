@@ -136,6 +136,12 @@ function M.ready() return readyOf(state()) end
 ------------------------------------------------------------------------------------------
 -- where the player is
 
+-- The player's car (the camera without one): not the place the 3D map looks at (core._gpsPlayer).
+local function carOf(st)
+  local c = core()
+  return c and c._gpsPlayer and c._gpsPlayer() or st.player
+end
+
 -- The player (their car, or the free camera with no car) now, or nil before the world is there:
 --   lat, lon (degrees, WGS84), alt (m over the WGS84 ellipsoid), heading (degrees clockwise from true north: the car's
 --   direction; nil without a car), speed (m/s), ve, vn, vu (m/s east, north, up), camera (true: no car, the camera),
@@ -145,6 +151,7 @@ function M.pose()
   local st = state()
   local pl = st and st.player
   local a = st and st.anchor
+  if pl and core()._carFrame then a, pl = core()._carFrame() end     -- (the car's, also while the 3D map is far away)
   if not (pl and a and pl.lat and pl.lon) then return nil end
   local _, _, alt = a:worldToGeodetic(pl.x, pl.y, pl.z)
   -- the frame's north turns away from true north off the origin (anchor:northAt): velocity and heading turned back
@@ -176,7 +183,7 @@ function M.inTunnel(x, y, z)
   if not (amb and type(amb.inTunnel) == 'function') then return nil end
   if x == nil then
     local st = state()
-    local pl = st and st.player
+    local pl = st and carOf(st)
     if not (pl and pl.x and pl.y and pl.z) then return nil end
     x, y, z = pl.x, pl.y, pl.z + 1
   end
@@ -230,7 +237,7 @@ end
 -- lat, lon of the player now (nil before the world is there).
 function M.position()
   local st = state()
-  local pl = st and st.player
+  local pl = st and carOf(st)
   if pl and pl.lat and pl.lon then return pl.lat, pl.lon end
   return nil
 end
@@ -425,7 +432,7 @@ local function pointOr(x, y)
   x, y = tonumber(x), tonumber(y)
   if x and y then return x, y end
   local st = state()
-  local pl = st and st.player
+  local pl = st and carOf(st)
   if pl and pl.x and pl.y then return pl.x, pl.y end
   return nil
 end
