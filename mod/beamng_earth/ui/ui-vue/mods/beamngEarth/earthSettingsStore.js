@@ -6,6 +6,7 @@ import { ref, computed } from "vue"
 import { t, criticalText, confirmationShown, startLocalization, watchLocale, readyLocalization, number, readable } from "./i18n.js"
 export { startLocalization, watchLocale, readyLocalization, t as translateUI }
 import { restartView } from "./earthRestart.js"
+import { mapMessage } from "./mapMessages.js"
 import { consentNeeded, pendingActive } from "./airConsentView.js"
 
 // The settings the world server reads only when it starts (server/srvrestart.py): the page offers "Restart world server"
@@ -485,12 +486,22 @@ export const restart = computed(() => {
   const p = status.value.paths      // (the cache folder chosen for the next start: a restart takes it too)
   const more = p && p.cacheNext && p.cacheDir && p.cacheNext !== p.cacheDir ? [t('settings.downloadCacheFolder')] : []
   const v = restartView(status.value.restart, id => settingText(settingNames[id]), more, t)
-  return restartSent.value && !v.busy ? { ...v, show: true, level: "warn", note: restartSent.value } : v
+  return restartSent.value && !v.busy ? { ...v, show: true, level: "warn", note: mapMessage(restartSent.value) } : v
 })
+// Pressed twice: once. The second request was refused ("a restart is under way") and that line stayed on the page after
+// the restart had worked. A press counts for RESTART_ASK_MS (the poll shows the restart by then), a refusal ends it.
+const RESTART_ASK_MS = 3000, RESTART_ERROR_MS = 30000
+let restartAskedAt = -Infinity, restartErrorAt = 0
 export function restartServer() {
+  if (restart.value.busy || Date.now() - restartAskedAt < RESTART_ASK_MS) return
+  restartAskedAt = Date.now()
   restartSent.value = ""
   engineLua("beamngEarth_settings and beamngEarth_settings.uiRestartServer and beamngEarth_settings.uiRestartServer() or nil", res => {
-    if (!res || !res.ok) restartSent.value = (res && res.error) || t('settings.modUnavailableLower')
+    if (!res || !res.ok) {
+      restartSent.value = (res && res.error) || t('settings.modUnavailableLower')
+      restartAskedAt = -Infinity
+      restartErrorAt = Date.now()
+    }
     refresh()
   })
 }
@@ -512,7 +523,7 @@ export function openLink(url) {
 
 export function openUpdate() {
   const url = update.value && update.value.url
-  if (url) engineLua(`openWebBrowser(${JSON.stringify(url)})`)
+  if (url) openLink(url)      // (a GitHub page: the game's own openWebBrowser refuses it)
 }
 
 export function fmt(v, digits) {
@@ -580,6 +591,7 @@ export function applyState(state) {
   if (!state) return
   if (state.settings && Date.now() - lastWriteAt > 1000) config.value = { ...defaultSettings, ...state.settings }
   if (state.status) status.value = state.status
+  if (restartSent.value && Date.now() - restartErrorAt > RESTART_ERROR_MS) restartSent.value = ""     // (as srvrestart FAILED_S)
   const c = status.value.cache
   if (cacheBusy.value && c && c.clears > cacheClearsAt) { // the server's answer to our clear
     cacheBusy.value = false
@@ -615,12 +627,17 @@ export function pathNote(item) {
 }
 
 export function sendPath(item, pick, text) {
+  if (pathBusy.value) return            // (a second press before the answer opened nothing but an error)
+  pathBusy.value = item.what
+  pathPick.value = pick
+  pathSentAt = Date.now()
   pathMsg.value = { ...pathMsg.value, [item.what]: null }
   pathAnswers = (status.value.paths && status.value.paths.answers) || 0
   const script = `beamngEarth_settings and beamngEarth_settings.uiPathSet(${JSON.stringify(item.what)}, ${pick ? "true" : "false"}, ${JSON.stringify(text || "")}) or nil`
   engineLua(script, res => {
-    if (res && res.ok) { pathBusy.value = item.what; pathPick.value = pick; pathSentAt = Date.now() }
-    else pathMsg.value = { ...pathMsg.value, [item.what]: { ok: false, text: (res && res.error) || t('settings.modUnavailableLower') } }
+    if (res && res.ok) return
+    pathBusy.value = ""
+    pathMsg.value = { ...pathMsg.value, [item.what]: { ok: false, text: mapMessage(res && res.error) || t('settings.modUnavailableLower') } }
   })
 }
 
@@ -739,7 +756,7 @@ export function confirmClearCache(root) {
   engineLua("beamngEarth_settings and beamngEarth_settings.uiCacheClear() or nil", res => {
     if (!res?.ok) {
       cacheBusy.value = false
-      cacheResult.value = (res && res.error) || t('settings.modUnavailableLower')
+      cacheResult.value = mapMessage(res && res.error) || t('settings.modUnavailableLower')
     }
   })
 }

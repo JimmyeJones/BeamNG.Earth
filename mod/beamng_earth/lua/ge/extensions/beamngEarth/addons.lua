@@ -44,6 +44,7 @@ local consent = nil           -- id -> the author the player agreed to
 local clock, serial = 0, 0
 local reloadAt = nil          -- clock at which the UI is reloaded (a mod with UI files changed)
 local adding = nil            -- Add from GitHub: { state = 'progress' | 'done' | 'error', text, id }
+local wanted = nil            -- the add-on whose details were asked for last (asked again after a lost connection)
 local optKnown = {}           -- id -> the option values the mods last saw (the addonOptions event)
 
 -- (fields: the tests replace them)
@@ -107,7 +108,9 @@ function M.request(refresh)
 end
 
 function M.requestDetail(id, refresh)
-  if type(id) ~= 'string' or not net.isConnected() then return false end
+  if type(id) ~= 'string' then return false end
+  wanted = id
+  if not net.isConnected() then return false end
   net.send({ type = 'addon_detail', id = id, refresh = refresh == true })
   return true
 end
@@ -193,6 +196,24 @@ function M.forget(id)
   if not net.isConnected() then return false, 'the BeamNG.Earth app is not connected' end
   net.send({ type = 'addon_forget', id = id })
   return true
+end
+
+-- The server went (a restart, the app closed): what it was doing for us gets no answer any more, and its "progress" kept
+-- the add-on's buttons off until the game was started again. The list (which program runs, which is installed) and the
+-- open add-on's details are asked again once there is a server. A hand-over waiting for the game's mod manager goes on.
+function M.onDisconnect()
+  local ours = {}
+  for _, job in ipairs(queue) do ours[job.id] = true end
+  for id, s in pairs(status) do
+    if s.state == 'progress' and not ours[id] then
+      setStatus(id, 'error', 'The BeamNG.Earth app was disconnected before this finished: try it again.')
+    end
+  end
+  if adding and adding.state == 'progress' then
+    adding = { state = 'error', text = 'The BeamNG.Earth app was disconnected before this finished: try it again.' }
+    serial = serial + 1
+  end
+  listAsked = false
 end
 
 ------------------------------------------------------------------------------------------
@@ -421,7 +442,7 @@ end
 
 -- { addons = [card + active (the mod manager's), consented, status], error, asked, connected, mp, serial }
 function M.uiState()
-  if not listAsked then M.request(false) end
+  if not listAsked and M.request(false) and wanted and not details[wanted] then M.requestDetail(wanted, false) end
   local mm = M.modmanager()
   local out = {}
   for _, a in ipairs(list or {}) do
@@ -444,7 +465,7 @@ function M.uiDetail(id) return details[id] end
 
 function M.reset()
   list, listError, listAsked, details, status, queue, checks, consent, serial = nil, nil, false, {}, {}, {}, {}, nil, 0
-  reloadAt, adding, optKnown = nil, nil, {}
+  reloadAt, adding, optKnown, wanted = nil, nil, {}, nil
 end
 
 return M

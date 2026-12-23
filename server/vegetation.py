@@ -2666,8 +2666,14 @@ class Tracker:
 
     def forget(self):
         """The mod has none of the tiles sent (its level loaded again, earthd Connection.forget_world): every one is
-        wanted again (those building land as new ones)."""
-        self.sent = set()
+        wanted again. The builds in flight land unwanted, as after drop_all: one that ended before the new level's
+        first anchor was sent to a mod with nothing to place it in, and counted as sent: trees missing until the car
+        had driven away and back."""
+        self.epoch += 1
+        for f in list(self.futs.values()):
+            f.cancel()
+        self.futs, self.building = {}, set()
+        self.sent, self.redo = set(), set()
         self.aid = None
         self._gate = None
 

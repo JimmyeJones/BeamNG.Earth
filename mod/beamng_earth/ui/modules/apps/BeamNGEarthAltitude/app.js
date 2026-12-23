@@ -53,10 +53,12 @@ angular.module('beamng.apps')
       scope.alt = '-'
       scope.agl = '-'
       scope.vs = ''
-      var busy = false
+      // (one question at a time; one whose answer was lost, a Lua reload, is given up after 5 s: the app stood still)
+      var busy = false, askedAt = 0
       var poll = function () {
-        if (busy) return
+        if (busy && Date.now() - askedAt < 5000) return
         busy = true
+        askedAt = Date.now()
         bngApi.engineLua(LUA, function (r) {
           busy = false
           scope.$evalAsync(function () {

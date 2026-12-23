@@ -37,7 +37,7 @@
                    @focus="typing(true)" @blur="typing(false)" @keydown.stop @keydown.enter="saveView" />
             <button class="map-btn small" @click="saveView">{{ t('map3d.save') }}</button>
           </div>
-          <div v-if="placesMsg" class="panel-empty">{{ placesMsg }}</div>
+          <div v-if="placesMsg" class="panel-empty">{{ mapMessage(placesMsg) }}</div>
           <div class="panel-sub">{{ t('map3d.saved') }}</div>
           <div v-for="p in savedPlaces" :key="'p' + p.id" class="panel-item">
             <div class="item-text" @click="goPlace(p)"><div class="item-name">&#9733; {{ p.name }}</div>
@@ -80,7 +80,7 @@
     <div v-if="ms.gps" class="gps-stack" @mousedown.stop>
       <div class="gps-chip">
         <div class="gps-chip-row">
-          <span>{{ t('map3d.routeDestination', { ms: ms.gps.name || fmt(ms.gps.lat, ms.gps.lon) }) }}</span>
+          <span class="gps-name" :title="ms.gps.name || ''">{{ t('map3d.routeDestination', { ms: ms.gps.name || fmt(ms.gps.lat, ms.gps.lon) }) }}</span>
           <span v-if="ms.gps.planning" class="gps-dist">{{ t('map3d.planningRoute') }}</span>
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
             v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
@@ -115,7 +115,7 @@
     <div v-if="target" class="confirm" @mousedown.stop>
       <div class="confirm-title">{{ t('map3d.teleportHere2') }}</div>
       <div class="confirm-where">{{ fmt(target.lat, target.lon) }}</div>
-      <div v-if="ms.cannotGo" class="confirm-warn">{{ ms.cannotGo }}</div>
+      <div v-if="ms.cannotGo" class="confirm-warn">{{ mapMessage(ms.cannotGo) }}</div>
       <div v-if="msg" class="confirm-warn">{{ mapMessage(msg) }}</div>
       <div class="confirm-btns">
         <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ criticalText("map3d.teleport", "Teleport") }}</button>
@@ -238,7 +238,7 @@ function saveView() {
   const text = `${st.value.lat.toFixed(6)}, ${st.value.lon.toFixed(6)}`
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlaceAdd and beamngEarth_settings.uiPlaceAdd(${luaStr(name)}, ${luaStr(text)}) or nil`, res => {
     loadPlaces(res)
-    if (res && res.ok !== false) { placesMsg.value = `Saved "${name}"`; saveName.value = "" }
+    if (res && res.ok !== false) { placesMsg.value = notice("map.saveSuccess"); saveName.value = "" }
   })
 }
 // the screen's GPS buttons: a route to the view's target (map3d.gpsHere: a plain destination) / none; both through the
@@ -411,7 +411,10 @@ const height = computed(() => {
   const d = st.value.dist || 0
   const up = d * Math.sin(st.value.pitch || 0.9)
   const mi = up / 1609.344
-  const distance = mi >= 0.5 ? `${number(mi, mi < 10 ? 1 : 0)} mi` : `${number(Math.round(up * 3.28084))} ft`
+  const metric = !!(ms.value.metric || (ms.value.gps && ms.value.gps.metric))      // (the game's length unit: fmtMiles)
+  const distance = metric
+    ? (up >= 1000 ? `${number(up / 1000, up < 10000 ? 1 : 0)} km` : `${number(Math.round(up))} m`)
+    : mi >= 0.5 ? `${number(mi, mi < 10 ? 1 : 0)} mi` : `${number(Math.round(up * 3.28084))} ft`
   return t("map3d.heightAbove", { distance })
 })
 
@@ -669,6 +672,8 @@ onUnmounted(() => {
   background: rgba(15, 18, 22, 0.88); border: 1px solid #2a3a4a; border-radius: 5px;
 }
 .gps-chip-row { display: flex; gap: 8px; align-items: center; }
+.gps-name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gps-chip-row .map-btn, .gps-dist { white-space: nowrap; }
 .gps-dist { color: #9fd3ff; }
 .gps-warn { color: #ffb08a; font-size: 12px; }
 .confirm {

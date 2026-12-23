@@ -252,4 +252,29 @@ T.check(A.setOptions('truck', { port = 47900 }) and last('addon_options').values
 T.check(A.optionValues('nope') == nil, 'no such add-on: nil')
 _G.beamngEarth_api = nil
 
+-- the server gone in the middle of something: nothing answers that any more, so it is said and the buttons are free again;
+-- the list and the open add-on's details are asked again from the next server; a hand-over of the game's own goes on
+A.onMessage({ type = 'addons', addons = {
+  { id = 'truck', kind = 'beamng-mod', file = 'truck-mod.zip', author = 'MadMerick01', installed = true },
+  { id = 'prog', kind = 'companion', author = 'Somebody', installed = true } } })
+A.onMessage({ type = 'addon_status', id = 'prog', state = 'progress', text = 'Downloading', done = 1, total = 2 })
+A.add('github.com/some/thing')
+ready = false
+A.manage('truck', 'disable')
+A.requestDetail('prog', false)
+connected = false
+A.onDisconnect()
+local function card(id) for _, c in ipairs(A.uiState().addons) do if c.id == id then return c end end end
+T.check(card('prog').status.state == 'error' and card('prog').status.text:match('disconnected'), 'a download the server did: ended, said')
+T.check(A.uiState().adding.state == 'error', 'Add from GitHub: ended, said')
+T.check(card('truck').status.state == 'progress', 'the game\'s own hand-over goes on')
+sent = {}
+connected = true
+A.uiState()
+T.check(last('addons_list') ~= nil, 'the next server is asked for the list')
+T.check(last('addon_detail') and last('addon_detail').id == 'prog', 'and for the details still missing')
+sent = {}
+A.uiState()
+T.check(#sent == 0, 'once')
+
 T.done('test_addons')

@@ -1574,6 +1574,7 @@ local function onMessage(msg)
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
     setStatus('Connected to companion server', "settings.status.connected")
   elseif t == '_disconnected' then
+    if net.isCurrent(msg) then M._addons.onDisconnect() end
     -- (only this connection's: an earlier one's, queued behind tiles while the game reconnected in the menu and handled
     -- when the level drained that queue, discarded the new connection's checked offer, Codex r2 P3 on #1484)
     if net.isCurrent(msg) then M._forgetCheckedOffer() end
