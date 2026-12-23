@@ -3214,7 +3214,7 @@ _COMPUTED = (
 
 def _caught(e):
     """In a handler that goes on with a fallback ("... rather than no grading"): pools.Abandoned goes on up (a job of
-    a place the player left is never planned on). Any other error makes what is built on the fallback short
+    a place the player left is never planned on), and a thread pool closed by the process's end becomes it. Any other error makes what is built on the fallback short
     (revisit.fault: not kept for later visits, made again), whatever its type: a malformed survey array raises a
     ValueError or IndexError deep in a kernel as readily as a failed read raises an OSError, and a fallback kept as
     complete would stay after the source was repaired. Only the few errors of _COMPUTED, in a making that read
@@ -3222,6 +3222,10 @@ def _caught(e):
     short, a place with one would never be kept, which costs speed and never a wrong world."""
     if type(e).__name__ == "Abandoned":
         raise e
+    import mapdata
+    if mapdata.executor_closed(e):      # (the process ends under this plan, blockworker._finish_plans: nothing is
+        import pools                    # planned on without what it could not read; whoever needs the cell plans it)
+        raise pools.Abandoned() from e
     import revisit
     st = getattr(_MAKING, "stack", None) or revisit._stack()
     clean = not (st and (st[-1].n or st[-1].lidar))

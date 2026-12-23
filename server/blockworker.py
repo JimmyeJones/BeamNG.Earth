@@ -17,6 +17,7 @@ from contextlib import ExitStack
 from pathlib import Path
 import tempfile
 import collections
+import contextlib
 import json
 import math
 import logging
@@ -487,6 +488,7 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     xproc.PRIORITY = nice
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
     _s.regional_poles = regional_poles
+    finish_plans_at_end()
     # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
     # this one's optional inputs; the disk key carries them too, _square_disk)
     _ground_changed()
@@ -637,18 +639,75 @@ def _wait_process(pid):
 PARENT_POLL_S = 2.0
 
 
+# --- a worker process's end ------------------------------------------------------------------------------------------
+# A worker ends once its jobs are done and its pool was replaced (memwatch's rotation, tasks_per_child, a stopped
+# burst). Its own threads may still be planning cells then (_warm_loop's "roads-ahead", plan_ahead's "block-plans"), and
+# the interpreter closes the process's thread pools under them: "cannot schedule new futures after shutdown", the plans
+# lost, and the processes waiting for them (up to 58 s, Norfolk's first load, 2026-12-22) begin them again. So the
+# worker's end waits for the plans begun, and none is begun any more (tests/test_worker_end.py).
+PLANS_END_S = 180.0         # s a worker's end waits for them at most (a slow connection's cell: up to ~2 minutes)
+_plans_cv = threading.Condition()
+_plans_begun = [0]
+_ending = threading.Event()
+
+
+@contextlib.contextmanager
+def _planning():
+    """A plan of this process's own threads: True while it runs, False when the process is ending (begin nothing)."""
+    with _plans_cv:
+        ok = not _ending.is_set()
+        _plans_begun[0] += ok
+    try:
+        yield ok
+    finally:
+        if ok:
+            with _plans_cv:
+                _plans_begun[0] -= 1
+                _plans_cv.notify_all()
+
+
+def finish_plans_at_end():
+    """init: _finish_plans before anything else of this process's end (multiprocessing's finalizers run before the
+    thread pools are closed, the highest priority first)."""
+    from multiprocessing import util
+    util.Finalize(None, _finish_plans, exitpriority=1000)
+
+
+def _finish_plans():
+    """The process ends: no plan begun from now on, those begun waited for (PLANS_END_S; not while the server itself
+    stops). One given up on ends as abandoned at its next use of a closed pool (grading._caught)."""
+    import budget
+    t0 = time.monotonic()
+    with _plans_cv:
+        _ending.set()
+        n = _plans_begun[0]
+        while _plans_begun[0] and time.monotonic() - t0 < PLANS_END_S and not budget.server_stopping():
+            _plans_cv.wait(0.5)
+        left = _plans_begun[0]
+    if n:
+        log.info("worker %d ends: waited %.1f s for the road plans it had begun (%d%s)", os.getpid(),
+                 time.monotonic() - t0, n, f", {left} given up" if left else "")
+
+
 WARM_RECHECK_S = 1.0        # s between _warm_loop's looks at the cells other processes were planning
 _BUILDING = [0]             # blocks being built in this process now (build)
 _FIRST = [0]                # a first block's cells being planned in this process now (plan_first)
 
 
 def _read_warm(warm_q):
+    import budget
     if isinstance(warm_q, str):     # (BNE_V2_HOST: the latest list in a file, v2host.WarmBoard)
         return _read_warm_board(warm_q)
     while True:
         try:
             aid, lat, lon, keys, *rest = warm_q.get()
         except (EOFError, OSError):
+            return
+        if keys and budget.retired():   # (its pool was replaced: the list is the new process's, on the same queue)
+            try:
+                warm_q.put_nowait((aid, lat, lon, keys, *rest))
+            except Exception:           # (full: newer lists are in it)
+                pass
             return
         try:
             while True:         # only the latest list matters
@@ -715,6 +774,7 @@ def _warm_next(want, read_only):
 def _warm_loop():
     # (its own cancel check: the process-wide one is the running job's, of a place a teleport may have left)
     xproc.set_thread_cancel(lambda: False)
+    import budget
     while True:
         with _s.cv:
             job = None
@@ -727,9 +787,14 @@ def _warm_loop():
                     # (the cells other processes are planning now are looked at again: no pose may come to say so)
                     # ... nor that this process's block is built: the cells left are planned here then)
                     _s.cv.wait(WARM_RECHECK_S if _FIRST[0] > 0 or any(not g.planned(k) for g, k in _s.want) else None)
+        if budget.retired():            # (its pool was replaced: it only finishes its jobs, the new process plans ahead)
+            return
         try:
             t0 = time.perf_counter()
-            job[0].warm(job[1])
+            with _planning() as ok:
+                if not ok:
+                    return
+                job[0].warm(job[1])
             log.debug("road plans ahead: %s in %.2f s", job[1], time.perf_counter() - t0)
         except pools.Abandoned:
             log.debug("road plans ahead for %s: abandoned (a teleport left its place)", job[1])
@@ -812,8 +877,9 @@ def plan_ahead(g, frame, cx, cy, half):
 
     def run():
         try:
-            with budget.raised(up):
-                g.prepare(np.asarray(la), np.asarray(lo))
+            with _planning() as ok, budget.raised(up):
+                if ok:
+                    g.prepare(np.asarray(la), np.asarray(lo))
         except Exception as e:      # the builder plans them itself then
             log.debug("plans ahead of block (%s, %s): %s: %s", cx, cy, type(e).__name__, e)
     if jobtrace.ON:     # (BNGE_JOBTRACE: its plan waits count for the job that started it; tq420 S0)

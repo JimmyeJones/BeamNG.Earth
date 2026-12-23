@@ -14655,7 +14655,8 @@ async def main_async(args, restart=None):
                         "server", server.root)
     server.photo_pool = photo_pool
     # the whole server held to its RAM limit (memwatch.py: caches dropped, a pool's processes replaced)
-    memwatchmod.register(*[m for p in [p for p, _q in block_pools] + [photo_pool, far_pool, road_pool, far_bld_pool]
+    memwatchmod.register(*[m for p in [p for p, _q in block_pools] + [photo_pool, far_pool, road_pool, far_bld_pool,
+                                                                      late_pool]
                            for m in (poolsmod.members(p) if isinstance(p, poolsmod.SlotPool) else [p])])
     memwatchmod.start()
     if jobtrace.ON:     # (BNGE_JOBTRACE: this process's memory census, a "mem" record every jobtrace.CENSUS_S)
@@ -14874,6 +14875,7 @@ async def main_async(args, restart=None):
     try:
         await serve(srv, server, restart)
     finally:
+        budget.say_stopping()           # (the workers' ends wait for no plan any more: blockworker._finish_plans)
         if port_file is not None:
             port_file.cancel()
             await asyncio.gather(port_file, return_exceptions=True)     # (not written again after this)

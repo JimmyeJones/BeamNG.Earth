@@ -461,6 +461,7 @@ def _loop():
                 pools = [rp for p in _pools for rp in _respawning(p)]
                 bursts = [q for q in (getattr(p, "local", p) for p in _pools) if hasattr(q, "stop_burst")]
             mbs, total = measure()
+            budget.tree_sync(mbs)
             w.step(mbs, total, _avail_mb(), pools, bursts)
         except Exception as e:      # (never let the watchdog die)
             log.debug("memwatch: %s: %s", type(e).__name__, e)
