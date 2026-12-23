@@ -13475,7 +13475,9 @@ class TunnelProfiles(BridgeProfiles):
                                                                        and np.asarray(olds[k], bool).all())),
                                    k in last_resort)
             out.append(floor)
-        if tubejoins.ON and lower is None and not underwater_floors and len(comp) > 1:
+        # (bores solved each on its own, subsea._apart, leave the dry ones beside them their joints)
+        if tubejoins.ON and lower is None and len(comp) > 1 and \
+                (not underwater_floors or getattr(underwater_floors, "apart", False)):
             keys = [k for k in comp if k in shut]
             tips = np.array([q for lns in (ground or {}).values() for ln in lns if len(ln) >= 2
                              for q in np.asarray(ln, np.float64).reshape(-1, 2)[[0, -1]]] or [(np.inf, np.inf)])
