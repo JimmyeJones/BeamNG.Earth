@@ -329,6 +329,41 @@ class MergeAfterLidarTest(unittest.TestCase):
             self.assertGreater(self.run_merge(), 0.3, "(the case the rule is for)")
 
 
+@unittest.skipUnless(NATIVE, "earthfast 105 (deck_end_joins, deck_gaps)")
+class MeasuredApartTest(unittest.TestCase):
+    """Decks of one layer the lidar measured far apart are not one deck (roads._measured_apart): the Brooklyn Bridge's
+    roadway, 25 m up, lifted the ramp to FDR Drive beside it from 9 m to 18.7 m, into the two ramps crossing over it."""
+
+    X = np.arange(0.0, 201.0, 4.0)
+
+    def pair(self, dz, dy=12.0):
+        low = np.c_[self.X, np.zeros(len(self.X))]
+        return [low, low + [0.0, dy]], [np.full(len(low), 9.0), np.full(len(low), 9.0 + dz)]
+
+    def test_a_low_ramp_is_not_lifted_to_a_high_deck_beside_it(self):
+        lines, zs = self.pair(16.0, 9.0)
+        old = roads._merge_overlaps(lines, zs, [13.0, 13.0], [1.0, 1.0])
+        self.assertGreater(float(old[0].max()), 12.0, "(the case the rule is for)")
+        apart = roads._measured_apart(lines, zs, [True, True], [(0, 1), (2, 3)], [1.0, 1.0])
+        self.assertEqual(apart, {(0, 1), (1, 0)})
+        out = roads._merge_overlaps(lines, zs, [13.0, 13.0], [1.0, 1.0], apart=apart)
+        for a, b in zip(out, zs):
+            np.testing.assert_allclose(a, b)
+
+    def test_only_measured_decks_of_a_level_far_apart_everywhere(self):
+        far, near, free = self.pair(16.0), self.pair(3.0), [(0, 1), (2, 3)]
+        for what, (lines, zs), seen, ends, lv in (
+                ("near in height", near, [True, True], free, [1.0, 1.0]),
+                ("one inferred", far, [True, False], free, [1.0, 1.0]),
+                ("meeting at a joint", far, [True, True], [(0, 1), (1, 2)], [1.0, 1.0]),
+                ("other levels", far, [True, True], free, [1.0, 2.0]),
+                ("out of reach", self.pair(16.0, 60.0), [True, True], free, [1.0, 1.0])):
+            self.assertEqual(roads._measured_apart(lines, zs, seen, ends, lv), set(), what)
+        lines, zs = far
+        zs[1] = np.linspace(9.0, 25.0, len(self.X))         # (a fork: together at one end)
+        self.assertEqual(roads._measured_apart(lines, zs, [True, True], free, [1.0, 1.0]), set())
+
+
 @unittest.skipUnless(NATIVE, "earthfast deck_blend")
 class RejoinTest(unittest.TestCase):
     """After the lidar's overlap merge the parts of a deck meeting end to end meet at one height again (roads._rejoin):
