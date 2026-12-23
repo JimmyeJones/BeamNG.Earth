@@ -36,6 +36,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Without internet, distant ground near an airport now appears in full detail even when the height data around the runway was never downloaded: only the smoothing of the ground round that runway is left out until the data is there. The first visit could leave that data out when the list of runways arrived too late. Not tested in the game yet.
 - A piece of distant ground that cannot be built (for example without internet, when a part of its data was never downloaded) is tried again after 2 seconds, then after longer and longer pauses, instead of again and again without a pause; and it is now tried again even when you stand still. Not tested in the game yet.
 - One failed request while BeamNG.Earth starts can no longer leave part of it on last week's map data while the rest uses this week's: the whole session now uses one version. Not tested in the game yet.
 - Playing without internet: places you have visited keep their roads, buildings and other map data. The data was on your disk, but without a connection BeamNG.Earth could not tell which version it was and left it out whenever something had to be built again (for example after an update). Not tested in the game yet.

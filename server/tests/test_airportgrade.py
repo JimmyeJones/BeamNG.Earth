@@ -347,6 +347,26 @@ class NoMemoFailureTest(unittest.TestCase):
             return b.inputs_complete
         self._check(run)
 
+    def test_a_missing_tile_leaves_the_airport_out_for_now(self):
+        """A tile round the runway not to be had (offline, never downloaded) raised out of apply: a far tile that had all
+        its own ground was never built. The ground stays the DEM's, short, and the group is planned once it is there."""
+        class Dem(FaultyDem):
+            def sample(self, *a, **k):
+                if self.bad:
+                    raise airportgrade.demmod.DemUnavailable("DEM tile 15/1/1: offline")
+                return super().sample(*a, **k)
+        dem = Dem()
+        ag = airportgrade.AirportGrader(self.db, dem)
+        z = dem.fn(self.la, self.lo)
+        with revisit.scope() as b:
+            np.testing.assert_array_equal(ag.apply(self.la, self.lo, z), z)
+        self.assertFalse(b.inputs_complete)
+        dem.bad = False
+        self.now[0] += airportgrade.demmod.SHORT_RETRY_S + 1.0
+        with revisit.scope() as b:
+            self.assertFalse(np.array_equal(ag.apply(self.la, self.lo, z), z))
+        self.assertTrue(b.inputs_complete)
+
     def test_in_a_bare_thread(self):
         import threading
 

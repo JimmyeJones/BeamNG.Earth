@@ -221,12 +221,21 @@ class AirportGrader:
         # process's (revisit._uncovered). Kept whole only when nothing it read was short.
         with revisit.scope(local=True) as b:
             try:
-                surf = airportsmooth.Surface(group, raw)
-            except airportsmooth.GridTooLarge as e:     # (a pure function of the rows: the same in every process)
-                log.warning("airports: no smoothing for %s: %s", ", ".join(sorted({r.airport_ident for r in group})), e)
-                surf = None
-            ground = raw if surf is None else (lambda la, lo: surf.apply(la, lo, raw(la, lo)))
-            p = runwaygeom.plan_group(group, ground)                    # (fitted on the smoothed ground)
+                try:
+                    surf = airportsmooth.Surface(group, raw)
+                except airportsmooth.GridTooLarge as e:     # (a pure function of the rows: the same in every process)
+                    log.warning("airports: no smoothing for %s: %s",
+                                ", ".join(sorted({r.airport_ident for r in group})), e)
+                    surf = None
+                ground = raw if surf is None else (lambda la, lo: surf.apply(la, lo, raw(la, lo)))
+                p = runwaygeom.plan_group(group, ground)                # (fitted on the smoothed ground)
+            except demmod.DemUnavailable as e:
+                # (a tile round the runway not to be had, say offline and never downloaded: no airport ground for now,
+                # short. Raised, it took every tile the group reaches with it, a far tile km away that had all its own
+                # ground)
+                log.info("airports: %s: %s", ", ".join(sorted({r.airport_ident for r in group})), e)
+                p, surf = [], None
+                revisit.fault()
         short = None if b.inputs_complete else _clock()
         with self._lock:
             self._plans[key] = (p, surf, short)
