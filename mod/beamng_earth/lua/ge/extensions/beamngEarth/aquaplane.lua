@@ -89,15 +89,8 @@ local timer, sinceSend = 0, 0
 local lastCmd, lastId = nil, nil
 M.sends = 0
 
--- Is vehicle id this player's own (single player: yes; BeamMP: MPVehicleGE.isOwn)?
-local function own(id)
-  local mp = rawget(_G, 'MPVehicleGE')
-  if type(mp) == 'table' and type(mp.isOwn) == 'function' then
-    local ok, v = pcall(mp.isOwn, id)
-    return ok and v == true
-  end
-  return true
-end
+-- Is vehicle id this player's own (simhold.ownId)?
+local function own(id) return require('beamngEarth/simhold').ownId(id) end
 
 local function send(veh, cmd)
   if veh then

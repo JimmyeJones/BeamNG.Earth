@@ -51,15 +51,8 @@ function M.within(recs, ax, ay, r, toXY)
   return out
 end
 
--- Is the game vehicle id this player's (single player: yes; BeamMP: MPVehicleGE.isOwn)?
-local function own(id)
-  local mp = rawget(_G, 'MPVehicleGE')
-  if type(mp) == 'table' and type(mp.isOwn) == 'function' then
-    local ok, v = pcall(mp.isOwn, id)
-    return ok and v == true
-  end
-  return true
-end
+-- Is the game vehicle id this player's (simhold.ownId)?
+local function own(id) return require('beamngEarth/simhold').ownId(id) end
 
 -- Is vehicle id coupled (a trailer, the car pulling it) to the active car aid? (core_trailerRespawn's train head)
 local function inTrain(id, aid)

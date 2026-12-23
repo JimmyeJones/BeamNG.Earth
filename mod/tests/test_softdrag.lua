@@ -85,6 +85,13 @@ T.check(braked > 0 and D.active(), 'BeamMP: our own car is braked')
 braked = 0
 for i = 31, 60 do D.update(car(2), box, 1000, i / 60) end
 T.check(braked == 0 and not D.active(), 'BeamMP: another player\'s car is left alone, no slow-down line')
+-- BeamMP's mod loaded, no session joined: isOwn is false for every car (its onVehicleSpawned does nothing then)
+MPVehicleGE = { isOwn = function() return false end, getVehicles = function() return {} end }
+MPCoreNetwork = { isMPSession = function() return false end }
+D.setEnabled(true); D.reset()
+for i = 1, 30 do D.update(car(1), box, 1000, i / 60) end
+T.check(braked > 0 and D.active(), 'single player with BeamMP loaded: our car is braked')
+D.setEnabled(false)
 MPVehicleGE = nil
 D.reset()
 MPCoreNetwork = nil
