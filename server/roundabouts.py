@@ -25,6 +25,7 @@ PLANTER_H = 0.17        # m: its curb, the bed raised over the apron
 PLANTER_MIN_M = 1.2     # m the planting keeps inside (else the apron reaches the middle)
 OUTER_W = 0.6           # m: the outer curb's band
 OUTER_H = 0.15
+OUTER_EDGE_M = 0.05     # m past the ring's edge the curb's middle line lies (a sidewalk's curb on the edge itself)
 OUTER_STEP_M = 1.0      # m between the samples that decide where an entry blocks the curb
 OUTER_CLEAR_M = 3.0     # m past an entry road's edge the curb leaves the ring (its corner radius begins)
 OUTER_JOIN_M = 4.0      # m out from the ring's edge along an entry's edge the corner radius ends: roads.py's sidewalks start there
@@ -120,9 +121,18 @@ def _dist_to_line(points, line):
 
 
 def outer_curbs(found, roads_list, offset, densify):
-    """[run (k, 3)] of the curb along the outside of one roundabout's ring (counter-clockwise: its outside is the right of
-    the way), between the entries, in towns only (an approach with sidewalks round it). found: islands.find's result;
-    roads_list: the tile's [(fid, spec, pts, lon)]; offset, densify: roads' helpers. A run's z is the loop's mean."""
+    """[run (k, 3)] of the curb along the outside of one roundabout's ring (outer_runs), the curb's middle line."""
+    return [r for r, _w in outer_runs(found, roads_list, offset, densify)]
+
+
+def outer_runs(found, roads_list, offset, densify, walk_of=None):
+    """[(run (k, 3), width m)] of the curb along the outside of one roundabout's ring (counter-clockwise: its outside is the
+    right of the way), between the entries, in towns only (an approach with sidewalks round it). found: islands.find's result;
+    roads_list: the tile's [(fid, spec, pts, lon)]; offset, densify: roads' helpers. A run's z is the loop's mean.
+    walk_of(fid, spec, side) -> the width of that road's sidewalk on that side of its geometry, 0 for none: a run at whose
+    end one starts is a sidewalk that wide (its middle line), joining it: before, the entries' sidewalks ended OUTER_JOIN_M
+    short of the ring with only the curb going on (tester, 2026-12-21, 37.1160,-79.7197). Where the slab would fold in a
+    tight corner, or without walk_of, the curb's OUTER_W."""
     if not enabled() or not found.get("round"):
         return []
     poly = np.asarray(found["poly"], np.float64)
@@ -132,7 +142,7 @@ def outer_curbs(found, roads_list, offset, densify):
         return []
     c = poly.mean(0)
     reach = float(np.max(dnp.hypot(*(poly - c).T))) + hw + OUTER_NEAR_M
-    others = []
+    others, whose = [], []                      # (whose: each entry's road, and 1 where its geometry leads out)
     for fid, sp, pts, _l in roads_list:
         if fid in ring_ids or getattr(sp, "kind", "paved") != "paved":
             continue
@@ -140,17 +150,19 @@ def outer_curbs(found, roads_list, offset, densify):
         if len(xy) < 2 or float(np.min(dnp.hypot(*(xy - c).T))) > reach:
             continue
         # (from the ring out: the end nearer the loop's middle first)
-        xy = xy if dnp.hypot(*(xy[0] - c)) <= dnp.hypot(*(xy[-1] - c)) else xy[::-1]
-        others.append((xy, sp.width / 2.0, bool(getattr(sp, "urban", False))))
+        out_ = bool(dnp.hypot(*(xy[0] - c)) <= dnp.hypot(*(xy[-1] - c)))
+        others.append((xy if out_ else xy[::-1], sp.width / 2.0, bool(getattr(sp, "urban", False))))
+        whose.append((fid, sp, 1 if out_ else -1))
     if not any(u for _, _, u in others):
         return []                               # no town round it: the asphalt meets the verge, as it does
     closed = np.vstack([poly[-1:], poly, poly[:2]])
-    edge = offset(closed, -(hw + 0.05))[1:-1]       # right of a counter-clockwise loop: outwards
+    edge = offset(closed, -(hw + OUTER_EDGE_M))[1:-1]       # right of a counter-clockwise loop: outwards
     edge = np.vstack([edge, edge[:1]])
     line = densify(np.column_stack([edge, np.zeros(len(edge))]), spacing=OUTER_STEP_M)[:, :2]
     blocked = np.zeros(len(line), bool)
     who = np.full(len(line), -1)                    # the entry that blocks a point (the one it is nearest to the edge of)
     best = np.full(len(line), np.inf)
+    radius = float(np.mean(dnp.hypot(*(poly - c).T)))
     for k, (xy, h, _u) in enumerate(others):
         gap = _dist_to_line(line, xy) - (h + OUTER_CLEAR_M)
         hit = (gap < 0) & (gap < best)
@@ -179,6 +191,12 @@ def outer_curbs(found, roads_list, offset, densify):
             continue
         if blocked.any():
             ahead, behind = who[(i1 + 1) % len(line)], who[(i0 - 1) % len(line)]
+            if walk_of is not None:
+                wide = _outer_walk(r, [(int(k), end) for k, end in ((ahead, -1), (behind, 0)) if k >= 0], others, whose,
+                                   radius, hw, offset, walk_of)
+                if wide is not None:
+                    out.append((np.column_stack([wide[0], np.full(len(wide[0]), z)]), wide[1]))
+                    continue
             if ahead >= 0:
                 tail = _corner(r[-1], r[-1] - r[-2], others[ahead], hw)
                 if tail is not None:
@@ -187,19 +205,51 @@ def outer_curbs(found, roads_list, offset, densify):
                 head = _corner(r[0], r[0] - r[1], others[behind], hw)
                 if head is not None:
                     r = np.vstack([head[::-1], r])
-        out.append(np.column_stack([r, np.full(len(r), z)]))
+        out.append((np.column_stack([r, np.full(len(r), z)]), OUTER_W))
     return out
 
 
-def _corner(p, d, entry, ring_hw):
+def _outer_walk(r, ends, others, whose, radius, hw, offset, walk_of):
+    """(middle line (k, 2), width m) of curb run r (xy) as a sidewalk, or None (outer_runs). ends: [(entry, -1 at the run's
+    end / 0 at its start)]."""
+    widths = {}
+    for k, end in ends:
+        xy, half, _u = others[k]
+        fid, sp, way = whose[k]
+        # (a counter-clockwise run comes to an entry on the right of its way out, and leaves one on its left)
+        w = float(walk_of(fid, sp, way * (-1 if end else 1)) or 0.0)
+        if w > 0.0:
+            widths[k, end] = w
+    if not widths:
+        return None
+    w = min(widths.values())
+    for k, end in ends:
+        # (its sidewalk's middle is OUTER_JOIN_M from the round ring's edge, so nearer the ring than its centreline's point)
+        far = radius + hw + OUTER_JOIN_M
+        side = others[k][1] + w / 2
+        join = math.sqrt(max(far * far - side * side, 0.0)) - radius - hw if (k, end) in widths else OUTER_JOIN_M
+        d = r[-1] - r[-2] if end else r[0] - r[1]
+        bend = _corner(r[-1] if end else r[0], d, others[k], hw, max(join, 0.5))
+        if bend is None:
+            return None
+        r = np.vstack([r, bend]) if end else np.vstack([bend[::-1], r])
+    r = r[np.r_[True, dnp.hypot(*np.diff(r, axis=0).T) > 1e-3]]
+    line = np.column_stack([r, np.zeros(len(r))])
+    curb, back = offset(line, OUTER_EDGE_M)[:, :2], offset(line, OUTER_EDGE_M - w)[:, :2]      # (left: toward the road)
+    if len(curb) != len(back) or bool((np.sum(np.diff(curb, axis=0) * np.diff(back, axis=0), axis=1) <= 0.0).any()):
+        return None                             # (folded: the corner is tighter than the slab)
+    return offset(line, OUTER_EDGE_M - w / 2)[:, :2], w
+
+
+def _corner(p, d, entry, ring_hw, join=OUTER_JOIN_M):
     """(n, 2) points continuing a curb run that ends at p heading d (away from the run) to the edge of the entry road entry (xy
     from the ring out, half width, urban): a quadratic Bezier from p, its control point where the run's tangent meets the road's
-    edge line, to the edge OUTER_JOIN_M past the ring's edge. None where there is no such corner (parallel, behind, too far)."""
+    edge line, to the edge join m past the ring's edge. None where there is no such corner (parallel, behind, too far)."""
     xy, half, _u = entry
     d = np.asarray(d, np.float64)
     d = d / max(float(dnp.hypot(*d)), 1e-9)
     s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-    sq = min(ring_hw + OUTER_JOIN_M, float(s[-1]))
+    sq = min(ring_hw + join, float(s[-1]))
     at = np.array([dnp.interp(sq, s, xy[:, 0]), dnp.interp(sq, s, xy[:, 1])])
     k = int(np.clip(np.searchsorted(s, sq) - 1, 0, len(xy) - 2))
     u = xy[k + 1] - xy[k]

@@ -19741,16 +19741,22 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     import roundabouts
     isl = islands.find(roads, structures=structures) if walks is not None else []
     inner = islands.inner_sides(isl)
+
+    european_town = european_walks and europewalks.country_for(frame.lon0, frame.lat0) is not None
+
+    def ring_walk(fid_, sp_, side_):    # (an entry's sidewalk goes on round the ring; the European streets' own styles: not)
+        return sp_.walk if not european_town and sp_.street is None and has_sidewalks(sp_) \
+            and side_ in walk_sides(sp_, left_hand) and (fid_, side_) not in inner else 0.0
     if walks is not None:
         for f in isl:
             # the ring's outside curb between its entries (towns: roundabouts.outer_curbs)
-            for run0 in roundabouts.outer_curbs(f, roads, offset_polyline, densify):
+            for run0, wide in roundabouts.outer_runs(f, roads, offset_polyline, densify, ring_walk):
                 run0 = simplify(run0, tol=0.08)
                 for piece in clip_polyline(run0, *wexact):
                     run = densify(piece, spacing=3.0)
                     if len(run) >= 2:
-                        walks.append({"pts": run, "side": -1, "caps": (True, True), "ramps": [],
-                                      "w": roundabouts.OUTER_W, "fid": "ringcurb", "h": roundabouts.OUTER_H})
+                        walks.append({"pts": run, "side": -1, "caps": (True, True), "ramps": [], "w": wide,
+                                      "fid": "ringcurb", "h": roundabouts.OUTER_H})
             if f["ring"] is None:
                 continue
             # (from its south-west-most point: each tile finds the loop from its own roads, starting anywhere)
