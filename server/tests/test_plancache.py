@@ -2457,8 +2457,9 @@ class LockTest(unittest.TestCase):
     def test_put_off_releases_never_starve_the_held_locks(self):
         # many releases put off behind busy guards: a beat still touches the held locks first and takes no longer
         # than its batch (25 busy guards cost 5 s each before, the held locks went stale past STALE_S)
-        locks = [os.path.join(self.dir, f"p{n}.lock") for n in range(25)]
-        active = os.path.join(self.dir, "active.lock")
+        # (their files as xproc keeps them, xproc.where: test_xproc_local runs this with them in the local folder)
+        locks = [xproc.where(os.path.join(self.dir, f"p{n}.lock")) for n in range(25)]
+        active = xproc.where(os.path.join(self.dir, "active.lock"))
         held = {}
         try:
             for lk in locks:
@@ -2483,7 +2484,7 @@ class LockTest(unittest.TestCase):
             n = 0
             while xproc._guard_path(active) in held:        # (one whose own guard is free: not needed by a touch)
                 n += 1
-                active = os.path.join(self.dir, f"active{n}.lock")
+                active = xproc.where(os.path.join(self.dir, f"active{n}.lock"))
             self.assertTrue(self.take(active))
             for _ in range(3):
                 old = time.time() - 30
