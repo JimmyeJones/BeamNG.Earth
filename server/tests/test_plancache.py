@@ -191,6 +191,24 @@ class PlanCacheTest(unittest.TestCase):
         self.assertNotEqual(sig(None), sig(object()))
         self.assertEqual(sig(object()), "w0s0", "the usual server's plans stay valid")
 
+    def test_a_far_worker_shares_the_blocks_plans(self):
+        """The far pool's processes (earthd far_kw: no surface, lots) read and keep the road plans of the block and road
+        processes, planned by the same land cover; with --surface off all of them share the other key."""
+        import blockworker
+
+        def grader(surface, lots, geotile=False):
+            st = blockworker._State(self.dir, True, True, True, False, surface, airports=False, lots=lots)
+            if not geotile:
+                return st.anchor(1, FRAME.lat0, FRAME.lon0)[0]
+            with mock.patch.object(blockworker, "_s", st), mock.patch.dict(blockworker._geo_graders, clear=True):
+                return blockworker._frame_grader(FRAME)
+        block = grader(True, False)
+        for geotile in (False, True):
+            far = grader(False, True, geotile)
+            self.assertEqual(far.shared.dir, block.shared.dir, "one plan of a cell, not one of each pool")
+            self.assertIsNotNone(far.store.surface, "planned by the land cover")
+            self.assertEqual(grader(False, False, geotile).shared.signature, "w0s0n")
+
     def test_no_run_no_cache(self):
         os.environ.pop(plancache.RUN_ENV, None)
         self.assertIsNone(plancache.for_grader(self.dir, self.grader(FakeMD(None), False), None, None))

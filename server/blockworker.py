@@ -190,6 +190,10 @@ class _State:
             roadwidthmod.store_dir(cache_dir, md)).get
             if road_widths and self.md is not None else None)
         self.surface = surfacemod.Surface(md) if surface else None
+        # the land cover the road plans' town test reads (PlanStore.surface): the far pool's processes, with no surface
+        # of their own (lots alone), plan by it too. Without it their plans had a key of their own (plancache.signature_of's
+        # n): every cell planned twice, the far ground laid out for other road widths than the blocks beside it
+        self.town_surface = self.surface or (surfacemod.Surface(md) if lots else None)
         if self.surface is not None:    # gas station forecourts painted asphalt (--gas-stations on)
             self.surface.gas_pads = bool(gas_stations)
             if self.airports is not None:   # ... and the runways (GitHub #337)
@@ -272,7 +276,7 @@ class _State:
                     # (one store for every anchor: the plans are the planning regions', whatever the anchor)
                     self.plan_store = gradingmod.PlanStore(
                         self.md, plan_elev, self.widths)
-                    self.plan_store.surface = getattr(self, "surface", None)
+                    self.plan_store.surface = getattr(self, "town_surface", None) or getattr(self, "surface", None)
                     # (its tunnels' drowned question asked of the road tiles' chain store: resolved once for both)
                     self.plan_store.tunnel_store = lambda: self.__dict__.get("chain_stores", {}).get("tunnels")
                 grader = (gradingmod.Grader(frame, self.md, self.plan_store.elev, self.widths,
@@ -2884,7 +2888,7 @@ def _frame_grader(frame):
         if getattr(_s, "plan_store", None) is None:     # (one store for every frame: _State.anchor's)
             _s.plan_store = gradingmod.PlanStore(
                 _s.md, plan_elev, _s.widths)
-            _s.plan_store.surface = getattr(_s, "surface", None)
+            _s.plan_store.surface = getattr(_s, "town_surface", None) or getattr(_s, "surface", None)
             _s.plan_store.tunnel_store = lambda: _s.__dict__.get("chain_stores", {}).get("tunnels")
     gr = gradingmod.Grader(frame, _s.md, _s.plan_store.elev, _s.widths, store=_s.plan_store)
     gr.wet = _s.sea.depth if getattr(_s, "sea", None) is not None else None
