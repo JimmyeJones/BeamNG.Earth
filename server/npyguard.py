@@ -21,6 +21,8 @@ import platform
 import subprocess
 import sys
 
+import nowmi  # noqa: F401  (platform.machine() below asks no WMI: a helper thread of it closed handles of ours)
+
 ENV = "NPY_DISABLE_CPU_FEATURES"
 # numpy >= 2.4 groups the x86 targets by microarchitecture level; older releases name each AVX-512 feature set
 NAMES_2_4 = ("X86_V4", "AVX512_ICL", "AVX512_SPR")

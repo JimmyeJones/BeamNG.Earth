@@ -48,6 +48,7 @@ import http.client
 import json
 import logging
 import missindex
+import nowmi  # noqa: F401  (truststore asks platform.system(): no WMI query for it)
 import os
 import random
 import re
