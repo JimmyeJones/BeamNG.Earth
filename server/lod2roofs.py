@@ -21,11 +21,11 @@ import math
 import os
 import threading
 import time
-import zipfile
 from collections import namedtuple
 
 import numpy as np
 import dmath
+import staging
 
 import netfetch
 import pagesdata
@@ -142,15 +142,25 @@ class Source:
             body = self._fetched(x, y, folder)
             if body is None:
                 return {}
-        got = decode(body)
+        got = _arrays(body)
+        if got is None and not self.local and self.cache_dir:
+            # (the copy on the disk is damaged: fetched again. Kept, its cities had predicted roofs for good)
+            staging.drop(self._path(x, y, folder))
+            body = self._fetched(x, y, folder)
+            if body is None:
+                return {}
+            got = _arrays(body)
+        got = got or {}
         with self.lock:
             self.shards[(folder, x, y)] = got
         return got
 
+    def _path(self, x, y, folder):
+        return os.path.join(self.cache_dir, "pagesdata", folder, f"{x}_{y}.npz") if self.cache_dir else None
+
     def _fetched(self, x, y, folder):
         """The shard's bytes from the disk cache or the site (b"": the site has none), None: not had now."""
-        d = os.path.join(self.cache_dir, "pagesdata", folder) if self.cache_dir else None
-        path = os.path.join(d, f"{x}_{y}.npz") if d else None
+        path = self._path(x, y, folder)
         stale_miss = False
         if path and os.path.exists(path):
             try:
@@ -180,7 +190,7 @@ class Source:
             self.down_at = time.time()
             return b"" if stale_miss else None
         if path:
-            os.makedirs(d, exist_ok=True)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
             pagesdata.write_atomic(path, body)      # (a name of this process and thread's own)
         return body
 
@@ -202,6 +212,11 @@ class Source:
 
 def decode(body):
     """The arrays of a shard's bytes ({} empty or unreadable)."""
+    return _arrays(body) or {}
+
+
+def _arrays(body):
+    """The arrays of a shard's bytes: {} empty (none there), None unreadable."""
     if not body:
         return {}
     try:
@@ -209,9 +224,9 @@ def decode(body):
             return {"lat": z["lat"].astype(np.float64) / 1e6, "lon": z["lon"].astype(np.float64) / 1e6,
                     "code": z["code"].astype(np.int32), "height": z["height"].astype(np.float32) / 10.0,
                     "roof": z["roof"].astype(np.float32) / 10.0}
-    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:   # (EOFError: empty, BadZipFile: cut short)
+    except staging.DAMAGED as e:
         log.warning("lod2 shard unreadable: %s", e)
-        return {}
+        return None
 
 
 class Records:

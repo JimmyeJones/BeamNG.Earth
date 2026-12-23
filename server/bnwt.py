@@ -40,6 +40,7 @@ import mapcells
 import mapgeom as mg
 import netfetch
 import overture
+import pmtdir
 import pmtiles
 
 log = logging.getLogger("earthd.mapdata")
@@ -273,7 +274,7 @@ class Part(pmtiles.Archive):
                 return self._head
         b = pmtiles._read(os.path.join(self.dir, "head.bin"))
         tag = None
-        if b is None:
+        if b is None or not pmtdir.head_ok(b):     # (none, or damaged: read again)
             b, tag = self._get(0, HEAD_BYTES, kind, short_ok=True)
             pmtiles._write(os.path.join(self.dir, "head.bin"), b)
             pmtiles._write(os.path.join(self.dir, "head.json"), json.dumps({"etag": tag}).encode())
@@ -336,6 +337,12 @@ class Archive:
     def _open(self, kind):
         path = os.path.join(self.dir, "index.json")
         b = pmtiles._read(path)
+        if b is not None:
+            try:
+                json.loads(b)
+            except ValueError as e:         # (damaged: read again; kept, the archive was never used again)
+                log.warning("bnwt: %s damaged (%s): read again", path, e)
+                b = None
         if b is None:
             lp = _local_path(self.url)
             if lp is not None:

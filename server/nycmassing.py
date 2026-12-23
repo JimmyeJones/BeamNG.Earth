@@ -29,13 +29,13 @@ import io
 import logging
 import os
 import threading
-import zipfile
 
 import numpy as np
 
 import fast
 import dnp
 import nycshards
+import staging
 
 log = logging.getLogger("earthd.nycmassing")
 
@@ -88,7 +88,7 @@ def decode(body):
     try:
         with np.load(io.BytesIO(body), allow_pickle=False) as z:
             a = {k: z[k] for k in SHARD_KEYS}
-    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
+    except staging.DAMAGED as e:
         log.warning("nyc massing shard unreadable: %s", e)
         return {}
     B, P = len(a["bin"]), len(a["pbot"])

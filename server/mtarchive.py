@@ -45,6 +45,7 @@ from concurrent.futures import ThreadPoolExecutor
 import fast
 import jobtrace
 import netfetch
+import pmtdir
 import xproc
 
 log = logging.getLogger("earthd.dem")
@@ -623,6 +624,8 @@ class Region:
         try:
             head, _ = self._range(i, 0, HEAD_BYTES, kind, tag)
             have = _read(os.path.join(self.dir, "head.bin"))
+            if have is not None and not pmtdir.head_ok(have):
+                have = None                 # (damaged on the disk: not this mirror's fault; written again below)
             if have is not None and have != head:
                 raise Mismatch(f"{MIRRORS[i].format(name=self.name)}: another head than the cached one")
         except Mismatch as e:
@@ -664,9 +667,13 @@ class Region:
             if self._head is not None:
                 return self._head
         path = os.path.join(self.dir, "head.bin")
-        b = _read(path)
+
+        def ready():
+            got = _read(path)
+            return got if got is not None and pmtdir.head_ok(got) else None     # (a damaged one: read again)
+        b = ready()
         if b is None:
-            b, mine = xproc.once(path + ".lock", lambda: _read(path), LOCK_WAIT_S, kind=_kind(kind), patient=True)
+            b, mine = xproc.once(path + ".lock", ready, LOCK_WAIT_S, kind=_kind(kind), patient=True)
             if b is None:
                 try:
                     for i in self.a.order():    # (the first mirror's check reads and writes it)
@@ -677,7 +684,7 @@ class Region:
                             raise
                         except netfetch.FetchError:
                             self.a.demote(i)
-                    b = _read(path)
+                    b = ready()
                     if b is None:
                         b = self.get(0, min(HEAD_BYTES, self.size), kind)
                         _write(path, b)
@@ -709,7 +716,7 @@ class Region:
 
         def ready():
             got = _read(path)
-            return got if got is not None and len(got) == ln else None
+            return got if got is not None and len(got) == ln and pmtdir.dir_ok(got) else None
         b, mine = xproc.once(path + ".lock", ready, LOCK_WAIT_S, kind=_kind(kind), patient=True)
         if b is None:
             try:

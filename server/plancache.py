@@ -26,6 +26,7 @@ import zipfile
 
 import numpy as np
 
+import staging
 import xproc
 
 log = logging.getLogger("earthd.plancache")
@@ -317,7 +318,7 @@ class PlanCache:
                 # (the marker after the read too, one more stat per load: a short store between the check above and
                 # the open put its marker before its plans; tq431)
                 self._note_read(key, True)
-        except (OSError, ValueError, KeyError, TypeError, EOFError, StopIteration, zipfile.BadZipFile):
+        except staging.DAMAGED + (StopIteration,):
             return None         # (damaged: planned again)
         keeps = list(zip(lists["k"], meta["keeps"]))
         covers = list(zip(lists["v"], meta["covers"]))
@@ -839,7 +840,7 @@ class PlanCache:
                 if meta.get("failed"):
                     return {"parts": [], "prof": {}, "failed": True}
                 lines, cx, cz = _split(f, "l"), _split(f, "x"), _split(f, "q")
-        except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile):   # (damaged: planned again)
+        except staging.DAMAGED:   # (damaged: planned again)
             return None
         parts, prof = [], {}
         for m, ln in zip(meta["parts"], lines):
