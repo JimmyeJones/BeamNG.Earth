@@ -50,6 +50,7 @@ Malformed vector survey records are isolated: invalid XY splits a line into vali
 bridge/tunnel levels stay attached to each run. Cached invalid coordinates trigger a refetch; if unavailable, the
 existing inference remains the fallback. This validation does not smooth or alter finite surveyed heights.
 """
+import collections
 import contextlib
 import gzip
 import jobtrace
@@ -1196,12 +1197,16 @@ class RoadZ:
 
     # ---- the lidar prefetch (the server's own process: PREFETCH_ON) ----
     def _pf(self):
+        st = self.__dict__.get("_pf_state")
+        if st is not None:              # (the event loop's calls: no wait for _lock)
+            return st
         with self._lock:
             st = self.__dict__.get("_pf_state")
             if st is None:
                 st = self._pf_state = {"queue": {}, "seq": 0, "where": None, "done": {}, "failed": {}, "threads": 0,
                                        "busy": set(), "cv": threading.Condition(), "polled": 0.0,
                                        "t0": None, "last": None, "n": 0, "logged": True,
+                                       "asks": collections.deque(), "poll": False,
                                        "wanted": {}}    # (cell -> [last ask, failed reads]: asked by planning)
             return st
 
@@ -1210,11 +1215,24 @@ class RoadZ:
         background, PREFETCH_CELLS at once, a prefetch's reads never stopped (_read); where(key) -> m from the player
         (the server's latest focus, kept for the next calls too): the nearest queued cell is read first, one past
         PREFETCH_FAR_M dropped (one a planning process asked for: past PREFETCH_WANT_FAR_M); without one, the newest
-        call's cells first in their order. Returns at once."""
+        call's cells first in their order. Returns at once, whatever the prefetch's threads are at: the server's event
+        loop calls this with each pose, and its wait for their lock (held over a folder's listing and deletes on a
+        full disk, or by a thread given no processor) stopped every game message for 6.1 s (2026-12-21). The call is
+        left for whoever holds the lock then."""
         if not self.enabled or self.fetcher is None:
             return
         st = self._pf()
-        with st["cv"]:
+        st["asks"].append((tuple(keys), where))
+        while st["asks"] and st["cv"].acquire(blocking=False):
+            try:
+                self._pf_asks(st)
+            finally:
+                st["cv"].release()      # (asked again after it: a call left meanwhile is taken here or by its caller)
+
+    def _pf_asks(self, st):
+        """The calls of prefetch not taken yet, queued (under st's lock)."""
+        while st["asks"]:
+            keys, where = st["asks"].popleft()
             if where is not None:
                 st["where"] = where
             st["seq"] -= 1000000    # (a newer call's cells before an older one's when there is no where)
@@ -1227,7 +1245,7 @@ class RoadZ:
                     added += 1
                 st["queue"][k] = min(st["queue"].get(k, float("inf")), st["seq"] + i)
             if not added:
-                return
+                continue
             if st["t0"] is None:
                 st["t0"] = time.monotonic()
             st["logged"] = False
@@ -1243,6 +1261,7 @@ class RoadZ:
         st = self._pf()
         k = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
         with st["cv"]:
+            self._pf_asks(st)
             if k in st["done"]:
                 return "done"
             if k in st["busy"]:
@@ -1254,26 +1273,19 @@ class RoadZ:
         return None
 
     def _pf_wants(self, st):
-        """The cells the run's processes asked for (want files: gap_answers), queued (under st's lock)."""
+        """The cells the run's processes asked for (want files: gap_answers), queued (under st's lock, let go while the
+        files are read and removed: one thread at a time does)."""
         now = time.monotonic()
-        if now - st["polled"] < PREFETCH_POLL_S:
+        if st["poll"] or now - st["polled"] < PREFETCH_POLL_S:
             return
-        st["polled"] = now
-        d = self._session_dir()
-        if not d:
-            return
-        d = os.path.join(d, WANT_DIR)
+        st["polled"], st["poll"] = now, True
+        st["cv"].release()
         try:
-            names = os.listdir(d)
-        except OSError:
-            return
-        for name in names:
-            try:
-                os.remove(os.path.join(d, name))
-                _src, z, x, y = name.split("_")
-                k = mapcells.CellKey(int(z), int(x), int(y))
-            except (OSError, ValueError):
-                continue
+            got = self._pf_want_files()
+        finally:
+            st["cv"].acquire()
+            st["poll"] = False
+        for k in got:
             if k not in st["done"]:
                 st["wanted"][k] = [now, 0]  # (dropped only past PREFETCH_WANT_FAR_M: _pf_next; asked again: renewed)
                 if k not in st["busy"]:
@@ -1281,6 +1293,27 @@ class RoadZ:
                 st["logged"] = False
                 if st["t0"] is None:
                     st["t0"] = now
+
+    def _pf_want_files(self):
+        """The cells of the want files there now, each file removed."""
+        d = self._session_dir()
+        if not d:
+            return []
+        d = os.path.join(d, WANT_DIR)
+        try:
+            names = os.listdir(d)
+        except OSError:
+            return []
+        out = []
+        for name in names:
+            try:
+                os.remove(os.path.join(d, name))
+                _src, z, x, y = name.split("_")
+                k = mapcells.CellKey(int(z), int(x), int(y))
+            except (OSError, ValueError):
+                continue
+            out.append(k)
+        return out
 
     def _pf_next(self, st):
         """The next cell to read (under st's lock), or None: the nearest the player (st["where"]), else the first."""
@@ -1319,7 +1352,9 @@ class RoadZ:
             with st["cv"]:
                 k = None
                 while k is None:
+                    self._pf_asks(st)
                     self._pf_wants(st)
+                    self._pf_asks(st)
                     k = self._pf_next(st)
                     if k is None:
                         if (not st["busy"] and not st["logged"] and st["t0"] is not None
@@ -1330,7 +1365,8 @@ class RoadZ:
                                      "for (%d requests, %.1f MB)", len(st["done"]), len(st["failed"]),
                                      (st["last"] or st["t0"]) - st["t0"], self.stats["requests"],
                                      self.stats["bytes"] / 1e6)
-                        st["cv"].wait(PREFETCH_POLL_S)
+                        if not st["asks"]:
+                            st["cv"].wait(PREFETCH_POLL_S)
                 st["busy"].add(k)
             ok, missing = self._pf_read(k)
             with st["cv"]:

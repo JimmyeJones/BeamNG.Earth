@@ -4118,6 +4118,77 @@ class SkeletonGableTest(unittest.TestCase):
         self.assertAlmostEqual(P[:, 2].min(), 6.0, delta=1e-6)          # (gables stand on the walls: no eaves)
 
 
+class HouseOnSlopeTest(unittest.TestCase):
+    """A house's height counts from the lowest ground, its lower storey shows downhill, its door reaches the ground."""
+
+    def house(self, h=5.5, gring=(0.0, 0.0, 0.0, 0.0), door=None, **kw):
+        at = {"height": h, "height_src": "Microsoft ML Buildings", "seed_id": "slope"}
+        spec = bld.plan(rect(0, 0, 14, 10), at, 0, 37.14, -79.71, None, True, False)
+        spec.gring, spec.door = np.array(gring, np.float64), door
+        for k, v in kw.items():
+            setattr(spec, k, v)
+        return spec
+
+    def test_height_off_a_slope(self):
+        self.assertEqual(bld.slope_height(5.5, 0.99), 5.5)              # (flat ground: as it was)
+        self.assertAlmostEqual(bld.slope_height(5.5, 2.5), 3.0)         # (from the lowest ground)
+        self.assertEqual(bld.slope_height(5.5, 6.0), bld.SLOPE_STOREY_M)
+        self.assertEqual(bld.slope_height(2.2, 6.0), 2.2)               # (never taller than it was)
+        self.assertAlmostEqual(bld.slope_height(5.5, 3.0, 1.2), 4.3)    # (from the median ground: the lidar's)
+        falls = np.arange(0.0, 8.0, 0.01)
+        steps = np.diff([bld.slope_height(8.0, f) for f in falls])
+        self.assertLessEqual(steps.max(), 1e-9)
+        self.assertGreater(steps.min(), -0.05)                          # (no jump between neighbours)
+
+    def test_settle_keeps_whole_storeys(self):
+        spec = self.house()
+        self.assertTrue(bld.on_slope(spec))
+        h, fh, n = spec.height, spec.floor_h, spec.floors
+        bld._settle(spec, 0.8)
+        self.assertEqual((spec.height, spec.floor_h, spec.floors), (h, fh, n))
+        bld._settle(spec, 3.0)
+        self.assertLess(spec.height, h)
+        self.assertAlmostEqual(spec.floors * spec.floor_h, spec.height)
+
+    def test_mesh_on_flat_ground_has_nothing_added(self):
+        spec = self.house(door=(0, 7.0))
+        m = bld.Mesh()
+        ring = bld.drawn_ring(spec)
+        bld._lower_storey(m, spec, ring, 0.0, 0.0, bld._Looks(spec.seed))
+        bld._door_steps(m, spec, ring, *bld.door_floor(spec, ring, 0.0), 0.0, bld._Looks(spec.seed))
+        self.assertEqual(m.n, 0)
+
+    def test_lower_windows_stand_clear_of_the_ground(self):
+        g = (0.0, 0.0, 6.0, 6.0)                                        # (falling to the wall y = 0)
+        spec = self.house(gring=g)
+        ring = bld.drawn_ring(spec)
+        m = bld.Mesh()
+        bld._lower_storey(m, spec, ring, 0.0, 6.0, bld._Looks(spec.seed))
+        P = np.asarray(m.arrays()[0], np.float64)
+        self.assertGreater(len(P), 0)
+        for p in P:
+            self.assertGreaterEqual(p[2], bld.ground_near(spec, p, 6.0) + bld.LOWER_CLEAR_M - 1e-6)
+            self.assertLess(p[2], 6.0)
+        self.assertFalse((P[:, 1] > 9.9).any())                         # (none on the uphill wall)
+
+    def test_door_opens_at_the_ground(self):
+        for low, floor, steps in ((0.0, 0.0, False), (4.8, 6.0, True), (6.0, 6.0, False)):
+            spec = self.house(gring=(low, low, 6.0, 6.0))
+            ring = bld.drawn_ring(spec)
+            edge = min(range(len(ring)), key=lambda i: ring[i][1] + ring[(i + 1) % len(ring)][1])
+            spec.door = (edge, float(np.hypot(*(ring[(edge + 1) % len(ring)] - ring[edge]))) / 2)
+            f, gd = bld.door_floor(spec, ring, 6.0)
+            self.assertAlmostEqual(f, floor, places=6)
+            self.assertAlmostEqual(gd, low, places=6)
+            m = bld.Mesh()
+            bld._door_steps(m, spec, ring, f, gd, 0.0, bld._Looks(spec.seed))
+            self.assertEqual(m.n > 0, steps)
+            if steps:
+                z = np.asarray(m.arrays()[0])[:, 2]
+                self.assertAlmostEqual(float(z.max()), floor, places=5)
+                self.assertLess(float(z.min()), low)
+
+
 class SkeletonValidTest(unittest.TestCase):
     def test_a_footprint_the_skeleton_gets_wrong_keeps_a_house_sized_roof(self):
         """Eifel 50.2430,6.9358 (the player's report W545TFKJ): a house's outline cut at a carriageway's edge, its LoD2

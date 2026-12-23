@@ -63,10 +63,10 @@ class RequireTest(unittest.TestCase):
         def ef(**kw):
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 905)
+        self.assertEqual(fast.MIN_VERSION, 910)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=905, SPECIES_ABI=1), True), (ef(VERSION=905), False),
-                           (ef(VERSION=905, SPECIES_ABI=2), False), (ef(VERSION=904, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=910, SPECIES_ABI=1), True), (ef(VERSION=910), False),
+                           (ef(VERSION=910, SPECIES_ABI=2), False), (ef(VERSION=909, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -91,7 +91,7 @@ class RequireTest(unittest.TestCase):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["905"])
+                         ["910"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 

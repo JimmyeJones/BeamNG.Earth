@@ -11,6 +11,12 @@ the server's memory on such a drive. Measured:
   roads        each road geotile's content (roads_tile), skin (roads_skin) and trees (veg_tile) the car passed within
                PASS_M: how far ahead of the car it arrived (lead_m; negative: after the car had passed its closest
                point), the share that arrived late (the car already within NEAR_M of it, or past it)
+  photo        the ground pictures: blocks committed with none (the level's flat brown ground), with a stand-in or with
+               their own photo; the seconds the block in use showed none / a stand-in; how long after the block's
+               request, and how long after its commit, its first picture came. The mod's photo gate is played
+               (core.photoGateOpen, follow.photoHolds)
+  loop         the server log's event loop stalls, and with --lag-ms N every wait of the loop past N ms (its count, the
+               longest, the share of the drive): what the game's position updates waited for
   memory       the server's own count (memwatch's summary line, BNGE_MEMWATCH_LOG_S=5: every process's private bytes
                on Windows, PSS on Linux; needs a limit, --max-ram-gb), its peak, and its split by pool at the peak
   stages       the server log's lines with a time ("... in N s") during the drive, wall seconds summed by their first
@@ -51,6 +57,8 @@ ROUTES = {
     "i64ric": ((37.64, -77.62), (37.545, -77.44)),
     # Baltimore: from Locust Point's streets (a tester's teleport there, 2026-12-20) to Fort McHenry: a city street start
     "balt": ((39.2747, -76.5831), (39.2650, -76.5800)),
+    # I-81 south-west of Roanoke: a rural interstate at speed (the area of the 2026-12-21 play session)
+    "i81roa": ((37.150, -80.370), (37.330, -79.960)),
 }
 DT = 1.0 / 30.0
 POSE_EVERY = 15             # frames (0.5 s: core.lua POSE_INTERVAL)
@@ -130,6 +138,7 @@ def main():
     ap.add_argument("--pre", default=None, help="LAT,LON: an anchor there first, stood at for --pre-s, then a teleport "
                     "to the route's start (a session that teleports, its old place's work queued)")
     ap.add_argument("--pre-s", type=float, default=60.0)
+    ap.add_argument("--lag-ms", type=float, default=250.0, help="count the event loop's waits longer than this")
     ap.add_argument("extra", nargs="*")
     a = ap.parse_args()
     import signal
@@ -153,7 +162,8 @@ def main():
     cmd = [sys.executable, os.path.join(a.server_dir, "earthd.py"), "--port", "0", "--user-dir", user,
            "--cache-dir", a.cache, "--update-check", "off", "--telemetry", "off", "--companion-feed", "off",
            "--lod-px", "2"] + RECOMMENDED + a.extra
-    env = dict(os.environ, PYTHONUNBUFFERED="1", BNGE_MEMWATCH_LOG_S="5", BNE_TELEMETRY="off")
+    env = dict(os.environ, PYTHONUNBUFFERED="1", BNGE_MEMWATCH_LOG_S="5", BNE_TELEMETRY="off",
+               BNGE_LAG_LOG_MS=str(a.lag_ms))
     log_path = os.path.join(a.out, "server.log")
     logf = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=logf, text=True, env=env, encoding="utf-8",
@@ -187,7 +197,9 @@ def main():
         stop_server(proc)
         logf.close()
     res.update(memory(log_path, t_wall0, res.get("_drive_t0")))
+    res["loop"] = loop_waits(log_path, res.get("_drive_t0"))
     res["stages"] = stage_times(log_path, res.pop("_drive_t0", None), res.pop("_drive_t1", None))
+    print("GROUND PICTURES " + json.dumps(res["photo"]) + "\nLOOP " + json.dumps(res["loop"]))
     res.update({"route": a.route, "kmh": a.kmh, "km": round(route.length / 1000, 2), "extra": a.extra})
     with open(os.path.join(a.out, "result.json"), "w") as f:
         json.dump(res, f, indent=1)
@@ -212,10 +224,21 @@ def drive(c, a, route, geodesy, geotiles, modsim):
         c.send({"type": "commit_anchor", "anchorId": st["aid"]})
         tr = ready["terrain"]
         c.send({"type": "commit_terrain", "anchorId": st["aid"], "cx": tr["cx"], "cy": tr["cy"]})
-        g.update(block=(tr["cx"], tr["cy"]), tp=None)
+        g.update(block=(tr["cx"], tr["cy"]), tp=None, base=tr.get("base"), committed=g["clock"])
         return time.monotonic() - t0, float(ready.get("groundZ") or 0.0)
 
     g = {"block": None, "tp": None, "next": 2, "t_lat": None, "lat": [], "clock": 0.0, "anchor_at": time.monotonic()}
+    ph = {"commits": 0, "none": 0, "standin": 0, "photo": 0, "none_s": 0.0, "standin_s": 0.0, "after_request": [],
+          "after_commit": [], "never": 0}
+    asked = {}                  # (cx, cy) -> the clock its request went (its first picture still to come)
+
+    def kind_of(base):
+        return "none" if not base else "standin" if "_base_q" in base or "_base_g" in base else "photo"
+
+    def pictured(cx, cy):
+        t = asked.pop((cx, cy), None)
+        if t is not None:
+            ph["after_request"].append(round(g["clock"] - t, 2))
     tiles = {}                  # (kind, key) -> {"t", "e", "n" of the car then, "q": the square's centre, "half"}
     car = {"e": 0.0, "n": 0.0}
 
@@ -246,14 +269,36 @@ def drive(c, a, route, geodesy, geotiles, modsim):
                 p["ready"], p["msg"] = True, m
                 g["t_lat"] = g["clock"] - p["sent"]
                 g["lat"].append(round(g["t_lat"], 2))
+                if m.get("base"):
+                    pictured(p["cx"], p["cy"])
                 if g.get("events") is not None:
                     g["events"].append((round(g["clock"], 1), round(car.get("s", 0.0)), "ready", p["cx"], p["cy"]))
         elif t == "terrain_error":
             p = g["tp"]
             if p and m.get("requestId") == p["requestId"]:
                 g["tp"] = None
+        elif t == "block_base":
+            at = (m.get("cx"), m.get("cy"))
+            pictured(*at)
+            p = g["tp"]
+            if at == g["block"]:
+                if not g.get("base"):
+                    ph["after_commit"].append(round(g["clock"] - g["committed"], 2))
+                g["base"] = m["base"]
+            if p and p.get("msg") and at == (p["cx"], p["cy"]):
+                p["msg"]["base"] = m["base"]
+        elif t == "terrain_refresh" and m.get("swap") is None:
+            p = g["tp"]
+            if (m["cx"], m["cy"]) == g["block"]:
+                g["base"] = m.get("base") or g.get("base")
+            elif p and p.get("ready") and (m["cx"], m["cy"]) == (p["cx"], p["cy"]):
+                p["msg"] = m
         elif t == "swap_end":
             c.send({"type": "swap_done", "gen": m["gen"], "ok": True})
+
+    def gate(*_c):              # (core.photoGateOpen: a block without its photo while the one in use shows one)
+        msg = (g["tp"] or {}).get("msg")
+        return not g.get("base") or not isinstance(msg, dict) or isinstance(msg.get("base"), str)
 
     def pose(e, n, la, lo, he, hn, v):
         x, y = e - st["ox"], n - st["oy"]
@@ -347,17 +392,24 @@ def drive(c, a, route, geodesy, geotiles, modsim):
             x, y = e - st["ox"], n - st["oy"]
         vx, vy = he * speed, hn * speed
         b, tp = g["block"], g["tp"]
-        fa = modsim.follow_decide(x, y, vx, vy, b[0], b[1], tp, clock, 0.0, None, g["t_lat"], size)
+        fa = modsim.follow_decide(x, y, vx, vy, b[0], b[1], tp, clock, 0.0, gate, g["t_lat"], size, gate)
+        k = kind_of(g.get("base"))
+        if k != "photo":
+            ph[k + "_s"] += DT
         if fa and fa[0] == "prepare":
             g["tp"] = {"requestId": g["next"], "cx": fa[1], "cy": fa[2], "sent": clock}
             g["next"] += 1
             prepares += 1
+            asked[(fa[1], fa[2])] = clock
             events.append((round(clock, 1), round(s), "prepare", fa[1], fa[2]))
             c.send({"type": "prepare_terrain", "requestId": g["tp"]["requestId"], "anchorId": st["aid"],
                     "cx": fa[1], "cy": fa[2]})
         elif fa and fa[0] == "commit":
             g["block"], g["tp"] = (tp["cx"], tp["cy"]), None
+            g["base"], g["committed"] = tp["msg"].get("base"), clock
             commits += 1
+            ph["commits"] += 1
+            ph[kind_of(g["base"])] += 1
             events.append((round(clock, 1), round(s), "commit", tp["cx"], tp["cy"]))
             c.send({"type": "commit_terrain", "anchorId": st["aid"], "cx": tp["cx"], "cy": tp["cy"]})
         elif fa and fa[0] == "discard":
@@ -383,6 +435,13 @@ def drive(c, a, route, geodesy, geotiles, modsim):
                      "latency_s": {"n": len(lat), "median": lat[len(lat) // 2] if lat else None,
                                    "max": lat[-1] if lat else None}}
     out["drive_s"] = round(clock, 1)
+    for k in ("after_request", "after_commit"):
+        v = sorted(ph[k])
+        ph[k] = {"n": len(v), "median": v[len(v) // 2] if v else None, "p90": v[int(len(v) * 0.9)] if v else None,
+                 "max": v[-1] if v else None}
+    ph["never"] = len(asked)
+    ph["none_s"], ph["standin_s"] = round(ph["none_s"], 1), round(ph["standin_s"], 1)
+    out["photo"] = ph
     out["hold"] = {"on": a.hold, "held_s": round(held_s, 1), "holds": holds, "km_done": round(s / 1000, 2),
                    "avg_kmh": round(s / clock * 3.6, 1) if clock else None}
     out["lag_max_s"] = round(lag_max, 2)
@@ -460,6 +519,31 @@ def memory(log_path, t0, t_drive):
             "mem_limit_mb": peak[1] if peak else None,
             "sheds": txt.count("caches dropped where over"), "rotations": txt.count("fresh processes"),
             "too_low": "the limit is too low for this place" in txt}
+
+
+LAG_RX = re.compile(r"event loop: a wait of (\d+) ms in (.*)$")
+
+
+def loop_waits(log_path, t0):
+    """The event loop's waits past --lag-ms (earthd BNGE_LAG_LOG_MS): over the whole run and over the drive."""
+    from datetime import datetime
+    out, where = {}, {}
+    rows = []
+    with open(log_path, encoding="utf-8", errors="replace") as f:
+        for ln in f:
+            m, ts = LAG_RX.search(ln), TS_RX.match(ln)
+            if m and ts:
+                t = datetime.strptime(ts.group(1), "%Y-%m-%d %H:%M:%S,%f").timestamp()
+                rows.append((t, int(m.group(1)), m.group(2)))
+    for name, got in (("run", rows), ("drive", [r for r in rows if t0 is not None and r[0] >= t0])):
+        ms = sorted(r[1] for r in got)
+        out[name] = {"n": len(ms), "max_ms": ms[-1] if ms else 0, "sum_ms": sum(ms),
+                     "over_1s": sum(1 for v in ms if v > 1000)}
+    for _t, v, w in rows:
+        w = " < ".join(w.split(" < ")[:2])
+        where[w] = where.get(w, 0) + v
+    out["where_ms"] = dict(sorted(where.items(), key=lambda kv: -kv[1])[:12])
+    return out
 
 
 STAGE_RX = re.compile(r" in (\d+(?:\.\d+)?) ?(ms|s)\b")

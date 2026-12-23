@@ -1100,12 +1100,17 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False, ground=()):
     # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes; t1k)
     at = 0
     for (r, c) in rb:
-        if r[5] is None:
+        if r[5] is None or r[4] not in (None, "base"):
             continue
         k = len(r[0])
         if c.get("keep_edges"):
             tl_all[at:at + k] = 0.0
             tr_all[at:at + k] = 0.0
+        elif c.get("joins"):
+            import tubejoins
+            got = tubejoins.seams(np.asarray(r[0], np.float64), np.asarray(r[1], np.float64), np.asarray(r[5], np.float64),
+                                  c["joins"], np.c_[tl_all[at:at + k], tr_all[at:at + k]], TRIM_DZ[0], TRIM_GAP_M)
+            tl_all[at:at + k], tr_all[at:at + k] = got[:, 0], got[:, 1]
         at += k
     cop = None
     if coplanar:
@@ -3933,6 +3938,8 @@ def tunnel(chunks, origin, walls=()):
     for (left, right, v, _, _, z), c in rb:
         # a piece ending at a tile edge reaches TUNNEL_OVERLAP past it: the next tile's piece meets it there without a
         # hairline of daylight (2026-10-17, inside Eisenhower)
+        t0, p0, nv0 = len(T), len(P), nv
+        floors = []                         # (the entries of T that are the shoulders: tubejoins)
         portal = c.get("portal") or (False, False)
         left, right, z = left.copy(), right.copy(), z.copy()
         for at, nb in ((0, 1), (-1, -2)):
@@ -3999,6 +4006,8 @@ def tunnel(chunks, origin, walls=()):
             ax = np.concatenate([axis[i], axis[i]])
             flip = (nrm * (ax - cen)).sum(1) < 0
             tri[flip] = tri[flip][:, ::-1]
+            if j in (0, m - 2):
+                floors.append(len(T))
             # a low arch is seen from outside too (where its thin cover is cut away: its stone, not a hole)
             T.append(np.concatenate([tri, tri[:, ::-1]]) if low and j >= 2 and j < m - 3 else tri)
             M.append(mat)
@@ -4088,6 +4097,8 @@ def tunnel(chunks, origin, walls=()):
             if low and (cap_m is None or cap_m >= LOW_CAP_MIN):
                 nv = _arch_cap(P, T, UV, M, nv, mid, u, z, at, k, float(np.max(o[:, 0])), float(o[:, 1].max()), th, origin,
                                LOW_CAP_M if cap_m is None else min(LOW_CAP_M, float(cap_m)), 2 if stone else 0)
+        if c.get("joins"):
+            nv = _join_tubes(c, P, T, UV, M, t0, p0, nv0, floors, mid, u, z, sec, scale, th, mat, origin)
     allm = [TUNNEL_SIDE, TUNNEL_LIGHT, TUNNEL_STONE, TUNNEL_STONE_IN, TUNNEL_SOIL, TUNNEL_INNER, WALL_SCREE,
             PORTAL_COLLAR]
     Tall = np.concatenate(T)
@@ -4096,6 +4107,88 @@ def tunnel(chunks, origin, walls=()):
     remap = np.zeros(len(allm), np.int64)
     remap[used] = np.arange(len(used))
     return (np.concatenate(P), Tall, np.concatenate(UV), [allm[i] for i in used], remap[Mall])
+
+
+def _join_tubes(c, P, T, UV, M, t0, p0, nv0, floors, mid, u, z, sec, scale, th, mat, origin):
+    """(tubejoins) A tube's entries in P, T, UV, M (from p0 / t0 on, its first vertex nv0) without what lies inside the
+    tubes and open sections its chunk "joins", its ends at a junction ("cap") closed where none of them goes on. Returns
+    the vertex count."""
+    import tubejoins
+    pts = np.concatenate(P[p0:])
+    uv = np.concatenate(UV[p0:])
+    tri = [t - nv0 for t in T[t0:]]
+    mats = [np.full(len(t), m, np.int64) for t, m in zip(tri, M[t0:])]
+    kinds = [np.full(len(t), "floor" if t0 + n in floors else "wall", "<U5") for n, t in enumerate(tri)]
+    outs = []                           # (each capped end's point and its way out of the tube)
+    for e, at, nb in ((0, 0, 1), (1, len(mid) - 1, len(mid) - 2)):
+        if not (c.get("cap") or (False, False))[e] or (c.get("portal") or (False, False))[e]:
+            continue
+        way = (mid[at] - mid[nb]) / max(float(dnp.hypot(*(mid[at] - mid[nb]))), 1e-9)
+        outs.append((mid[at], way))
+        ring = np.c_[mid[at] + u[at] * (sec[1:-1, :1] * scale[at]), z[at] + sec[1:-1, 1]] - origin
+        fan = np.array([(0, i, i + 1) for i in range(1, len(ring) - 1)], np.int64)
+        a, b, d = ring[fan[0]]
+        if float((np.cross(b - a, d - a)[:2] * way).sum()) > 0.0:
+            fan = fan[:, ::-1]                              # (seen from inside the tube)
+        tri.append(fan + len(pts))
+        mats.append(np.full(len(fan), mat, np.int64))
+        kinds.append(np.full(len(fan), "cap", "<U5"))
+        pts = np.concatenate([pts, ring])
+        uv = np.concatenate([uv, sec[1:-1] / CONCRETE_UV_M])
+    others = []
+    o2 = np.asarray(origin, np.float64)
+    fills, slab = [], None
+    half_own = float(np.abs(sec[:, 0]).max() * np.max(scale))
+    for q in c["joins"]:
+        half = q["w"] / 2 + TUNNEL_SHOULDER
+        rb = ribbons([{"n": q["n"], "w": q["w"], "m": c["m"], "fixed": True, "tunnel": True}])
+        if not rb:
+            continue
+        left, right, _v, _m, _l, qz = rb[0]
+        qmid, lat = (left + right) / 2 - o2[:2], left - right
+        qu, qz = lat / np.maximum(dnp.hypot(lat[:, 0], lat[:, 1]), 1e-9)[:, None], qz - o2[2]
+        one = np.ones(len(qmid))
+        ends = []
+        for on, at, nb in zip(q["end"], (0, -1), (1, -2)):
+            way = qmid[nb] - qmid[at]                       # (one going on from a capped end is taken back over it)
+            meets = [w for p, w in outs if dnp.hypot(*(p - o2[:2] - qmid[at])) <= 2.0]
+            ends.append((tubejoins.CAP_REACH_M + 0.5 * half if any(float((way * w).sum()) > 0.0 for w in meets) else 0.3)
+                        if on else 0.0)
+        if q["open"]:
+            if slab is None:
+                w = float(c["w"]) / 2
+                slab = tubejoins.cells(mid - o2[:2], u, z - o2[2], np.array(
+                    [(w, 0.0)] * 2 + [(w, th), (-w, th)] + [(-w, 0.0)] * 2, np.float64), scale, th)
+            fills.append((len(others), np.c_[qmid, qz], q["w"] / 2))
+            half, h = q["w"] / 2 + tubejoins.OPEN_SIDE_M, tubejoins.OPEN_H
+            qs = np.array([(half, 0.0), (half, 0.0), (half, h), (-half, h), (-half, 0.0), (-half, 0.0)], np.float64)
+        else:
+            low = q["h"] < TUNNEL_H - 0.05
+            h, qs = q["h"], _tunnel_section(half, q["h"], low, box=low and q["concrete"] and portals.ON)
+        lane = np.array([(q["w"] / 2, 0.0)] * 2 + [(q["w"] / 2, h), (-q["w"] / 2, h)] + [(-q["w"] / 2, 0.0)] * 2, np.float64)
+        others.append({"open": q["open"], "cells": tubejoins.cells(qmid, qu, qz, qs, one, h),
+                       "cap": tubejoins.cells(qmid, qu, qz, qs, one, h, ends) if outs else (),
+                       "lane": () if q["open"] else tubejoins.cells(qmid, qu, qz, lane, one, h)})
+    fills = [p for n, ln, half in fills for p in tubejoins.fill(
+        ln, half, mid - o2[:2], half_own, slab, [q for k, o in enumerate(others) if k != n for q in o["cells"]])]
+    mats = np.concatenate(mats)
+    pts, tri, uv, src = tubejoins.opened(pts, np.concatenate(tri), uv, np.concatenate(kinds),
+                                         (mid - o2[:2], z - o2[2]), others)
+    del P[p0:], T[t0:], UV[p0:], M[t0:]
+    P.append(pts)
+    UV.append(uv)
+    mats = mats[src]
+    for m in np.unique(mats):
+        T.append(tri[mats == m] + nv0)
+        M.append(int(m))
+    nv = nv0 + len(pts)
+    for poly in fills:                  # (an open road's floor where the tube beside it is cut away)
+        P.append(np.array([p[:3] for p in poly], np.float64))
+        UV.append(np.array([p[3:] for p in poly], np.float64) / CONCRETE_UV_M)
+        T.append(np.array([(nv, nv + i, nv + i + 1) for i in range(1, len(poly) - 1)], np.int64))
+        M.append(0)
+        nv += len(poly)
+    return nv
 
 
 def _taper_scale(c, v, hw, k):

@@ -11,6 +11,7 @@ import budget
 import functools
 import jobtrace
 import logging
+import netstate
 import os
 import signal
 import stat
@@ -147,6 +148,11 @@ class CpuWatch:
             for pid in [p for p in self._hist if p not in seen]:
                 del self._hist[pid]         # (gone: a recycled pool's, an exited one's)
             return True
+
+    def new(self, pids):
+        """Is one of processes pids read only once so far (or not yet)?"""
+        with self._lock:
+            return any(len(self._hist.get(p, ())) < 2 for p in pids)
 
     def progress(self):
         """(pid, CPU s, over s, its CPU s in all) of the process that used most of a core over the samples kept;
@@ -1382,7 +1388,8 @@ class RespawningPool:
         now = time.monotonic() if now is None else now
         if now - self.cpu._last < self.cpu.every:
             return False                # (before the process list: most calls end here)
-        return self.cpu.sample(now, self._pids())
+        pids = self._pids()             # (and the processes those wait for: as much busy as they are, overdue)
+        return self.cpu.sample(now, pids + [p for p in netstate.waits(pids)[1] if p not in pids])
 
     def overdue(self, ran_s, limit_s, now=None, fut=None, what=None):
         """Why a job running for ran_s s with limit_s s to run is to be given up on (and the processes restarted:
@@ -1400,15 +1407,29 @@ class RespawningPool:
             return ""                   # (read once so far: decided at the next look, cpu.every s on)
         pid, used, over, total = got
         if used < CPU_BUSY_FRAC * over:
+            # (no CPU, but its data is still coming, to it or to the process it waits for: netstate. A request ends by
+            # its own time limits, so a hung process has none out; HUNG_CEILING_X holds all the same)
+            down, others = netstate.waits(self._pids(), within=self.cpu.window)
+            if down is not None:
+                self._waited_for(fut, what, ran_s, limit_s, f"waiting for downloads, not hung (process {down[0]}, "
+                                                            f"{down[1]} under way or waiting for a place)")
+                return ""
+            if self.cpu.new([p for p in others if self.cpu.read(p) is not None]):
+                return ""               # (a wait begun just now: that process's CPU read once so far)
             return f"running for {ran_s:.0f} s, its processes idle ({used:.1f} s CPU at most in the last {over:.0f} s)"
-        if fut is None or fut not in self._warned:
-            if fut is not None:
-                self._warned.add(fut)
-            log.warning("%s: %s running for %.0f s, past its %.0f s, but its processes are busy, not hung (pid %s: "
-                        "%.1f s CPU in the last %.0f s, %.0f s in all): waited for, not restarted (given up at %.0f s "
-                        "or once they idle)", self.name, what or "a job", ran_s, limit_s, pid, used, over, total,
-                        limit_s * HUNG_CEILING_X)
+        self._waited_for(fut, what, ran_s, limit_s, f"busy, not hung (pid {pid}: {used:.1f} s CPU in the last "
+                                                    f"{over:.0f} s, {total:.0f} s in all)")
         return ""
+
+    def _waited_for(self, fut, what, ran_s, limit_s, why):
+        """The one warning a job (fut) that a job past its time is waited for on."""
+        if fut is not None:
+            if fut in self._warned:
+                return
+            self._warned.add(fut)
+        log.warning("%s: %s running for %.0f s, past its %.0f s, but its processes are %s: waited for, not restarted "
+                    "(given up at %.0f s or once they idle)", self.name, what or "a job", ran_s, limit_s, why,
+                    limit_s * HUNG_CEILING_X)
 
     def recycle(self, why, force=False, fut=None):
         """The pool's processes killed and the pool made again: for a worker that is alive but never answers (a
@@ -2035,7 +2056,7 @@ class SlotPool:
         """RespawningPool.overdue of the process fut runs in (all of them when not known)."""
         slot = self._slot_of(fut)
         if slot is not None:
-            return slot.overdue(ran_s, limit_s, now, None, what)
+            return slot.overdue(ran_s, limit_s, now, fut, what)
         for p in self.slots:
             why = p.overdue(ran_s, limit_s, now, None, what)
             if not why:
@@ -2043,7 +2064,13 @@ class SlotPool:
         return why if self.slots else ""
 
     def recycle(self, why, force=False, fut=None):
-        return any([p.recycle(why, force, fut) for p in self.slots])
+        """RespawningPool.recycle of the process fut runs in alone: the others run other jobs, healthy (one geotile given
+        up on ended six road processes and all they had loaded, 2026-12-22). False when fut runs in none (it ended,
+        or has not begun); without fut every one."""
+        if fut is None:
+            return any([p.recycle(why, force) for p in self.slots])
+        slot = self._slot_of(fut)
+        return slot is not None and slot.recycle(why, force, fut)
 
     def rotate(self, why, now=None, cell=None, no_backlog=False):
         """Every slot rotated (cell: a slot's executor sampled, memwatch's members: that slot alone)."""

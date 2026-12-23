@@ -415,7 +415,7 @@ do
   for i = 1, 300 do
     local r = (i * 0.6180339887) % 1
     local c = B.map(shape, r)
-    local what, k, s = B.treeLeaf(BALT, 'oak', false, r, d)
+    local what, k, s = B.drawnLeaf(shape, B.treeLeaf(BALT, 'oak', false, r, d))
     if what == 'bare' then T.check(c:find('/bare_v', 1, true) ~= nil, 'a bare oak: its twig copy')
     elseif what == 'tint' then
       T.check(c:find('_' .. k .. s .. '%.cdae$') ~= nil and files[c]:find(fix(B.tintName('oak_leaves_01', s, k)), 1, true),
@@ -454,6 +454,42 @@ do
   T.check(B.status().leaf == nil, 'the level ended: no calendar')
   seasonlook.setSnow(nil)
   package.loaded['beamngEarth/trees'] = nil
+end
+
+
+-- Few shapes for the leaf cycle's looks (the engine bakes a far picture for each, a freeze of 0.3-3.5 s: 2026-12-21)
+do
+  local oak, clump = ECA .. 'trees_oak/tree_oak_large_a', ECA .. 'trees_oak/tree_oak_forest_group'
+  local function look(...) local w, k, s = B.drawnLeaf(...) return w .. (k or '') .. (s or '') end
+  T.check(look(oak, 'bare') == 'bare' and look(oak, 'stock') == 'stock', 'bare and green trees as they are')
+  T.check(look(oak, 'tint', 'f', 1) == 'stock' and look(oak, 'tint', 'f', 2) == 'tintf2'
+    and look(oak, 'tint', 'f', 3) == 'tintf4' and look(oak, 'tint', 'f', 4) == 'tintf4', 'a tree: half the tint or all')
+  T.check(look(oak, 'tint', 'w', 4) == 'tintw4' and look(clump, 'tint', 'w', 4) == 'bare', 'dead leaves on single trees only')
+  T.check(look(clump, 'tint', 'f', 2) == 'tintf4' and look(clump, 'tint', 'f', 4) == 'tintf4'
+    and look(clump, 'tint', 's', 4) == look(clump, 'tint', 's', 2), 'a clump: one tint a season')
+  -- during a drive the step whose far picture is there; behind the loading cover its own
+  B._reset()
+  local files = { [oak .. '.cdae'] = 'HEAD' .. fix('oak_leaves_01') .. 'TAIL' }
+  FS = { fileExists = function(_, p) return files[p] ~= nil end, directoryCreate = function() end }
+  readFile = function(p) return files[p] end
+  writeFile = function(p, d) files[p] = d; return true end
+  loadJsonMaterialsFile = function() end
+  jsonReadFile = function(p) return p == ECA .. 'trees_oak/main.materials.json'
+    and { oak_leaves_01 = { name = 'oak_leaves_01', Stages = { {} } } } or nil end
+  B.cover = false
+  T.check(B._bakedStep(oak, 'f', 2) == 2 and B._bakedStep(oak, 'f', 4) == 4, 'no picture of either: its own')
+  local f2 = B._tintCopyOf(oak, 'oak', 'f', 2)
+  files['/temp' .. f2 .. '.imposter.dds'] = 'dds'
+  T.check(B._bakedStep(oak, 'f', 4) == 4, 'looked for a moment ago: not asked of the disk for every tree')
+  local clock = os.clock
+  os.clock = function() return clock() + 2 end
+  T.check(B._bakedStep(oak, 'f', 4) == 2 and B._bakedStep(oak, 'f', 2) == 2, 'driving: the one with a picture')
+  T.check(B._bakedStep(oak, 's', 4) == 4, 'another season\'s: its own')
+  B.cover = true
+  T.check(B._bakedStep(oak, 'f', 4) == 4, 'behind the cover: its own')
+  B.cover = false
+  os.clock = clock
+  B._reset()
 end
 
 

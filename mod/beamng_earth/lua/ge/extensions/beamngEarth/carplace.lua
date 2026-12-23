@@ -96,7 +96,7 @@ function M.relation(p, d, radius, dx, dy, hw, hl)
 end
 
 -- The road's half width at p (the edge's own, as gps.recoveryOffset).
-local function radiusAt(gps, nodes, p)
+function M.radiusAt(gps, nodes, p)
   local s = p.segment
   local e = gps.edge(nodes, s.a, s.b)
   local ra, rb = e and e.inRadius, e and e.outRadius
@@ -127,7 +127,7 @@ function M.decide(x, y, z, dx, dy, hw, hl, fresh, o)
   local d, _, p = gps.nearestEdge3(segs, x, y, z, nil, nil, level)
   if not p then return nil, ok and 'free, no road near' or why .. ', no road near' end
   lane(p, dx, dy)
-  local rel, gap = M.relation(p, d, radiusAt(gps, nodes, p), dx, dy, hw, hl)
+  local rel, gap = M.relation(p, d, M.radiusAt(gps, nodes, p), dx, dy, hw, hl)
   if ok then
     if not fresh then return nil, 'free' end
     if rel == 'off' and gap > M.VERGE_M then return nil, 'free, off the road' end

@@ -90,6 +90,65 @@ class PlanCacheTest(unittest.TestCase):
         self.assertEqual(md.calls, 0, "planned in the last run: read from the revisit cache")
         self.assertTrue(np.array_equal(za, zb))
 
+    def test_a_memory_shed_lets_the_plans_go_and_reads_them_again(self):
+        """PlanStore.clear_memory / Grader.clear_memory (budget.register_shed): nothing of the plans is held any more;
+        the cells still count as planned (planned_only grades under them) and are read again, not planned: the same
+        heights to the bit. Without a plan cache the plans stay."""
+        import gc
+        import weakref
+        f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        a = self.grader(FakeMD(f))
+        za = a.apply(la, lo, np.zeros(50))
+        self.assertTrue(a.plans(la, lo))
+        cells = [k for p in a.store.planners.values() for k in p.cells]
+        held = [weakref.ref(q.xy) for p in a.store.planners.values() for plans in p.cells.values() for _fid, q in plans]
+        self.assertTrue(held)
+        a.store.clear_memory()
+        a.clear_memory()
+        gc.collect()
+        self.assertEqual([r for r in held if r() is not None], [], "nothing holds them")
+        self.assertTrue(all(a.planned(k) for k in cells), "still planned")
+        with mock.patch.object(grading._Planner, "_make_cell", side_effect=AssertionError("planned again")):
+            zp = a.apply(la, lo, np.zeros(50), planned_only=True)
+            zb = a.apply(la, lo, np.zeros(50))
+        np.testing.assert_array_equal(za, zp)
+        np.testing.assert_array_equal(za, zb)
+        alone = self.grader(FakeMD(f), shared=False)
+        alone.apply(la, lo, np.zeros(50))
+        alone.store.clear_memory()
+        self.assertTrue(alone.store.planners, "no run folder to read them from: kept")
+
+    def test_a_shed_while_threads_plan(self):
+        """Plans let go while other threads plan and read the same cells (a worker's planning threads): the same
+        heights, no thread left waiting."""
+        f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        want = self.grader(FakeMD(f), shared=False).apply(la, lo, np.zeros(50))
+        a = self.grader(FakeMD(f))
+        out, stop = [], threading.Event()
+
+        def plan():
+            for _ in range(6):
+                out.append(a.apply(la, lo, np.zeros(50)))
+        ts = [threading.Thread(target=plan, daemon=True) for _ in range(4)]
+
+        def shed():
+            while not stop.wait(0.002):
+                a.store.clear_memory()
+                a.clear_memory()
+        s = threading.Thread(target=shed, daemon=True)
+        for t in (s, *ts):
+            t.start()
+        for t in ts:
+            t.join(240)
+        stop.set()
+        s.join(60)
+        self.assertEqual([t.is_alive() for t in ts], [False] * 4, "a thread still waits")
+        self.assertEqual(len(out), 24)
+        for z in out:
+            np.testing.assert_array_equal(z, want)
+
     def test_has(self):
         """PlanCache.has: a cell's plans on disk, this run's or (a later run) the revisit cache's; nothing read."""
         f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
@@ -2518,12 +2577,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 206 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 43
+        """PLANS_FORMAT 209 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 44
         stay, and cells keep the very key dev gave them (literals made on dev d8f3237ec's plancache, the format marker
         pinned: plans_switches_key reads BNE_*); the runway's cells the dev formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (207, 44))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (209, 44))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))
