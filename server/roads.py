@@ -1780,7 +1780,7 @@ def _bridge_streets(feats, raw, box):
                 if 1e-6 < f < 1.0 - 1e-6:
                     if any(abs((r[0] if on > 0 else r[1]) - f) < 1e-6 for r in raw[b]):
                         continue                        # (another range goes on from it)
-                    at = np.array([[np.interp(f * s[-1], s, q[:, c]) for c in (0, 1)]])
+                    at = np.array([[dnp.interp(f * s[-1], s, q[:, c]) for c in (0, 1)]])
                     rest = q[s > f * s[-1] + 0.01] if on > 0 else q[s < f * s[-1] - 0.01][::-1]
                     out.append((np.r_[at, rest], float(wide[b]) / 2.0, b, b))
                     continue
@@ -1824,7 +1824,7 @@ def _portals_under_streets(feats, idx, raw, rows):
         keep = []
         for f0, f1 in moved:
             t = np.linspace(f0 * s[-1], f1 * s[-1], max(2, int(abs(f1 - f0) * s[-1]) + 1))
-            p = np.stack([np.interp(t, s, m[:, c]) for c in (0, 1)], 1)
+            p = np.stack([dnp.interp(t, s, m[:, c]) for c in (0, 1)], 1)
             d = np.gradient(p, axis=0)
             d /= np.maximum(dnp.hypot(*d.T), 1e-9)[:, None]
             under = np.zeros(len(t), bool)
