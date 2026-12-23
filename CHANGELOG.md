@@ -36,6 +36,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- The world server no longer loses a worker process when one job takes longer than four minutes, as on a slow first visit on a busy PC. The note it writes about such a slow job could itself crash the process, and its work had to begin again. A rarer crash caused by Python's own question to Windows about the PC is avoided too.
 - A double click on BeamNG.Earth's tile in the main menu loads the level once. The second click could load it a second time, right after the first load had finished. Not tested in the game yet.
 - World map with a controller: while the box "Pre-cache along this route?" is open, X starts the download, as its button says. Before, X teleported you to the destination, A cleared the GPS route and Y started Autodrive. A and Y no longer act behind the box for a picked area either. Not tested in the game yet.
 - The settings page's "Download page" button for a new version opens the page. It used the game's own way to open a link, which refuses GitHub. Not tested in the game yet.

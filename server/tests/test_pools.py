@@ -7,8 +7,10 @@ import itertools
 import os
 import sys
 import threading
+import time
 import unittest
 import unittest.mock
+from unittest import mock
 from concurrent.futures.process import BrokenProcessPool
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -1768,6 +1770,69 @@ class HungDumpTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Thread", r.stderr)               # (faulthandler's dump of the running threads)
         self.assertIn("None", r.stdout)                 # (and the job ran to its end: not stopped)
+        # (written by a thread that holds the GIL: faulthandler names it the current one. Its own timer has none, and
+        # read the stacks of threads at work: c0000005, 2026-12-23)
+        self.assertIn("Current thread 0x", r.stderr)
+
+    def test_the_dump_never_ends_a_working_process(self):
+        """A slow job's dump while four threads run Python: faulthandler's own timer reads their frames without the GIL
+        and ended the worker (c0000005 in dump_frame, 2026-12-23). Its output is read slowly here, so that such a
+        dump stands still in the middle of a stack while the stack changes (by chance all the same: the old code
+        failed this one run in three; test_a_long_job_writes_its_stacks fails with it every time)."""
+        import subprocess, textwrap
+        code = textwrap.dedent("""
+            import os, sys, threading, time
+            if os.name == "nt":
+                import ctypes
+                ctypes.windll.kernel32.SetErrorMode(3)          # (no Windows crash dump of a failing test)
+            sys.path.insert(0, %r)
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.02"
+            import budget, pools
+            sys.setswitchinterval(1e-4)
+            def rec(n, x):
+                return x if n == 0 else (lambda y: rec(n - 1, y))(x)
+            def work():
+                while True:
+                    for n in range(3, 60, 7):
+                        rec(n, n)
+                    ns = {}
+                    exec(compile("def f(a):\\n return [i for i in range(a)]\\n", "<gen%%d>" %% (id(ns) %% 997), "exec"), ns)
+                    ns["f"](5)
+            for _ in range(4):
+                threading.Thread(target=work, daemon=True).start()
+            for _ in range(12):
+                pools._call(time.sleep, (0.3,), {})
+            print("alive", flush=True)
+            os._exit(0)
+        """ % os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with p:
+            self.addCleanup(p.kill)
+            text = b""
+            while True:
+                part = os.read(p.stderr.fileno(), 256)
+                if not part:
+                    break
+                text += part
+                time.sleep(0.001)
+            out = p.stdout.read()
+        dumps = text.count(b"Timeout (")
+        self.assertEqual((p.returncode, out.strip()), (0, b"alive"), f"after {dumps} dumps")
+        self.assertGreater(dumps, 3)
+
+    def test_a_job_that_keeps_the_gil_is_left_to_faulthandler(self):
+        """The second line, HUNG_NATIVE_S after ours: armed with every job, off again at its end."""
+        import faulthandler
+        d = pools._HungDump()
+        d._thread = threading.current_thread()          # (alive: no watch thread is started)
+        with mock.patch.object(faulthandler, "dump_traceback_later") as later, \
+                mock.patch.object(faulthandler, "cancel_dump_traceback_later") as cancel, \
+                mock.patch.object(pools.sys, "stderr", mock.Mock(fileno=lambda: 2)):
+            self.assertTrue(d.arm())
+            self.assertEqual(later.call_args[0][0], pools.HUNG_DUMP_S + pools.HUNG_NATIVE_S)
+            d.disarm()
+            cancel.assert_called_once_with()
+        self.assertIsNone(d._due)
 
 
 class RecycleFutTest(unittest.TestCase):
