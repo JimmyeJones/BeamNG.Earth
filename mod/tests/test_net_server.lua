@@ -177,6 +177,10 @@ T.check(net.menuStatus() == 'moved', '... the menu does not say "not running"')
 file = ad(50123, MINE); listeners[50123] = new(MINE)
 T.check(run(5) == '_connected' and net.problem() == nil, '... the app started again for our folder: connected')
 
+fresh(); file = nil; listeners[47613] = judged(OTHER, 'unsaved')
+ev = run(25)
+T.check(ev == 'user_dir_mismatch' and net.problem() == 'other', 'our folder could not be saved: said, never "start it again": ' .. ev)
+
 fresh(); listeners[47613] = judged(OTHER, 'other')
 T.check(run(25) == '' and net.problem() == 'other', 'a second game: no message')
 listeners[47613] = nil

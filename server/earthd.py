@@ -2258,8 +2258,9 @@ class Server:
         if same:
             Server.own_game_here(self)
         elif game:
-            Server.save_game_dir(self, game)
-            conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir})
+            saved = Server.save_game_dir(self, game)
+            conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir,
+                       **({"unsaved": True} if saved is None else {})})
 
     def own_game_here(self):
         """A game of our own folder: the folder is right, whatever another game said before it came."""
@@ -2276,13 +2277,14 @@ class Server:
             log.warning("could not save the game's user folder: %s", e)
 
     def save_game_dir(self, game):
-        """game (another folder than ours) saved for the next start; False when that game is a second one beside our
-        own: a game of our folder was here in this run, or a server of its own runs for it."""
+        """game (another folder than ours) saved for the next start: True. False when that game is a second one beside
+        our own: a game of our folder was here in this run, or a server of its own runs for it. None when it could not
+        be saved (the app's settings folder read-only, a full drive): the next start would use the old folder again."""
         if self.__dict__.get("own_game") or serverport.held(serverport.folder(game)):
             log.info("a game of another user folder (%s) came to this server, which works for %s", game, self.user_dir)
             return False
         log.error("the game's user folder is %s, but this server writes into %s: the game cannot find the world's "
-                  "files (GitHub #770); the next start uses the game's folder", game, self.user_dir)
+                  "files (GitHub #770)", game, self.user_dir)
         try:
             apppaths, _ = _app_modules()
             before = apppaths.app_settings().get("gameUserDir")
@@ -2291,20 +2293,22 @@ class Server:
                 self.__dict__.setdefault("dir_saved", (before, game))
                 self.dir_saved = (self.dir_saved[0], game)
         except Exception as e:
-            log.warning("could not save the game's user folder: %s", e)
+            log.error("could not save the game's user folder, so the next start would use the old one again: %s", e)
+            return None
+        log.info("the next start uses the game's folder")
         return True
 
     def other_game(self, game_path):
         """The answer to a game that found us but not our id in its folder ('server_who' with its userPath): "same" our
         folder, "moved" another one, saved for the next start (check_user_dir), "other" a second game's, "unknown" a
-        path we cannot see. Off the loop: it may ask a server."""
+        path we cannot see, "unsaved" another one that could not be saved. Off the loop: it may ask a server."""
         game, same = _game_user_dir(self.user_dir, game_path)
         if same or not game:
             return "same" if same else "unknown"
         theirs = serverport.read(serverport.folder(game))
         if theirs and serverport.ask(theirs[0], timeout=2.0) == ("new", theirs[1]):     # (a drive without locks)
             return "other"
-        return "moved" if Server.save_game_dir(self, game) else "other"
+        return {True: "moved", False: "other", None: "unsaved"}[Server.save_game_dir(self, game)]
 
     def claim_sessions(self, conn, sessions):
         """hello / pose `sessions` of a connection: the session folders whose files the game's objects

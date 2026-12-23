@@ -15,7 +15,8 @@ but any hello; their hello names their session, whose folder shows which game fo
 
 One server a game folder: the usual start holds a lock on LOCK beside the file (hold) until it ends. The system frees it
 with the process, however that ended, so the lock file left behind means nothing. Whoever finds it held asks the holder:
-one that answers is running, one that does not for STUCK_S is stuck, and the player is told which (blocker).
+one that answers is running, one that does not for STUCK_S is stuck, and the player is told which (blocker). One that is
+silent but at work (its processor time grows: a PC at 100 %) is waited for longer, and is running, not stuck.
 
 A port given by hand (--port N, N not the usual one) is used or refused, never replaced, and not published: the game is
 told with -bngeport N, so a test server beside the player's own on the same folder changes nothing for the player.
@@ -39,6 +40,8 @@ ASK_S = 4.0
 LOCK = "server.lock"        # beside FILE: empty, its first byte locked while this folder's server runs
 TAKE_S = 3.0                # a server that is ending, or somebody's look at the lock (held): waited for this long
 STUCK_S = 8.0               # the lock's holder answers nobody this long: stuck (a start's own window is < 1 s)
+BUSY_S = 30.0               # ... silent, but its processor time grows: asked for this long, then said to be running
+BUSY_SHARE = 0.03           # (of one core: a server that only waits uses less)
 MAX_ANSWER = 1 << 20        # a longer frame is no answer of ours (another program's bytes read as a length)
 _ID = re.compile(r"[0-9a-f]{32}")
 _SESSION = re.compile(r"[0-9A-Za-z-]{1,64}")
@@ -72,7 +75,7 @@ def publish(root, port, sid):
     try:
         os.makedirs(root, exist_ok=True)
         with open(tmp, "w", encoding="ascii") as f:
-            json.dump({"port": port, "id": sid}, f)
+            json.dump({"port": port, "id": sid, "pid": os.getpid()}, f)     # (pid: _cpu_s)
         for left in range(9, -1, -1):
             try:
                 os.replace(tmp, path)
@@ -259,10 +262,42 @@ def stuck(port):
             "End 'BeamNG.Earth' in the task manager (or restart the PC), then start again.")
 
 
+def _cpu_s(root):
+    """The processor time (s) that the server named in root's file has used, or None (an older server's file has no
+    pid; not known on this system)."""
+    try:
+        with open(os.path.join(root, FILE), encoding="utf-8") as f:
+            pid = json.loads(f.read(4096))["pid"]
+        if type(pid) is not int or pid <= 0:
+            return None
+        if os.name != "nt":
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                v = f.read().rpartition(")")[2].split()
+            return (int(v[11]) + int(v[12])) / os.sysconf("SC_CLK_TCK")
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32")
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.c_void_p] * 4
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k.OpenProcess(0x1000, False, pid)       # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None
+        try:
+            t = [ctypes.c_ulonglong() for _ in range(4)]        # created, ended, kernel, user (100 ns)
+            return (t[2].value + t[3].value) / 1e7 if k.GetProcessTimes(h, *map(ctypes.byref, t)) else None
+        finally:
+            k.CloseHandle(h)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
 def _holder(root, asker):
     """The server that holds this folder's lock: ("running", port) or ("stuck", port or None);
     None when it ended meanwhile (the last start's, still closing when the next one came)."""
-    end = time.monotonic() + STUCK_S
+    since = time.monotonic()
+    end, give_up, cpu = since + STUCK_S, since + BUSY_S, _cpu_s(root)
     while True:
         ad = read(root)
         if ad is not None and _serves(root, asker(ad[0]), ad):
@@ -271,8 +306,14 @@ def _holder(root, asker):
             return "running", USUAL
         if not held(root):
             return None
-        if time.monotonic() >= end:
-            return "stuck", ad and ad[0]
+        now = time.monotonic()
+        if now >= end:
+            used = _cpu_s(root)
+            if ad is None or cpu is None or used is None or used - cpu < BUSY_SHARE * (now - since):
+                return "stuck", ad and ad[0]
+            if now >= give_up:
+                return "running", ad[0]
+            since, end, cpu = now, now + STUCK_S, used
         time.sleep(0.2)         # (it only starts now, its file comes in a moment)
 
 

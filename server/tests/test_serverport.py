@@ -295,6 +295,20 @@ class ListenTest(Base):
         self.assertEqual(serverport.read(root), (port, "a" * 32), "its file stays")
         self.assertIsNone(serverport.blocker(serverport.folder(self.b), quick), "another folder starts")
 
+    def test_a_silent_server_at_work_is_not_stuck(self):
+        """A PC at 100 %: no answer in time, but its processor time grows. Asked for longer, never called stuck."""
+        root = serverport.folder(self.a)
+        p = self.other_process(root, f"sp.publish({root!r}, 50001, 'a' * 32)\nprint('ready', flush=True)\n"
+                                     "while True: pass")
+        quick = functools.partial(serverport.ask, timeout=0.3, hello_after=0.1)
+        with mock.patch.object(serverport, "STUCK_S", 0.5), mock.patch.object(serverport, "BUSY_S", 2.5):
+            t = time.monotonic()
+            self.assertEqual(serverport.blocker(root, quick), ("running", 50001))
+            self.assertGreater(time.monotonic() - t, 2.4)
+            answers = iter([None] * 6)      # (it answers at last)
+            self.assertEqual(serverport.blocker(root, lambda port: next(answers, ("new", "a" * 32))), ("running", 50001))
+        self.assertIsNone(p.poll(), "it still runs")
+
     def test_a_server_that_ends_while_it_is_asked(self):
         """An old server still closing (the app quit and started again at once): silent, then gone. Never "stuck"."""
         root = serverport.folder(self.a)
