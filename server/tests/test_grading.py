@@ -585,6 +585,46 @@ class AbutmentEndTest(unittest.TestCase):
         self.assertAlmostEqual(out[0], 50.0, delta=0.05)
         self.assertLessEqual(out[1], 50.0 - 5.0 * grading.ABUT_UNDER_GRADE + 0.05)
 
+    def spill(self, base, lower=(), slope=None):
+        """The ground 0-14 m past an approach's end at 50 m, over ground of heights base(x)."""
+        xy = np.stack([np.arange(-80.0, 0.1, 4.0), np.zeros(21)], axis=1)
+        approach = grading.Plan(xy, np.full(21, 50.0), 7.0, abut=(False, True))
+        x = np.arange(0.0, 14.1, 0.5)
+        with unittest.mock.patch.object(grading, "ABUT_SLOPE", grading.ABUT_SLOPE if slope is None else slope):
+            return x, grading.grade_points(x, np.zeros(len(x)), base(x), [approach, *lower])
+
+    def test_spill_slope_down_to_the_ground(self):
+        """US-220 under Main Street, Rocky Mount (2026-12-22): the fill's round end stood 6-7 m on under the deck at the
+        road's height, with a wall of earth at its end. It falls 1 in 2 from ABUT_FLAT_M, to the ground there."""
+        x, z = self.spill(lambda x: np.full(len(x), 40.0))
+        self.assertGreater(z[x <= grading.ABUT_FLAT_M].min(), 49.8, "the ground meets the deck's end")
+        self.assertLess(z[x == 5.0][0], 48.0)
+        self.assertLessEqual(-np.diff(z).min() / 0.5, 1.5, "no wall")
+        _x, old = self.spill(lambda x: np.full(len(x), 40.0), slope=0.0)
+        self.assertGreater(old[x == 5.0][0], 49.5, "before")
+
+    def test_natural_slope_kept(self):
+        """A slope steeper than the gentle fall and flatter than the spill is the bridge's own: kept, not filled over."""
+        def bank(x):
+            return 50.0 - 0.35 * x
+        x, z = self.spill(bank)
+        far = x > 3.0
+        self.assertLess(np.abs(z - bank(x))[far].max(), 0.05)
+
+    def test_high_ground_not_dug(self):
+        """Ground as high as the road under the deck (a short bridge over a ditch): no pit dug under the deck's end."""
+        x, z = self.spill(lambda x: np.full(len(x), 50.5))
+        _x, old = self.spill(lambda x: np.full(len(x), 50.5), slope=0.0)
+        np.testing.assert_allclose(z, old, atol=1e-9)
+
+    def test_road_under_keeps_its_core(self):
+        """The slope gives way at the core of the road under the deck: its lanes and shoulders stay at its height."""
+        ys = np.arange(-60.0, 60.1, 4.0)
+        lower = grading.Plan(np.stack([np.full(len(ys), 14.0), ys], axis=1), np.full(len(ys), 44.5), 7.0, road_half=5.0)
+        x, z = self.spill(lambda x: np.maximum(50.0 - 0.6 * x, 44.5), lower=[lower])
+        np.testing.assert_allclose(z[x >= 9.0], 44.5, atol=0.05)
+        self.assertLess(z[x == 7.0][0], 46.6)
+
 
 class RailUnderAbutmentTest(unittest.TestCase):
     """GitHub #909 (the A11 over the Gramzower Museumsbahn by Neu-Kleinow): a short bridge over a railway in a cutting,

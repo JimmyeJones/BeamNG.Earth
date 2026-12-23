@@ -117,6 +117,10 @@ Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and to
 
 ### Fixed
 
+- The ground under the ends of an overpass now slopes down to the road below, as at a real bridge, instead of standing as
+  a block of earth right under the deck with a steep wall beside the lanes (a player's report: "land in the overpass" where
+  Main Street crosses US 220 in Rocky Mount, Virginia). `BNE_ABUT_SPILL=off` brings the old shape back. Measured offline,
+  not yet checked in a game.
 - Reduced the chance of a dip or a bump in a street where a highway ramp ends at it (a player's report from Rocky Mount,
   Virginia: up to about a foot on North Main Street at US 220's ramps): the ramp now meets the street's height instead of
   the street bending to the ramp's. Off by default: start the server with `BNE_LINK_YIELD=on` to try it (it is not on the

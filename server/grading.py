@@ -896,6 +896,14 @@ UNDER_STUB_M = 2 * APPROACH_MIN_CROSS_M     # m: a part this short (the carriage
                                             # M1's) joined to a span leaves it a single span
 UNDER_RUN_MIN_M = 2.0
 ABUT_UNDER_GRADE = 0.08     # past a road's abutment end, over the deck, its ground falls at this grade (grade_points)
+# ... and from ABUT_FLAT_M past the end (the terrain's 1 m squares meet the deck's end whole) in a slope of ABUT_SLOPE (1 in
+# 2, a spill-through abutment's) down to the natural ground, never under it. The road's core reached 6-7 m on under the
+# deck at the road's height, then its blend: US-220 under Main Street at Rocky Mount (37.0227 N 79.8824 W) had solid
+# ground within 0.5 m of the deck's surface over the first 6 m at each end and a 5-6 m wall of earth 0-2 m from its
+# lanes, where the lidar has the bridge's own 1:1.7 slopes (a player's "land in overpass", 2026-12-22). The slope gives
+# way to the core (lanes and shoulders) of a road under the deck. BNE_ABUT_SPILL=off: as before.
+ABUT_SLOPE = 0.5 if os.environ.get("BNE_ABUT_SPILL", "on") != "off" else 0.0
+ABUT_FLAT_M = 1.5
 ABUT_NEAR_M = 14.0          # m from the bridge end the road is checked ...
 ABUT_FAR_M = 40.0           # ... against its grade from ABUT_NEAR_M to this far
 ABUT_STEEP = 0.15           # a fall this much steeper than that grade, near the end: the valley's side, not the road
@@ -10501,7 +10509,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
         keep = pack.seg_keep(x0, y0, x1, y1)
         if keep is None:
             return out
-        fast.require(560, "grade_points_binned")    # (gradebins.rs)
+        fast.require(900, "grade_points_binned")    # (gradebins.rs)
         return fast._ef.grade_points_binned(
             np.ascontiguousarray(px, f64), np.ascontiguousarray(py, f64), np.ascontiguousarray(base, f64), pack.a,
             pack.b, pack.za, pack.zb, pack.h, pack.rh, pack.rid, pack.rk, pack.ab, pack.cut, pack.ba, pack.bb, pack.st,
@@ -10510,7 +10518,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
             float(WALL_AHEAD_M), bool(SEP_ON), float(SEP_FROM_M), float(SEP_FULL_M), float(CORE_FADE_M),
             float(SIDE_FADE_M), float(SHARP_STEP_M), float(YIELD_RAMP_M), float(RANK_SIDE_FADE_M),
             float(RANK_HEIGHT_FADE_M), float(ABUT_UNDER_GRADE), np.ascontiguousarray(pack.abd, f64), keep,
-            float(GRADE_BIN_M), getattr(pack, "width_delta", None))
+            float(GRADE_BIN_M), getattr(pack, "width_delta", None), float(ABUT_SLOPE), float(ABUT_FLAT_M))
     # every segment of the plans near the points: ends, end heights, reach (core half width + T_MAX)
     got = pack.near(x0, y0, x1, y1)
     if got is None:
@@ -10519,7 +10527,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
     delta = getattr(pack, "width_delta", None)
     if delta is not None and len(A) != len(delta):
         delta = delta[pack.seg_keep(x0, y0, x1, y1).astype(bool)]
-    fast.require(560, "grade_points")        # (the Rust loop: native/earthfast; its segments' links: 125, yield_ramp: 126,
+    fast.require(900, "grade_points")        # (the Rust loop: native/earthfast; its segments' links: 125, yield_ramp: 126,
                                              # legs blend over each other's bands: 133, a pass road's core
                                              # given way to whole: 134, no carriageway past an abutment end: 169,
                                              # a lower road over a higher one's core, easing onto it: 181)
@@ -10531,7 +10539,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
                                  bool(SEP_ON), float(SEP_FROM_M), float(SEP_FULL_M), float(CORE_FADE_M),
                                  float(SIDE_FADE_M), float(SHARP_STEP_M), float(YIELD_RAMP_M), float(RANK_SIDE_FADE_M),
                                  float(RANK_HEIGHT_FADE_M), float(ABUT_UNDER_GRADE),
-                                 np.ascontiguousarray(ABD, f64), delta)
+                                 np.ascontiguousarray(ABD, f64), delta, float(ABUT_SLOPE), float(ABUT_FLAT_M))
 
 
 def _line_boxes(lines):

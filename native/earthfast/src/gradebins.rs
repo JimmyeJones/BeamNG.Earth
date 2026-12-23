@@ -68,6 +68,8 @@ pub struct Prm {
     pub steep_t_min: f64, pub blend_r: f64, pub bucket: f64, pub wall_cut: f64, pub wall_t: f64, pub wall_flat: f64,
     pub wall_ahead: f64, pub sep: bool, pub sep_from: f64, pub sep_full: f64, pub core_fade: f64, pub side_fade: f64,
     pub sharp_step: f64, pub yield_ramp: f64, pub rank_fade: f64, pub rank_height_fade: f64, pub abut_under: f64,
+    // past an abutment end: from abut_flat m on, the ground falls at up to abut_slope toward the natural (spill)
+    pub abut_slope: f64, pub abut_flat: f64,
 }
 
 /// The segments' arrays (grading.PlanPack's, in its order).
@@ -146,6 +148,9 @@ pub struct Pt {
     top: f64,
     // (sep) how much the point is in a core, and that core's height: other roads beside it count less (#92)
     cmax: f64, csum: f64, cz: f64,
+    // (abut_slope) how much the point is in the core of a road it does not lie past an abutment end of: an approach's
+    // spill slope gives way there (pair1)
+    omax: f64,
     raised: f64,        // (sharp) the cuttings' tops over the point beside them
     bs: f64, beff: f64,
     // the carriageway the point is deepest in (d - rh, most negative) and its height there
@@ -175,7 +180,7 @@ impl Pt {
     #[inline(always)]
     pub fn new(base: f64) -> Pt {
         Pt {
-            num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
+            num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0, omax: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
             hyield: 0.0, hedge: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, arank: i64::MIN, az: f64::NAN,
@@ -406,6 +411,20 @@ fn target(g: &Seg, qx: f64, qy: f64, tu: f64, t: f64, along: f64, rh: f64, p: &P
     (target, past, g.cut[co], g.cut[co + 1], g.cut[co + 2])
 }
 
+/// An approach's target at a point past its abutment end, over ground of height nat: under the deck its fill ends in a
+/// slope (abut_slope from abut_flat m past the end) down to the natural ground, not in the core's round end at the road's
+/// height with a wall round it (US-220 under Main Street at Rocky Mount, 37.0227 N 79.8824 W: solid ground up to the
+/// deck's surface for 8 m, then a 5-6 m wall of earth by the lanes under it). Never under the natural ground, nor over
+/// the target.
+#[inline(always)]
+fn spill(target: f64, past: f64, nat: f64, p: &Prm) -> f64 {
+    let over = past - p.abut_flat;
+    if !(p.abut_slope > 0.0) || !(over > 0.0) || nat.is_nan() {
+        return target;
+    }
+    nat.max(target - over * p.abut_slope).min(target)
+}
+
 /// Pass 0 of one pair: the carriageway, rank, abutment, cutting and core state.
 #[inline(always)]
 fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
@@ -414,7 +433,8 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     if d > g.far0 {
         return;
     }
-    let (target, past, cwall, ctop, creach) = (q.target, q.past, q.cwall, q.ctop, q.creach);
+    let (past, cwall, ctop, creach) = (q.past, q.cwall, q.ctop, q.creach);
+    let target = spill(q.target, past, st.bs, p);
     // (a pass road's whole core, its shoulder too: the leg above's fill reached onto the strip between its lanes and
     // its wall and stood there as a jagged fin, 2026-11-01)
     let cr = if g.steep { q.h } else { q.rh };
@@ -504,6 +524,9 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     if p.sep {
         let cn = 1.0 - smooth((d - q.h) / p.core_fade);
         if cn > 0.0 {
+            if past <= p.abut_flat && cn > st.omax {
+                st.omax = cn;
+            }
             if cn > st.cmax {
                 st.cmax = cn;
             }
@@ -521,7 +544,8 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     if d - q.h > far1 {
         return;
     }
-    let (target, cwall, ctop, side, ahead) = (q.target, q.cwall, q.ctop, q.side, q.ahead);
+    let (cwall, ctop, side, ahead) = (q.cwall, q.ctop, q.side, q.ahead);
+    let target = spill(q.target, q.past, st.beff, p);
     // (and not far past a road's end: beside a tunnel the approach's last segment flattened a strip 10 m along it, a
     // pit beside the arch, 2026-10-17)
     // (on a cutting's side the core ends at its wall; where the ground falls away there the road ends)
@@ -617,7 +641,11 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         }
     }
     if w > 0.0 && !drop && yf < 1.0 && !(d > hs && ahead < side && target < st.top - p.wall_cut) {
-        let w = w * (1.0 - yf);
+        let mut w = w * (1.0 - yf);
+        // (an approach's slope under its deck ends at the core of the road there: its lanes and shoulders are its own)
+        if p.abut_slope > 0.0 && q.past > p.abut_flat {
+            w *= 1.0 - st.omax * smooth((q.past - p.abut_flat) / p.yield_ramp.max(1e-6));
+        }
         let r = d / p.blend_r;
         let mut wb = w / (1.0 + r * r);
         if p.sep {
