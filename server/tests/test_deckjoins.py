@@ -372,13 +372,25 @@ class MeasuredApartTest(unittest.TestCase):
 
     def test_held_are_the_split_decks_and_those_joined_to_them(self):
         ends = [(0, 1), (2, 3), (1, 4), (4, 5), (5, 6), (7, 8)]     # (0 - 2 - 3 - 4 end to end; 1 and 5 alone)
-        got = roads._held({(0, 1), (1, 0)}, [True] * 6, ends)
+        lines = [np.c_[self.X, np.full(len(self.X), 12.0 * k)] for k in range(6)]
+        rest = (lines, [np.full(len(self.X), 9.0)] * 6, [8.0] * 6, [1.0] * 6)
+        got = roads._held({(0, 1), (1, 0)}, [True] * 6, ends, *rest)
         self.assertEqual({i for i, _j in got}, {0, 1, 2, 3})
         self.assertIn((3, 5), got)
-        got = roads._held({(0, 1), (1, 0)}, [True, True, False, True, True, False], ends)
+        self.assertNotIn((0, 5), got, "(out of reach)")
+        got = roads._held({(0, 1), (1, 0)}, [True, True, False, True, True, False], ends, *rest)
         self.assertEqual({i for i, _j in got}, {0, 1}, "(not over an inferred one)")
-        self.assertNotIn((0, 5), got, "(an inferred one lifts as before)")
-        self.assertEqual(roads._held((), [True] * 6, ends), set())
+        self.assertNotIn((1, 2), got, "(an inferred one lifts as before)")
+        self.assertEqual(roads._held((), [True] * 6, ends, *rest), set())
+        lines[1] = lines[0] + [0.0, 2.0]
+        for z, held in ((11.0, True), (14.0, False)):       # (over it in plan)
+            zs = [np.full(len(self.X), 9.0), np.full(len(self.X), z)] + rest[1][2:]
+            self.assertEqual((0, 1) in roads._held({(0, 3), (3, 0)}, [True] * 6, ends, lines, zs, [8.0] * 6,
+                                                  [1.0, 2.0, 1.0, 1.0, 1.0, 1.0]), held)
+        lines[4] = lines[3] + [0.0, 2.0]                    # (3 one surface with 4, which is not held)
+        got = roads._held({(0, 3), (3, 0)}, [True] * 6, [(k, k + 10) for k in range(6)], *rest[:3],
+                          [1.0, 2.0, 1.0, 1.0, 1.0, 1.0])
+        self.assertEqual({i for i, _j in got}, {0})
 
 
 class OverCrossedTest(unittest.TestCase):

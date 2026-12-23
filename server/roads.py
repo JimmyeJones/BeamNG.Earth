@@ -6562,6 +6562,20 @@ def _ground_pins(lines, ground_lines):
     return list(fast.deck_ground_pins(ends, ground_lines, PIN_ROAD_M, PIN_M))
 
 
+def _beside(a, za, b, zb, reach):
+    """The height differences of line a's points (heights za) to line b beside them, those within reach of it. Pure."""
+    p, d = b[:-1], np.diff(b, axis=0)
+    k = ((a >= b.min(0) - reach) & (a <= b.max(0) + reach)).all(1)
+    a, za = a[k], za[k]
+    if not len(a):
+        return np.zeros(0)
+    t = np.clip(((a[:, None] - p) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+    off = dnp.hypot(*(a[:, None] - p - t[..., None] * d).transpose(2, 0, 1))
+    m, r = np.argmin(off, axis=1), np.arange(len(a))
+    z = zb[m] + t[r, m] * (zb[m + 1] - zb[m])
+    return np.abs(za - z)[off[r, m] < reach]
+
+
 def _measured_apart(lines, zs, seen, ends, levels):
     """{(i, j), (j, i)} of the measured decks (seen: per part whether it is) of one level near enough to be taken for one level's
     carriageways (DUAL_DECK_M) that stand more than OBS_APART_M apart in height wherever they are. zs: the heights as
@@ -6570,21 +6584,6 @@ def _measured_apart(lines, zs, seen, ends, levels):
     use = [i for i, p in enumerate(pts) if seen[i] and len(p) >= 2 and np.isfinite(zs[i]).all()]
     box = {i: (pts[i].min(0) - DUAL_DECK_M, pts[i].max(0) + DUAL_DECK_M) for i in use}
     out = set()
-
-    def gap(a, za, b, zb):
-        """The least height between line a's points and line b beside them (within DUAL_DECK_M), inf where none is."""
-        p, d = b[:-1], np.diff(b, axis=0)
-        a, za = a[k := ((a >= b.min(0) - DUAL_DECK_M) & (a <= b.max(0) + DUAL_DECK_M)).all(1)], za[k]
-        if not len(a):
-            return np.inf
-        t = np.clip(((a[:, None] - p) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
-        off = dnp.hypot(*(a[:, None] - p - t[..., None] * d).transpose(2, 0, 1))
-        m = np.argmin(off, axis=1)
-        r = np.arange(len(a))
-        near = off[r, m] < DUAL_DECK_M
-        z = zb[m] + t[r, m] * (zb[m + 1] - zb[m])
-        return float(np.abs(za - z)[near].min()) if near.any() else np.inf
-
     for n, i in enumerate(use):
         for j in use[n + 1:]:
             if levels[i] != levels[j] or set(ends[i]) & set(ends[j]) or (box[i][0] > pts[j].max(0)).any() or (box[i][1] < pts[j].min(0)).any():
@@ -6593,20 +6592,39 @@ def _measured_apart(lines, zs, seen, ends, levels):
             if max(zi.min() - zj.max(), zj.min() - zi.max()) > OBS_APART_M:
                 out.update(((i, j), (j, i)))
                 continue
-            g = min(gap(pts[i], zi, pts[j], zj), gap(pts[j], zj, pts[i], zi))
-            if OBS_APART_M < g < np.inf:
+            g = np.r_[_beside(pts[i], zi, pts[j], zj, DUAL_DECK_M), _beside(pts[j], zj, pts[i], zi, DUAL_DECK_M)]
+            if len(g) and g.min() > OBS_APART_M:
                 out.update(((i, j), (j, i)))
     return out
 
 
-def _held(apart, seen, ends):
+def _held(apart, seen, ends, lines, zs, widths, levels):
     """The pairs (i, j) of measured decks (seen) of which i is in an apart pair or joined to such a deck, over
-    OBS_HELD_JOINTS joints at most (ends: per part its two nodes): i keeps its measured height beside j. Pure."""
+    OBS_HELD_JOINTS joints at most (ends: per part its two nodes): i keeps its measured height beside j. Not over or under
+    it, further than OBS_HELD_OVER_M: their overlap is one height in the merge, and without the lift the rest of i stood off
+    it (a ramp under the Queensboro Bridge's, meeting it further on: 2.4 m, was 0.5 m). Pure."""
     near = {i for i, _j in apart}
     for _ in range(OBS_HELD_JOINTS if near else 0):
         nodes = {nd for i in near for nd in ends[i]}
         near |= {i for i, e in enumerate(ends) if seen[i] and nodes & set(e)}
-    return {(i, j) for i in near for j in range(len(ends)) if seen[j] and j != i}
+    if not near:
+        return set()
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    lo, hi = np.array([p.min(0) for p in pts]), np.array([p.max(0) for p in pts])
+    out, loose = set(), set()
+    for i in near:
+        for j in range(len(pts)):
+            if j == i or (lo[i] > hi[j] + DUAL_DECK_M).any() or (lo[j] > hi[i] + DUAL_DECK_M).any():
+                continue
+            g = _beside(pts[i], np.asarray(zs[i], np.float64), pts[j], np.asarray(zs[j], np.float64),
+                        (float(widths[i]) + float(widths[j])) / 2)
+            if len(g) and g.max() > OBS_HELD_OVER_M:
+                continue
+            if len(g) and j not in near and levels[i] == levels[j]:
+                loose.add(i)                # (one surface with a deck lifted as before: lifted with it)
+            if seen[j]:
+                out.add((i, j))
+    return {(i, j) for i, j in out if i not in loose}
 
 
 def _over_crossed(lines, zs, solved, widths, levels, apart, ends, step=2.0):
@@ -10255,6 +10273,7 @@ OBS_REMERGE_ON = os.environ.get("BNE_OBS_REMERGE", "on") != "off"   # (_observed
 OBS_APART_ON = os.environ.get("BNE_OBS_APART", "on") != "off"
 OBS_APART_M = 4.5
 OBS_HELD_JOINTS = 2
+OBS_HELD_OVER_M = 3.0
 # m: such a deck over one of its own level it crosses (_over_crossed), the largest that fits under the decks above. Under
 # the Brooklyn Bridge the ramp to FDR Drive passes over another and under two in 30 m: its height there, unseen by the
 # lidar, came 1.3 m over the lower one's.
@@ -10519,7 +10538,7 @@ def _cap_to_joints(s, z0, cs, za, zb):
     return np.minimum(z0, np.maximum(cf, keep))
 
 
-def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
+def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None, measured=()):
     """zs with each deck hidden under a deck of a higher level (no lidar of its own there: its height the solve's, or
     carried from past the cover) held `clear` under that deck's height as it stands after the lidar wherever it came
     within OBS_STACK_GAP_M of it (its slab trimmed away under it): capped there and DECK_GRADE either way from it. A
@@ -10527,7 +10546,9 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
     it is, unless the end is a joint of decks all hidden there (_cap_joints; pins: joints a ground road goes on from, kept).
     The solve stacks the decks by clearance, but the lidar then moves the upper one alone: the Tobin Bridge's
     upper deck, solved 11.9 m over the lower one, was measured 8 m lower and stood 3.9 m over it at Charlestown, the
-    lower slab half trimmed away (I-93's Leverett Connector by the Zakim Bridge: 2.8 m). Pure."""
+    lower slab half trimmed away (I-93's Leverett Connector by the Zakim Bridge: 2.8 m). measured: the parts kept at
+    their measured height (_measured_apart), held OBS_STACK_GAP_M under it only: `clear` took the ramp under the Brooklyn
+    Bridge 1.7 m under its lidar, off the ramp it parts from. Pure."""
     n = len(lines)
     levels = [float(pool[k][3]) if len(pool[k]) > 3 and pool[k][3] is not None else 1.0 for k in comp]
     widths = [float(pool[k][0].width) for k in comp]
@@ -10545,7 +10566,7 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
         under = float(dnp.interp(sl, arcs[lo], zs[lo]))
         floors.setdefault(hi, []).append((sh, under + clear))
         if under > top - OBS_STACK_GAP_M:
-            cons.setdefault(lo, []).append((sl, top - clear, top))
+            cons.setdefault(lo, []).append((sl, top - (OBS_STACK_GAP_M if lo in measured else clear), top))
             by[(lo, cons[lo][-1])] = hi
             if under >= top:
                 through.add((lo, hi))
@@ -11759,11 +11780,14 @@ class BridgeProfiles:
             seen = [o is not None for o in obs] if OBS_APART_ON else None
             apart = _measured_apart(lines, out, seen, ends, [pool[k][3] for k in comp]) if OBS_APART_ON else ()
             out = _merge_overlaps(lines, out, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], pins=pins,
-                                  apart=apart, hold=_held(apart, seen, ends))
+                                  apart=apart,
+                                  hold=_held(apart, seen, ends, lines, out, [pool[k][0].width for k in comp],
+                                             [pool[k][3] for k in comp]))
             if OBS_REJOIN_ON:
                 out = _rejoin(lines, out, ends, deg)
         if OBS_STACK_CAP_ON and len(lines) > 1:
-            out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)), pins=pins)
+            out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)), pins=pins,
+                                    measured={i for i, _j in apart})
         if apart:
             out = _over_crossed(lines, out, zs, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], apart,
                                 ends)
