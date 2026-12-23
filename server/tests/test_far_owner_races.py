@@ -32,6 +32,7 @@ SEEDS = range(6)
 # (time.monotonic's step, 15.6 ms on Windows: a loop timer may fire, and two stamps read, that much early)
 TICK_S = time.get_clock_info("monotonic").resolution
 WAIT_S = 5.0
+NONE_S = 0.4            # how long nothing may happen before it is taken not to (an expected start: WAIT_S, a busy PC)
 
 
 class FakeFar:
@@ -2266,11 +2267,11 @@ class RefusalRearm(unittest.TestCase):
             return dataclasses.replace(prev, retex_repeat=prev.retex_repeat + 1)
         s.make_tile = make_tile
 
-        async def one(during):
-            """One render: False if none starts; else the call `during` while it holds the slot, then it finishes."""
+        async def one(during, expected=True):
+            """One render: False if none starts (in WAIT_S when one is expected, NONE_S when not); else the call `during` while it holds the slot, then it finishes."""
             n0, t0 = taken[0], time.monotonic()
             while len(renders) == n0:
-                if time.monotonic() - t0 > 0.4:
+                if time.monotonic() - t0 > (WAIT_S if expected else NONE_S):
                     return False
                 await asyncio.sleep(0.002)
             taken[0] += 1
@@ -2289,13 +2290,14 @@ class RefusalRearm(unittest.TestCase):
             try:
                 s.retex_request(ck)
                 n = 0
-                while n < 10 and await one(lambda: s.far_stale(ck, s.tiles[ck], pump=False)):
+                while n < 10 and await one(lambda: s.far_stale(ck, s.tiles[ck], pump=False),
+                                           expected=n < earthd.RETEX_REPEAT):
                     n += 1
                 self.assertEqual(n, earthd.RETEX_REPEAT, f"{n} renders: the size check restarted the cap")
                 s.far_lazy_done(ck)                 # an event: the count starts over
                 self.assertTrue(await one(lambda: s.far_lazy_done(ck)), "an event after the cap started nothing")
                 self.assertTrue(await one(lambda: None), "an event during a render was not asked again")
-                self.assertFalse(await one(lambda: None))
+                self.assertFalse(await one(lambda: None, expected=False))
             finally:
                 gate.release(20)
         asyncio.run(run())
@@ -2880,7 +2882,8 @@ class SlotRefusalAndIntent(unittest.TestCase):
                 n = 0
                 while n < 10:
                     t0 = time.monotonic()
-                    while len(renders) == n and time.monotonic() - t0 < 0.4:
+                    wait = WAIT_S if n < earthd.RETEX_REPEAT else NONE_S
+                    while len(renders) == n and time.monotonic() - t0 < wait:
                         await asyncio.sleep(0.002)
                     if len(renders) == n:
                         break

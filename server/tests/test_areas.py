@@ -467,12 +467,17 @@ class AreasTest(unittest.TestCase):
             def __init__(self):
                 super().__init__()
                 self.lock, self.now, self.most = threading.Lock(), 0, 0
+                self.together = threading.Event()       # (over 4 at once, or waited for long enough)
 
             def predownload(self, z, x, y):
                 with self.lock:
                     self.now += 1
                     self.most = max(self.most, self.now)
-                time.sleep(0.01)
+                    if self.now > 4:
+                        self.together.set()
+                # (each holds until the others came, not 10 ms: on a busy PC the threads started further apart)
+                if not self.together.wait(10.0):
+                    self.together.set()
                 with self.lock:
                     self.now -= 1
                 return super().predownload(z, x, y)
@@ -545,11 +550,12 @@ class AreasTest(unittest.TestCase):
             self.assertEqual(steps[:len(lidar)], lidar, "before every geotile")
             self.assertEqual(a.phase_steps("data", BOX), a.steps(BOX), "data areas read none")
             prov.fail = 1                       # one failed read: the area says so, the next pass reads it
-            with mock.patch.object(areas, "PASS_RETRY_S", 0.01):
+            # (the next pass only once its message was seen: after 0.01 s it was over before a busy PC looked)
+            with mock.patch.object(areas, "PASS_RETRY_S", 1e6), mock.patch.object(areas, "PASS_RETRY_MIN_S", 1e6):
                 ok, aid = a.add(*BOX, name="Harbour", mode="world")
                 self.assertTrue(ok, aid)
                 self.assertTrue(wait_for(lambda: "1 items failed" in a.message()["areas"][0]["msg"]))
-                time.sleep(0.02)
+                a.areas[0]["retry_at"] = 0.0
                 a.wake.set()
                 self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done"))
             self.assertEqual({("lidar", st[1:]) for st in lidar}, {(src, k) for src, k in prov.read})
