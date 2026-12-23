@@ -958,7 +958,7 @@ def _rows_beside(mids, oid, t, k):
         d = np.diff(mids[o], axis=0)
         f = ((p - mids[o][:-1]) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12)
         q = mids[o][:-1] + np.clip(f, 0.0, 1.0)[:, None] * d
-        on = np.flatnonzero(((q - p) ** 2).sum(1) < 0.0025)
+        on = np.flatnonzero(dnp.sq(q - p).sum(1) < 0.0025)
         out.extend((o, r) for r in sorted({*on.tolist(), *(on + 1).tolist()}))
     return out
 
@@ -971,7 +971,7 @@ def _drawn_on(mids, oid, t, o):
     for p in (mids[t][0], mids[t][-1]):
         f = ((p - mids[o][:-1]) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12)
         q = mids[o][:-1] + np.clip(f, 0.0, 1.0)[:, None] * d
-        if (((q - p) ** 2).sum(1) < 0.0025).any() and all(((p - e) ** 2).sum() > 1e-4 for e in (mids[o][0], mids[o][-1])):
+        if (dnp.sq(q - p).sum(1) < 0.0025).any() and all(dnp.sq(p - e).sum() > 1e-4 for e in (mids[o][0], mids[o][-1])):
             return True
     return False
 
@@ -1015,7 +1015,7 @@ def _past_halfway(mids, half, u, zs, oid, rows, targets, depths, cuts, halfway, 
                     continue
                 r = reach[t, k, side]
                 for o, q in beside:         # (the same edge of the same deck, whichever way its line there runs)
-                    r = min(r, reach.get((o, q, side if float(u[o][q] @ u[t][k]) > 0.0 else 1 - side), np.inf))
+                    r = min(r, reach.get((o, q, side if float((u[o][q] * u[t][k]).sum()) > 0.0 else 1 - side), np.inf))
                 r = max(r, near[t, k, side])
                 cut[side][k] = max(cut[side][k], half[t][k] - (r - PARAPET_W))
                 free[k, side] = r - (half[t][k] - cut[side][k])
