@@ -775,7 +775,7 @@ def _shed(mb, why, collect=True):
 # 17 workers after a minute of the 3D map, still there on West Coast USA; GitHub #1026). The next job reads its cells
 # from disk again. A job waits for a shed under way (JOB_LOCK, pools._call).
 IDLE_SHED_S = float(os.environ.get("BNGE_IDLE_SHED_S", "300"))     # (0: off)
-IDLE_CHECK_S = 30.0
+IDLE_CHECK_S = 10.0
 JOB_LOCK = None
 _last_job_end = None
 _idle_shed = False
@@ -793,9 +793,9 @@ def job_lock():
 
 def job_ended():
     """A job finished in this worker (pools._call): the idle clock starts again, its watcher started once."""
-    global _last_job_end, _idle_shed, _idle_thread
+    global _last_job_end, _idle_shed, _idle_thread, _idle_answered
     import time
-    _last_job_end, _idle_shed = time.monotonic(), False
+    _last_job_end, _idle_shed, _idle_answered = time.monotonic(), False, False
     if not _idle_thread and IDLE_SHED_S > 0 and _shedders:
         import threading
         _idle_thread = True
@@ -822,9 +822,29 @@ def idle_shed_now(now=None):
         lock.release()
 
 
+# An idle worker answers a request of the watchdog's whatever its share: from SHED_FLOOR_MB, once until its next job. Its
+# caches serve nobody meanwhile, a busy one's do; three idle block processes kept 820 MB each, under their share, for
+# minutes while the server was over its limit and the road processes dropped what they were using (2026-12-22).
+IDLE_ASK_S = 15.0           # s without a job: idle
+ASK_KEEP_S = 60.0           # s a request stands for a process that becomes idle after it
+_idle_answered = False
+
+
+def _asked_while_idle(shm, mb):
+    """The reason when a request of the last ASK_KEEP_S is for this idle process too (IDLE_ASK_S), else None."""
+    import time
+    if _idle_answered or _last_job_end is None or mb < SHED_FLOOR_MB or time.monotonic() - _last_job_end < IDLE_ASK_S:
+        return None
+    try:
+        epoch, _target, t = _tree_struct().unpack_from(shm.buf, TREE_SLOTS * _tree_struct().size)
+    except Exception:
+        return None
+    return "the server over its memory limit, this process idle" if epoch and time.time() - t < ASK_KEEP_S else None
+
+
 def asked_idle_shed():
     """An idle worker answers the watchdog's request too (maybe_shed answers it after a job). True when it shed."""
-    global _last_shed
+    global _last_shed, _idle_answered
     import time
     if not _shedders or not os.environ.get(TREE_ENV):
         return False
@@ -834,9 +854,12 @@ def asked_idle_shed():
     try:
         mb = memory_mb()
         why = shed_asked(mb) if mb is not None else None
+        if not why and mb is not None and _tree_attach() is not None:
+            why = _asked_while_idle(_tree_attach(), mb)
         if not why or (_last_shed is not None and time.monotonic() - _last_shed < ASKED_MIN_S):
             return False
         _last_shed = time.monotonic()
+        _idle_answered = True
         _shed(mb, why)
         return True
     finally:
@@ -1043,6 +1066,44 @@ def _retired_ask(shm, mb):
     return "its pool replaced: it finishes its jobs and exits"
 
 
+def retired():
+    """Is this a process of a replaced executor (shed_retired named it)? It finishes the jobs it was given and ends:
+    nothing is begun ahead in it (blockworker's plans ahead). False without the block."""
+    r = _retire
+    if r is not None and r[0] == os.getpid() and r[3]:
+        return True
+    shm = _tree_attach() if os.environ.get(TREE_ENV) and shed_on() else None
+    if shm is None:
+        return False
+    _retired_ask(shm, 0.0)          # (looks its record up and keeps it pending; under the floor: no shed asked)
+    r = _retire
+    return bool(r is not None and r[3])
+
+
+# (the last record of the block: the server is stopping, its workers' ends wait for nothing any more)
+def _stop_at():
+    return _retire_at(RETIRE_SLOTS)
+
+
+def say_stopping():
+    """The server's main process, as it stops: read by its workers (server_stopping)."""
+    shm = _tree_attach()
+    if shm is not None:
+        try:
+            _tree_struct().pack_into(shm.buf, _stop_at(), 1, 0.0, 0.0)
+        except Exception:
+            pass
+
+
+def server_stopping():
+    """Has the server said that it stops (say_stopping)? False without the block."""
+    shm = _tree_attach() if os.environ.get(TREE_ENV) else None
+    try:
+        return shm is not None and _tree_struct().unpack_from(shm.buf, _stop_at())[0] == 1
+    except Exception:
+        return False
+
+
 def shed_ask(target_mb):
     """The server's main process: every worker holding target_mb or more is asked to drop its caches (a new epoch in
     the header). False without the block."""
@@ -1086,7 +1147,7 @@ def tree_init():
     global _tree_shm, _tree_owner
     try:
         from multiprocessing import shared_memory
-        size = (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size
+        size = (TREE_SLOTS + 1 + RETIRE_SLOTS + 1) * _tree_struct().size
         _tree_shm = shared_memory.SharedMemory(create=True, size=size)
         _tree_shm.buf[:size] = bytes(size)
         _tree_owner = True
@@ -1176,6 +1237,28 @@ def tree_total(now=None):
     except Exception:
         return 0.0, 0
     return total, n
+
+
+def tree_sync(mbs, now=None):
+    """The server's main process, after memwatch measured its live processes ({pid: MB}): their slots set to it, those of
+    processes gone emptied. A slot counted for TREE_FRESH_S after its process ended (a stopped burst's seven, a replaced
+    pool's: "server at 20937 MB of 14582" at 15480 measured, Norfolk's first load 2026-12-22, caches dropped for
+    nothing), and one of a process in a job longer than that was left out."""
+    shm = _tree_attach()
+    if shm is None:
+        return
+    import time
+    now = time.time() if now is None else now
+    st = _tree_struct()
+    try:
+        for k in range(TREE_SLOTS):
+            p = st.unpack_from(shm.buf, k * st.size)[0]
+            if p in mbs:
+                st.pack_into(shm.buf, k * st.size, p, float(mbs[p]), now)
+            elif p:
+                st.pack_into(shm.buf, k * st.size, 0, 0.0, 0.0)     # (one just started takes a slot again itself)
+    except Exception:
+        pass
 
 
 def tree_publisher():

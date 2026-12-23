@@ -4690,6 +4690,17 @@ class Server:
                 anchor.grader = grader       # publish only after a pinned bundle passed compatibility checks
             return anchor.grader
 
+    def clear_plans_memory(self):
+        """The road plans this process keeps let go (budget.register_shed; read again from the run's folder)."""
+        store = getattr(self, "plan_store", None)
+        if store is None or store.shared is None:
+            return
+        store.clear_memory()
+        for a in list(self.anchors.values()):
+            g = getattr(a, "grader", None)
+            if g is not None:
+                g.clear_memory()
+
     def plan_elsewhere(self, key):
         """grading.PlanStore.delegate of this process: cell key's plans made by the prefetch lane's block process
         (blockworker.plan_cell; its own interpreter, the plans read back from the run's plan cache), waited for here.
@@ -14620,6 +14631,7 @@ async def main_async(args, restart=None):
         budget.register_shed(rangeread.clear_memory)
         import roadcorners          # (its entries pin road cells the map data let go: 645 MB at the floor, tq444)
         budget.register_shed(roadcorners.clear_memory)
+        budget.register_shed(server.clear_plans_memory)
     if hasattr(getattr(server.far_pool, "local", server.far_pool), "want"):
         getattr(server.far_pool, "local", server.far_pool).want = server.far_limit     # (ElasticPool: extras on a boost)
     server.update_check = args.update_check == "on"
@@ -14660,7 +14672,8 @@ async def main_async(args, restart=None):
                         "server", server.root)
     server.photo_pool = photo_pool
     # the whole server held to its RAM limit (memwatch.py: caches dropped, a pool's processes replaced)
-    memwatchmod.register(*[m for p in [p for p, _q in block_pools] + [photo_pool, far_pool, road_pool, far_bld_pool]
+    memwatchmod.register(*[m for p in [p for p, _q in block_pools] + [photo_pool, far_pool, road_pool, far_bld_pool,
+                                                                      late_pool]
                            for m in (poolsmod.members(p) if isinstance(p, poolsmod.SlotPool) else [p])])
     memwatchmod.start()
     if jobtrace.ON:     # (BNGE_JOBTRACE: this process's memory census, a "mem" record every jobtrace.CENSUS_S)
@@ -14879,6 +14892,7 @@ async def main_async(args, restart=None):
     try:
         await serve(srv, server, restart)
     finally:
+        budget.say_stopping()           # (the workers' ends wait for no plan any more: blockworker._finish_plans)
         if port_file is not None:
             port_file.cancel()
             await asyncio.gather(port_file, return_exceptions=True)     # (not written again after this)
