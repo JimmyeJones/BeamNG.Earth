@@ -52,6 +52,7 @@ import dnp
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from geodesy import A, F, B, E2, geodetic_to_ecef  # noqa: E402
 import netfetch  # noqa: E402
+import staging  # noqa: E402
 
 # --- WGS84 (NIMA TR8350.2, 3rd ed., Tables 3.1-3.4) --------------------------------------------
 GM = 3.986004418e14              # m^3/s^2, incl. the atmosphere
@@ -512,9 +513,13 @@ def ensure_egm2008(cache_dir=CACHE_DIR, log=print, net=None):
     if not os.path.exists(arc):
         log(f"gravity: downloading EGM2008 coefficients (74 MB, once) to {cache_dir}")
         _download(EGM2008_URL, arc, EGM2008_SHA256, EGM2008_SIZE, log=log, net=net)
-    with tarfile.open(arc, "r:bz2") as tf:
-        member = tf.getmember("gravity/egm2008.egm.cof")
-        d = read_cof(tf.extractfile(member))
+    try:
+        with tarfile.open(arc, "r:bz2") as tf:
+            member = tf.getmember("gravity/egm2008.egm.cof")
+            d = read_cof(tf.extractfile(member))
+    except staging.DAMAGED + (tarfile.TarError,):       # (a damaged download: fetched again the next time)
+        staging.drop(arc)
+        raise
     if d["id"] != "EGM2008A" or d["nmax"] != EGM2008_NMAX:
         raise RuntimeError("gravity: unexpected coefficient file")
     L = tri_len(EGM2008_NMAX)
@@ -589,8 +594,26 @@ def _load_derived(d):
         if model.coef.shape[0] != tri_len(model.nmax) or model.coef.dtype != model.dtype:
             return None
         return model
-    except (OSError, ValueError, KeyError, TypeError):
+    except staging.DAMAGED + (AttributeError,):     # (made again by load_egm2008)
         return None
+
+
+def _coefficients(cache_dir, log):
+    """The converted coefficients (4, tri_len(EGM2008_NMAX)), mapped (read as needed, a plain view). A damaged file is
+    converted again, once: left there gravity was the normal formula's for good."""
+    for again in (False, True):
+        npy = ensure_egm2008(cache_dir, log=log)
+        try:
+            arr = np.asarray(np.load(npy, mmap_mode="r"))
+            if arr.shape != (4, tri_len(EGM2008_NMAX)) or not arr[0, 3]:       # (C(2, 0), the flattening: 0 in a zeroed file)
+                raise ValueError(f"not the coefficients: {arr.shape}")
+            return arr
+        except staging.DAMAGED as e:
+            arr = None                      # (its mapping: Windows removes no mapped file)
+            if again:
+                raise
+            log(f"gravity: {npy} damaged ({type(e).__name__}: {e}): converted again")
+        staging.drop(npy)
 
 
 def load_egm2008(nmax=DEFAULT_NMAX, cache_dir=CACHE_DIR, log=print, mapped=True, **kw):
@@ -602,7 +625,7 @@ def load_egm2008(nmax=DEFAULT_NMAX, cache_dir=CACHE_DIR, log=print, mapped=True,
         model = _load_derived(d)
         if model is not None:
             return model
-    arr = np.asarray(np.load(ensure_egm2008(cache_dir, log=log), mmap_mode="r"))   # read as needed (a plain view)
+    arr = _coefficients(cache_dir, log)
     L = tri_len(min(nmax, EGM2008_NMAX))
     model = GravityModel(arr[0, :L], arr[1, :L], nmax=nmax, corr_c=arr[2, :L], corr_s=arr[3, :L],
                          name=f"EGM2008/{nmax}", **kw)

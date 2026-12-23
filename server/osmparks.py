@@ -15,6 +15,7 @@ import mapgeom
 import netfetch
 import osmtags
 import recreationrules
+import staging
 
 URL = 'https://data.openstreetmap.us/layercake/parks.parquet'
 PATH = 'osm/parks.parquet'
@@ -34,8 +35,9 @@ class Parks(osmtags.OsmTags):
         def load(fresh):
             try:
                 if fresh and int(target.stat().st_mtime)//WEEK != int(time.time())//WEEK:return None
-                with np.load(target,allow_pickle=False) as f:return mapgeom.Features.from_arrays('protected_areas',f,'')
-            except (OSError,ValueError,KeyError):return None
+            except OSError:return None
+            # (a damaged snapshot: removed and read from the source again, staging.read_npz)
+            return staging.read_npz(target,lambda f:mapgeom.Features.from_arrays('protected_areas',f,''),'protected areas')
         cached=load(True)
         if cached is not None:return cached
         if time.monotonic()-self.failed.get(key,-float('inf'))<60.:

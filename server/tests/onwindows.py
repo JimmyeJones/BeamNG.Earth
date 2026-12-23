@@ -35,6 +35,22 @@ def link_dir(target, link):
         _winapi.CreateJunction(target, link)
 
 
+def deny_writes(path):
+    """No one may write to the file or in the folder path from now on, its owner included; returns what allows it again
+    (addCleanup). By its mode, on Windows by an access rule: a folder's read-only mark there stops nothing."""
+    if os.name != "nt":
+        mode = os.stat(path).st_mode
+        os.chmod(path, mode & 0o555)
+        return lambda: os.path.exists(path) and os.chmod(path, mode)
+    import subprocess
+
+    def icacls(*rule):
+        subprocess.run([os.path.join(os.environ["SystemRoot"], "System32", "icacls.exe"), path, *rule], check=True,
+                       stdout=subprocess.DEVNULL)
+    icacls("/deny", "*S-1-1-0:(WD,AD)")         # (everyone: write data / add file, append data / add folder)
+    return lambda: os.path.exists(path) and icacls("/remove:d", "*S-1-1-0")
+
+
 def link_file(target, link):
     """A file link; a context manager to use it in. Where Windows gives no right to one (there is no junction to a
     file) link is a copy of target, its times too, whose lstat says reparse point meanwhile, as a link's does."""

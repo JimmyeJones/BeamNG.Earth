@@ -36,6 +36,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - Windows: a damaged saved file for the distant pictures' colours is now deleted and made again. Before, it could not be removed, so the distant ground over it failed or was worked out again on every visit.
+- After a power cut or on a full disk, a saved file could be left empty, cut short or full of zeros, and the place it belonged to then failed at every visit, or stayed without its snow, parks, measured roofs, rail tags or road heights. Such files are now noticed, deleted and made or downloaded again, and the rest of the world loads as usual.
 - Two world servers starting for the first time at once could leave the gravity tables incomplete until a later start; they are now kept whole.
 - With BeamMP installed but no session joined, the mod took your own car for another player's. The slow-down before a bridge that is not loaded yet did nothing then; it should now work as it does without BeamMP. (Not yet tested in the game.)
 - Sidewalks now go on around a roundabout: where a street's sidewalk reaches one in a town, it continues along the ring to the next entry and joins the sidewalk there. Before, it ended a few metres short and only a narrow curb went on. Where two entries lie very close together a gap can remain, and European towns keep the narrow curb. Not tested in the game yet.

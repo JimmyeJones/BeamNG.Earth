@@ -25,13 +25,13 @@ made of it). Unreachable: no tags, the roads use their width guesses (roads.carr
 import json
 import logging
 import os
-import zipfile
 import re
 import threading
 import time
 
 import numpy as np
 import dnp
+import staging
 
 import netfetch
 import overture
@@ -255,7 +255,7 @@ class OsmTags:
                     if "osm_bridge_ok" not in f.files or "bus" not in f.files:  # (decoded before busways: decoded again)
                         return None
                     return {c: f[c] for c in f.files}
-            except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):    # (damaged: decoded again)
+            except staging.DAMAGED:     # (decoded again)
                 return None
         t, mine = xproc.once(path + ".lock", load, TABLE_WAIT_S, kind)
         if t is None:
@@ -278,7 +278,6 @@ class OsmTags:
         decoded it too after waiting TABLE_WAIT_S): PermissionError (WinError 5), and the whole cell lost its OpenStreetMap
         tags (lanes, widths: cached so for good) and decoded the row group again for each of its neighbours (GitHub #663:
         16 times in a session, each before the road workers "may be stuck")."""
-        import staging
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp.npz"
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)

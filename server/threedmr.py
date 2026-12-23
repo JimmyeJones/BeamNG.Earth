@@ -194,15 +194,18 @@ def _fetch_retry(url, iface, timeout, complete=lambda data: True, what="request"
 
 def fetch_model(model_id, cache_dir, iface=None, timeout=120.0):
     """The GLB bytes of a 3dmr.eu model, from <cache_dir>/threedmr_cache/<id>.glb if already cached there (a
-    file over 1000 bytes: a previous download that finished), else downloaded and cached. iface: a network
+    whole GLB over 1000 bytes; a damaged one is downloaded again), else downloaded and cached. iface: a network
     interface name to retry a truncated download through curl (the caller's iface, if any)."""
     cache = os.path.join(cache_dir, "threedmr_cache")
     path = os.path.join(cache, f"{model_id}.glb")
     try:
         if os.path.getsize(path) > 1000:
             with open(path, "rb") as f:
+                data = f.read()
+            if _glb_complete(data) and not staging.zeroed(data[-16:]):
                 log.info("3dmr model %s: cached", model_id)
-                return f.read()
+                return data
+            log.warning("3dmr model %s: its kept file is damaged: downloaded again", model_id)
     except OSError:
         pass
 
