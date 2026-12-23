@@ -2258,6 +2258,123 @@ def base_z(spec, gmin, gmax):
     return gmin if spec.portal else gmax
 
 
+# A house on a slope (the player, 2026-12-21, Smith Mountain Lake). Its main floor is level with the ground uphill
+# (base_z, the footprint's highest); its height, machine-learned from photos or guessed, counts from the ground it falls
+# to, not from there. Set on the highest ground whole, a house's roof stood over the 3DEP lidar's by 0.4 m where the
+# ground falls less than 1 m over the footprint, 1.8 m at 2-3 m, 2.4 m at 3-5 m and 3.6 m over that (129 houses at the
+# lake and in Roanoke). Counted from the lowest, but at least a storey over the highest, that goes. (bldlidar's heights
+# count from the median ground round the house: from there.) A height the map gives by hand is left alone.
+SLOPE_FALL_M = (1.0, 2.0)   # m of fall over the footprint: none of it comes off the height ... all of it
+SLOPE_STOREY_M = 2.5        # m the eaves keep over the highest ground
+SLOPE_MAX_M2 = 450.0        # a footprint this large at most (a house: RURAL_HOUSE_M2) ...
+SLOPE_MAX_FLOORS = 3        # ... and this many floors
+# Under the main floor, where the ground falls away, the lower storey shows (a walk-out basement): windows in the
+# plinth, a row a storey, each only where the ground is LOWER_CLEAR_M under its sill; the front door on such a wall
+# opens at the ground there, on a lesser drop it keeps its floor and gets steps down (it hung in the air).
+LOWER_STOREY_M = 2.6        # m between the lower storeys' floors
+LOWER_HEAD_M = 0.5          # m from the floor over a window to its top
+LOWER_WIN = (0.8, 1.33)     # m: a lower window's width and height
+LOWER_CLEAR_M = 0.35        # m of wall between the ground and a lower window's sill
+LOWER_DOOR_M = 2.5          # m the ground lies under the main floor for the front door to open on the lower one
+STEP_RISE_M, STEP_TREAD_M, STEPS_W = 0.18, 0.28, 1.6    # m: the steps down from a door over its ground
+
+
+def on_slope(spec):
+    """Whether spec is a house set on a slope by the rules above (tile_buildings, once its ground is known). Pure."""
+    return (not spec.plain and spec.floors <= SLOPE_MAX_FLOORS and abs(_area2(spec.ring)) / 2 <= SLOPE_MAX_M2
+            and not (spec.portal or spec.deck or spec.holes or spec.shop or spec.fr_house or spec.ship or spec.pp)
+            and spec.windows is not False and (spec.min_h or 0.0) <= 0.5
+            and spec.roof not in DOME_ROOFS and spec.cls not in CANOPY_CLASSES and spec.cls not in CHURCH_CLASSES)
+
+
+def slope_height(h, fall, off=None):
+    """The eaves' height over the highest ground of a house h m high, over ground falling fall m. off: m its height's
+    own ground lies under the highest (None: the lowest ground, fall). Pure."""
+    share = min(max((fall - SLOPE_FALL_M[0]) / (SLOPE_FALL_M[1] - SLOPE_FALL_M[0]), 0.0), 1.0)
+    return max(h - share * (fall if off is None else off), min(h, SLOPE_STOREY_M))
+
+
+def _finite(v):
+    return v is not None and bool(np.isfinite(v))
+
+
+def _settle(spec, fall, off=None):
+    """Takes the slope off spec's height (slope_height), its storeys as near their height as before."""
+    h = slope_height(spec.height, fall, off)
+    if h < spec.height:
+        spec.floors = max(1, min(spec.floors, int(round(h / spec.floor_h))))
+        spec.height, spec.floor_h = h, h / spec.floors
+
+
+def ground_near(spec, p, gmax):
+    """The ground at the footprint's outline nearest p (its corners' ground, spec.gring), or gmax when not known. Pure."""
+    g, ring = spec.gring, np.asarray(spec.ring, np.float64)[:, :2]
+    if g is None or len(g) != len(ring):
+        return gmax
+    g = np.asarray(g, np.float64)
+    ab = np.roll(ring, -1, axis=0) - ring
+    t = np.clip(((np.asarray(p, np.float64)[:2] - ring) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0.0, 1.0)
+    d = ring + t[:, None] * ab - np.asarray(p, np.float64)[:2]
+    k = int(np.argmin((d * d).sum(1)))
+    return float(g[k] + t[k] * (g[(k + 1) % len(g)] - g[k]))
+
+
+def door_floor(spec, ring, gmax):
+    """(the floor the front door opens on, the ground at it) of spec.door on the walls ring: gmax, or the ground there
+    where it lies a storey lower (a walk-out); both gmax off a slope (on_slope)."""
+    if not spec.door or not on_slope(spec):
+        return gmax, gmax
+    a, b = ring[spec.door[0]], ring[(spec.door[0] + 1) % len(ring)]
+    L = float(math.hypot(*(b - a)))
+    gd = min(ground_near(spec, a + (b - a) * (spec.door[1] / max(L, 1e-6)), gmax), gmax)
+    return (gd, gd) if gmax - gd >= LOWER_DOOR_M else (gmax, gd)
+
+
+def _lower_storey(m, spec, ring, gmin, gmax, mat_idx):
+    """The windows of the storeys under the main floor of a house on a slope, where its walls stand clear."""
+    if not on_slope(spec) or gmax - gmin < LOWER_HEAD_M + LOWER_WIN[1] + LOWER_CLEAR_M:
+        return
+    white, (w, h) = mat_idx["bne_bld_fac_white"], LOWER_WIN
+    uv = ((WIN_UV[0], WIN_UV[2]), (WIN_UV[1], WIN_UV[2]), (WIN_UV[1], WIN_UV[3]), (WIN_UV[0], WIN_UV[3]))
+    door = spec.door if spec.door and door_floor(spec, ring, gmax)[0] < gmax else None
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        L = float(math.hypot(*(b - a)))
+        n = int(L // HOUSE_BAY_M)
+        if n < 1:
+            continue
+        d = (b - a) / L
+        out = np.array([d[1], -d[0]]) * WIN_OUT_M
+        for j in range(n):
+            s = (j + 0.5) * L / n
+            if door is not None and door[0] == i and abs(s - door[1]) < DOOR_GAP_M + w / 2:
+                continue
+            p, q = a + d * (s - w / 2) + out, a + d * (s + w / 2) + out
+            low = max(ground_near(spec, p, gmax), ground_near(spec, q, gmax)) + LOWER_CLEAR_M
+            top = gmax - LOWER_HEAD_M
+            while top - h >= low:
+                m.quad((p[0], p[1], top - h), (q[0], q[1], top - h), (q[0], q[1], top), (p[0], p[1], top), *uv, white)
+                top -= LOWER_STOREY_M
+
+
+def _door_steps(m, spec, ring, floor, ground, start, mat_idx):
+    """Steps from the front door's floor down to the ground, start m out from the wall (a porch's depth)."""
+    n = int(math.ceil((floor - ground) / STEP_RISE_M)) - 1
+    if n < 1:
+        return
+    a, b = ring[spec.door[0]], ring[(spec.door[0] + 1) % len(ring)]
+    d = (b - a) / max(float(math.hypot(*(b - a))), 1e-6)
+    out = np.array([d[1], -d[0]])
+    c = a + d * spec.door[1]
+    mat = mat_idx["bne_bld_fac_white"]
+    rise = (floor - ground) / (n + 1)
+    for k in range(n):
+        far = start + (0.9 if not start else 0.0) + (k + 1) * STEP_TREAD_M      # (without a porch: a landing first)
+        near = start if not k else far - STEP_TREAD_M
+        _box(m, c + out * ((near + far) / 2), d, STEPS_W / 2, (far - near) / 2, ground - FOUNDATION_M,
+             floor - (k + (1 if start else 0)) * rise, mat)
+
+
 # Open structures (research 2026-11-10: OSM's building=roof, 2.6 M worldwide, carports and shelters were walled sheds
 # in front of fuel pumps, platforms and parking): a roof slab CANOPY_SLAB_M thick at the top on posts, the posts at
 # the corners and every CANOPY_POST_GAP_M along the edges, CANOPY_POST_IN_M inside; collision the same (driven under).
@@ -2411,9 +2528,10 @@ def drawn_ring(spec):
     return ring
 
 
-def _porch(m, spec, base, mat_idx):
+def _porch(m, spec, base, mat_idx, ground=None):
     """A front porch on the front door's wall (spec.door: (edge, distance along it) of spec.ring): a deck, three
-    posts and a shallow roof, the house's trim white and its roof's colour."""
+    posts and a shallow roof, the house's trim white and its roof's colour. ground: the lowest under the deck where it
+    is not base (a slope): the deck's walls reach it."""
     edge, sd = spec.door
     ring = drawn_ring(spec)
     a, b = ring[edge], ring[(edge + 1) % len(ring)]
@@ -2427,7 +2545,8 @@ def _porch(m, spec, base, mat_idx):
     c = a + d * c0
     white = mat_idx["bne_bld_fac_white"]
     D = PORCH_DEPTH_M
-    _box(m, c + out * (D / 2), d, w / 2, D / 2, base - 0.3, base + PORCH_DECK_M, white)              # deck
+    _box(m, c + out * (D / 2), d, w / 2, D / 2, base - 0.3 if ground is None or ground >= base else ground - FOUNDATION_M,
+         base + PORCH_DECK_M, white)                                                                # deck
     top = base + PORCH_DECK_M + PORCH_H_M
     for t in (-w / 2 + 0.15, 0.0, w / 2 - 0.15):                                                   # posts
         _box(m, c + d * t + out * (D - 0.15), d, 0.08, 0.08, base + PORCH_DECK_M, top, white)
@@ -3668,8 +3787,16 @@ def build(specs_and_ground, lite=False):
             _steeple(m, spec, z_eave, mat_idx)
         if spec.stoop and not lite:
             _stoop(m, spec, ring, gmin, gmax, mat_idx)
-        if spec.door and not lite and has_porch(spec):
-            _porch(m, spec, gmax, mat_idx)
+        if not lite:
+            _lower_storey(m, spec, ring, gmin, gmax, mat_idx)
+        if spec.door and not lite and not spec.stoop:
+            floor, gd = door_floor(spec, ring, gmax)
+            porch = has_porch(spec)
+            if porch:
+                _porch(m, spec, floor, mat_idx, gmin)
+            if floor - gd > STEP_RISE_M:        # (a door over its ground: steps down to it)
+                _door_steps(m, spec, ring, floor + (PORCH_DECK_M if porch else 0.0), gd, PORCH_DEPTH_M if porch else 0.0,
+                            mat_idx)
         if spec.sign is not None and spec.roof == "flat" and not lite:
             if spec.windows is False:           # a big box: over its storefront band (_plain_wall_with_windows)
                 z_top = min(gmax + GROUND_FLOOR_SHOP_M + 1.15, z_eave)
@@ -6286,6 +6413,11 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                     continue
                 g = np.full(len(g), got[1])     # its floor on the deck (a pier's bait shop stood on the seabed)
         spec.gring = g              # the ground at each corner (door_ground: the door's, not the footprint's highest)
+        if look is None and not _finite(at.get("num_floors")) and on_slope(spec) \
+                and (not _finite(at.get("height")) or str(at.get("height_src") or "") in MEAN_HEIGHT_SOURCES):
+            # (the lidar's height counts from the median of the ground round it: bldlidar.Points.height)
+            _settle(spec, float(g.max() - g.min()),
+                    float(g.max() - np.median(g)) if str(at.get("height_src") or "") == "3DEP lidar" else None)
         out.append((spec, float(g.min()), float(g.max())))
     if tanks:
         out += _tank_items(frame, x0, y0, x1, y1, elev, tanks, tank_used, own)
@@ -6733,7 +6865,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             if not bands or not bands.intersects([r[1:3] for r in fence], FENCE_SEG_M / 2):
                 rows.extend(fence)
         p = a + d * (Le * f) + out * DOOR_OUT_M
-        gd = door_ground(spec, edge, Le * f, gmax) if spec.stoop else gmax     # a stoop's door: over its own ground
+        # a stoop's door: over its own ground; a house's on a slope: the floor it opens on (door_floor)
+        gd = door_ground(spec, edge, Le * f, gmax) if spec.stoop else door_floor(spec, drawn_ring(spec), gmax)[0]
         base = gd + (STOOP_H if spec.stoop else 0.0) + (PORCH_DECK_M if has_porch(spec) else 0.0)   # (the deck / stoop)
         if spec.fr_house:
             continue                    # the regional model contains its own fitted front door
