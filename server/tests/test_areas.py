@@ -119,10 +119,18 @@ class AreasTest(unittest.TestCase):
     def make(self, server=None, start=False):
         s = server or StubServer()
         a = areas.Areas(self.tmp.name, s)
+        self.addCleanup(self._end, a)
         if start:
             a.start()
-            self.addCleanup(a.close)
         return a, s
+
+    def _end(self, a):
+        """a closed and its download thread over before its folder goes (a store being written then: on Windows an open
+        file cannot be removed, elsewhere the folder was made again)."""
+        a.close()
+        if a._thread is not None:
+            a._thread.join(30.0)
+            self.assertFalse(a._thread.is_alive(), "the download thread ends once closed")
 
     def test_boxes(self):
         self.assertEqual(areas.check_box(*BOX), BOX)
@@ -306,6 +314,35 @@ class AreasTest(unittest.TestCase):
             self.assertEqual(ok, want, why)
             if not ok:
                 self.assertIn("disk", why)
+
+    def test_an_area_added_during_a_count_is_counted_next(self):
+        # the count's end said "just counted" over the new area's "count again": its bytes were left out of the pinned
+        # total (and of the room check) for PIN_EVERY_S, 10 min
+        keys = ["dem/mapterhorn/0.0.13/16/18823/24979.webp"]
+        s = StubServer(keys=keys)
+        a, _ = self.make(server=s)
+        self.assertTrue(a.add(39.5, -77.05, 39.52, -77.02)[0])
+        sizes = s.cache.sizes
+
+        def add_meanwhile():
+            s.cache.sizes = sizes
+            got = sizes()
+            real = a.pinned
+
+            def pinned(ks):
+                out = real(ks)
+                a.pinned = real
+                self.assertTrue(a.add(*BOX)[0])
+                return out
+            a.pinned = pinned
+            return got
+        s.cache.sizes = add_meanwhile
+        a.count_pinned()
+        self.assertEqual(a.pinned_bytes, 0, "counted without the new area")
+        self.assertGreaterEqual(time.monotonic() - a.pin_at, areas.PIN_EVERY_S, "counted again at the thread's next look")
+        a.count_pinned()
+        self.assertEqual(a.pinned_bytes, 1000)
+        self.assertLess(time.monotonic() - a.pin_at, areas.PIN_EVERY_S)
 
     def test_routes(self):
         # a corridor: the route's points and a half width; its plan walks the corridor's tiles in order along it
@@ -538,7 +575,6 @@ class AreasTest(unittest.TestCase):
         a, _ = self.make(server=s)
         self.assertEqual(a.message()["areas"][0]["state"], "done", "as stored, until the thread looks")
         a.start()
-        self.addCleanup(a.close)
         self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done" and s.mapdata.got))
         n_cells = sum(1 for st in a.steps(BOX) if st[0] == "cell")
         self.assertEqual(len(s.mapdata.got), n_cells, "the missing cells fetched")
@@ -627,7 +663,6 @@ class AreasTest(unittest.TestCase):
         a.steps = steps
         ok, aid = a.add(*BOX)
         a.start()
-        self.addCleanup(a.close)
         self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done"))
         self.assertEqual(a.areas[0]["valid"], "at the start")
 
@@ -870,7 +905,7 @@ class UnpinnedStepTest(unittest.TestCase):
     change it: the step fails at once (one call a pass), the pass builds the rest and ends, the next pass asks again,
     and after MAX_FAILED_PASSES the tiles are unavailable. A real Deferred (a busy host) still waits as before."""
     setUp = AreasTest.setUp
-    make = AreasTest.make
+    make, _end = AreasTest.make, AreasTest._end
 
     def _server(self, err, n_bad=3):
         s = StubServer()
