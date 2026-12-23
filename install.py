@@ -265,6 +265,18 @@ def ensure_mod_active(user_dir):
     return True
 
 
+def clear_beammp_copy(user_dir):
+    """Remove a BeamMP server's copy of this mod left in mods/multiplayer when the game ended during a BeamMP session
+    (a crash): the next start loaded it, BeamMP then deleted it while the mod connected, and the next join had no world
+    (2026-12-22). BeamMP deletes it at every start itself and puts it back at a join. Only while the game is not
+    running. True if it removed one."""
+    try:
+        os.remove(os.path.join(user_dir, "mods", "multiplayer", MOD_NAME + ".zip"))
+    except OSError:
+        return False
+    return True
+
+
 def ensure_mods_not_disabled(user_dir):
     """Undo the game's "mods disabled after an update" (settings/settings.json disableModsAfterUpdate): after a game
     update BeamNG turns every mod off, and the setting keeps them all off at every start until the player turns them
@@ -312,6 +324,8 @@ def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, 
     if not dry_run and not game_running and ensure_mods_not_disabled(user_dir):
         say("Mods: BeamNG.drive had turned all mods off after its update; turned them back on (as its main menu's "
             "\"enable mods\" button does).")
+    if not dry_run and not game_running and clear_beammp_copy(user_dir):
+        say("Mod: removed a BeamMP server's copy of it, left behind by a multiplayer session that did not end normally.")
     enabled = not dry_run and ensure_mod_active(user_dir)
     if enabled:
         say("Mod: it had been turned off in the game's mod list (a BeamMP server does that); turned it back on.")

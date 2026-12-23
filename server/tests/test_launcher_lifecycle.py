@@ -2435,3 +2435,57 @@ class ServerStoppedMessageTest(unittest.TestCase):
         one_line = b"x" * 100000 + b"\nTraceback (most recent call last):\n" + b"Z" * 60000     # (no newline at the end)
         self.assertEqual(self.sign(one_line), "Its log's last crash sign: Python traceback (exception not named).")
         self.say_for(10 ** 30, b"Fatal Python error: " + b"y" * 100000)       # (say_for asserts the length bound)
+
+
+class ScreensaverStartTest(unittest.TestCase):
+    """A start while a screensaver shows waits for it, once and bounded (it crashed the game, 2026-12-22)."""
+
+    def wait(self, until):
+        clock, said = Clock(), []
+        with mock.patch.object(launcher.time, "monotonic", side_effect=lambda: clock.now), \
+                mock.patch.object(launcher.time, "sleep", side_effect=clock.sleep), \
+                mock.patch.object(launcher, "problem", side_effect=lambda *a: said.append(a)), \
+                mock.patch.object(launcher, "screensaver_showing", side_effect=lambda: clock.now < until):
+            gone = launcher.wait_for_screensaver()
+        return gone, clock.now, len(said)
+
+    def test_none_showing(self):
+        self.assertEqual(self.wait(0), (True, 0.0, 0))
+
+    def test_waits_until_it_ends(self):
+        self.assertEqual(self.wait(3), (True, 3.0, 1))
+
+    def test_an_unattended_start_goes_on(self):
+        self.assertEqual(self.wait(10 ** 6), (False, float(launcher.SCREENSAVER_WAIT_S), 1))
+
+    def test_not_windows(self):
+        with mock.patch.object(launcher, "IS_WIN", False):
+            self.assertFalse(launcher.screensaver_showing())
+
+
+class GameCrashLineTest(unittest.TestCase):
+    def said(self, log):
+        said = []
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "beamng.log"), "wb") as f:
+                f.write(log)
+            clock = [0.0]
+            thread = mock.Mock()
+            with mock.patch.object(launcher.threading, "Thread", side_effect=lambda target, **k: thread_with(thread, target)), \
+                    mock.patch.object(launcher.time, "time", side_effect=lambda: clock[0]), \
+                    mock.patch.object(launcher.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                    mock.patch.object(launcher, "problem", side_effect=lambda *a: said.append(a[0])):
+                launcher.watch_game_log(d, 0)
+        return said
+
+    def test_crash_is_said_once(self):
+        self.assertEqual(self.said(b" 9.1|I|x| fine\n 9.2|E|Crashreport| *** A crash has happened\n|E|Crashreport| more\n"),
+                         ["BeamNG.drive crashed."])
+
+    def test_normal_log(self):
+        self.assertEqual(self.said(b" 9.1|I|x| fine\n 9.2|E|GELua.x| an error\n"), [])
+
+
+def thread_with(thread, target):
+    thread.start.side_effect = target
+    return thread

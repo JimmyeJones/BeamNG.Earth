@@ -2500,8 +2500,43 @@ def clear_level_flag(user_dir):
             pass
 
 
+SCREENSAVER_WAIT_S = 120    # s a start waits for a showing screensaver to end, then starts the game all the same
+
+
+def screensaver_showing():
+    """Windows: a screensaver is on the screen now (SPI_GETSCREENSAVERRUNNING); False elsewhere or when unknown."""
+    if not IS_WIN:
+        return False
+    try:
+        import ctypes
+        showing = ctypes.c_int(0)
+        ok = ctypes.windll.user32.SystemParametersInfoW(0x0072, 0, ctypes.byref(showing), 0)
+        return bool(ok and showing.value)
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def wait_for_screensaver(limit=SCREENSAVER_WAIT_S):
+    """The game started while a screensaver holds the screen cannot take the full screen and crashed at its main menu
+    (4 of 4 starts on a test laptop, D3D11 887a0022, 2026-12-22): said once, and the start waits until it is gone, limit
+    s at most. True: no screensaver now."""
+    if not screensaver_showing():
+        return True
+    problem("a screensaver is showing: BeamNG.drive can crash when it starts now.",
+            f"Move the mouse to close the screensaver. The game starts then, or after {limit:g} s.")
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        time.sleep(1)
+        if not screensaver_showing():
+            return True
+    return False
+
+
+GAME_CRASH_LINE = b"|E|Crashreport|"     # the game's own crash report in its log
+
+
 def watch_game_log(user_dir, since):
-    """In the background: the game's log (written anew at each start) read for the mods-off line."""
+    """In the background: the game's log (written anew at each start) read for the mods-off line and a crash."""
     path = os.path.join(user_dir, "beamng.log")
 
     def run():
@@ -2524,6 +2559,10 @@ def watch_game_log(user_dir, since):
                         "In the game's main menu, choose to enable your mods again (or Mods > Manage, turn "
                         "BeamNG.Earth on), then pick Freeroam > BeamNG.Earth. The world server keeps running; "
                         "from the next start BeamNG.Earth turns them back on itself.")
+                return
+            if GAME_CRASH_LINE in data:
+                problem("BeamNG.drive crashed.",
+                        f"Its log: {path}. If a screensaver or the lock screen was showing, close it and start again.")
                 return
 
     threading.Thread(target=run, name="watch-game-log", daemon=True).start()
@@ -3873,6 +3912,7 @@ def run(args):
         else:
             if wine:
                 say("(under Wine / Proton: on Linux the AppImage runs the server natively, faster)")
+            wait_for_screensaver()
             clear_level_flag(user_dir)
             started_at = time.time()
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,

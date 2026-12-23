@@ -140,6 +140,16 @@ class ModsAfterUpdate(unittest.TestCase):
 class ModActive(unittest.TestCase):
     """ensure_mod_active: the mod turned back on in mods/db.json (a BeamMP server turns it off), nothing else."""
 
+    def test_leftover_beammp_copy_is_removed(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(install.clear_beammp_copy(d))
+            mp = os.path.join(d, "mods", "multiplayer")
+            os.makedirs(mp)
+            for n in ("BeamMP.zip", install.MOD_NAME + ".zip"):
+                open(os.path.join(mp, n), "wb").close()
+            self.assertTrue(install.clear_beammp_copy(d))
+            self.assertEqual(os.listdir(mp), ["BeamMP.zip"])        # (BeamMP's own mod stays)
+
     def write(self, d, db):
         os.makedirs(os.path.join(d, "mods"), exist_ok=True)
         with open(os.path.join(d, "mods", "db.json"), "w", encoding="utf-8") as f:
