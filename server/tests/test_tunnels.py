@@ -91,8 +91,7 @@ class Holes(unittest.TestCase):
         near = (mid > -2.0) & (mid < roads.LEVEL_GROUND_IN)
         beside = np.abs(mid) > hw + sq / 2 - 1e-9
         self.assertFalse(m[np.ix_(beside, near)].any(), "level ground beside the walls stays")
-        self.assertFalse(m[:, (mid > -2.0) & (mid < 0.7)].any(), "and on the mouth's own line")
-        self.assertTrue(m[np.ix_(np.abs(mid) < 3.5, (mid > 1.0) & (mid < roads.LEVEL_GROUND_IN))].all(), "the lanes: cut")
+        self.assertTrue(m[np.ix_(np.abs(mid) < 3.5, (mid > 0.0) & (mid < roads.LEVEL_GROUND_IN))].all(), "the lanes: cut")
         bank = np.where(np.abs(Y) > hw, 13.0, u)                # a bank beside the lanes: an opening, as before
         mb = roads.tunnel_hole_mask([part], bank, 0.0, 0.0, sq)
         self.assertTrue(mb[np.ix_((np.abs(mid) > 3.5) & (np.abs(mid) < hw), (mid > 1.0) & (mid < 5.0))].all())

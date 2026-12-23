@@ -15418,11 +15418,11 @@ LEVEL_GROUND_UP = 0.1           # ... the ground no more than this over the tube
 
 
 def _spare_level_ground(mask, u, parts, x0, y0, square, heights, mouths):
-    """mask (tunnel_hole_mask's, in place) with no hole beside a full tube's wall, or on its mouth's own line, where the
-    ground is no higher than its floor: a hole opens the hillside, and there is none in a cut dug wider than the tube.
-    Beside the wall, in front of the headwall, there was nothing at all under a wheel (3-4 m2 at each mouth of the
-    Chesapeake Channel Tunnel, 6.6-6.9 m off its middle, 2026-12-23); on the line, a crack across the lanes as wide as
-    the lattice is off it. Another tube's own room is left cut."""
+    """mask (tunnel_hole_mask's, in place) with no hole beside a full tube's wall where the ground is no higher than its
+    floor: a hole opens the hillside, and there is none in a cut dug wider than the tube. Beside the wall, in front of
+    the headwall, there was nothing at all under a wheel (3-4 m2 at each mouth of the Chesapeake Channel Tunnel,
+    6.6-6.9 m off its middle, 2026-12-23). Not in the lanes: ground kept there stands 4-9 cm over the tube's floor, a
+    bump across them. Another tube's own room is left cut."""
     import roadmesh
     if not mask.any():
         return
@@ -15452,7 +15452,7 @@ def _spare_level_ground(mask, u, parts, x0, y0, square, heights, mouths):
             lat = np.abs((q - p) @ np.array([tin[1], -tin[0]]))
             top = np.maximum.reduce([u[iy + a, ix + b] for a in (0, 1) for b in (0, 1)])
             r = square * math.sqrt(0.5)                         # (a square's reach round its middle, however it lies)
-            ok = (along < LEVEL_GROUND_IN) & (along > -reach) & ((lat >= hw + square / 2) | (along < r)) & \
+            ok = (along < LEVEL_GROUND_IN) & (along > -reach) & (lat >= hw + square / 2) & \
                 (top <= dnp.interp(along, s, zs) + LEVEL_GROUND_UP)
             for m, (other, w) in enumerate(lines):
                 if m != k_ and ok.any() and len(other) >= 2 and np.isfinite(other).all():
