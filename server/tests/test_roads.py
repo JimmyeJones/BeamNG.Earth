@@ -2072,6 +2072,18 @@ class TunnelReachTest(unittest.TestCase):
         self.assertAlmostEqual(b, was, places=6)
         (_, b, _), = self._ranges([ramp, main, street], cls, [flags[0], flags[2]])
         self.assertLess(b, 0.46 - 0.02)
+        # the ramp's last 24 m of tunnel a feature of its own, drawn either way: kept from the joint on, no gap in it
+        # (from its mouth's end, it left 3 m open where the two pieces meet)
+        out = [(-40.0, 7.0), (200.0, 0.0)]
+        for flip in (False, True):
+            lines = [out[::-1] if flip else out, ramp[:2], main, street]
+            got = self._ranges(lines, cls[:1] + cls,
+                               [(0, "is_tunnel", 0.9, 1.0) if flip else (0, "is_tunnel", 0.0, 0.1),
+                                (1, "is_tunnel", 0.0, 1.0), (2, "is_tunnel", 0.0, 0.35), (3, "is_bridge", 0.4, 0.51)])
+            (a, b, k), = got
+            self.assertEqual(k, "tunnel")
+            self.assertAlmostEqual(b if flip else a, 1.0 if flip else 0.0, places=6)
+            self.assertGreater(b - a, 0.06)
 
     def test_a_road_away_from_the_portal_or_joined_there_moves_nothing(self):
         for other in ([(60.0, -100.0), (60.0, 100.0)],     # 40 m outside the portal
