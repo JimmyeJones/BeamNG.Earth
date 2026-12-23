@@ -234,8 +234,11 @@ def _make_node(frame, load, ground, ix, iy):
 
 def beds(frame, akey, load, ground, rails):
     """Per part of rails ([(fid, class, kind, xy)]): its bed heights (n,) from the nodes round each point, NaN where no node
-    has the point (a part the node's window dropped, a tram: the caller lays those by railways.profile)."""
-    out = []
+    has the point (a part the node's window dropped, a tram: the caller lays those by railways.profile). A node is made
+    once a call: one read short is never kept (_node), and was made again for every part that lies on it, 5-6 times each
+    in a place just entered (Norfolk's Lambert's Point: 400 makes of 63 nodes, 16 of a cell's 24 CPU-s, 2026-12-23).
+    Its faults are the calling build's from its one make on, so that build is made again as before."""
+    out, made = [], {}
     for fid, cls, kind, xy in rails:
         xy = np.asarray(xy, np.float64)
         z = np.full(len(xy), np.nan)
@@ -251,7 +254,9 @@ def beds(frame, akey, load, ground, rails):
                     m = (ix + dx == cell[0]) & (iy + dy == cell[1]) & (w > 1e-9)
                     if not m.any():
                         continue
-                    node = _node(frame, akey, load, ground, cell[0], cell[1])
+                    node = made.get(cell)
+                    if node is None:
+                        node = made[cell] = _node(frame, akey, load, ground, cell[0], cell[1])
                     idx = np.flatnonzero(m)
                     zz = _find(node, fid, kind, cm[idx])
                     ok = np.isfinite(zz)

@@ -183,7 +183,8 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "server_list",                                # only when the BeamMP tab asks (online)
                        "share_info", "share_out"}                    # only in a BeamMP session (test_mpshare)
 # events the mod's net.lua makes up itself (not on the wire)
-MOD_INTERNAL = {"_connected": set(), "_disconnected": {"error"}}
+MOD_INTERNAL = {"_connected": set(), "_disconnected": {"error"},
+                "_dropped": {"kind", "id"}}      # (net.lua: a question given up before it went out)
 # fields the mod sets on its OWN copy of a server message (not on the wire): weather.lua scaleMsg marks a copy scaled
 # below THUNDER_MIN_K with noThunder (the thunder class reads it)
 MOD_MARKS = {"noThunder"}

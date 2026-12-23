@@ -248,6 +248,20 @@ function M.release(g)
 end
 
 function M.update(g, veh, box, clock)
+  -- (another car than the last frame's: the old one's hold let go, nothing of it kept. In BeamMP the camera may be on
+  -- another player's car: that one is its owner's to hold and set back, never ours)
+  local id = veh.getID and veh:getID() or nil
+  if g.vehId == nil then g.vehId = id
+  elseif id ~= g.vehId then
+    M.release(g)
+    M.newFrame(g)
+    g.lastX, g.lastY, g.vehId = nil, nil, id
+  end
+  if not simhold.own(veh) then
+    M.release(g)
+    g.mode = 'off'
+    return g.mode
+  end
   local p, vel = veh:getPosition(), veh:getVelocity()
   local vx, vy = M.plausible(g, clock, p.x, p.y, vel.x, vel.y)
   local v = { x = vx, y = vy }

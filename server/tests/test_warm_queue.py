@@ -4,6 +4,7 @@ import os
 import queue
 import sys
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -96,6 +97,53 @@ class WarmNextTest(unittest.TestCase):
     def test_without_a_plan_cache_as_before(self):
         g = _G(None)
         self.assertEqual(blockworker._warm_next([(g, "a")], True), (g, "a"))
+
+
+class WarmLeftTest(unittest.TestCase):
+    """The warm thread gives up a cell of the place a teleport left, and goes on with the new place's list."""
+
+    def test_the_place_left_is_given_up(self):
+        import json
+        import tempfile
+        import xproc
+        with tempfile.TemporaryDirectory() as d:
+            def left(*aids):
+                with open(os.path.join(d, blockworker.ABANDONED_FILE), "w") as f:
+                    json.dump(list(aids), f)
+            left()
+            started, done, ended = threading.Event(), threading.Event(), []
+
+            class G:
+                def __init__(self, name):
+                    self.name, self.shared, self.have = name, None, False
+
+                def planned(self, k):
+                    return self.have
+
+                def warm(self, k):
+                    if self.name == "old":
+                        started.set()
+                        for _ in range(500):
+                            try:
+                                xproc.check_cancel()
+                            except BaseException:
+                                ended.append("old given up")
+                                raise
+                            time.sleep(0.01)
+                    self.have = True
+                    ended.append(self.name)
+                    done.set()
+            graders = {1: G("old"), 2: G("new")}
+            st = types.SimpleNamespace(cv=threading.Condition(), want=[], anchor=lambda aid, la, lo: (graders[aid], None))
+            with mock.patch.object(blockworker, "_s", st), mock.patch.object(blockworker, "_ABANDON_DIR", [d]), \
+                    mock.patch.object(xproc, "_cancel_proc", [lambda: True]):    # (a job of a place left runs meanwhile)
+                threading.Thread(target=blockworker._warm_loop, daemon=True).start()
+                blockworker._take_warm(1, 0.0, 0.0, ["k"], [])
+                self.assertTrue(started.wait(10))
+                left(1)
+                blockworker._take_warm(2, 0.0, 0.0, ["k"], [])
+                self.assertTrue(done.wait(10))
+            self.assertEqual(ended, ["old given up", "new"])
 
 
 if __name__ == "__main__":

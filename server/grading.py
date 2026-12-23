@@ -26,6 +26,7 @@ GradedDem(dem, grader) is a drop-in for dem.Dem where only sample() is graded; u
 and the levels <= 0 tiles only (coarser tiles sink under the block and cover far more ground).
 """
 from runtimeprofiler import step as profile_step
+import contextlib
 import itertools
 import jobtrace
 import logging
@@ -896,6 +897,41 @@ UNDER_STUB_M = 2 * APPROACH_MIN_CROSS_M     # m: a part this short (the carriage
                                             # M1's) joined to a span leaves it a single span
 UNDER_RUN_MIN_M = 2.0
 ABUT_UNDER_GRADE = 0.08     # past a road's abutment end, over the deck, its ground falls at this grade (grade_points)
+# ... and from ABUT_FLAT_M past the end (the terrain meets the deck's end whole) in a slope of ABUT_SLOPE (1 in
+# 2, a spill-through abutment's) down to the natural ground, never under it. The road's core reached 6-7 m on under the
+# deck at the road's height, then its blend: US-220 under Main Street at Rocky Mount (37.0227 N 79.8824 W) had solid
+# ground within 0.5 m of the deck's surface over the first 6 m at each end and a 5-6 m wall of earth 0-2 m from its
+# lanes, where the lidar has the bridge's own 1:1.7 slopes (a player's "land in overpass", 2026-12-22). The slope gives
+# way to the core (lanes and shoulders) of a road under the deck. BNE_ABUT_SPILL=off: as before.
+ABUT_SLOPE = 0.5 if os.environ.get("BNE_ABUT_SPILL", "on") != "off" else 0.0
+ABUT_FLAT_M = 2.75          # (some decks start 1.9-2.7 m past their road's end: that strip is driven on, Vienna's lids)
+ABUT_YIELD_M = 8.0          # ... over this far, never lower than that core (at once: a ledge along a ramp beside the deck)
+ABUT_NEAR_LEVEL_M = (3.0, 4.5)  # m a road is under the approach: up to the first it lies beside it at about its level (the
+                            # street on a lid, a ramp leaving by the deck) and keeps the fill as it was, from the second
+                            # it passes under the deck
+_DECK_READ = threading.local()
+
+
+@contextlib.contextmanager
+def deck_ground_read(on=True):
+    """The ground as a deck's profile reads it (roads.BridgeProfiles._ground, this thread): without the spill slope, the
+    fill level under the deck's end. The decks' heights are taken from the ground at and near their ends; read off the
+    slope, Prague's and Porte Maillot's decks sank 0.2-1.1 m at their ends (drivability, 2026-12-23).
+    on=False: the ground as it is, inside such a read: plans made in it are kept, whoever asked first (_Planner.apply)."""
+    was = getattr(_DECK_READ, "on", False)
+    _DECK_READ.on = on
+    try:
+        yield
+    finally:
+        _DECK_READ.on = was
+
+
+def _abut_spill():
+    """grade_points' (abut_slope, abut_flat, abut_yield, abut_near) for this thread's read."""
+    return (0.0 if getattr(_DECK_READ, "on", False) else float(ABUT_SLOPE)), float(ABUT_FLAT_M), \
+        float(ABUT_YIELD_M), ABUT_NEAR_LEVEL_M
+
+
 ABUT_NEAR_M = 14.0          # m from the bridge end the road is checked ...
 ABUT_FAR_M = 40.0           # ... against its grade from ABUT_NEAR_M to this far
 ABUT_STEEP = 0.15           # a fall this much steeper than that grade, near the end: the valley's side, not the road
@@ -8574,6 +8610,75 @@ class _Planner:
                             portals[(str(sub), tuple(np.round(pxy[at], 3)))] = bool(is_mouth)
         return out
 
+    def stages_ahead(self, key):
+        """The map cells whose road stages cell key's tunnels will be graded by, nearest key first, key itself left out:
+        those at the loose ends of the networks its plans take in (the parts _tunnel_sections and _approach_profiles
+        take), from the map alone. Planning asks for them one after another, each only once the network before it is
+        solved; made ahead by other processes they are read (blockworker.stages_first, _road_stage's shared stages). A
+        guess that is wrong costs a stage made for nothing, or one made when it is asked for as before: never another
+        plan."""
+        import pools
+        import xproc
+        own = self._clip_box(key, TUNNEL_OWN_MARGIN_M)
+        if own is None:
+            return []
+        lids = roadsmod.ROAD_LID_ON and roadsmod.LID_APPROACH_ON
+        near = self._clip_box(key, roadsmod.LID_APPROACH_M)
+        box = self._clip_box(key, APPROACH_REACH_M if roadsmod.UNDERWATER_BOX else roadsmod.LID_APPROACH_M)
+        around = [key]
+        if lids or roadsmod.UNDERWATER_BOX:
+            la, lo, _ = self.frame.enu_to_geodetic(np.array([box[0], box[2], box[2], box[0]]),
+                                                   np.array([box[1], box[1], box[3], box[3]]), np.zeros(4))
+            around += [c for c in sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)),
+                                                                 float(np.max(lo))), key=str) if str(c) != str(key)]
+
+        def reaches(e_, n_, b):
+            return not (e_.max() < b[0] or e_.min() > b[2] or n_.max() < b[1] or n_.min() > b[3])
+        cs = self._tunnel_chains()
+        seen, cells = set(), {}
+        for ck in around:
+            try:
+                feats = self.md.cell(ck, layers=("roads",), kind="demand").layers.get("roads")
+            except Exception as e:      # (only the head start is lost)
+                log.debug("grading: stages ahead of %s: roads of %s: %s: %s", key, ck, type(e).__name__, e)
+                continue
+            for i in range(len(feats) if feats is not None else 0):
+                if not any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i)) \
+                        or not self._feature_near(feats, i, box if around[1:] else own):
+                    continue
+                if roadsmod.tunnel_specs(feats)[i] is None:
+                    continue
+                for j, ring in roadsmod._keyed(roadsmod.TunnelProfiles.keys_of, roadsmod.tunnel_parts, feats, i):
+                    k = (str(feats.ids[i]), j)
+                    if len(ring) < 2 or k in seen:
+                        continue
+                    xproc.check_cancel()
+                    r = np.asarray(ring, np.float64)
+                    e_, n_, _ = self.frame.geodetic_to_enu(r[:, 1], r[:, 0], 0.0)
+                    e_, n_ = np.asarray(e_), np.asarray(n_)
+                    try:
+                        st = cs.store_at(float(ring[0][1]), float(ring[0][0]))
+                        if not (ck == key and reaches(e_, n_, own)):       # (no section of its own: its approach only)
+                            if not reaches(e_, n_, box):
+                                continue
+                            portal = lids and any(near[0] <= e_[q] <= near[2] and near[1] <= n_[q] <= near[3]
+                                                  for q in (0, -1))
+                            if not portal and not (roadsmod.UNDERWATER_BOX and st.drowned(k, ring)):
+                                continue
+                        comp, ends = st.portals_ahead(k, ring)
+                    except pools.Abandoned:
+                        raise
+                    except Exception as e:
+                        log.debug("grading: stages ahead of %s: tunnel %s: %s: %s", key, k, type(e).__name__, e)
+                        continue
+                    seen.update(comp)
+                    for la, lo in ends:
+                        for c in self._keys(np.array([la]), np.array([lo]), PORTAL_REACH_M):
+                            cells.setdefault(str(c), c)
+        cells.pop(str(key), None)
+        return sorted(cells.values(), key=lambda c: (max(abs(int(c[1]) - int(key[1])), abs(int(c[2]) - int(key[2]))),
+                                                     str(c)))
+
     def _approach_profiles(self, key, dry=None):
         """(t1j, subsea.ONE_PROFILE) [(xy (n, 2) in this frame from the portal outward, its solved heights in the
         plans' datum, its cut under the road's own surface there (<= 0))] of the underwater networks' approaches near cell key: of every tunnel part within
@@ -9248,7 +9353,8 @@ class _Planner:
             keys = self._planned_keys(keys)
             if not keys:
                 return base
-        plans, pack = self._plan_set(keys, roads_only)
+        with deck_ground_read(False):
+            plans, pack = self._plan_set(keys, roads_only)
         if roads_only:
             # (roads_only, a tunnel's portal: no raceway step, below. Its smoothing was switched on by the carriageways
             # kept with the cells planned here and sampled the decked elevation without a cell's stack (the corrected
@@ -10536,7 +10642,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
         keep = pack.seg_keep(x0, y0, x1, y1)
         if keep is None:
             return out
-        fast.require(560, "grade_points_binned")    # (gradebins.rs)
+        fast.require(900, "grade_points_binned")    # (gradebins.rs)
         return fast._ef.grade_points_binned(
             np.ascontiguousarray(px, f64), np.ascontiguousarray(py, f64), np.ascontiguousarray(base, f64), pack.a,
             pack.b, pack.za, pack.zb, pack.h, pack.rh, pack.rid, pack.rk, pack.ab, pack.cut, pack.ba, pack.bb, pack.st,
@@ -10545,7 +10651,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
             float(WALL_AHEAD_M), bool(SEP_ON), float(SEP_FROM_M), float(SEP_FULL_M), float(CORE_FADE_M),
             float(SIDE_FADE_M), float(SHARP_STEP_M), float(YIELD_RAMP_M), float(RANK_SIDE_FADE_M),
             float(RANK_HEIGHT_FADE_M), float(ABUT_UNDER_GRADE), np.ascontiguousarray(pack.abd, f64), keep,
-            float(GRADE_BIN_M), getattr(pack, "width_delta", None))
+            float(GRADE_BIN_M), getattr(pack, "width_delta", None), *_abut_spill())
     # every segment of the plans near the points: ends, end heights, reach (core half width + T_MAX)
     got = pack.near(x0, y0, x1, y1)
     if got is None:
@@ -10554,7 +10660,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
     delta = getattr(pack, "width_delta", None)
     if delta is not None and len(A) != len(delta):
         delta = delta[pack.seg_keep(x0, y0, x1, y1).astype(bool)]
-    fast.require(560, "grade_points")        # (the Rust loop: native/earthfast; its segments' links: 125, yield_ramp: 126,
+    fast.require(900, "grade_points")        # (the Rust loop: native/earthfast; its segments' links: 125, yield_ramp: 126,
                                              # legs blend over each other's bands: 133, a pass road's core
                                              # given way to whole: 134, no carriageway past an abutment end: 169,
                                              # a lower road over a higher one's core, easing onto it: 181)
@@ -10566,7 +10672,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
                                  bool(SEP_ON), float(SEP_FROM_M), float(SEP_FULL_M), float(CORE_FADE_M),
                                  float(SIDE_FADE_M), float(SHARP_STEP_M), float(YIELD_RAMP_M), float(RANK_SIDE_FADE_M),
                                  float(RANK_HEIGHT_FADE_M), float(ABUT_UNDER_GRADE),
-                                 np.ascontiguousarray(ABD, f64), delta)
+                                 np.ascontiguousarray(ABD, f64), delta, *_abut_spill())
 
 
 def _line_boxes(lines):

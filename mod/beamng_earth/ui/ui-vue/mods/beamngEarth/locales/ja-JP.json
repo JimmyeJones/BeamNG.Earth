@@ -528,6 +528,7 @@
   "multiplayer.recommendTitle": "このサーバーは BeamNG.Earth を使用しています",
   "multiplayer.tabHelp": "BeamNG.Earth サーバー。サーバーの国: DB-IP のIP位置情報（db-ip.com、CC BY 4.0）",
   "navigation.arrived": "{name} に到着しました",
+  "navigation.bridgeMissing": "ここの橋を読み込めなかったため、橋の下にいます。もう一度ここにテレポートしてください。",
   "navigation.damage": "自動運転を解除しました：車両が損傷しています",
   "navigation.destination": "目的地",
   "navigation.evCharger": "充電施設",
