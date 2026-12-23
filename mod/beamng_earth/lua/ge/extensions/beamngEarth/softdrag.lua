@@ -92,9 +92,20 @@ local last = nil
 function M.active() return (state.a or 0) >= M.ACTIVE_A end
 function M.reset() state.a, last = 0, nil end
 
+-- Is the vehicle this player's own (single player: yes; BeamMP: MPVehicleGE.isOwn)? The camera may be on another
+-- player's car: their game drives and brakes it, scaling our copy's velocity here only fights the sync.
+local function own(veh)
+  local mp = rawget(_G, 'MPVehicleGE')
+  if type(mp) == 'table' and type(mp.isOwn) == 'function' then
+    local ok, v = pcall(mp.isOwn, veh:getID())
+    return ok and v == true
+  end
+  return true
+end
+
 -- One frame: veh the player's vehicle, box the collidable area, warnCap as step's, clock (s).
 function M.update(veh, box, warnCap, clock)
-  if not veh or not box or not M.enabled() then M.reset(); return 1 end
+  if not veh or not box or not M.enabled() or not own(veh) then M.reset(); return 1 end
   local dt = last and (clock - last) or 0
   last = clock
   local p, v = veh:getPosition(), veh:getVelocity()
