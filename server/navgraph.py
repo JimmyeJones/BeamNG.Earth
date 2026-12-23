@@ -925,6 +925,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             uniq.append(e)
     if tube_edges:
         portal_taper(nodes, uniq, tube_edges, set(tunnel_node))
+    narrowing_taper(nodes, uniq, tube_edges)
     for e in uniq:              # (posted limit e[10], rough flag e[11], rumble candidate e[12], after optional portal radius e[9])
         pf = posted.get(id(e))
         rough = id(e) in rough_edges
@@ -1098,6 +1099,68 @@ def portal_taper(nodes, edges, tube_edges, inside):
             e.append(r1)
     for nm, r in portal.items():
         nodes[nm][3] = min(nodes[nm][3], r)
+
+
+NARROWING_LEAD_M = 40.0     # m before a junction over which the AI's road narrows to the road going on (narrowing_taper)
+NARROWING_MIN_M = 0.5       # m of half width less at least
+NARROWING_COS = dmath.cos(math.radians(35.0))   # going on: at most this turn (roads.TAPER_MAX_TURN)
+NARROWING_MIN_DRIV = 0.5    # no narrowing to a service way or a track (DRIVE)
+
+
+def narrowing_taper(nodes, edges, tube_edges=()):
+    """In place: where a road goes on across a junction as a narrower one (Williamson Road in Roanoke, four lanes to two at
+    37.28407,-79.93279), its AI half width narrows to that one's over the last NARROWING_LEAD_M, as at a tunnel's portal
+    (portal_taper's edge[7], edge[8]). The stock AI takes the mean of the two edges' radii at their node, so a car in the
+    outer lane came out of the junction 4 m off the line of a road 3.3 m wide each way, into its curb (laptop test,
+    2026-12-22). Not where the road splits (two roads going on, or a one-way one for a two-way one); a narrowing without a
+    junction the same: what is drawn tapers there too (roads.road_tapers). The nodes keep their radius: the side roads'."""
+    at = {}
+    for k, e in enumerate(edges):
+        if e[0] in nodes and e[1] in nodes:
+            at.setdefault(e[0], []).append(k)
+            at.setdefault(e[1], []).append(k)
+
+    def away(k, nm):        # (the unit direction of edge k from node nm, its length, its other node)
+        ot = edges[k][1] if edges[k][0] == nm else edges[k][0]
+        dx, dy = nodes[ot][0] - nodes[nm][0], nodes[ot][1] - nodes[nm][1]
+        d = math.hypot(dx, dy)
+        return (dx / d, dy / d) if d > 1e-6 else (0.0, 0.0), d, ot
+
+    def goes_on(k, nm):     # (the edges going on from edge k over its node nm)
+        (ux, uy), _, _ = away(k, nm)
+        out = []
+        for j in at[nm]:
+            if j != k and edges[j][6] >= NARROWING_MIN_DRIV:
+                (vx, vy), _, _ = away(j, nm)
+                if -(ux * vx + uy * vy) >= NARROWING_COS:
+                    out.append(j)
+        return out
+    half = [e[7] for e in edges]                # (as built: one narrowing does not start another)
+    want = {}                                   # (edge, node) -> its half width there
+    for k in range(len(edges)):
+        if id(edges[k]) in tube_edges:
+            continue
+        for nm in edges[k][:2]:
+            on = goes_on(k, nm) if nm in at and k in at[nm] else []
+            if len(on) != 1 or edges[on[0]][2] != edges[k][2] or half[k] - half[on[0]] < NARROWING_MIN_M:
+                continue
+            narrow, walked, i, node = half[on[0]], 0.0, k, nm
+            while True:                         # back along the wide road
+                _, d, ot = away(i, node)
+                for n_, m in ((node, walked), (ot, walked + d)):
+                    r = narrow + (half[i] - narrow) * min(1.0, m / NARROWING_LEAD_M)
+                    want[i, n_] = min(want.get((i, n_), half[i]), r)
+                walked += d
+                back = goes_on(i, ot)
+                if walked >= NARROWING_LEAD_M or len(back) != 1 or half[back[0]] != half[k] or id(edges[back[0]]) in tube_edges:
+                    break
+                i, node = back[0], ot
+    for k, e in enumerate(edges):
+        if len(e) == 8 and ((k, e[0]) in want or (k, e[1]) in want):    # (a portal's taper stands)
+            r0, r1 = (round(want.get((k, nm), e[7]), 2) for nm in (e[0], e[1]))
+            if r0 != e[7] or r1 != e[7]:
+                e[7] = r0
+                e.append(r1)
 
 
 STOP_BACK_M = 2.0           # the stop point: this far before the junction's widest road edge

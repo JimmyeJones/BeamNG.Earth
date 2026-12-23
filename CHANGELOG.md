@@ -35,6 +35,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- AI cars and Autodrive should no longer run onto the curb where a road goes on narrower after a junction, for example from four lanes to two on Williamson Road in Roanoke. They now move in before the junction instead of in the middle of it. Not tested in the game yet.
 - Windows: a damaged saved file for the distant pictures' colours is now deleted and made again. Before, it could not be removed, so the distant ground over it failed or was worked out again on every visit.
 - After a power cut or on a full disk, a saved file could be left empty, cut short or full of zeros, and the place it belonged to then failed at every visit, or stayed without its snow, parks, measured roofs, rail tags or road heights. Such files are now noticed, deleted and made or downloaded again, and the rest of the world loads as usual.
 - Two world servers starting for the first time at once could leave the gravity tables incomplete until a later start; they are now kept whole.
