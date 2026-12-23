@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -85,6 +86,16 @@ class TiedJobTest(unittest.TestCase):
         self.addCleanup(self.k32.TerminateProcess, h, 1)
         return h
 
+    def server(self, *flags):
+        """A tree started by launcher.start_server itself, in the world server's place."""
+        p, real = self.tree(*flags), subprocess.Popen
+        with mock.patch.object(launcher.subprocess, "Popen", new=type("P", (real,), {"__new__": lambda c, *a, **k: p,
+                                                                                     "__init__": lambda *a, **k: None})), \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"):
+            got = launcher.start_server(self.dir, [], os.path.join(self.dir, "server.log"))
+        self.assertTrue(got.__dict__.get("_tied_job"), "start_server tied it")
+        return got
+
     def go(self):
         Path(self.dir, "go").touch()
 
@@ -112,8 +123,7 @@ class TiedJobTest(unittest.TestCase):
         self.assertTrue(self.ended(h), "the leaf, whose own parent had ended")
 
     def test_server_stop_ends_its_orphans(self):
-        p = launcher.ServerProc(self.tree())
-        self.assertTrue(bmplaunch.tie_to_app(p, breakaway=True))
+        p = self.server()
         self.go()
         h = self.leaf()
         with mock.patch.object(launcher, "row"), \
@@ -123,8 +133,7 @@ class TiedJobTest(unittest.TestCase):
         self.assertTrue(self.ended(h))
 
     def test_a_browser_a_page_opened_stays(self):
-        p = launcher.ServerProc(self.tree(0x01000000 | 0x08000000))     # (updates.open_page: CREATE_BREAKAWAY_FROM_JOB)
-        self.assertTrue(bmplaunch.tie_to_app(p, breakaway=True))
+        p = self.server(0x01000000 | 0x08000000)        # (updates.open_page: CREATE_BREAKAWAY_FROM_JOB)
         self.go()
         h = self.leaf()
         with mock.patch.object(launcher, "row"):
@@ -139,6 +148,16 @@ class TiedJobTest(unittest.TestCase):
         h = self.leaf()
         self.assertEqual(app.wait(60), 3)
         self.assertTrue(self.ended(h))
+
+    def test_a_stand_in_never_ties_the_process_its_pid_names(self):
+        """A made-up pid of a test is some program's now and then: it was put in the job, and ended with the test."""
+        other = subprocess.Popen([PYTHON, "-c", "import time; time.sleep(60)"], **QUIET)
+        self.addCleanup(other.wait, 30)
+        self.addCleanup(other.kill)
+        for fake in (mock.Mock(pid=other.pid), types.SimpleNamespace(pid=other.pid), mock.Mock()):
+            self.assertFalse(bmplaunch.tie_to_app(fake))
+            self.assertFalse(bmplaunch.end_tied(fake))
+        self.assertIsNone(other.poll())
 
     def test_untied_has_no_job(self):
         self.assertFalse(bmplaunch.end_tied(mock.Mock(pid=1)))

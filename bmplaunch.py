@@ -492,19 +492,24 @@ def start(exe, user_dir, log_path, user_path=False):
     return proc
 
 
+_POPEN = subprocess.Popen        # (the real class: tests put doubles in its place)
+
+
 def tie_to_app(proc, breakaway=False):
     """Windows: proc (and whatever it starts) in a job object of its own that ends it when this app ends, however it
     ends: a closed console window gives the app no time for its own stop. BeamMP's launcher kept running after
     BeamNG.Earth was closed, Steam showing the game as running and the cache's files held open (GitHub #727). The job
     also names exactly the processes proc started, for the stop (end_tied); its handle is kept with proc and never
     closed before the app ends. breakaway: a process proc starts for good (updates.open_page's browser) may leave it.
-    True when tied."""
+    By the handle proc (a subprocess.Popen) holds, never by its pid: a test's stand-in with a made-up pid put another
+    program's process in a kill-on-close job (2026-12-23). True when tied."""
+    if not isinstance(proc, _POPEN):
+        return False
     try:
         import ctypes
         from ctypes import wintypes
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.CreateJobObjectW.restype = wintypes.HANDLE
-        k32.OpenProcess.restype = wintypes.HANDLE
 
         class IoCounters(ctypes.Structure):
             _fields_ = [(n, ctypes.c_ulonglong) for n in ("r", "w", "o", "rb", "wb", "ob")]
@@ -525,12 +530,8 @@ def tie_to_app(proc, breakaway=False):
             return False
         info = Extended()       # (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, _BREAKAWAY_OK; 9: JobObjectExtendedLimitInformation)
         info.BasicLimitInformation.LimitFlags = 0x2000 | (0x0800 if breakaway else 0)
-        tied = False
-        if k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info)):
-            h = k32.OpenProcess(0x0001 | 0x0100, False, proc.pid)      # PROCESS_TERMINATE | PROCESS_SET_QUOTA
-            if h:                                       # (its pid is its own while proc's handle is open)
-                tied = bool(k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(h)))
-                k32.CloseHandle(wintypes.HANDLE(h))
+        tied = bool(k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info))
+                    and k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(proc._handle))))
         if tied:
             proc.__dict__["_tied_job"] = job
         else:

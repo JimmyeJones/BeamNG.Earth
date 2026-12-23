@@ -1133,7 +1133,8 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     out = open(log_path, "w", encoding="utf-8")
     try:
         kw.update(stdout=out, stderr=subprocess.STDOUT)
-        proc = ServerProc(subprocess.Popen(cmd, **kw))     # (its reaps and group signals under one lock)
+        popen = subprocess.Popen(cmd, **kw)
+        proc = ServerProc(popen)        # (its reaps and group signals under one lock)
     finally:
         try:
             out.close()         # (the child has its own handle of the log)
@@ -1142,7 +1143,8 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     if IS_WIN and KILL_JOB:     # (ended with this launcher, and stopped as exactly its own processes: stop_server)
         try:
             import bmplaunch
-            bmplaunch.tie_to_app(proc, breakaway=True)
+            if bmplaunch.tie_to_app(popen, breakaway=True):
+                proc.__dict__["_tied_job"] = popen.__dict__["_tied_job"]
         except Exception:
             pass
     try:
