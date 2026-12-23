@@ -47,7 +47,6 @@ import math
 import os
 import struct
 import re
-import shutil
 import subprocess
 import zipfile
 import sys
@@ -79,6 +78,7 @@ import test_weather  # noqa: E402
 import weather  # noqa: E402
 import snow as snowmod  # noqa: E402
 from onwindows import BUILD_S  # noqa: E402
+import luajit  # noqa: E402
 
 NUM = (int, float)
 OPT = "optional"            # may be absent
@@ -522,13 +522,13 @@ class ConstantsTest(unittest.TestCase):
         core = (LUA / "core.lua").read_text(encoding="utf-8")
         self.assertIn("farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)", core)
 
-    @unittest.skipIf(shutil.which("luajit") is None, "luajit not installed")
+    @unittest.skipIf(luajit.CMD is None, "luajit not installed")
     def test_default_err_and_exact_level_in_lua(self):
         """crossover.defaultErr after setCells (from hello.cells) and farfield.exactLevelFor agree
         with the server's layout for both cell counts: a quarter of the layout's vertex spacing,
         and the level on the physics lattice."""
-        lua = (f"package.path = '{modsim.MOD_DIR.parent}/?.lua;' .. package.path\n"
-               f"dofile('{modsim.MOD_ROOT.parent / 'tests' / 'stubs.lua'}')\n"
+        lua = (f"package.path = '{modsim.MOD_DIR.parent.as_posix()}/?.lua;' .. package.path\n"
+               f"dofile('{(modsim.MOD_ROOT.parent / 'tests' / 'stubs.lua').as_posix()}')\n"
                "local X = require('beamngEarth/crossover')\n"
                "local F = require('beamngEarth/farfield')\n"
                "for _, c in ipairs({ 32, 64 }) do\n"
@@ -538,7 +538,7 @@ class ConstantsTest(unittest.TestCase):
                "end\n"
                "X.setCells(nil)\n"
                "print(0, 0, string.format('%.9f', X.defaultErr(0)))\n")
-        out = subprocess.run(["luajit", "-e", lua], capture_output=True, text=True, timeout=60)
+        out = subprocess.run([*luajit.CMD, "-e", lua], capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         rows = [ln.split("\t") for ln in out.stdout.splitlines()]
         for c, lvl, v in rows:

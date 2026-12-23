@@ -202,9 +202,8 @@ class AssetsTest(unittest.TestCase):
         self.assertIn(tl.VERSION,poleprofiles.geographic_profile('europe')[2])
         self.assertIn(hashlib.sha256(sm.FONT_PATH.read_bytes()).hexdigest(),poleprofiles.geographic_profile('europe')[2])
         import build_app
-        with tempfile.TemporaryDirectory()as tmp,mock.patch.object(build_app.subprocess,'run')as run:
-            build_app.pyinstaller(tmp,'test.ico',False,ver='0.0.0')
-        args=run.call_args.args[0]
+        import onwindows
+        with tempfile.TemporaryDirectory()as tmp:args=onwindows.bundle_command(build_app,tmp,'test.ico',False)
         self.assertIn('townlayout',args)
         self.assertIn(str(ROOT/'server/data')+build_app.SEP+'data',args)
 

@@ -35,6 +35,15 @@ def link_dir(target, link):
         _winapi.CreateJunction(target, link)
 
 
+def bundle_command(build_app, tmp, icon="icon.ico", onefile=True):
+    """The PyInstaller command tools/build_app.py makes for the frozen app, not run. Only build_app's own subprocess is
+    replaced: the module's run replaced for everybody also answered platform.machine() (npyguard, imported there), which
+    asks "ver" when Windows is slow to answer its WMI question (2026-12-23: every few runs on a busy PC)."""
+    with mock.patch.object(build_app, "subprocess") as sub:
+        build_app.pyinstaller(tmp, icon, onefile=onefile, ver="0.0.0")
+    return sub.run.call_args.args[0]
+
+
 def deny_writes(path):
     """No one may write to the file or in the folder path from now on, its owner included; returns what allows it again
     (addCleanup). By its mode, on Windows by an access rule: a folder's read-only mark there stops nothing."""

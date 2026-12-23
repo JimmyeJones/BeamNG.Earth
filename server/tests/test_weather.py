@@ -8,7 +8,6 @@ and the level objects the mod drives (tools/make_level_assets.py). No network: f
 import json
 import math
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +21,7 @@ import modsim  # noqa: E402
 import netfetch  # noqa: E402
 import test_server  # noqa: E402
 import weather  # noqa: E402
+import luajit  # noqa: E402
 
 FIX = Path(__file__).resolve().parent / "fixtures"
 REPO = Path(__file__).resolve().parents[2]
@@ -351,20 +351,20 @@ def lua_value(v):
     return "{" + ", ".join(f"[{json.dumps(k)}] = {lua_value(x)}" for k, x in v.items()) + "}"
 
 
-@unittest.skipIf(shutil.which("luajit") is None, "luajit not installed")
+@unittest.skipIf(luajit.CMD is None, "luajit not installed")
 class ModMappingTest(unittest.TestCase):
     """The messages derive() makes from the fixtures, through beamngEarth/weather.lua targets()."""
 
     def targets(self, msg):
-        lua = (f"package.path = '{modsim.MOD_DIR.parent}/?.lua;' .. package.path\n"
-               f"dofile('{modsim.MOD_ROOT.parent / 'tests' / 'stubs.lua'}')\n"
+        lua = (f"package.path = '{modsim.MOD_DIR.parent.as_posix()}/?.lua;' .. package.path\n"
+               f"dofile('{(modsim.MOD_ROOT.parent / 'tests' / 'stubs.lua').as_posix()}')\n"
                "local W = require('beamngEarth/weather')\n"
                f"local t = W.targets({lua_value(msg)})\n"
                "local keys = {}\n"
                "for k in pairs(t) do keys[#keys + 1] = k end\n"
                "table.sort(keys)\n"
                "for _, k in ipairs(keys) do if type(t[k]) == 'number' then print(k, string.format('%.9g', t[k])) end end\n")
-        out = subprocess.run(["luajit", "-e", lua], capture_output=True, text=True, timeout=60)
+        out = subprocess.run([*luajit.CMD, "-e", lua], capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         return {k: float(v) for k, v in (ln.split("\t") for ln in out.stdout.splitlines())}
 
