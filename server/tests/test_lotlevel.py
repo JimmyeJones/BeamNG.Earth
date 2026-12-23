@@ -120,6 +120,25 @@ class LotLevelTest(unittest.TestCase):
         z, out = self.grade([box(0, 0, 40, 30)], pts, fn=terrace)
         self.assertTrue(np.allclose(z, out))
 
+    def test_a_bank_along_one_edge_leaves_the_lot_alone(self):
+        """(few of its samples: left out of the plane as a tree is, and of LOT_MAX_CUT_M's test: Richmond, a 3.1 m cut)"""
+        def bank(x, y):
+            return 100.0 + np.where(x > 57.0, 4.0, 0.0)
+        pts = [(59.5, 20.0), (30.0, 20.0), (62.0, 20.0)]
+        z, g = self.grade([box(0, 0, 60, 40)], pts, fn=bank)
+        np.testing.assert_allclose(z, g)
+
+    def test_only_lots_on_the_ground(self):
+        pts = [(20.0, 20.0), (30.0, 11.0)]
+        for kind, level in (("underground", False), ("multi-storey", False), ("rooftop", False), ("surface", True)):
+            s = FakeSurface([box(0, 0, 60, 40)])
+            s.f.attrs["tags"] = mapgeom.text_column(['{"amenity":"parking","parking":"%s"}' % kind])
+            la, lo = at(pts)
+            dem = FakeDem(bumpy)
+            z0 = dem.sample(la, lo, 16)
+            z = lotlevel.LotGrader(dem, s).apply(la, lo, z0)
+            self.assertEqual(bool(np.abs(z - z0).max() > 0.01), level, kind)
+
     def test_yard_plan_defaults_unchanged(self):
         self.assertEqual(busyard.YardGrader.plan_kw, {})
 
