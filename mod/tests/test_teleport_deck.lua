@@ -357,6 +357,16 @@ T.check(core.dropHoldState().active and mine.g == 0, 'held')
 core.onClientEndMission()
 T.check(mine.g == -9.81 and not core.dropHoldState().active and not require('beamngEarth/simhold').paused(),
   'the level ended: let go')
+-- 10. BeamMP's mod loaded, no session joined: isOwn is false for every car; the car is ours all the same
+do
+  local owned0, session0 = _G.MPVehicleGE, _G.MPCoreNetwork
+  _G.MPVehicleGE = { isOwn = function() return false end, getVehicles = function() return {} end }
+  _G.MPCoreNetwork = { isMPSession = function() return false end }
+  T.check(core._deckCtx.getVeh() == mine, 'single player with BeamMP loaded: the deck guard has our car')
+  local H = require('beamngEarth/simhold')
+  T.check(H.own(mine) and H.ownId(mine:getID()), '... and so have the others')
+  _G.MPVehicleGE, _G.MPCoreNetwork = owned0, session0
+end
 -- ... in single player the game's pause
 _G.MPVehicleGE, _G.MPCoreNetwork = nil, nil
 core.onExtensionUnloaded()

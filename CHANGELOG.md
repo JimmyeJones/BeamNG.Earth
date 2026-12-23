@@ -28,6 +28,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- With BeamMP installed but no session joined, the mod took your own car for another player's. The guard before a bridge that is not loaded yet, the soft slow-down before unloaded ground and the placing in a lane after a teleport did nothing; they should now work there as they do without BeamMP. (Not yet tested in the game.)
+- BeamMP: a car held before a bridge that is not loaded yet should no longer lose its gravity while it stands on solid ground. (Not yet tested in the game.)
 - Houses on slopes no longer stand too tall over a blank wall. Where the ground falls more than about 1 m under a house, its height now counts from the ground it was measured from; the lower storey shows windows on the downhill side, and front doors and porches there reach the ground or get steps. Houses on flat ground are unchanged.
 - Fast two-lane country roads in the Americas that the map calls "unclassified" now have their yellow centre line, like the road they continue.
 - A teleport onto a bridge now puts the car on the bridge. Until the bridge was loaded, the car was set on the ground or the water under it, and it stayed there (for example on the Chesapeake Bay Bridge-Tunnel). Now it moves up onto the deck, into a lane, as soon as the bridge is solid; a message says so if the bridge does not load.

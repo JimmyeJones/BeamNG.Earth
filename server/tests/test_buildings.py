@@ -4189,6 +4189,36 @@ class HouseOnSlopeTest(unittest.TestCase):
                 self.assertLess(float(z.min()), low)
 
 
+    def test_a_house_over_the_water_keeps_its_height(self):
+        """Its slope is the dry ground's: the corners over a lake or the sea read the bed the terrain is carved to."""
+        import geodesy
+        f = geodesy.EnuFrame(37.14, -79.71)
+        lake = np.array([[0.0, -100.0], [200.0, -100.0], [200.0, 50.0], [0.0, 50.0]])
+
+        def house(bed, shore=0.0, y=44.0):
+            """14 x 10 m, its south side over the lake (bed: m under its shore), the land shore m up at its north."""
+            e = np.array([50.0, 64, 64, 50, 50])
+            n = np.array([y, y, y + 10, y + 10, y])
+            la, lo, _ = f.enu_to_geodetic(e, n, 0.0)
+            b = Feats(["H"], [np.stack([lo, la], 1)], **{"class": ["house"], "height": [5.5],
+                                                         "height_src": ["Microsoft ML Buildings"]})
+
+            def ground(lat, lon):
+                north = np.asarray(f.geodetic_to_enu(lat, lon, np.zeros(np.shape(lat)))[1])
+                return np.where(north < 50.0, -bed, shore)
+            (spec, gmin, _gmax), = bld.tile_buildings(f, 0, 0, 256, 256, [b], ground, water_xy=[(lake, [])])
+            return spec, gmin
+        flat, _ = house(0.0)
+        wet, gmin = house(4.0)
+        self.assertAlmostEqual(gmin, -4.0, delta=0.1)           # (its walls reach the bed all the same)
+        self.assertAlmostEqual(wet.height, flat.height, delta=0.1)
+        self.assertGreater(float(np.min(wet.gring)), -0.1)      # (no window or door under the water)
+        out, _ = house(4.0, y=30.0)                             # (all of it over the water)
+        self.assertAlmostEqual(out.height, flat.height, delta=0.1)
+        dry, _ = house(4.0, y=51.0)
+        self.assertAlmostEqual(dry.height, flat.height, delta=0.1)
+
+
 class SkeletonValidTest(unittest.TestCase):
     def test_a_footprint_the_skeleton_gets_wrong_keeps_a_house_sized_roof(self):
         """Eifel 50.2430,6.9358 (the player's report W545TFKJ): a house's outline cut at a carriageway's edge, its LoD2

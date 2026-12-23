@@ -2490,7 +2490,7 @@ function M._carPlace(dt)
   if M._deckplace.pending() then return end        -- (the bridge over the spot first)
   local gps, mp = require('beamngEarth/gps'), rawget(_G, 'MPVehicleGE')
   local done = cp.update(dt, { anchorId = st.anchorId, id = id, veh = veh, ready = function(x, y)
-    if type(mp) == 'table' and type(mp.isOwn) == 'function' then       -- (BeamMP knows a new car's owner a moment later)
+    if simhold.mpSession() and type(mp) == 'table' and type(mp.isOwn) == 'function' then       -- (BeamMP knows a new car's owner a moment later)
       local okO, own = pcall(mp.isOwn, id)
       if not (okO and own) then return false end
     end
@@ -2917,16 +2917,8 @@ end
 M._deckguard = require('beamngEarth/deckguard')
 M._deckFailed = false
 M._deckCtx = {
-  -- (our own car only: in BeamMP the camera may be on another player's, MPVehicleGE.isOwn)
-  getVeh = function()
-    local veh = getPlayerVehicle(0)
-    local mp = rawget(_G, 'MPVehicleGE')
-    if veh and type(mp) == 'table' and type(mp.isOwn) == 'function' then
-      local ok, own = pcall(mp.isOwn, veh:getID())
-      if not (ok and own == true) then return nil end
-    end
-    return veh
-  end,
+  -- (our own car only: in BeamMP the camera may be on another player's)
+  getVeh = simhold.ownVehicle,
   grid = roads.deckGrid,          -- (the road tiles, walked along a span: roads.lua)
   -- the block's ground (the terrain's height), nil off its collidable area (getTerrainHeight answers the base there)
   groundAt = function(x, y)

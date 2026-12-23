@@ -674,7 +674,8 @@ function M.update(g, ctx)
     g.waitS = 0
   end
   if hold and not g.held and h and not h.paused() and clock - (g.resumedAt or -math.huge) >= M.RESUME_GRACE_S then
-    h.pause(true)
+    -- (BeamMP: gravity kept where something is under the car, as edgeguard.lua: without it the car rose off the road)
+    h.pause(true, M.holds(ctx.grid or (ctx.deckAt and M.pointGrid(ctx.deckAt)), ctx.groundAt, pl.x, pl.y, pl.z))
     g.held = true
     g.stats.holds = g.stats.holds + 1
     log('I', 'beamngEarth', string.format('deck guard: held %.0f m before a bridge whose road tile %s is not loaded',

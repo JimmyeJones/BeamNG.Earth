@@ -485,6 +485,7 @@ do
   frames(40)
   T.check(cp.pending() ~= nil and cp.pending().fresh and (calls.safeTeleport or 0) == n, 'the picked car waits for the road graph')
   nav.appliedFor = function() return true end
+  _G.MPCoreNetwork = { isMPSession = function() return true end }
   _G.MPVehicleGE = { isOwn = function() return false end }
   frames(20)
   T.check((calls.safeTeleport or 0) == n, "BeamMP: another player's car is not moved")
@@ -494,6 +495,12 @@ do
   T.check(math.abs(v.pos.x) < 3.6 - 0.95 + 0.01, string.format('... into a lane (x %.1f)', v.pos.x))
   frames(40)
   T.check((calls.safeTeleport or 0) == n + 1, '... and then left alone')
+  _G.MPCoreNetwork = { isMPSession = function() return false end }      -- (its mod loaded, no session: ours)
+  _G.MPVehicleGE = { isOwn = function() return false end }
+  cp.request(77, true, 0)      -- (another anchor's number: taken as a rebase)
+  frames(80)
+  T.check(cp.pending() == nil, 'single player with BeamMP loaded: judged too')
+  _G.MPCoreNetwork = nil
   _G.MPVehicleGE, _G.map, groundAt = nil, m0, g0
   nav.appliedFor, roadsMod.settledFor, roadsMod.readyAround = a0, s0, r0
   veh = nil

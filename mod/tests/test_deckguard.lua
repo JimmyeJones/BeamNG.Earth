@@ -419,8 +419,8 @@ do
   local w = world()
   local calls = { veh = 0, scale = 0 }
   local veh = { applyClusterVelocityScaleAdd = function(_, id, s) calls.scale = calls.scale + 1; calls.last = s end }
-  local paused = false
-  local hold = { paused = function() return paused end, pause = function(on) paused = on end }
+  local paused, gravity = false, nil
+  local hold = { paused = function() return paused end, pause = function(on, keep) paused = on; if on then gravity = keep end end }
   local pl = { x = -3000, y = 0, z = 10.5, vx = 30, vy = 0 }
   local ctx = { clock = 0, dtSim = 1 / 60, dtReal = 1 / 60, pl = pl, anchorId = 1,
     getVeh = function() calls.veh = calls.veh + 1; return veh end, deckAt = w.deckAt, groundAt = w.groundAt, hold = hold }
@@ -445,9 +445,20 @@ do
   pl.vx = 40
   ctx.clock = 5
   T.check(G.update(g, ctx) == 'hold' and paused, 'too fast for the gap: held')
+  T.check(gravity == true, '... on the approach\'s ground: its gravity kept (BeamMP: a car without rose off the road)')
   w.ready = true
   ctx.clock = 5.5
   T.check(G.update(g, ctx) ~= 'hold' and not paused, 'the tile came: let go')
+  -- (found late, over the gap itself: nothing under it, held without its gravity)
+  w.ready, g.resumedAt = false, nil
+  pl.x = 330
+  g.riding[g.spans[1].id] = true
+  ctx.clock = 6
+  T.check(G.update(g, ctx) == 'hold' and gravity == false, 'over the gap: held, its gravity off')
+  w.ready = true
+  ctx.clock = 6.5
+  G.update(g, ctx)
+  pl.x = 290
   -- give up after GIVE_UP_S at the line
   w.ready = false
   pl.vx = 0.1
