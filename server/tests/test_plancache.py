@@ -121,6 +121,16 @@ class PlanCacheTest(unittest.TestCase):
         self.grader(md).apply(la, lo, np.zeros(50))
         self.assertGreater(md.calls, 0, "planned again: the last run's plans were not complete")
 
+    def test_plans_made_without_land_cover_are_their_own(self):
+        """--surface off: the ground is laid out for the wider of the town test's answers (grading._Planner._cores), so
+        a server with land cover on never reads those plans, nor the other way round."""
+        def sig(surface):
+            g = self.grader(FakeMD(None), False)
+            g.store.surface = surface
+            return plancache.for_grader(self.dir, g, None, None).signature
+        self.assertNotEqual(sig(None), sig(object()))
+        self.assertEqual(sig(object()), "w0s0", "the usual server's plans stay valid")
+
     def test_no_run_no_cache(self):
         os.environ.pop(plancache.RUN_ENV, None)
         self.assertIsNone(plancache.for_grader(self.dir, self.grader(FakeMD(None), False), None, None))

@@ -221,13 +221,19 @@ def frames_dir(root):
     return os.path.join(root, FRAMES, revisit.ISO_TAG)
 
 
+def signature_of(widths, wet, surface):
+    """The settings that change plans, in their keys. n: no land cover (--surface off), the ground laid out for the
+    wider of the town test's answers (grading._Planner._cores)."""
+    return f"w{int(widths is not None)}s{int(wet is not None)}" + ("" if surface is not None else "n")
+
+
 def for_grader(cache_dir, grader, widths, wet):
     """The PlanCache of a grading.Grader (any anchor's: the plans are its store's, in the planning regions' frames;
     settings that change plans in the signature), or None outside a server run. Complete plans are kept in the revisit
     cache too (persist): a place's next visit (a game started where it was left, or anchored anywhere near) reads them
     instead of planning again."""
     md = getattr(grader, "md", None)
-    signature = f"w{int(widths is not None)}s{int(wet is not None)}"
+    signature = signature_of(widths, wet, getattr(getattr(grader, "store", None), "surface", None))
     run = os.environ.get(RUN_ENV)
     if not run:
         return None

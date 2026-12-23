@@ -3762,7 +3762,8 @@ class _Planner:
         road as the road tiles draw it, None for none. The widest of its copies in every cell it spans: the town test
         pools a way's pieces by cell, so two cells can draw one road 7.2 and 9.5 m wide, and the ground must be the same
         whichever cell plans it. Where the town test cannot be asked: the wider of its two answers."""
-        copies, seen = {}, {}       # feature: [(spec, tapers) of each copy] or None; layer: its _town_specs
+        copies, seen = {}, {}       # feature: [(spec, tapers) of each copy] or None; id of a layer: (it, its _town_specs)
+        # (the layer kept with them: the neighbours are held weakly, and one let go of here left its id to the next)
         for i, sp in enumerate(specs):
             if sp is None or sp.cls in UNGRADED:
                 continue
@@ -3771,8 +3772,8 @@ class _Planner:
             rows = []
             for f, k in (roadsmod._ctx_copies(ctx, fid) if ctx else ()):
                 if id(f) not in seen:
-                    seen[id(f)] = self._town_specs(f)
-                got = seen[id(f)]
+                    seen[id(f)] = (f, self._town_specs(f))
+                got = seen[id(f)][1]
                 if got is None:
                     rows = None
                     break
