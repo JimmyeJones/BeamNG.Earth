@@ -25,11 +25,15 @@ local function sta() return rawget(_G, 'simTimeAuthority') end
 
 -- Is veh the player's own? Single player: yes. BeamMP: MPVehicleGE.isOwn, or a car no player is known to own yet (just
 -- spawned here: BeamMP learns the owner from the server a moment later).
+-- (BeamMP's mod loaded but no session joined: isOwn is false for every car there.)
 function M.own(veh)
   if not veh then return false end
+  if type(rawget(_G, 'MPVehicleGE')) ~= 'table' then return true end
+  return M.ownId(veh:getID())
+end
+function M.ownId(id)
   local mp = rawget(_G, 'MPVehicleGE')
   if type(mp) ~= 'table' or type(mp.isOwn) ~= 'function' then return true end
-  local id = veh:getID()
   local ok, v = pcall(mp.isOwn, id)
   if ok and v == true then return true end
   if type(mp.getVehicles) ~= 'function' then return false end

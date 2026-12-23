@@ -561,14 +561,7 @@ function M.vehicleCommand(abs, wet)
 end
 
 local vehSent = {}            -- vehicle id -> { command, at }
-local function ownVehicle(id)
-  local mp = rawget(_G, 'MPVehicleGE')
-  if type(mp) == 'table' and type(mp.isOwn) == 'function' then
-    local ok, v = pcall(mp.isOwn, id)
-    return ok and v == true
-  end
-  return true
-end
+local function ownVehicle(id) return require('beamngEarth/simhold').ownId(id) end
 
 -- Send the flags to every own vehicle where they changed (or VEH_RESEND_S passed). Returns the count sent.
 function M.syncVehicles(now, off)

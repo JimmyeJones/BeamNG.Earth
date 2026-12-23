@@ -2294,6 +2294,18 @@ def slope_height(h, fall, off=None):
     return max(h - share * (fall if off is None else off), min(h, SLOPE_STOREY_M))
 
 
+def _dry_ground(g, ring, water_xy):
+    """The ground g at the corners of ring (local) for its slope: a corner over water (water_xy: water_rings) stands at
+    the lowest dry corner's, where g has the bed the terrain is carved to (blockworker.ground). All over water: level.
+    g itself where it falls too little to matter. Pure."""
+    if not water_xy or not float(g.max() - g.min()) > SLOPE_FALL_M[0]:
+        return g
+    wet = np.array([ships.on_water(p, water_xy) for p in np.asarray(ring, np.float64)[:, :2]], bool)
+    if not wet.any() or len(wet) != len(g):
+        return g
+    return np.where(wet, np.maximum(g, g.max() if wet.all() else g[~wet].min()), g)
+
+
 def _finite(v):
     return v is not None and bool(np.isfinite(v))
 
@@ -6412,12 +6424,13 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 if got[0]:              # over the deck's lanes: a vehicle, a booth on the road
                     continue
                 g = np.full(len(g), got[1])     # its floor on the deck (a pier's bait shop stood on the seabed)
-        spec.gring = g              # the ground at each corner (door_ground: the door's, not the footprint's highest)
+        dg = _dry_ground(g, ring, water_xy)
+        spec.gring = dg             # the ground at each corner (door_ground: the door's, not the footprint's highest)
         if look is None and not _finite(at.get("num_floors")) and on_slope(spec) \
                 and (not _finite(at.get("height")) or str(at.get("height_src") or "") in MEAN_HEIGHT_SOURCES):
             # (the lidar's height counts from the median of the ground round it: bldlidar.Points.height)
-            _settle(spec, float(g.max() - g.min()),
-                    float(g.max() - np.median(g)) if str(at.get("height_src") or "") == "3DEP lidar" else None)
+            _settle(spec, float(g.max() - dg.min()),
+                    float(g.max() - np.median(dg)) if str(at.get("height_src") or "") == "3DEP lidar" else None)
         out.append((spec, float(g.min()), float(g.max())))
     if tanks:
         out += _tank_items(frame, x0, y0, x1, y1, elev, tanks, tank_used, own)

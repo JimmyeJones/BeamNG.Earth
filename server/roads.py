@@ -920,6 +920,7 @@ def _rule_many(feats, idx):
         with _making(st) as mk:
             raw = _raw_memo(feats)
             rows = _level_steps(feats, miss, [raw[i] for i in miss], _STEP_SKEW | _STEP_GAPS)
+            rows = _portals_under_streets(feats, miss, raw, rows)
         made.update(_rows_put(st, snap, "rul", miss, rows, mk.reason))
     return [made[i] if i in made else memo[i] for i in idx]
 
@@ -1074,7 +1075,7 @@ def _facts_load(feats, kind, extra):
 # (bakepack.py), in place of the code hash; the plans' key holds it too (plancache.plans_format). Bump it whenever a
 # change makes other facts (level ranges, specs, lane flow, grade separations or their inputs' rules), or players keep
 # the old ones; tests/test_bake_formats.py fails until it is bumped.
-FACTS_FORMAT = 42     # 42 (integ-1223b, 2026-12-22): a neighbour cell's bridge counted once in the rule ranges, narrow town sides get their lanes back; 41 (integ-1223): 39 and 40 together, 2026-12-22; 40 (the roads3 branch's): a road's specs the same in every cell: the home copy's ramp junction for its lane count, the kernel's dual in each road's own frame and with the other cells' carriageways as partners (_dual_context), nameless motorways' room in _motorway_rooms (earthfast 845), 2026-12-22; 39 (fix-ramps): the two sides of a divided rural road give up their paved strips before their median, their lanes last, one width and median in every cell (_divided_rooms), 2026-12-22; 38 (the roads2 branch's): the width rules that read a road's neighbours read every cell the road spans (roads._context_layers: _through_driveway, _slip_lanes, _motorway_rooms, the same width in every copy), an unpaired named motorway capped beside another at its level and mapped lanes in Python not the kernel (kernel 821), a named service street's kind its own mapped surface, 2026-12-22; 37 (merged): the specs of kernel 740 (slip roads under trunk class, two-way roads paired only beside another) and the named service streets' width, 2026-12-22; 36: two nameless one-way motorway carriageways side by side share the room between them (dual_carriageways, earthfast 780: I-581 in Roanoke), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
+FACTS_FORMAT = 45     # 45 (fix-tunnelmerge; 43 and 44 are fix-decks5's and fix-lanewalls' own): a merging tunnel's portal stays under the street over it (_portals_under_streets); 42 (integ-1223b, 2026-12-22): a neighbour cell's bridge counted once in the rule ranges, narrow town sides get their lanes back; 41 (integ-1223): 39 and 40 together, 2026-12-22; 40 (the roads3 branch's): a road's specs the same in every cell: the home copy's ramp junction for its lane count, the kernel's dual in each road's own frame and with the other cells' carriageways as partners (_dual_context), nameless motorways' room in _motorway_rooms (earthfast 845), 2026-12-22; 39 (fix-ramps): the two sides of a divided rural road give up their paved strips before their median, their lanes last, one width and median in every cell (_divided_rooms), 2026-12-22; 38 (the roads2 branch's): the width rules that read a road's neighbours read every cell the road spans (roads._context_layers: _through_driveway, _slip_lanes, _motorway_rooms, the same width in every copy), an unpaired named motorway capped beside another at its level and mapped lanes in Python not the kernel (kernel 821), a named service street's kind its own mapped surface, 2026-12-22; 37 (merged): the specs of kernel 740 (slip roads under trunk class, two-way roads paired only beside another) and the named service streets' width, 2026-12-22; 36: two nameless one-way motorway carriageways side by side share the room between them (dual_carriageways, earthfast 780: I-581 in Roanoke), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
 
 
 # The measured widths' specs' own version (road_specs with widths: in their facts key's extra, beside FACTS_FORMAT, so
@@ -1739,6 +1740,153 @@ TUNNEL_PORTAL_END_M = 2.0   # m: a crossing this close to the other road's end i
 # TUNNEL_PORTAL_MIN_M left that way is none.
 TUNNEL_PORTAL_SHRINK_M = 60.0
 TUNNEL_PORTAL_MIN_M = 8.0
+
+
+# ... but never pulled in from under a street: two tunnels that merge have the second one's portal in the first one's
+# lanes where it is out already, and pulled in until clear it came to lie before the street over both of them, whose
+# embankment then stood in the lanes, 1-5 m (Pittsburgh's Crosstown Boulevard under Bigelow, 40.440246, -79.993329,
+# 2026-12-23). Where a bridge over the tunnel ends and its street goes on on the ground over the stretch pulled out of,
+# the portal goes back out to TUNNEL_PORTAL_CLEAR_M past that street, never past its place on the map: only where the
+# roads it comes to lie along are other tunnels' own, into which the tube opens (tubejoins), not a motorway's lanes with
+# an arch in them.
+KY_M = 111320.0             # m a degree of latitude (levelrules.rs KY)
+PORTAL_KEEP_ON = os.environ.get("BNE_PORTAL_KEEP", "on").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _bridge_streets(feats, raw, box):
+    """[(line (k, 2) lon / lat from the bridge's end on, half width m, bridge row, street row)]: the streets on the
+    ground that bridges with an end in box (lon0, lat0, lon1, lat1) go on as, on their own road or the one joined there."""
+    br = _level_layer(feats)[1]
+    index, keys = _end_index(feats)
+    out = []
+    near = []
+    for b in br:
+        if keys[b] is None:
+            continue
+        q = np.asarray(feats.parts(b)[0][0], np.float64)[:, :2]
+        if q[:, 0].max() >= box[0] and q[:, 0].min() <= box[2] and q[:, 1].max() >= box[1] and q[:, 1].min() <= box[3]:
+            near.append((b, q))
+    if not near:
+        return out
+    width = _spec_widths(feats, _road_specs_kept(feats))
+    wide = _structure_widths(feats, [b for b, _ in near])[1]
+    for b, q in near:
+        kx = 111320.0 * dmath.cos(math.radians(float(q[0, 1])))
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*(np.diff(q, axis=0) * [kx, KY_M]).T))]
+        for a0, b0, kind in raw[b]:
+            if kind != "bridge" or s[-1] <= 0.0 or not np.isfinite(wide[b]):
+                continue
+            for f, on in ((float(a0), -1), (float(b0), 1)):
+                if 1e-6 < f < 1.0 - 1e-6:
+                    if any(abs((r[0] if on > 0 else r[1]) - f) < 1e-6 for r in raw[b]):
+                        continue                        # (another range goes on from it)
+                    at = np.array([[dnp.interp(f * s[-1], s, q[:, c]) for c in (0, 1)]])
+                    rest = q[s > f * s[-1] + 0.01] if on > 0 else q[s < f * s[-1] - 0.01][::-1]
+                    out.append((np.r_[at, rest], float(wide[b]) / 2.0, b, b))
+                    continue
+                for j, g in index.get(keys[b][0 if on < 0 else 1], ()):
+                    if j == b or not np.isfinite(width[j]) or any((r[0] <= 1e-6 if g == 0 else r[1] >= 1.0 - 1e-6)
+                                                                  for r in raw[j]):
+                        continue
+                    r = np.asarray(feats.parts(j)[0][0], np.float64)[:, :2]
+                    out.append((r if g == 0 else r[::-1], max(float(width[j]), float(wide[b])) / 2.0, b, j))
+    return [x for x in out if len(x[0]) > 1 and box[0] <= x[0][0, 0] <= box[2] and box[1] <= x[0][0, 1] <= box[3]]
+
+
+def _portals_under_streets(feats, idx, raw, rows):
+    """rows (the rules' level ranges of features idx) with each tunnel portal that was pulled in (TUNNEL_PORTAL_SHRINK_M)
+    from under a street on the ground put back past it, as far as raw (the map's ranges) has it. Pure given feats."""
+    if not PORTAL_KEEP_ON:
+        return rows
+    out = rows
+    for n, i in enumerate(idx):
+        if not any(r[2] == "tunnel" for r in raw[i]):
+            continue
+        moved = []                      # (from the end pulled in to the map's)
+        for a0, b0, kind in raw[i]:
+            if kind != "tunnel":
+                continue
+            got = [r for r in rows[n] if r[2] == "tunnel" and r[0] < b0 and r[1] > a0]
+            lo, hi = (min(r[0] for r in got), max(r[1] for r in got)) if got else (b0, b0)
+            moved += [(lo, a0)] if lo > a0 + 1e-9 else []
+            moved += [(hi, b0)] if got and hi < b0 - 1e-9 else []
+        if not moved:
+            continue
+        q = np.asarray(feats.parts(i)[0][0], np.float64)[:, :2]
+        k = np.array([111320.0 * dmath.cos(math.radians(float(q[0, 1]))), KY_M])
+        m = (q - q[0]) * k
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(m, axis=0).T))]
+        pad = TUNNEL_PORTAL_SHRINK_M / k
+        near = _bridge_streets(feats, raw, (*(q.min(0) - pad), *(q.max(0) + pad)))
+        own = float(_spec_widths(feats, _road_specs_kept(feats))[i]) / 2.0
+        if not np.isfinite(own):
+            continue
+        keep = []
+        for f0, f1 in moved:
+            t = np.linspace(f0 * s[-1], f1 * s[-1], max(2, int(abs(f1 - f0) * s[-1]) + 1))
+            p = np.stack([dnp.interp(t, s, m[:, c]) for c in (0, 1)], 1)
+            d = np.gradient(p, axis=0)
+            d /= np.maximum(dnp.hypot(*d.T), 1e-9)[:, None]
+            under = np.zeros(len(t), bool)
+            for line, half, b, j in near:
+                if i not in (b, j):
+                    under |= _over_strip(p, d, own, (line - q[0]) * k, half)
+            if not under.any():
+                continue
+            last = np.flatnonzero(under)[-1]
+            last = min(last + int(math.ceil(TUNNEL_PORTAL_CLEAR_M)), len(t) - 1)    # (samples 1 m apart)
+            if _only_tunnels_beside(feats, raw, i, p[last], d[last], own, q[0], k):
+                keep.append((*sorted((float(f0), float(t[last] / s[-1]))), "tunnel"))
+        if not keep:
+            continue
+        new = []
+        for a0, b0, kind in sorted([*rows[n], *keep]):
+            if new and new[-1][2] == kind == "tunnel" and a0 <= new[-1][1] + 1e-9:
+                new[-1] = (new[-1][0], max(new[-1][1], b0), kind)
+            else:
+                new.append((a0, b0, kind))
+        if any(x[1] > y[0] + 1e-9 for x, y in zip(new, new[1:])):
+            continue                    # (a bridge's range there: the rules' answer)
+        out = list(out) if out is rows else out
+        out[n] = [(float(a0), float(b0), kind) for a0, b0, kind in new]
+    return out
+
+
+def _over_strip(p, d, own, line, half):
+    """(k,) bool: is the carriageway (own m each side) of a road at its points p (k, 2) (directions d) in part under
+    the carriageway (half m) of a street line (m, 2) that crosses it (the sine of their angle TUNNEL_ROAD_MIN_SIN or more)?"""
+    v = np.diff(line, axis=0)
+    size = np.maximum(dnp.hypot(*v.T), 1e-9)
+    w = v / size[:, None]
+    rel = p[:, None] - line[None, :-1]
+    along = (rel * w[None]).sum(2)
+    off = np.abs(rel[..., 0] * w[None, :, 1] - rel[..., 1] * w[None, :, 0])
+    sin = np.abs(d[:, None, 0] * w[None, :, 1] - d[:, None, 1] * w[None, :, 0])
+    cos = np.abs((d[:, None] * w[None]).sum(2))
+    return ((along > -own * sin) & (along < size + own * sin) & (off < half + own * cos)
+            & (sin >= TUNNEL_ROAD_MIN_SIN)).any(1)
+
+
+def _only_tunnels_beside(feats, raw, i, p, d, own, at, k):
+    """Are the roads whose lanes a tunnel's portal at p (its direction d, m from at by k m a degree) stands in, running
+    along it, all roads with a tunnel of their own (feature i's portal)?"""
+    index, keys = _end_index(feats)
+    width = _spec_widths(feats, _road_specs_kept(feats))
+    for j in range(len(feats)):
+        if j == i or keys[j] is None or not np.isfinite(width[j]) or any(r[2] == "tunnel" for r in raw[j]):
+            continue
+        reach = own + float(width[j]) / 2.0
+        q = (np.asarray(feats.parts(j)[0][0], np.float64)[:, :2] - at) * k
+        if (q.min(0) > p + reach).any() or (q.max(0) < p - reach).any():
+            continue
+        v = np.diff(q, axis=0)
+        size = np.maximum(dnp.hypot(*v.T), 1e-9)
+        f = np.clip(((p - q[:-1]) * v).sum(1) / (size * size), 0.0, 1.0)
+        gap = dnp.hypot(*(q[:-1] + f[:, None] * v - p).T)
+        sin = np.abs(d[0] * v[:, 1] - d[1] * v[:, 0]) / size
+        if any((gap < reach) & (sin < TUNNEL_ROAD_MIN_SIN)) and not all((r[2] == "bridge" and r[0] <= 0 and r[1] >= 1) for r in raw[j] or [(0, 0, "")]):
+            return False
+    return True
 
 
 _NO_NEAR = object()
@@ -6578,11 +6726,134 @@ def _ground_pins(lines, ground_lines):
     return list(fast.deck_ground_pins(ends, ground_lines, PIN_ROAD_M, PIN_M))
 
 
-def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
+def _beside(a, za, b, zb, reach):
+    """The height differences of line a's points (heights za) to line b beside them, those within reach of it. Pure."""
+    p, d = b[:-1], np.diff(b, axis=0)
+    k = ((a >= b.min(0) - reach) & (a <= b.max(0) + reach)).all(1)
+    a, za = a[k], za[k]
+    if not len(a):
+        return np.zeros(0)
+    t = np.clip(((a[:, None] - p) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+    off = dnp.hypot(*(a[:, None] - p - t[..., None] * d).transpose(2, 0, 1))
+    m, r = np.argmin(off, axis=1), np.arange(len(a))
+    z = zb[m] + t[r, m] * (zb[m + 1] - zb[m])
+    return np.abs(za - z)[off[r, m] < reach]
+
+
+def _measured_apart(lines, zs, seen, ends, levels):
+    """{(i, j), (j, i)} of the measured decks (seen: per part whether it is) of one level near enough to be taken for one level's
+    carriageways (DUAL_DECK_M) that stand more than OBS_APART_M apart in height wherever they are. zs: the heights as
+    measured, ends: per part its (start, end) nodes: parts meeting at a joint are never apart. Pure."""
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    use = [i for i, p in enumerate(pts) if seen[i] and len(p) >= 2 and np.isfinite(zs[i]).all()]
+    box = {i: (pts[i].min(0) - DUAL_DECK_M, pts[i].max(0) + DUAL_DECK_M) for i in use}
+    out = set()
+    for n, i in enumerate(use):
+        for j in use[n + 1:]:
+            if levels[i] != levels[j] or set(ends[i]) & set(ends[j]) or (box[i][0] > pts[j].max(0)).any() or (box[i][1] < pts[j].min(0)).any():
+                continue
+            zi, zj = np.asarray(zs[i], np.float64), np.asarray(zs[j], np.float64)
+            if max(zi.min() - zj.max(), zj.min() - zi.max()) > OBS_APART_M:
+                out.update(((i, j), (j, i)))
+                continue
+            g = np.r_[_beside(pts[i], zi, pts[j], zj, DUAL_DECK_M), _beside(pts[j], zj, pts[i], zi, DUAL_DECK_M)]
+            if len(g) and g.min() > OBS_APART_M:
+                out.update(((i, j), (j, i)))
+    return out
+
+
+def _held(apart, seen, ends, lines, zs, widths, levels):
+    """The pairs (i, j) of measured decks (seen) of which i is in an apart pair or joined to such a deck, over
+    OBS_HELD_JOINTS joints at most (ends: per part its two nodes): i keeps its measured height beside j. Not over or under
+    it, further than OBS_HELD_OVER_M: their overlap is one height in the merge, and without the lift the rest of i stood off
+    it (a ramp under the Queensboro Bridge's, meeting it further on: 2.4 m, was 0.5 m). Pure."""
+    near = {i for i, _j in apart}
+    for _ in range(OBS_HELD_JOINTS if near else 0):
+        nodes = {nd for i in near for nd in ends[i]}
+        near |= {i for i, e in enumerate(ends) if seen[i] and nodes & set(e)}
+    if not near:
+        return set()
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    lo, hi = np.array([p.min(0) for p in pts]), np.array([p.max(0) for p in pts])
+    out, loose = set(), set()
+    for i in near:
+        for j in range(len(pts)):
+            if j == i or (lo[i] > hi[j] + DUAL_DECK_M).any() or (lo[j] > hi[i] + DUAL_DECK_M).any():
+                continue
+            g = _beside(pts[i], np.asarray(zs[i], np.float64), pts[j], np.asarray(zs[j], np.float64),
+                        (float(widths[i]) + float(widths[j])) / 2)
+            if len(g) and g.max() > OBS_HELD_OVER_M:
+                continue
+            if len(g) and j not in near and levels[i] == levels[j]:
+                loose.add(i)                # (one surface with a deck lifted as before: lifted with it)
+            if seen[j]:
+                out.add((i, j))
+    return {(i, j) for i, j in out if i not in loose}
+
+
+def _over_crossed(lines, zs, solved, widths, levels, apart, ends, step=2.0):
+    """zs with each deck of an apart pair (_measured_apart: no longer lifted to a deck beside it) held over the decks of
+    its own level it crosses, where the solve had it OBS_STACK_GAP_M over them and its new height has not: raised over
+    them, DECK_MAX_GRADE either way, its ends kept, under the decks of higher levels over it. The gap is the largest of
+    OBS_OVER_GAPS_M that fits between the two; none fits: as given. Pure."""
+    zs = [np.asarray(z, np.float64) for z in zs]
+    parts = sorted({i for i, _j in apart})
+    if not parts:
+        return zs
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))] for p in pts]
+    out = list(zs)
+    for i in parts:
+        s, xy = arcs[i], pts[i]
+        t = np.r_[np.arange(0.0, s[-1], step), s[-1]]
+        q = np.c_[dnp.interp(t, s, xy[:, 0]), dnp.interp(t, s, xy[:, 1])]
+        z = dnp.interp(t, s, zs[i])
+        lo, hi = np.full(len(t), -np.inf), np.full(len(t), np.inf)
+        low = False
+        for j, p in enumerate(pts):
+            if j == i or len(p) < 2 or levels[j] < levels[i] or set(ends[i]) & set(ends[j]) \
+                    or not (np.isfinite(zs[j]).all() and np.isfinite(solved[j]).all()):
+                continue
+            reach = (float(widths[i]) + float(widths[j])) / 2
+            if (q.max(0) < p.min(0) - reach).any() or (q.min(0) > p.max(0) + reach).any():
+                continue
+            a, d = p[:-1], np.diff(p, axis=0)
+            f = np.clip(((q[:, None] - a) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+            off = dnp.hypot(*(q[:, None] - a - f[..., None] * d).transpose(2, 0, 1))
+            m, r = np.argmin(off, axis=1), np.arange(len(q))
+            on = off[r, m] < reach
+            if not on.any():
+                continue
+            at = arcs[j][m] + f[r, m] * (arcs[j][m + 1] - arcs[j][m])
+            other = dnp.interp(at, arcs[j], zs[j])
+            if levels[j] > levels[i]:
+                hi[on] = np.minimum(hi[on], other[on])
+            elif (dnp.interp(t, s, solved[i]) - dnp.interp(at, arcs[j], solved[j]))[on].min() >= OBS_STACK_GAP_M:
+                lo[on] = np.maximum(lo[on], other[on])
+                low |= bool((z - other)[on].min() < OBS_STACK_GAP_M)
+        if not low:
+            continue
+        away = DECK_MAX_GRADE * np.abs(t[:, None] - t[None])
+        for gap in OBS_OVER_GAPS_M:
+            up = np.maximum(z, (lo + gap - away).max(1))
+            moved = up > z + 1e-6
+            if moved[0] or moved[-1]:
+                continue
+            # (only the stretch it rises on must keep under the decks above: elsewhere it stays as it is)
+            if (up[moved] <= hi[moved] - gap + 1e-6).all():
+                rise = dnp.interp(s, t, up - z)
+                out[i] = zs[i] + rise
+                break
+    return out
+
+
+def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None, apart=(), hold=()):
     """Heights of decks lying over each other (a ramp leaving the mainline, parallel carriageways of
     one level) pulled to their mean where their surfaces overlap, so a split is one surface until the
     decks part (2026-10-11 the user: exits and splits not clean). Parts are related when they share an
-    end node or a level and run within ~30 degrees of each other. Abutment ends stay (pins: deck_profile's)."""
+    end node or a level and run within ~30 degrees of each other. Abutment ends stay (pins: deck_profile's). apart: the
+    pairs (i, j) that are two decks whatever their levels say (_measured_apart). hold: the pairs
+    (i, j) of which i is pulled to j where they overlap only, not lifted to it beside it (_held)."""
     nodes, edges, adj = _chain_graph(lines)
     deg = np.zeros(len(nodes), int)
     for a, b, _ in edges:
@@ -6608,7 +6879,7 @@ def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
                 ok |= ~(lv != lv[i]).astype(bool)          # elementwise, the same != as levels[i] != levels[j]
             ok &= ~(hi[i] < lo - 30).any(1) & ~(hi < lo[i] - 30).any(1)
             ok &= idx != i
-            pairs.extend((i, int(j)) for j in np.flatnonzero(ok))
+            pairs.extend((i, int(j)) for j in np.flatnonzero(ok) if (i, int(j)) not in apart)
     if not pairs:
         return zs
     floors = [np.array(z, np.float64) for z in zs]
@@ -6625,7 +6896,8 @@ def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
             for k, (ea, eb, es) in enumerate(edges[:n]):
                 reach[k] = np.minimum(reach[k], zend + DECK_MAX_GRADE * np.minimum(d[ea] + es, d[eb] + (es[-1] - es)))
     import fast
-    merge = fast.DeckMerge(lines, widths, pairs, [levels is not None and levels[i] == levels[j] for i, j in pairs],
+    merge = fast.DeckMerge(lines, widths, pairs, [levels is not None and levels[i] == levels[j]
+                                                  and (i, j) not in hold for i, j in pairs],
                            MERGE_TOUCH_M, DUAL_DECK_M)
     for _ in range(rounds):
         new = [z.copy() for z in zs]
@@ -10156,6 +10428,20 @@ OBS_STACK_KEEP_END_ON = os.environ.get("BNE_OBS_STACK_KEEP_END", "on") != "off"
 # deck fell 27 m into the river, 2026-12-22. BNE_OBS_STACK_JOINTS=off: such a stretch is left as it is)
 OBS_STACK_JOINTS_ON = os.environ.get("BNE_OBS_STACK_JOINTS", "on") != "off"
 OBS_REMERGE_ON = os.environ.get("BNE_OBS_REMERGE", "on") != "off"   # (_observed: _merge_overlaps again)
+# (... but not of decks the lidar measured this far apart (_measured_apart): one layer tag is no one height. The Brooklyn
+# Bridge's roadway, layer 1 where it leaves Manhattan at 25 m, lifted the layer-1 ramp to FDR Drive beside it from its
+# measured 9 m to 18.7 m, into the two ramps crossing 4 m over it: a wall of 1.8 m across all their lanes at 40.70861,
+# -74.00023, 2026-12-23). Nor are they, or the decks joined to them, lifted to a measured deck beside them, not touching
+# it (_held): two ramps there forking level in the lidar stood 1.2-1.7 m apart, one lifted to a third.
+# (Of every measured deck: a level fork at the West Seattle Bridge opened 1 m.) BNE_OBS_APART=off: as before.
+OBS_APART_ON = os.environ.get("BNE_OBS_APART", "on") != "off"
+OBS_APART_M = 4.5
+OBS_HELD_JOINTS = 2
+OBS_HELD_OVER_M = 3.0
+# m: such a deck over one of its own level it crosses (_over_crossed), the largest that fits under the decks above. Under
+# the Brooklyn Bridge the ramp to FDR Drive passes over another and under two in 30 m: its height there, unseen by the
+# lidar, came 1.3 m over the lower one's.
+OBS_OVER_GAPS_M = (4.5, 4.2, 3.9, 3.6)
 # (_observed: the parts at a joint made to meet again after that merge (_rejoin). The merge averages each part with the
 # decks beside it on its own, so two parts of one ramp meeting end to end left it at two heights: I-95's northbound
 # link deck 1f347c8a in downtown Richmond stepped 1.45 m up (26.98 -> 28.43 m) and 0.31 m, 0415dfe1 0.84 m, a wall
@@ -10174,6 +10460,8 @@ OBS_UNDER_SHARE = 0.7       # a sample this share of the two half widths from a 
 # -80.00975, 2026-12-22). BNE_OBS_OWN_UNDER=off: every covered sample is left out
 OBS_OWN_UNDER_ON = os.environ.get("BNE_OBS_OWN_UNDER", "on") != "off"
 OBS_OWN_BELOW_M = 3.0
+OBS_OWN_ABOVE_M = 0.3   # (or this far over the "higher" deck's own top: it is no reading of that one. Two ramps at one
+                        # height, layers 1 and 2, by the Brooklyn Bridge)
 OBS_OWN_STEP_M = 0.15
 OBS_OWN_GRADE = 0.10
 
@@ -10192,7 +10480,8 @@ def _own_under(z, cov, top, xy):
                 last = None
             elif not out[i]:
                 last = i
-            elif (last is not None and z[i] <= top[i] - OBS_OWN_BELOW_M         # (False where top is NaN)
+            elif (last is not None                                              # (False where top is NaN)
+                  and (z[i] <= top[i] - OBS_OWN_BELOW_M or (OBS_APART_ON and z[i] >= top[i] + OBS_OWN_ABOVE_M))
                   and abs(z[i] - z[last]) <= OBS_OWN_STEP_M + OBS_OWN_GRADE * abs(s[i] - s[last])):
                 out[i] = False
                 last = i
@@ -10413,7 +10702,7 @@ def _cap_to_joints(s, z0, cs, za, zb):
     return np.minimum(z0, np.maximum(cf, keep))
 
 
-def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
+def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None, measured=()):
     """zs with each deck hidden under a deck of a higher level (no lidar of its own there: its height the solve's, or
     carried from past the cover) held `clear` under that deck's height as it stands after the lidar wherever it came
     within OBS_STACK_GAP_M of it (its slab trimmed away under it): capped there and DECK_GRADE either way from it. A
@@ -10421,7 +10710,9 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
     it is, unless the end is a joint of decks all hidden there (_cap_joints; pins: joints a ground road goes on from, kept).
     The solve stacks the decks by clearance, but the lidar then moves the upper one alone: the Tobin Bridge's
     upper deck, solved 11.9 m over the lower one, was measured 8 m lower and stood 3.9 m over it at Charlestown, the
-    lower slab half trimmed away (I-93's Leverett Connector by the Zakim Bridge: 2.8 m). Pure."""
+    lower slab half trimmed away (I-93's Leverett Connector by the Zakim Bridge: 2.8 m). measured: the parts kept at
+    their measured height (_measured_apart), held OBS_STACK_GAP_M under it only: `clear` took the ramp under the Brooklyn
+    Bridge 1.7 m under its lidar, off the ramp it parts from. Pure."""
     n = len(lines)
     levels = [float(pool[k][3]) if len(pool[k]) > 3 and pool[k][3] is not None else 1.0 for k in comp]
     widths = [float(pool[k][0].width) for k in comp]
@@ -10439,7 +10730,7 @@ def _cap_hidden_under(lines, zs, comp, pool, clear, step=4.0, pins=None):
         under = float(dnp.interp(sl, arcs[lo], zs[lo]))
         floors.setdefault(hi, []).append((sh, under + clear))
         if under > top - OBS_STACK_GAP_M:
-            cons.setdefault(lo, []).append((sl, top - clear, top))
+            cons.setdefault(lo, []).append((sl, top - (OBS_STACK_GAP_M if lo in measured else clear), top))
             by[(lo, cons[lo][-1])] = hi
             if under >= top:
                 through.add((lo, hi))
@@ -11511,14 +11802,19 @@ class BridgeProfiles:
                     # its upper deck's measured height and lay inside it, 61.9 m both, solved 52.3 / 60.7, Discord
                     # 2026-11-10)
                     cov = _covered_by_higher(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0, k, pool)
+                    own = np.zeros(len(xy), bool)
                     if OBS_OWN_UNDER_ON and cov.any() and not cov.all():
+                        drawn = cov
                         cov = _own_under(z, cov, _tops_over(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0,
                                                             k, pool, read), xy)
+                        own = drawn & ~cov
                     if cov.any():
                         hid[-1] = (bool(cov[0]), bool(cov[-1])) if OBS_HID_END_ON else (False, False)
                         if OBS_HID_CARRY_ON:
                             near = _covered_by_higher(xy, spec.width / 2, pool[k][3] if len(pool[k]) > 3 else 1.0,
                                                       k, pool, share=1.0)
+                            if OBS_APART_ON:            # (nor back over what was just found to be this deck itself: the
+                                near &= ~own            # ramp under the Brooklyn Bridge lost all its 80 m read under it)
                             cov = _cover_edges(np.asarray(z, np.float64), cov, near)
                             hid[-1] = (bool(cov[0]), bool(cov[-1])) if OBS_HID_END_ON else (False, False)
                             if any(hid[-1]):
@@ -11642,16 +11938,26 @@ class BridgeProfiles:
                     zz = np.r_[zz[0], np.maximum(zz, np.minimum(z, o))[1:-1], zz[-1]]
                     measured.add(comp[k])
             out.append(zz)
+        apart = ()
         if OBS_REMERGE_ON and len(lines) > 1 and not _no_merge():
             # (the decks overlapping in plan made one surface again, as the solve made them (_merge_overlaps): the
             # lidar moved one alone. Two ramps of I-95 in Richmond meeting at one end under its deck: one kept the
             # solve, the other a height carried from past the deck, 2 m higher 25 m off their joint; the slabs, cut
             # to the line between them, left the lanes a 2 m wall and a hole, 2026-12-21)
-            out = _merge_overlaps(lines, out, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], pins=pins)
+            seen = [o is not None for o in obs] if OBS_APART_ON else None
+            apart = _measured_apart(lines, out, seen, ends, [pool[k][3] for k in comp]) if OBS_APART_ON else ()
+            out = _merge_overlaps(lines, out, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], pins=pins,
+                                  apart=apart,
+                                  hold=_held(apart, seen, ends, lines, out, [pool[k][0].width for k in comp],
+                                             [pool[k][3] for k in comp]))
             if OBS_REJOIN_ON:
                 out = _rejoin(lines, out, ends, deg)
         if OBS_STACK_CAP_ON and len(lines) > 1:
-            out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)), pins=pins)
+            out = _cap_hidden_under(lines, out, comp, pool, deck_road_clear(self._depth_of_chain(comp)), pins=pins,
+                                    measured={i for i, _j in apart})
+        if apart:
+            out = _over_crossed(lines, out, zs, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], apart,
+                                ends)
         return out
 
     def _depth_of_chain(self, comp):
@@ -13490,7 +13796,9 @@ class TunnelProfiles(BridgeProfiles):
                                                                        and np.asarray(olds[k], bool).all())),
                                    k in last_resort)
             out.append(floor)
-        if tubejoins.ON and lower is None and not underwater_floors and len(comp) > 1:
+        # (bores solved each on its own, subsea._apart, leave the dry ones beside them their joints)
+        if tubejoins.ON and lower is None and len(comp) > 1 and \
+                (not underwater_floors or getattr(underwater_floors, "apart", False)):
             keys = [k for k in comp if k in shut]
             tips = np.array([q for lns in (ground or {}).values() for ln in lns if len(ln) >= 2
                              for q in np.asarray(ln, np.float64).reshape(-1, 2)[[0, -1]]] or [(np.inf, np.inf)])
