@@ -317,6 +317,8 @@ ENV_INVENTORY = {
     "BNGE_DEM_SINGLE_FLIGHT": (KEYED, _KEPT),
     "BNGE_ENU_AHEAD": (KEYED, _KEPT),
     "BNGE_FAR_ADAPT": (KEYED, "farfield: far mesh simplification tolerance"),
+    "BNGE_START_WORKERS": (ROUTE, "earthd start_workers: when the worker processes start"),
+    "BNGE_WARM_SPARE": (ROUTE, "pools: when a replaced worker's successor starts"),
     "BNGE_FAR_ELASTIC": (KEYED, "earthd: far pools grow while used; keyed as in 1.11.0"),
     "BNGE_FAR_LAZY": (KEYED, "imagery: far photos made lazily; keyed as in 1.11.0"),
     "BNGE_FAR_PVS": (KEYED, "farpvs: hidden far tiles' textures"),
@@ -427,7 +429,7 @@ IGNORED_UNREAD = {
 # Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once). The server start sets
 # only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), and BNGE_DEM_LEDGER_KEY in a tokened
 # session, whose keys are the start's own anyway; none of the others.
-NEW_ROUTE = frozenset({"BNGE_LAG_LOG_MS", "BNGE_STANDIN_AHEAD", "BNGE_BLOCK_RAISE", "BNGE_SEG_HITS_MEMO", "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
+NEW_ROUTE = frozenset({"BNGE_START_WORKERS", "BNGE_WARM_SPARE", "BNGE_LAG_LOG_MS", "BNGE_STANDIN_AHEAD", "BNGE_BLOCK_RAISE", "BNGE_SEG_HITS_MEMO", "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
                        "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS"})

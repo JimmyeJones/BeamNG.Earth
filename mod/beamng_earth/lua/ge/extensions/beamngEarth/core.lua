@@ -4154,6 +4154,8 @@ function M.hudApp(name, on) return hudapps.setMounted(name, on) end
 local function onClientPreStartMission(levelPath)
   if type(levelPath) == 'string' and levelPath:find('/' .. LEVEL_ID .. '/', 1, true) then
     navgraph.takeChoice(rawget(_G, 'freeroam_freeroam') and freeroam_freeroam.spawningOptionsHelper)
+    -- the server starts its worker processes while the level loads (they took 2-9 s after the teleport at its end)
+    net.send({ type = 'level_loading' })
   end
 end
 

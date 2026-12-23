@@ -123,6 +123,9 @@ class Lanes:
     def empty(self):
         return not any(self._q.values())
 
+    def waiting(self):
+        return sum(len(q) for q in self._q.values())
+
     def due(self, now):
         """When the first waiting job inside its grace becomes eligible: never here (no grace; RoadsFirstLanes')."""
         return None
@@ -285,6 +288,9 @@ class ClassedSlotPool(poolsmod.SlotPool):
         self._clock = clock
         self._left = set()              # (anchors a teleport left: their far and soon submits come back cancelled)
         super().__init__(None, name, n, *args, **kwargs)
+
+    def waiting(self):
+        return self.lanes.waiting()
 
     def submit(self, fn, *args, **kwargs):
         return self._put(fn, args, kwargs, None, NORMAL)
