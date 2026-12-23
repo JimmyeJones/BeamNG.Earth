@@ -923,7 +923,7 @@ function M._enterViewFrame(xf)
   if not vf then
     local veh = getPlayerVehicle(0)
     local p = veh and veh:getPosition() or vec3(0, 0, 0)
-    vf = { carLat = st.anchor.lat, carLon = st.anchor.lon, block = st.block, carAt = { p.x, p.y, p.z } }
+    vf = { carLat = st.anchor.lat, carLon = st.anchor.lon, carAnchor = st.anchor, block = st.block, carAt = { p.x, p.y, p.z } }
     st.viewFrame = vf
     M._setViewHidden(vf, true)
     if M._rim then M._rimCall('setShown', false) end
@@ -2270,6 +2270,22 @@ local function updatePlayer(dt)
   st.player = { x = p.x, y = p.y, z = p.z, vx = v.x, vy = v.y, vz = v.z, lat = lat, lon = lon, dist = hypot(p.x, p.y),
     speed = v:length(), vehicleId = veh:getID() }
   st.slowFor = st.player.speed < SLOW_SPEED and (st.slowFor + dt) or 0
+end
+
+-- The player for the GPS: the car, also while the 3D map's view frame makes the place looked at the player (updatePlayer).
+-- Looking at the destination there "arrived" (the route cleared), a waypoint was passed, a new route began at the view,
+-- and Autodrive ended as if the car had been moved. The car keeps its coordinates in its own frame (_enterViewFrame);
+-- here its place in the frame the world is in now.
+function M._gpsPlayer()
+  local vf, pl = st.viewFrame, st.player
+  if not vf or not vf.carAnchor or not pl or not st.anchor then return pl end
+  local veh = getPlayerVehicle(0)
+  if not veh then return pl end
+  local p, v = veh:getPosition(), veh:getVelocity()
+  local lat, lon = vf.carAnchor:worldToGeodetic(p.x, p.y, p.z)
+  local x, y = st.anchor:geodeticToEnu(lat, lon, 0)
+  return { x = x, y = y, z = p.z, vx = v.x, vy = v.y, vz = v.z, lat = lat, lon = lon, dist = hypot(x, y),
+    speed = v:length(), vehicleId = veh:getID() }
 end
 
 -- Drop hold (drophold.lua): a car dropped far off the block (the game's drop-at-camera) is held at rest where it was
@@ -3850,7 +3866,7 @@ local function onUpdate(dtReal, dtSim)
   updatePlayer(dtReal)
   -- Rebase commits can change the anchor after the previous frame's player sample. Route only with
   -- this frame's position, once the vehicle move has become visible in the matching world frame.
-  if st.inOurLevel and not st.lagProbe then gps.update(st.anchor, st.player) end
+  if st.inOurLevel and not st.lagProbe then gps.update(st.anchor, M._gpsPlayer()) end
   if st.active then
     if not dropHoldFailed and (not st.paused or dropHold.active) then     -- (it runs on while it paused the game)
       local ok, err = pcall(updateDropHold, dtReal)

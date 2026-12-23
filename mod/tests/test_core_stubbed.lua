@@ -804,6 +804,34 @@ T.check(ph.frame == frameNo and ph.terrainX == scenetree.findObject('bngEarthTer
 seen = preRenderLog[frameNo]
 T.check(seen.car.x < 1500 and seen.car.x - seen.last2.x > 1.4, 'frame N+1: car, world and camera all in the new frame, camera behind')
 gpsConsistent(gpsRebaseStart, 'known delayed rebase')
+-- the 3D map's view frame: the GPS goes on from the car, not from the place looked at (looking at the destination
+-- "arrived" there and cleared the route; Autodrive ended as if the car had been moved)
+do
+  local st = core._state()
+  local was = { st.viewFrame, st.anchor, st.cam }
+  local carAnchor = st.anchor
+  local lat, lon = carAnchor:worldToGeodetic(veh.pos.x, veh.pos.y, veh.pos.z)
+  local hidden = core._setViewHidden
+  core._setViewHidden = function() end
+  core._enterViewFrame({ apply = function(_, x, y, z) return x, y, z end })
+  st.anchor = require('beamngEarth/geodesy').newAnchor(lat + 1, lon)
+  st.player = { x = 0, y = 0, z = 0, lat = lat + 1, lon = lon, vx = 0, vy = 0, vz = 0, speed = 0, camera = true }
+  local p = core._gpsPlayer and core._gpsPlayer() or st.player
+  T.check(math.abs(p.lat - lat) < 1e-7 and math.abs(p.lon - lon) < 1e-7 and not p.camera,
+    "3D map's view frame: the GPS gets the car's place")
+  T.check(math.abs(p.y + 111000) < 1000, "... in the frame the world is in")
+  local seen
+  local before = gps.update
+  gps.update = function(_, q) seen = q end
+  st.anchor = carAnchor
+  core.onUpdate(0.05, 0.05)
+  gps.update = before
+  T.check(seen and st.player and st.player.camera and not seen.camera and math.abs(seen.lat - lat) < 1e-4,
+    '... each frame, while the world follows the view')
+  core._leaveViewFrame()
+  core._setViewHidden = hidden
+  st.viewFrame, st.anchor, st.cam = was[1], was[2], was[3]
+end
 veh.engineLag = 0
 core.setRebaseDistance(10000)
 local req4 = received('prepare_anchor')[4]
