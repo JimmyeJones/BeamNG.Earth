@@ -82,9 +82,10 @@ class LotLevelTest(unittest.TestCase):
             self.assertGreater(np.abs(block - raw).max(), 0.2)
             np.testing.assert_array_equal(np.asarray(far), np.asarray(block))
         with tempfile.TemporaryDirectory() as tmp:      # (the far pool's worker: no surface of its own, told of the lots)
-            st = blockworker._State(tmp, True, False, False, False, False, lots=True)
+            st = blockworker._State(tmp, True, False, False, False, False, airports=False, lots=True)
             self.assertIsNotNone(blockworker._lots_md(st))
-            self.assertIsNone(blockworker._lots_md(blockworker._State(tmp, True, False, False, False, False)))
+            self.assertIsNone(blockworker._lots_md(blockworker._State(tmp, True, False, False, False, False,
+                                                                               airports=False)))
 
     def test_lot_is_its_plane_and_far_ground_kept(self):
         xs = np.linspace(2, 38, 13)
