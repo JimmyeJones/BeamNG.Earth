@@ -209,6 +209,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - World map: Esc with a menu, box or list open closes that alone, as on the 3D map: the map stays where it was. Not tested in the game yet.
 - The map key opens the map at the first press again after a level change with the map open. Not tested in the game yet.
 - The street lamp settings, the memory, cache and gravity lines, the connection word, the wind's direction and the short loading texts are now in all 13 languages. Not tested in the game yet.
+- Add-ons page: installing, starting or adding an add-on, the list and an add-on's own page end with "No answer from the server" when none comes, and the buttons work again. An add-on the game refuses to hand over no longer stays at "installing". Not tested in the game yet.
 
 ## 1.11.5 beta (2026-12-20)
 

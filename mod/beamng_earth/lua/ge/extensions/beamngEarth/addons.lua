@@ -31,6 +31,10 @@ local M = {}
 M.CONSENT_FILE = '/settings/beamngEarth_addons.json'   -- (beside beamngEarth_places.json: no folder to make)
 M.APPLY_WAIT_S = 60          -- the mod manager busy (a level loading) this long: the hand-over fails
 M.MOUNT_CHECK_S = 3          -- after the rename the file watcher has this long to mount the file, then we ask
+M.ANSWER_WAIT_S = 200        -- no word from the server about a step this long (it asks GitHub 3 times, 60 s each; a
+                             -- download reports twice a second): it is given up, said, and the buttons are back
+M.LIST_WAIT_S = 60           -- the list / an add-on's page not there after this long: said (an answer still counts)
+M.NO_ANSWER = 'No answer from the server'
 M.FILE = '^[%w][%w%._%-]*%.zip$'
 M.TMP_SUFFIX = '.bnge-tmp'
 M.RELOAD_UI_S = 1.5          -- after a hand-over that changed a mod with UI files: the UI reloaded this much later
@@ -44,6 +48,7 @@ local consent = nil           -- id -> the author the player agreed to
 local clock, serial = 0, 0
 local reloadAt = nil          -- clock at which the UI is reloaded (a mod with UI files changed)
 local adding = nil            -- Add from GitHub: { state = 'progress' | 'done' | 'error', text, id }
+local listAt, detailAt = nil, nil     -- clock when the list / wanted's page was asked for, while no answer came
 local wanted = nil            -- the add-on whose details were asked for last (asked again after a lost connection)
 local optKnown = {}           -- id -> the option values the mods last saw (the addonOptions event)
 
@@ -71,7 +76,7 @@ end
 -- messages: { { key, params }, ... } for the page when the text is made of several sentences (DONE); the page has the
 -- catalog keys of the other texts (addonMessages.js)
 local function setStatus(id, state, text, done, total, messages)
-  status[id] = { state = state, text = text or '', done = done or 0, total = total or 0, messages = messages }
+  status[id] = { state = state, text = text or '', done = done or 0, total = total or 0, messages = messages, at = clock }
   serial = serial + 1
 end
 
@@ -105,6 +110,7 @@ end
 function M.request(refresh)
   if not net.isConnected() then return false end
   listAsked = true
+  listAt = listAt or clock
   net.send({ type = 'addons_list', refresh = refresh == true })
   return true
 end
@@ -112,7 +118,9 @@ end
 function M.requestDetail(id, refresh)
   if type(id) ~= 'string' then return false end
   wanted = id
+  detailAt = nil
   if not net.isConnected() then return false end
+  detailAt = clock
   net.send({ type = 'addon_detail', id = id, refresh = refresh == true })
   return true
 end
@@ -164,7 +172,7 @@ function M.add(repo)
   if type(repo) ~= 'string' or #repo < 3 or #repo > 300 then return false, 'paste a GitHub repository' end
   if M.inMp() then return false, 'not while a BeamMP server is joined: leave it first' end
   if not net.isConnected() then return false, 'the BeamNG.Earth app is not connected' end
-  adding = { state = 'progress', text = 'Reading it on GitHub...' }
+  adding = { state = 'progress', text = 'Reading it on GitHub...', at = clock }
   serial = serial + 1
   net.send({ type = 'addon_add', repo = repo })
   return true
@@ -215,7 +223,35 @@ function M.onDisconnect()
     adding = { state = 'error', text = 'The BeamNG.Earth app was disconnected before this finished: try it again.' }
     serial = serial + 1
   end
-  listAsked = false
+  listAsked, listAt, detailAt = false, nil, nil
+end
+
+-- An answer that never comes ends with a reason: a page must not say "Asking GitHub..." or "Loading..." for ever (an
+-- error inside the server's answer, a message lost). The hand-overs have their own limit (APPLY_WAIT_S).
+local function giveUp()
+  local ours = {}
+  for _, job in ipairs(queue) do ours[job.id] = true end
+  for id, s in pairs(status) do
+    if (s.state == 'progress' or s.state == 'ready') and not ours[id] and clock - (s.at or 0) > M.ANSWER_WAIT_S then
+      setStatus(id, 'error', M.NO_ANSWER)
+    end
+  end
+  if adding and adding.state == 'progress' and clock - (adding.at or 0) > M.ANSWER_WAIT_S then
+    adding = { state = 'error', text = M.NO_ANSWER }
+    serial = serial + 1
+  end
+  if listAt and clock - listAt > M.LIST_WAIT_S then
+    listAt = nil
+    if not list then listError = M.NO_ANSWER end
+    serial = serial + 1
+  end
+  if detailAt and clock - detailAt > M.LIST_WAIT_S then
+    detailAt = nil
+    if wanted and not details[wanted] then
+      serial = serial + 1
+      details[wanted] = { id = wanted, readme = '', readmeLinks = {}, releases = {}, error = M.NO_ANSWER, serial = serial, silent = true }
+    end
+  end
 end
 
 ------------------------------------------------------------------------------------------
@@ -224,6 +260,7 @@ end
 function M.onMessage(msg)
   local t = msg.type
   if t == 'addons' then
+    listAt = nil
     list = type(msg.addons) == 'table' and msg.addons or {}
     -- (an add-on's options changed since the mods last saw them: told, beamngEarth_api's addonOptions event; the first
     -- time an add-on's values come is no change)
@@ -246,6 +283,7 @@ function M.onMessage(msg)
       serial = serial + 1
       d.serial = serial
       details[msg.id] = d
+      if msg.id == wanted then detailAt = nil end
     end
   elseif t == 'addon_status' then
     if type(msg.id) == 'string' then
@@ -261,7 +299,10 @@ function M.onMessage(msg)
     -- only the file the list names for this add-on, and its download beside it
     if not a or a.file ~= file or type(file) ~= 'string' or not file:match(M.FILE) or tmp ~= file .. M.TMP_SUFFIX then
       logI('refused a hand-over for ' .. tostring(msg.id) .. ' (' .. tostring(file) .. ')')
-      if type(msg.id) == 'string' then applied(msg.id, 'install', false, 'refused by the mod') end
+      if type(msg.id) == 'string' then 
+        setStatus(msg.id, 'error', 'Could not finish: refused by the mod')      -- (it said "installing..." for ever)
+        applied(msg.id, 'install', false, 'refused by the mod')
+      end
       return
     end
     local old = {}
@@ -406,6 +447,7 @@ local DONE = {
 
 function M.tick(dt)
   clock = clock + (tonumber(dt) or 0)
+  giveUp()
   if reloadAt and clock >= reloadAt and #queue == 0 and #checks == 0 then
     reloadAt = nil
     logI('reloading the UI (an add-on with UI files changed)')
@@ -457,7 +499,7 @@ end
 
 -- { addons = [card + active (the mod manager's), consented, status], error, asked, connected, mp, serial }
 function M.uiState()
-  if not listAsked and M.request(false) and wanted and not details[wanted] then M.requestDetail(wanted, false) end
+  if not listAsked and M.request(false) and wanted and (not details[wanted] or details[wanted].silent) then M.requestDetail(wanted, false) end
   local mm = M.modmanager()
   local out = {}
   for _, a in ipairs(list or {}) do
@@ -480,7 +522,7 @@ function M.uiDetail(id) return details[id] end
 
 function M.reset()
   list, listError, listAsked, details, status, queue, checks, consent, serial = nil, nil, false, {}, {}, {}, {}, nil, 0
-  reloadAt, adding, optKnown, wanted = nil, nil, {}, nil
+  reloadAt, adding, optKnown, wanted, listAt, detailAt = nil, nil, {}, nil, nil, nil
 end
 
 return M

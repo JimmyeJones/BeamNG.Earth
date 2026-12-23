@@ -277,4 +277,36 @@ sent = {}
 A.uiState()
 T.check(#sent == 0, 'once')
 
+-- an answer that never comes: each wait ends with a reason, and an answer after all still counts
+local function wait(s) for _ = 1, s do A.tick(1) end end
+A.reset(); sent, connected = {}, true
+A.uiState()
+wait(30)
+T.check(A.uiState().error == nil, 'the list: half a minute is no reason to give up')
+wait(40)
+T.check(A.uiState().error == 'No answer from the server', 'the list never came: said, not "Loading..." for ever')
+A.onMessage({ type = 'addons', addons = {
+  { id = 'truck', kind = 'beamng-mod', file = 'truck-mod.zip', author = 'MadMerick01' },
+  { id = 'prog', kind = 'companion', author = 'Somebody', installed = true } } })
+T.check(A.uiState().error == nil and A.uiState().loaded, 'it came after all: shown')
+A.requestDetail('prog', false)
+wait(70)
+T.check(A.uiDetail('prog') and A.uiDetail('prog').error == 'No answer from the server', 'an add-on\'s page never came: said')
+T.check(card('prog').detailSerial > 0, 'and the page is told there is something to read')
+A.onMessage({ type = 'addon_detail', id = 'prog', readme = 'x' })
+T.check(A.uiDetail('prog').readme == 'x' and not A.uiDetail('prog').error, 'it came after all: shown')
+A.manage('prog', 'start')
+A.add('github.com/some/thing')
+A.install('truck', true)
+wait(150)
+T.check(card('prog').status.state == 'progress' and A.uiState().adding.state == 'progress', 'three slow tries at GitHub: still waiting')
+A.onMessage({ type = 'addon_status', id = 'truck', state = 'progress', text = 'Downloading...', done = 1, total = 9 })
+wait(60)
+T.check(card('prog').status.state == 'error' and card('prog').status.text == 'No answer from the server', 'Start never answered: said, the buttons are back')
+T.check(A.uiState().adding.state == 'error', 'Add from GitHub never answered: said')
+T.check(card('truck').status.state == 'progress', 'a download that still reports goes on')
+A.onMessage({ type = 'addon_status', id = 'truck', state = 'ready', text = 'Downloaded and checked: installing...' })
+A.onMessage({ type = 'addon_apply', id = 'truck', file = 'other.zip', tmp = 'other.zip.bnge-tmp', op = 'install' })
+T.check(card('truck').status.state == 'error', 'a hand-over the mod refuses: said, not "installing..." for ever')
+
 T.done('test_addons')
