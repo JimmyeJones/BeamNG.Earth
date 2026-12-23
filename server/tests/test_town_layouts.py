@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 import numpy as np
-from PIL import Image,ImageFont
+from PIL import Image,ImageFont,features
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/'server'),str(ROOT/'tools')]
@@ -140,14 +140,24 @@ class AssetsTest(unittest.TestCase):
         self.assertEqual(face['sha256'],hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertEqual(sm.town_layout('MARCENAT').profile.font,'l1')
         self.assertEqual(face['horizontal_scale'],1.)
-        for text in ('MARCENAT','CHEYLADE','AV','AA','SAINT-REMY', '-RÉMY', 'SAINT-',
-                     'SAINT-ÉTIENNE','GŒRSDORF','D 679',"L’HÔPITAL"):
-            with self.subTest(text=text):
-                self.assertAlmostEqual(sm.measure(text,'l1')[3]*cap,source.getlength(text),delta=.08)
+        # (without Raqm Pillow gives a glyph's advance in whole pixels: hinted)
+        for ch in "MARCENTHYLDVSITÉÔŒŘGFJP0679-’ ":
+            if ch in face['glyphs']:
+                self.assertAlmostEqual(face['glyphs'][ch]['advance']*cap,source.getlength(ch),delta=1.,msg=ch)
         self.assertNotEqual(sm.font_text('SAINT-REMY','l1'),'SAINT-REMY')
         self.assertEqual(sm.font_text('-REMY','l1'),'-REMY')
         self.assertEqual(sm.font_text("L'HÔPITAL",'l1'),"L’HÔPITAL")
         self.assertEqual(sm.glyph_for('😀','l1'),sm.face_font('fallback')['glyphs']['?'])
+
+    @unittest.skipUnless(features.check('raqm'),
+                         "Pillow without Raqm (its Windows wheels need a fribidi.dll): no GPOS kerning to compare with")
+    def test_french_kerning_is_the_fonts_own(self):
+        source=ImageFont.truetype(str(ROOT/'tools/fonts/town/Typoroute2002-L1_100.ttf'),96)
+        cap=source.getbbox('H',anchor='ls')[3]-source.getbbox('H',anchor='ls')[1]
+        for text in ('MARCENAT','CHEYLADE','AV','AA','SAINT-REMY', '-RÉMY', 'SAINT-',
+                     'SAINT-ÉTIENNE','GŒRSDORF','D 679',"L’HÔPITAL"):
+            with self.subTest(text=text):
+                self.assertAlmostEqual(sm.measure(text,'l1')[3]*cap,source.getlength(text),delta=.08)
 
     def test_french_mesh_samples_l1_ink_and_keeps_accents_and_long_names(self):
         for name in ('MARCENAT','CHEYLADE','ÉTÉ À GŒRSDORF',"L’HÔPITAL",'SAINT-REMY-EN-BOUZEMONT-SAINT-GENEST-ET-ISSON'):
@@ -193,7 +203,7 @@ class AssetsTest(unittest.TestCase):
         self.assertIn(hashlib.sha256(sm.FONT_PATH.read_bytes()).hexdigest(),poleprofiles.geographic_profile('europe')[2])
         import build_app
         with tempfile.TemporaryDirectory()as tmp,mock.patch.object(build_app.subprocess,'run')as run:
-            build_app.pyinstaller(tmp,'test.ico',False)
+            build_app.pyinstaller(tmp,'test.ico',False,ver='0.0.0')
         args=run.call_args.args[0]
         self.assertIn('townlayout',args)
         self.assertIn(str(ROOT/'server/data')+build_app.SEP+'data',args)
