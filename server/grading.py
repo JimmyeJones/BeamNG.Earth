@@ -254,6 +254,10 @@ PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields
 # WALL_CUT_M of it.
 APPROACH_YIELD_ON = os.environ.get("BNE_APPROACH_YIELD", "on") != "off"
 APPROACH_YIELD_DZ_M = WALL_CUT_M    # m off the approach's height where it meets the carriageway: past it, it gives way
+APPROACH_YIELD_LAST_M = 0.3 # ... by the open stretch of a last resort underwater bore (subsea.LAST_STAGES), whose elevation
+#                            is older than its approach: the paths and service roads mapped over it since cross it anywhere,
+#                            and eased onto it within APPROACH_YIELD_DZ_M they left steps of up to 0.8 m across the lanes of the
+#                            Midtown Tunnel's Portsmouth mouth
 APPROACH_YIELD_PAD_M = 0.5  # m past the carriageway (and the yielding plan's core round its cut end) it stops
 APPROACH_LOWERED_M = 0.5    # m an approach's vertex was lowered by (tunnel_approach_apply) to be part of the cut stretch
 APPROACH_YIELD_STEP_M = 2.0     # m between the cut stretch's points (its heights read there)
@@ -3548,10 +3552,10 @@ class _Planner:
         covers, opens = [], []
         if feats is not None and len(feats):
             portals = {}
-            uw = set()
-            trench = []         # (the portals' trenches: (xy, z, carriageway half width, rank), _approach_yield)
+            uw, last = set(), set()
+            trench = []         # (the portals' trenches: (xy, z, carriageway half width, rank[, dz]), _approach_yield)
             lids = {}
-            secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw, lids=lids)
+            secs = self._tunnel_sections(feats, key, portals=portals, subsea=uw, lids=lids, last=last)
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
@@ -3567,7 +3571,8 @@ class _Planner:
                     if not p.open_tunnel and len(xy) >= 2 and APPROACH_YIELD_ON:
                         # (a portal's trench: a lower road crossing it out of grade gives way, _approach_yield)
                         trench.append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
-                                       float(spec.width) / 2, p.rank))
+                                       float(spec.width) / 2, p.rank)
+                                      + ((APPROACH_YIELD_LAST_M,) if fid in last else ()))
             dry = []
             appr = self._approach_profiles(key, dry)
             if dry:                     # (a dry tunnel's under roads near its mouth: roads.LID_APPROACH)
@@ -8544,12 +8549,13 @@ class _Planner:
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
 
-    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, subsea=None, lids=None):
+    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, subsea=None, lids=None, last=None):
         """[(fid, spec, xy, z, kind)] of the tunnels' sections, as the tunnel networks have them (_tunnel_chains: the
         floor and the sections the road tiles draw and the terrain blocks cut their holes for): kind 0 an open road at
         z, 1 a low arch, 2 a full tunnel; z the plans' (the terrain's datum: the floor less ROAD_LIFT, which apply
         adds). portals ({(fid, an end's xy rounded): is a portal}): filled for the covered sections' ends
-        (_mouth_plans); lids: the sections made for the roads over them (roads.TunnelProfiles.lids). A part
+        (_mouth_plans); lids: the sections made for the roads over them (roads.TunnelProfiles.lids); last: a set filled
+        with the sections of the underwater networks solved as a last resort (roads.TunnelProfiles.last_resort). A part
         left out by the networks (under water, GitHub #128) has none."""
         import geotiles
         import pools
@@ -8603,6 +8609,8 @@ class _Planner:
                     out.append((str(sub), ts[i], pxy, np.asarray(h, np.float64) - ROAD_LIFT, kind))
                     if subsea is not None and kind and str(sub).split("#")[0] in st._subsea:
                         subsea.add(str(sub))
+                    if last is not None and str(sub).split("#")[0] in st.last_resort:
+                        last.add(str(sub))
                     if lids is not None and str(sub) in st.lids:
                         lids[str(sub)] = st.lids[str(sub)]
                     if kind and portals is not None:
@@ -8834,8 +8842,8 @@ class _Planner:
     @staticmethod
     def _approach_yield(plans, lowered, skip):
         """(APPROACH_YIELD_*) plans ([(fid, Plan)]) with each road's plan ranked under a lowered approach's (lowered:
-        [(xy, z, carriageway half width, rank)] its lowered stretches) cut out of that carriageway where it meets it
-        more than APPROACH_YIELD_DZ_M off the approach's height: its vertices within the carriageway (+ PAD) so, and
+        [(xy, z, carriageway half width, rank[, dz])] its lowered stretches) cut out of that carriageway where it meets
+        it more than dz (APPROACH_YIELD_DZ_M) off the approach's height: its vertices within the carriageway (+ PAD) so, and
         its core's half width (+ PAD) further along it; the pieces left of 2 vertices or more, each a Plan of that
         road under the same id (its per-vertex values sliced with it). skip: the indices of the plans the approaches
         moved (they run along it or leave it: lowered with it). The tunnels' own plans and railway beds are left as
@@ -8843,10 +8851,10 @@ class _Planner:
         import fast
         fast.require(302, "grow_along")
         lines = []
-        for lxy, lz, rh, rk in lowered:
+        for lxy, lz, rh, rk, *dz in lowered:
             d = roadsmod.densify(np.c_[lxy, lz], APPROACH_YIELD_STEP_M)
             lines.append((np.ascontiguousarray(d[:, :3]), rh + APPROACH_YIELD_PAD_M, rk,
-                          d[:, 0].min() - rh, d[:, 1].min() - rh, d[:, 0].max() + rh, d[:, 1].max() + rh))
+                          d[:, 0].min() - rh, d[:, 1].min() - rh, d[:, 0].max() + rh, d[:, 1].max() + rh, dz[0] if dz else APPROACH_YIELD_DZ_M))
         out = []
         for i, (fid, p) in enumerate(plans):
             rk = getattr(p, "rank", GRADE_RANK_NONE)
@@ -8869,7 +8877,7 @@ class _Planner:
             if not inside.any():
                 out.append((fid, p))
                 continue
-            level = np.asarray(fast._ef.near_crossers(xy, pz, pts, st, reach, float(APPROACH_YIELD_DZ_M)), bool)
+            level = np.asarray(fast._ef.near_crossers(xy, pz, pts, st, reach, float(min(ln[7] for ln in near))), bool)
             blk = inside & ~level
             # (a run through the plan's middle crosses the carriageway: only a minor road gives way there, a street
             # crossing out of grade is a bridge or a lid the map leaves out (Washington's I-395 trench: a primary cut

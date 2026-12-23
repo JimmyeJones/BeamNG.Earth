@@ -12513,6 +12513,24 @@ def _uw_shut(kinds, cover, joined, need):
     return k
 
 
+UW_BOX_SHORE_M = 12.0       # m: _uw_boxed's box starts this far before the water
+
+
+def _uw_boxed(kinds, s, depth, level, floor):
+    """kinds (_uw_shut's) of a last resort underwater floor (subsea.LAST_STAGES: near its portals it lies under water with
+    less than a tube's soil over it): closed (1) wherever water stands over the floor and UW_BOX_SHORE_M before it, and
+    between its closed stretches: no road in an open trench under water. Pure."""
+    k = np.asarray(kinds, np.int64).copy()
+    s = np.asarray(s, np.float64)
+    under = s[(np.asarray(depth) > 0.) & np.isfinite(level) & (np.asarray(floor) < np.nan_to_num(level) + 0.5)]
+    if not len(under):
+        return k
+    shut = (k > 0) | (np.abs(s[:, None] - under[None]).min(axis=1) <= UW_BOX_SHORE_M)
+    at = np.flatnonzero(shut)
+    shut[at[0]:at[-1] + 1] = True
+    return np.where((k == 0) & shut, 1, k)
+
+
 def _short_piece(s, gc, f, k, oc, fc, pinned):
     """_shallow_full_low, a pinned piece (a part of a tunnel network: pinned) shorter than the shortest section with
     all of it under the hill covered: a stretch of the tube, not an open road on the hill's top (Tromsø's roundabouts
@@ -12636,6 +12654,7 @@ class TunnelProfiles(BridgeProfiles):
         self._pins = {}             # part id -> (start, end) geodetic floor heights of its ends inside the hill
                                     # (_chain_pins; NaN at a portal)
         self._subsea = set()        # part ids whose underwater profile was solved successfully
+        self.last_resort = set()    # ... those of them whose network subsea.LAST_STAGES solved
         self._boxed = set()         # (t1j) ... those of them solved as one profile through their portals (subsea.
                                     # _one_profile) with a point off a pinned portal's side: the box's parts (subsea)
         self.approaches = {}        # (t1j, subsea.ONE_PROFILE) part id -> [(at the part's last point, lat, lon,
@@ -12898,6 +12917,8 @@ class TunnelProfiles(BridgeProfiles):
         secs, subs, underwater = staged[:3]
         if underwater:
             self._subsea.add(pid)
+        if len(staged) > 6 and staged[6]:
+            self.last_resort.add(pid)
         if len(staged) > 4 and staged[4]:
             self.approaches[pid] = staged[4]
         if len(staged) > 5 and staged[5]:
@@ -13239,10 +13260,13 @@ class TunnelProfiles(BridgeProfiles):
         lower = getattr(self._tls, "lower", None)
         shut = {}
         dry = [k for k in comp if k not in underwater_floors]
-        pins = self._chain_pins(dry, pool, ground) if len(dry) == len(comp) else {}
+        # (bores solved each on its own, subsea._apart: the dry networks among them keep their joints inside the hill)
+        pins = self._chain_pins(dry, pool, ground) if dry and (
+            len(dry) == len(comp) or getattr(underwater_floors, "apart", False)) else {}
         # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
         uw_box = UNDERWATER_BOX and olds is not None and not getattr(self._tls, "no_box", False)
         uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
+        last_resort = getattr(underwater_floors, "resort", frozenset())
         for k in comp:
             xy = np.asarray(pool[k][1], np.float64)
             if len(xy) < 2:
@@ -13297,6 +13321,8 @@ class TunnelProfiles(BridgeProfiles):
                         float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
                 else:
                     kinds = np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0)
+                    if k in last_resort:
+                        kinds = _uw_boxed(kinds, s, d, np.where(np.isfinite(level), lz, np.nan), floor)
                     if UW_SHUT_ON:
                         joined = tuple(jdeg.get(e, 0) > 1 or (k, bool(n_)) in mid_joins
                                        for n_, e in enumerate(jends.get(k, (None, None))))
@@ -13446,7 +13472,8 @@ class TunnelProfiles(BridgeProfiles):
                         + (not (np.asarray(kinds_was)[a:b + 1] > 0).any(),)
             self._tls.staged[k] = (secs, subs, underwater, lids, approaches.get(k),
                                    bool(underwater and uw_box and not (olds.get(k) is not None
-                                                                       and np.asarray(olds[k], bool).all())))
+                                                                       and np.asarray(olds[k], bool).all())),
+                                   k in last_resort)
             out.append(floor)
         if tubejoins.ON and lower is None and not underwater_floors and len(comp) > 1:
             keys = [k for k in comp if k in shut]
@@ -14371,6 +14398,7 @@ class TunnelProfiles(BridgeProfiles):
                 "drowned": {k: v for k, v in self._drowned.items() if k in pids},
                 "subsea": self._subsea & pids,
                 "boxed": self._boxed & pids,
+                "last_resort": self.last_resort & pids,
                 "approaches": {k: v for k, v in self.approaches.items() if k in pids},
                 "alias": self._alias_of(comp)}
 
@@ -14383,6 +14411,7 @@ class TunnelProfiles(BridgeProfiles):
         self.open.update(extra["open"])
         self._subsea.update(extra.get("subsea", ()))
         self._boxed.update(extra.get("boxed", ()))
+        self.last_resort.update(extra.get("last_resort", ()))
         for k, v in extra.get("approaches", {}).items():
             self.approaches.setdefault(k, v)
         for k, v in extra["drowned"].items():
