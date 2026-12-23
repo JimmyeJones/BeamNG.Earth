@@ -1068,7 +1068,17 @@ def once(lock, ready, wait_s, kind="demand", on_wait=None, live_s=None, live_not
         return _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, work=work)
 
 
-def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, work=None):
+def _once_wait(*a, **kw):
+    """_once_polled, the holder waited for told to the server while it lasts (netstate.waiting_for: a pool does not take
+    a process waiting for one that works, or downloads, for a hung one)."""
+    import netstate
+    try:
+        return _once_polled(netstate.waiting_for, *a, **kw)
+    finally:
+        netstate.waiting_for(None)
+
+
+def _once_polled(waits_for, lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, work=None):
     """once() past its first look (lock: where() it is, work: the path once was given)."""
     t0 = time.monotonic()
     waited = False
@@ -1133,6 +1143,7 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, w
         if waited and _cancelled():
             import pools
             raise pools.Abandoned()
+        waits_for(pid)
         time.sleep(POLL_S)
         got = ready()
         if got is not None:

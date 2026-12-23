@@ -542,7 +542,17 @@ class RunFileTest(unittest.TestCase):
         import tempfile
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self._release_runs)     # (before the folder goes: Windows removes no open file)
         self.dem = PlaneDem()
+
+    def _release_runs(self):
+        """This process's run files under self.tmp let go, as at its exit: each held open and locked until then
+        (airports.write_run)."""
+        import airports
+        mine = [p for p in airports._RUN_FDS if p.startswith(airports.run_dir(self.tmp.name) + os.sep)]
+        for p in mine:
+            airports.release_run(p)
+            self.assertFalse(os.path.exists(p), "a released run file is removed")
 
     def test_a_worker_grades_on_mains_rows(self):
         import airports
@@ -1937,6 +1947,7 @@ AIRPORT_POLICY = {
     "rssq": ("none", "roadsys profile squares on roadsys.GROUND = plan_elev (DEM + lids, _ground_state in the key)"),
     "cellfacts": ("none", "per-cell road specs and level ranges from map data + lidar answers; no heights"),
     "paint": ("none", "2D photo paint parts from the cells' map data (roads, lots, urban, widths); no heights"),
+    "aprons": ("none", "parking aprons and aisle pads: 2D outlines from the cells' map data and lot polygons; no heights"),
     "sunfit": ("none", "shade fit: its key digests the raw DEM nodes it reads (dem.sample), not the airport ground"),
 }
 
@@ -1944,6 +1955,8 @@ AIRPORT_POLICY = {
 # kind must be listed here too, so a new store or key is looked at once. revisit.store / .key / .format_key and
 # farrestore.keep / .key (farfin: farrestore.KIND).
 STORE_SITES = {
+    ('aprons.py', '_disk_key', 'revisit.key', 'aprons'),
+    ('aprons.py', '_store', 'revisit.store', 'aprons'),
     ('blockworker.py', '_far_tile_key', 'revisit.key', 'far'),
     ('blockworker.py', '_geo_content', 'revisit.store', 'roadsg'),
     ('blockworker.py', '_geo_content_key', 'revisit.key', 'roadsg'),

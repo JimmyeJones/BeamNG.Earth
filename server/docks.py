@@ -38,8 +38,11 @@ LONE_M = 100.0          # (a marina's piers stand in rows)
 BIG_AREA_M2 = 2500.0
 GRADE = 0.15
 RAMP_MAX_M = 5.5
-REACH_M = 40.0          # m round a tile whose piers are looked at (past RAMP_MAX_M / GRADE)
+REACH_M = 48.0          # m round a tile whose piers are looked at (past RAMP_MAX_M / GRADE and a line's piece, PIECE_N)
 STEP_M = 2.0            # m between the points of a line where the water is read
+PIECE_N = 4             # points of a line (STEP_M apart at most) in one piece of its deck: a straight level run was one
+                        # piece however long, cut at what a tile sees near it (a ramp, a road), so two tiles cut it
+                        # at different places and both or neither drew what lay between
 RING_STEP_M = 6.0
 DECK_D = 0.35           # m, the deck's depth
 SEA_LEVEL_M = 0.5       # m: water no higher than this is the sea's
@@ -194,9 +197,21 @@ def layout(frame, md, water, elev, box):
     water's level z (frame), keep: where the deck is drawn. water(lat, lon) -> (depth, level) as SeaCarver.water;
     elev(lat, lon) the drawn ground."""
     want = (box[0] - REACH_M, box[1] - REACH_M, box[2] + REACH_M, box[3] + REACH_M)
-    piers = near(frame, md, want)
+    piers = _off_streets(frame, md, near(frame, md, want))
     if not piers:
         return []
+    # (an outline is one shape across the tiles it lies in: its corners' heights are found the same in each of them, from
+    # the shore round all of it)
+    looks = [want]
+    for p in piers:
+        b = np.r_[p.xy.min(0), p.xy.max(0)]
+        if p.ring and b[2] >= box[0] and b[0] <= box[2] and b[3] >= box[1] and b[1] <= box[3]:
+            looks.append((b[0] - REACH_M, b[1] - REACH_M, b[2] + REACH_M, b[3] + REACH_M))
+    if len(looks) > 1:
+        have = {p.fid: p for p in piers}
+        more = {q.fid: q for b in looks[1:] for q in near(frame, md, b) if q.fid not in have}
+        have.update((q.fid, q) for q in _off_streets(frame, md, [more[k] for k in sorted(more)]))
+        piers = [have[k] for k in sorted(have)]
     pts = [_resample(p.xy, RING_STEP_M if p.ring else STEP_M, p.ring) for p in piers]
     allp = np.concatenate(pts)
     la, lo, _ = frame.enu_to_geodetic(allp[:, 0], allp[:, 1], np.zeros(len(allp)))
@@ -206,10 +221,10 @@ def layout(frame, md, water, elev, box):
         return []
     sea = np.asarray(level, np.float64) <= SEA_LEVEL_M
     lz = np.asarray(frame.geodetic_to_enu(la, lo, np.where(wet, level, 0.0))[2], np.float64)
-    # (the ground only at the dry points near the tile: farther out it would have the grader plan more cells, and no
-    # shore there reaches the tile's decks)
+    # (the ground only at the dry points near the tile and its outlines: farther out it would have the grader plan more
+    # cells, and no shore there reaches the tile's decks)
     gz = np.full(len(allp), np.inf)
-    dry = np.flatnonzero(~wet & (allp >= want[:2]).all(1) & (allp <= want[2:]).all(1))
+    dry = np.flatnonzero(~wet & np.any([(allp >= b[:2]).all(1) & (allp <= b[2:]).all(1) for b in looks], axis=0))
     if len(dry):
         gz[dry] = frame.geodetic_to_enu(la[dry], lo[dry], np.asarray(elev(la[dry], lo[dry]), np.float64))[2]
     rows, k = [], 0
@@ -255,30 +270,53 @@ def layout(frame, md, water, elev, box):
     return _off_roads(frame, md, want, out)
 
 
-def _off_roads(frame, md, box, rows):
-    """rows without the points on a road's carriageway or a walkway's bridge (they have their own decks), and without the
-    outlines a road runs over (a naval pier's streets: the ground's)."""
+def _ways(frame, md, span):
+    """(the carriageways, the walkways' bridges' lines) in the box span."""
     import footbridges
     import railways
-    if not rows:
-        return []
-    lo = np.min([q.min(0) for _p, q, *_ in rows], axis=0)
-    hi = np.max([q.max(0) for _p, q, *_ in rows], axis=0)
-    span = (max(lo[0], box[0] - 100), max(lo[1], box[1] - 100), min(hi[0], box[2] + 100), min(hi[1], box[3] + 100))
     cells = [md.cell(k, layers=("roads",), kind="demand").layers.get("roads") for k in _keys(frame, span)]
     ways = footbridges.carriageways(frame, cells, span)
     walks = [xy for _f, xy, _w, _s in footbridges.parts(frame, cells, span)] if railways.FOOTBRIDGES_ON else []
+    return ways, walks
+
+
+def _off_streets(frame, md, piers):
+    """piers without the outlines a road or a walkway's bridge runs over (a naval pier's streets: the ground's), judged
+    over the whole outline: by the roads near the tile, the tiles by the street left theirs out and the next ones drew
+    the rest of it."""
+    rings = [p.xy for p in piers if p.ring]
+    if not rings:
+        return piers
+    # (read once for all of them: a road past an outline's own box touches nothing of it)
+    ways, walks = _ways(frame, md, np.r_[np.min([r.min(0) for r in rings], axis=0), np.max([r.max(0) for r in rings], axis=0)])
+    out = []
+    for p in piers:
+        if p.ring:
+            q = _resample(p.xy, RING_STEP_M, True)
+            if (ways is not None and ((_seg_dist(q, ways[0], ways[1]) < ways[2][None]).any()
+                                      or _inside(p.xy, (ways[0] + ways[1]) / 2).any())) \
+                    or any((_seg_dist(q, xy[:-1], xy[1:]) < 1.5).any() for xy in walks):
+                continue
+        out.append(p)
+    return out
+
+
+def _off_roads(frame, md, box, rows):
+    """rows without the lines' points on a road's carriageway or a walkway's bridge (they have their own decks)."""
+    lines = [q for p, q, *_ in rows if not p.ring]
+    if not lines:
+        return rows
+    lo, hi = np.min([q.min(0) for q in lines], axis=0), np.max([q.max(0) for q in lines], axis=0)
+    ways, walks = _ways(frame, md, (max(lo[0], box[0] - 100), max(lo[1], box[1] - 100), min(hi[0], box[2] + 100),
+                                    min(hi[1], box[3] + 100)))
     out = []
     for p, q, z, lv, keep, over in rows:
-        hit = np.zeros(len(q), bool)
-        if ways is not None:
-            hit |= (_seg_dist(q, ways[0], ways[1]) < ways[2][None] + (0.0 if p.ring else p.width / 2)).any(1)
-        for xy in walks:
-            hit |= (_seg_dist(q, xy[:-1], xy[1:]) < 1.5).any(1)
-        if p.ring:
-            if hit.any() or (ways is not None and _inside(p.xy, (ways[0] + ways[1]) / 2).any()):
-                continue
-        else:
+        if not p.ring:
+            hit = np.zeros(len(q), bool)
+            if ways is not None:
+                hit |= (_seg_dist(q, ways[0], ways[1]) < ways[2][None] + p.width / 2).any(1)
+            for xy in walks:
+                hit |= (_seg_dist(q, xy[:-1], xy[1:]) < 1.5).any(1)
             keep = keep & ~hit
         if keep.any():
             out.append((p, q, z, lv, keep, over))
@@ -327,7 +365,7 @@ def _line(mesh, p, q, z, lv, keep, over, collide):
     if len(q) > 2:
         dz = np.diff(z) / np.maximum(_len(d), 1e-9)
         straight = (np.abs(t[1:, 0] * t[:-1, 1] - t[1:, 1] * t[:-1, 0]) < 1e-4) & (np.abs(np.diff(dz)) < 1e-4)
-        turn[1:-1] = ~straight | (on[1:] != on[:-1])
+        turn[1:-1] = ~straight | (on[1:] != on[:-1]) | (np.arange(1, len(q) - 1) % PIECE_N == 0)
     st = np.flatnonzero(turn)
     i, j = st[:-1], st[1:]
     ok = on[i]

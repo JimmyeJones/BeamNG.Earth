@@ -3215,7 +3215,7 @@ _COMPUTED = (
 
 def _caught(e):
     """In a handler that goes on with a fallback ("... rather than no grading"): pools.Abandoned goes on up (a job of
-    a place the player left is never planned on). Any other error makes what is built on the fallback short
+    a place the player left is never planned on), and a thread pool closed by the process's end becomes it. Any other error makes what is built on the fallback short
     (revisit.fault: not kept for later visits, made again), whatever its type: a malformed survey array raises a
     ValueError or IndexError deep in a kernel as readily as a failed read raises an OSError, and a fallback kept as
     complete would stay after the source was repaired. Only the few errors of _COMPUTED, in a making that read
@@ -3223,6 +3223,10 @@ def _caught(e):
     short, a place with one would never be kept, which costs speed and never a wrong world."""
     if type(e).__name__ == "Abandoned":
         raise e
+    import mapdata
+    if mapdata.executor_closed(e):      # (the process ends under this plan, blockworker._finish_plans: nothing is
+        import pools                    # planned on without what it could not read; whoever needs the cell plans it)
+        raise pools.Abandoned() from e
     import revisit
     st = getattr(_MAKING, "stack", None) or revisit._stack()
     clean = not (st and (st[-1].n or st[-1].lidar))
@@ -3762,7 +3766,8 @@ class _Planner:
         road as the road tiles draw it, None for none. The widest of its copies in every cell it spans: the town test
         pools a way's pieces by cell, so two cells can draw one road 7.2 and 9.5 m wide, and the ground must be the same
         whichever cell plans it. Where the town test cannot be asked: the wider of its two answers."""
-        copies, seen = {}, {}       # feature: [(spec, tapers) of each copy] or None; layer: its _town_specs
+        copies, seen = {}, {}       # feature: [(spec, tapers) of each copy] or None; id of a layer: (it, its _town_specs)
+        # (the layer kept with them: the neighbours are held weakly, and one let go of here left its id to the next)
         for i, sp in enumerate(specs):
             if sp is None or sp.cls in UNGRADED:
                 continue
@@ -3771,8 +3776,8 @@ class _Planner:
             rows = []
             for f, k in (roadsmod._ctx_copies(ctx, fid) if ctx else ()):
                 if id(f) not in seen:
-                    seen[id(f)] = self._town_specs(f)
-                got = seen[id(f)]
+                    seen[id(f)] = (f, self._town_specs(f))
+                got = seen[id(f)][1]
                 if got is None:
                     rows = None
                     break
@@ -8896,7 +8901,11 @@ class _Planner:
             return src.planned(key)
         with self.lock:
             f = self.failed.get(key)
-            return key in self.cells or (f is not None and time.monotonic() - f < RETRY_S)
+            return key in self.cells or (f is not None and time.monotonic() - f < RETRY_S) or self._was_planned(key)
+
+    def _was_planned(self, key):
+        """Were cell key's plans let go by a memory shed (PlanStore.clear_memory; _cell_plans reads them again)?"""
+        return key in getattr(self.store, "let_go", ())
 
     def warm(self, key):
         """Make cell key's plans now (worker threads: the lookahead ahead of the player)."""
@@ -8952,7 +8961,7 @@ class _Planner:
     def _planned_keys(self, keys):
         """The cells of keys planned already (here, or a neighbouring region's planned there: read in by _cell_plans)."""
         with self.lock:
-            have = {k for k in keys if k in self.cells}
+            have = {k for k in keys if k in self.cells or self._was_planned(k)}
         for k in keys:
             src = None if k in have else self._foreign(k)
             if src is not None:
@@ -9636,6 +9645,7 @@ class PlanStore:
         self.delegate = None
         self.lock = threading.Lock()
         self.planners = OrderedDict()   # (rx, ry) -> _Planner, the least recently used first
+        self.let_go = set()     # the cells whose plans clear_memory let go: planned still (_Planner.planned)
 
     @staticmethod
     def frame_of(region):
@@ -9658,6 +9668,27 @@ class PlanStore:
             else:
                 self.planners.move_to_end(region)
             return got
+
+    def clear_memory(self):
+        """The plans kept in memory let go (budget.register_shed), with what is made of them: read again from the run's
+        folder where asked for (plancache), as the regions far behind are; the cells stay known as planned (planned_only
+        grades under them as before). Without that folder they are kept: they would be planned again. A thread planning
+        meanwhile goes on in the planner it has. (A Richmond road process, 2026-12-23: 115-130 of the 590 MB a shed left
+        after nine geotiles were these, growing with every cell; the tunnel networks' store holds the plans too, through
+        its portals' ground.)"""
+        if self.shared is None:
+            return
+        with self.lock:
+            held = list(self.planners.values())
+        for p in held:              # (a planner's lock never inside the store's)
+            with p.lock:
+                self.let_go.update(p.cells)
+        with self.lock:
+            self.planners.clear()
+            self.__dict__.pop("_tunnel_cs", None)
+            views = list(self.__dict__.get("_frame_views", {}).values())
+        for g in views:
+            g.clear_memory()
 
     def planner_of_cell(self, key):
         import geotiles
@@ -9760,6 +9791,11 @@ class Grader:
         self.md, self.elev, self.widths = self.store.md, self.store.elev, self.store.widths
         self.lock = threading.Lock()
         self._mapped = OrderedDict()        # cell key -> its plans in this frame
+
+    def clear_memory(self):
+        """This frame's copies of the plans let go (PlanStore.clear_memory)."""
+        with self.lock:
+            self._mapped.clear()
 
     def _set(name):
         return property(lambda self: getattr(self.store, name), lambda self, v: setattr(self.store, name, v))

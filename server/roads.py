@@ -248,6 +248,20 @@ EDGE_LINE_CLASSES = {"primary", "secondary", "tertiary", "trunk", "motorway", "b
 LANE_CLASSES = {"primary", "secondary", "tertiary", "trunk", "motorway", "busway"}
 
 
+MARKED_LOCAL_KMH = 72.0     # km/h (45 mph): an unclassified road this fast with a mapped lane count is painted (marked_local)
+
+
+def marked_local(spec, osm, style):
+    """Whether an unclassified road is painted as a tertiary one: two-way, two lanes or more in the map (OSM's lanes
+    are the marked ones, unless lane_markings=no) and at least MARKED_LOCAL_KMH, where centre lines are yellow (the
+    Americas: a state secondary road is striped whatever class the map gives its next piece; elsewhere such a road is
+    often bare). Burnt Chimney Road, Virginia: tertiary to a crossroads, unclassified past it, both a double yellow
+    line in the aerial; the second half was drawn bare (the player, 2026-12-21: "wrong road type"). Pure."""
+    return (spec.cls == "unclassified" and spec.kind == "paved" and not spec.oneway and not spec.link
+            and int(spec.lanes or 0) >= 2 and float(spec.kmh or 0.0) >= MARKED_LOCAL_KMH
+            and style.centre == "line_yellow" and str((osm or {}).get("lane_markings") or "").lower() != "no")
+
+
 def paints_edge_line(cls, style):
     """Whether a carriageway of this class gets edge lines in this country style. A busway does in every country:
     a style that lists its own classes (the US) would otherwise leave it out of the corners as well as the straights."""
@@ -4684,7 +4698,7 @@ def _ctx_index(f):
         for x in ks:
             con.setdefault(int(x), set()).add(cid)
     nm = f.attrs.get("name")
-    ids = [str(x) for x in f.ids.tolist()]
+    ids = [str(x) for x in np.asarray(f.ids, object).tolist()]
     ow = np.asarray(_rule_cols(f.rules.get("oneway"), n)[0], bool) if n else np.zeros(0, bool)
     name = [str(v).strip().lower() if v is not None else "" for v in nm] if nm is not None else [""] * n
     named = {}                  # (name, class): its features
@@ -8726,6 +8740,8 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     import roadmarkings
     profile = roadmarkings.for_road(spec, country, lon)
     w, kind, urban, cls = spec[:4]
+    if marked_local(spec, osm, st):
+        cls = "tertiary"                    # (its paint alone: marked_local)
     wv = w if ws is None else np.asarray(ws, np.float64)     # (offsets: tapered; decisions: its width)
     if kind not in BUILT:
         return out
