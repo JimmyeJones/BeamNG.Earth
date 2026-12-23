@@ -115,6 +115,60 @@ async def read_message(reader):
     return decode_payload(payload)
 
 
+def _slots(msg):
+    """A pose's slotsGone as a list (an empty Lua table may come as {}), or None when it is neither."""
+    g = msg.get("slotsGone", ())
+    return list(g.values()) if isinstance(g, dict) else list(g) if isinstance(g, (list, tuple)) else None
+
+
+def merge_poses(a, b):
+    """The pose that replaces `a` then `b`, or None when they may not merge: the rule of the Rust host
+    (host/merge.rs). Every field of a pose is a snapshot but slotsGone, an event list: the two joined in order."""
+    aid = a.get("anchorId")
+    if a.get("type") != "pose" or b.get("type") != "pose" or type(aid) not in (int, float, str) \
+            or type(b.get("anchorId")) is not type(aid) or b["anchorId"] != aid:
+        return None
+    ga, gb = _slots(a), _slots(b)
+    if ga is None or gb is None:
+        return None
+    if ga:
+        b = {**b, "slotsGone": ga + gb}
+    return b
+
+
+def latest_pose(reader, msg):
+    """msg, or, when it is a pose with only more poses waiting behind it in an asyncio StreamReader, the one pose that
+    stands for them (they are taken out of the reader). A loop that stood for minutes found a hundred poses there and
+    answered them one by one, each ~0.1-1 s on a PC at 100 %, for minutes more. No await: whole frames only."""
+    if not HOST_MERGE or msg.get("type") != "pose":
+        return msg
+    buf = getattr(reader, "_buffer", None)      # (StreamReader's; another reader: nothing merged)
+    if not isinstance(buf, bytearray):
+        return msg
+    at = 0
+    while len(buf) >= at + HEADER.size:
+        n = HEADER.unpack_from(buf, at)[0]
+        end = at + HEADER.size + n
+        if n > MAX_FRAME or len(buf) < end:
+            break
+        data = bytes(buf[at + HEADER.size:end])
+        if b'"pose"' not in data:
+            break
+        try:
+            both = merge_poses(msg, decode_payload(data))
+        except ProtocolError:               # (read_message says so in its turn)
+            break
+        if both is None:
+            break
+        msg, at = both, end
+    if at:
+        del buf[:at]
+        resume = getattr(reader, "_maybe_resume_transport", None)
+        if resume is not None:
+            resume()
+    return msg
+
+
 class Decoder:
     """Incremental decoder for blocking clients: feed() bytes, get messages."""
 

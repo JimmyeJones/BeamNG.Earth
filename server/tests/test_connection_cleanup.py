@@ -63,6 +63,28 @@ class ConnectionCleanupTest(unittest.IsolatedAsyncioTestCase):
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
 
+    async def test_a_full_inbox_lets_the_loop_turn(self):
+        """300 messages waiting after a stall: other tasks (a new connection's answer, the net log) run between them.
+        They were all handled in one go, for minutes on a busy PC, and the game gave the connection up."""
+        c, turns, seen = self.connection, [], []
+        c.dispatch = lambda msg: seen.append((msg["type"], len(turns)))
+        c.stream = mock.AsyncMock()
+        c.far = None
+        c._far = lambda: SimpleNamespace(close=lambda: None)
+        for i in range(300):
+            c.reader.feed_data(earthd.protocol.encode({"type": "ground", "n": i}))
+        c.reader.feed_eof()
+
+        async def other():
+            while True:
+                turns.append(1)
+                await asyncio.sleep(0)
+        task = asyncio.create_task(other())
+        await asyncio.wait_for(c.run(), 10)
+        task.cancel()
+        self.assertEqual(len(seen), 300)
+        self.assertGreater(seen[-1][1], 250, "the loop turned between the messages")
+
     async def test_cancelled_stream_awaits_its_event_waiter(self):
         stream = asyncio.create_task(self.connection.stream())
         await asyncio.wait_for(self.connection.wake.wait_started.wait(), 2)

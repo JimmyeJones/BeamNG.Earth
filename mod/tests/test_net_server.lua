@@ -189,6 +189,49 @@ T.check(run(25) == '' and not net.isConnected(), 'a program that only says "same
 fresh(); file = ad(50123, MINE); listeners[50123], listeners[47613] = new(MINE), judged(OTHER, 'moved')
 T.check(run(30) == '_connected' and count('47613 server_who') == 0, 'with a server of our own the other one is told nothing')
 
+-- our server's loop standing for a minute (a PC at 100 %): it accepts, and answers all that waits when it is back
+for _, stall in ipairs({ 10, 25, 60, 120 }) do
+  fresh(); file = ad(50123, MINE)
+  local t, open = 0, {}
+  listeners[50123] = function(ty, c)
+    if t >= stall then return new(MINE)(ty) end
+    open[#open + 1] = { c, ty }
+    return nil
+  end
+  while t < stall + 45 and not net.isConnected() do
+    run(0.5); t = t + 0.5
+    if t >= stall then
+      for _, q in ipairs(open) do q[1].inbox = q[1].inbox .. new(MINE)(q[2]) end
+      open = {}
+    end
+  end
+  T.check(net.isConnected() and t - stall <= 3, string.format('stood %d s: connected %.1f s after', stall, t - stall))
+end
+
+-- slow but alive: every answer 12 s late (longer than one CHECK_S)
+do
+  fresh(); file = ad(50123, MINE)
+  local t, due = 0, {}
+  listeners[50123] = function(ty, c) due[#due + 1] = { t + 12, c, ty }; return nil end
+  while t < 90 and not net.isConnected() do
+    run(0.5); t = t + 0.5
+    for i = #due, 1, -1 do
+      if t >= due[i][1] then
+        if not due[i][2].closed then due[i][2].inbox = due[i][2].inbox .. new(MINE)(due[i][3]) end
+        table.remove(due, i)
+      end
+    end
+  end
+  T.check(net.isConnected(), 'every answer 12 s late: connected after ' .. t .. ' s')
+end
+
+-- another server of ours started while the old one stands: found within seconds, not after its long wait
+fresh(); file = ad(50123, MINE); listeners[50123] = function() return nil end
+run(40)
+file, listeners[50124] = ad(50124, OTHER), new(OTHER)
+run(6)
+T.check(net.isConnected() and net.PORT == 50124, 'a new server\'s file is followed during a long wait')
+
 for _, port in ipairs({ 47613, 50123 }) do
   fresh(); file = ad(port, MINE); listeners[port] = function() return nil end
   run(4.5)
@@ -196,6 +239,7 @@ for _, port in ipairs({ 47613, 50123 }) do
   run(20)
   T.check(net.problem() == 'stuck' and not net.isConnected(), 'ours, silent again and again: stuck, on ' .. port)
   listeners[port] = nil
+  for _, c in ipairs(conns) do c.gone = true end      -- (a process that ends closes its connections)
   run(12)
   T.check(net.problem() == nil, '... ended: not running')
 end
