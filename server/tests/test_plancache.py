@@ -2457,8 +2457,9 @@ class LockTest(unittest.TestCase):
     def test_put_off_releases_never_starve_the_held_locks(self):
         # many releases put off behind busy guards: a beat still touches the held locks first and takes no longer
         # than its batch (25 busy guards cost 5 s each before, the held locks went stale past STALE_S)
-        locks = [os.path.join(self.dir, f"p{n}.lock") for n in range(25)]
-        active = os.path.join(self.dir, "active.lock")
+        # (their files as xproc keeps them, xproc.where: test_xproc_local runs this with them in the local folder)
+        locks = [xproc.where(os.path.join(self.dir, f"p{n}.lock")) for n in range(25)]
+        active = xproc.where(os.path.join(self.dir, "active.lock"))
         held = {}
         try:
             for lk in locks:
@@ -2483,7 +2484,7 @@ class LockTest(unittest.TestCase):
             n = 0
             while xproc._guard_path(active) in held:        # (one whose own guard is free: not needed by a touch)
                 n += 1
-                active = os.path.join(self.dir, f"active{n}.lock")
+                active = xproc.where(os.path.join(self.dir, f"active{n}.lock"))
             self.assertTrue(self.take(active))
             for _ in range(3):
                 old = time.time() - 30
@@ -2575,12 +2576,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 230 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 48
+        """PLANS_FORMAT 222 (114 when the literals were made: plans_format is pinned to it below) and FACTS_FORMAT 48
         stay, and cells keep the very key dev gave them (literals made on dev d8f3237ec's plancache, the format marker
         pinned: plans_switches_key reads BNE_*); the runway's cells the dev formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (230, 48))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (222, 48))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))

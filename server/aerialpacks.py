@@ -121,7 +121,12 @@ class Coverage:
                 if age < COV_TTL_S and not self._pending(r):
                     with open(path, "rb") as fh:
                         body = fh.read()
+                    if body:            # (a damaged one: read from the site again below)
+                        fast._ef.aerial_cov_table(body)
                     fresh_until = time.time() + COV_TTL_S - age
+            except ValueError as e:
+                log.warning("aerial: %s damaged (%s): fetched again", path, e)
+                body = None
             except OSError:
                 pass
             if body is None:

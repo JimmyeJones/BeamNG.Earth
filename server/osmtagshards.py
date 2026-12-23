@@ -40,6 +40,7 @@ import time
 from collections import OrderedDict
 
 import fast
+import pmtdir
 import railtags
 
 log = logging.getLogger("earthd.mapdata")
@@ -316,6 +317,8 @@ class TagShards:
             b = None
         if b is not None:
             try:
+                if not pmtdir.head_ok(b):
+                    raise ShardError("damaged on the disk")
                 self._check_head(part, b)
             except ShardError:              # (a copy of another archive on disk: read again, checked again)
                 import shutil
@@ -352,7 +355,7 @@ class TagShards:
             self._bound("leaf directory", ln, self.MAX_LEAF_BYTES)
             path = os.path.join(self._pdir(built, part), "leaf", f"{off}_{ln}")
             b = _read(path)
-            if b is None or len(b) != ln:
+            if b is None or len(b) != ln or not pmtdir.dir_ok(b):
                 b, _ = self._get(self._url(part), h["leaf_offset"] + off, h["leaf_offset"] + off + ln, kind, etag)
                 _write(path, b)
             with self._lock:

@@ -440,9 +440,12 @@ def hk_credited_near(cache_dir, lat, lon, near_m):
             mt = os.stat(p).st_mtime
             got = _HK_LINES.get(p)
             if got is None or got[0] != mt:
-                with np.load(p, allow_pickle=False) as z:
-                    got = _HK_LINES[p] = (mt, len(z["off"]) > 1)
-        except (OSError, ValueError, KeyError):
+                import staging          # (a damaged file: as none here; Road.lines makes it again)
+                lines = staging.read_npz(p, lambda z: len(z["off"]) > 1, "Hong Kong cell")
+                if lines is None:
+                    continue
+                got = _HK_LINES[p] = (mt, lines)
+        except OSError:
             continue
         if got[1]:
             return True
@@ -1535,14 +1538,14 @@ class RoadZ:
         return e
 
     def _ept_json(self, rel):
+        import staging
         p = os.path.join(self.dir, "ept", rel) if self.dir else None
-        if p and os.path.exists(p):
-            with open(p, encoding="utf-8") as fh:
-                return json.load(fh)
+        d = staging.read_file(p, json.loads, "EPT file") if p else None
+        if d is not None:
+            return d
         body = self._fetch(EPT_BASE + rel)
         d = json.loads(body.decode("utf-8"))
         if p:
-            import staging
             os.makedirs(os.path.dirname(p), exist_ok=True)
             # (a name of its own: a cell's neighbours read the same EPT file from threads of their own, and on Windows
             # a temporary file another thread has open cannot be opened: that cell then took the rule for the run)

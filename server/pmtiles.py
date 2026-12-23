@@ -47,6 +47,7 @@ import fast
 import mapgeom as mg
 import netfetch
 import overture
+import pmtdir
 import staging
 
 log = logging.getLogger("earthd.mapdata")
@@ -244,7 +245,7 @@ class Archive:
                 meta = json.load(f)
         except (OSError, ValueError):
             b = None
-        if b is None:
+        if b is None or not pmtdir.head_ok(b):         # (none, or damaged: read again)
             self.r.mirrors.order(self.r.release, kind)          # (measured first: its reads may hold the head)
             with self.r.mirrors._lock2:
                 seen = sorted(self.r.mirrors.heads.pop((self.r.release, self.theme), []), key=lambda h: h[0])
@@ -275,7 +276,7 @@ class Archive:
                 return b
         path = os.path.join(self.dir, "leaf", f"{off}_{ln}")
         b = _read(path)
-        if b is None or len(b) != ln:
+        if b is None or len(b) != ln or not pmtdir.dir_ok(b):
             h = self._head[0]
             b, _ = self._get(h["leaf_offset"] + off, h["leaf_offset"] + off + ln, kind, etag)
             _write(path, b)

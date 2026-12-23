@@ -30,7 +30,6 @@ import re
 import os
 import threading
 import types
-import zipfile
 from collections import OrderedDict
 
 import numpy as np
@@ -38,6 +37,7 @@ import numpy as np
 import dmath
 import dnp
 import pagesdata
+import staging
 
 SAMPLE_M = 1.0              # m between a deck's samples, along and across (the DOMs' own 1 m grid)
 PAD_M = 2.0                 # m the box of a request reaches past its samples
@@ -447,7 +447,7 @@ def decode(body):
                     "lon": np.cumsum(z["dlon"].astype(np.int64)) / 1e6,
                     "dom": np.where(dom == NO_Z, np.nan, dom / 100.0),
                     "dgm": np.where(dgm == NO_Z, np.nan, dgm / 100.0)}
-    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+    except staging.DAMAGED:
         return {}
 
 

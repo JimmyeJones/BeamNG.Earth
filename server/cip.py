@@ -491,7 +491,7 @@ class Reader(bnwt.Reader):
         for name in ("airports.csv.gz", "runways.csv.gz"):
             path = os.path.join(arch.dir, "..", name)
             b = pmtiles._read(path)
-            if b is None:
+            if b is None or hashlib.sha256(b).hexdigest() != m["airports"].get(name):   # (none, or damaged)
                 url = f"{arch.dir_url}/{name}"
                 lp = bnwt._local_path(url)
                 try:

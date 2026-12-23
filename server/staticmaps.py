@@ -139,8 +139,12 @@ def mapped(path, decode):
             f = _open_checked(p)
             if f is None:
                 return a
-        return _map(f)
-    except (OSError, ValueError):
+        try:
+            return _map(f)
+        except (OSError, ValueError, EOFError):     # (a damaged one: removed, written again by the next process)
+            os.remove(p)
+            raise
+    except (OSError, ValueError, EOFError):
         return decode()
 
 
