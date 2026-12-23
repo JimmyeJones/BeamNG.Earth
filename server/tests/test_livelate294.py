@@ -117,6 +117,139 @@ class RoutingTableTest(unittest.TestCase):
                 else:
                     self.assertIs(fn, blockworker.roads_geo)    # (exactly a first build's job)
 
+    def test_a_tile_the_late_work_made_whole_finishes_there(self):
+        """Its content kept, a short tile's rebuild goes to the late pool (a road process replays its short plans for
+        the skin for its whole life), one at a time; ended, the next such tile's wait is ended, once each."""
+        other = (KEY[0] + 1, KEY[1])
+        late, lw = _Pool("late"), _Late()
+        lw.made = set()
+        s = _server(late_pool=late, short=[KEY, other], late=lw)
+        s.anchors[1].id = 1
+        self.assertIs(_run(s), s.road_pool)         # (nothing made for it yet)
+        lw.made |= {("g", *KEY), ("g", *other)}
+        ended = []
+
+        class Tracker:
+            def end_short_wait(self, aid, k):
+                ended.append((aid, k))
+                return True
+        s.connections = [types.SimpleNamespace(roads=Tracker())]
+        self.assertIs(_run(s), late)
+        self.assertEqual(ended, [])
+        self.assertIs(_run(s, other), s.road_pool, "one at a time")
+        fut = s.late_finishing
+        self.assertEqual(fut, KEY)
+        earthd.Server.late_finished(s, s.anchors[1], KEY)
+        self.assertIsNone(s.late_finishing)
+        self.assertEqual(ended, [(1, other)], "the next one now")
+        for _ in range(3):
+            earthd.Server.late_made(s, ("g", *KEY))
+        self.assertEqual(ended, [(1, other), (1, KEY)], "each woken once")
+
+    def test_a_failed_submit_frees_the_late_pool(self):
+        late, lw = _Pool("late"), _Late()
+        lw.made = {("g", *KEY)}
+        late.submit = mock.Mock(side_effect=RuntimeError("closed"))
+        s = _server(late_pool=late, short=[KEY], late=lw)
+        s.anchors[1].id = 1
+        with self.assertRaises(RuntimeError):
+            _run(s)
+        self.assertIsNone(s.late_finishing)
+
+    def test_a_short_tile_is_measured_against_the_blocks_shown(self):
+        info = {"ter": "a.ter", "cx": 0.0, "cy": 0.0, "zBase": 8.0, "maxHeight": 512.0}
+        s = _server(late_pool=None, short=[KEY])
+        s.anchors[1].id = 1
+        s.hm = {(1, 0.0, 0.0): dict(info, photo=1), (1, 128.0, 0.0): dict(info, ter="b.ter", cx=128.0)}
+        s.hm_committed, s.hm_sent = [(1, 0.0, 0.0)], [(1, 0.0, 0.0), (1, 128.0, 0.0)]
+        whole = {"content": ("/v", 1, {"complete": True}, []), "skin": ("/x", {"complete": True}), "deck_edges": []}
+        earthd.Server.decks_shown(s, 1, KEY, [])
+        _run(s, res=dict(whole, ground_off=1.0))
+        self.assertEqual(s.road_pool.calls[-1][0].keywords["fit"], [info, dict(info, ter="b.ter", cx=128.0)])
+        self.assertIn(KEY, s.anchors[1].short_geo, "kept back: still the short one in the game")
+        _run(s, res=dict(whole, ground_off=0.0))
+        self.assertNotIn(KEY, s.anchors[1].short_geo)
+        _run(s, res=whole)
+        self.assertFalse(hasattr(s.road_pool.calls[-1][0], "keywords"), "a tile never short: not measured")
+
+    def test_a_whole_tile_goes_on_from_the_decks_shown(self):
+        """The ground under a long bridge's middle tile is the same, short or whole, and its deck metres higher than the
+        neighbours' short pieces: kept back too (I-581, Roanoke: 3.57 m)."""
+        s = _server(late_pool=None, short=[KEY])
+        s.anchors[1].id = 1
+        s.hm = {(1, 0.0, 0.0): {"ter": "a.ter", "cx": 0.0, "cy": 0.0, "zBase": 8.0, "maxHeight": 512.0}}
+        s.hm_committed, s.hm_sent = [(1, 0.0, 0.0)], []
+        part = {"content": ("/v", 1, {"complete": False}, []), "skin": ("/x", {"complete": True})}
+        whole = {"content": ("/v", 1, {"complete": True}, []), "skin": ("/x", {"complete": True})}
+        _run(s, res=dict(part, deck_edges=[(0.0, 5.0, 100.0)]))
+        earthd.Server.decks_shown(s, 1, KEY, [(0.0, 5.0, 100.0)])       # (sent: GeoTracker._built)
+        res = dict(part, ground_off=0.008, deck_edges=[(0.0, 5.0, 101.0)])      # (short again, moved)
+        _run(s, res=res)
+        self.assertAlmostEqual(res["ground_off"], 1.0)
+        res = dict(whole, ground_off=0.008, deck_edges=[(0.1, 5.0, 103.57)])
+        _run(s, res=res)
+        self.assertAlmostEqual(res["ground_off"], 3.57)
+        self.assertIn(KEY, s.anchors[1].short_geo)
+        res = dict(whole, ground_off=0.008, deck_edges=[(0.0, 5.0, 100.02)])
+        _run(s, res=res)
+        self.assertAlmostEqual(res["ground_off"], 0.02)
+        self.assertNotIn(KEY, s.anchors[1].short_geo)
+
+    def test_tile_ground(self):
+        """The heights of the block in use under a tile, on the anchor's lattice whatever the block's centre."""
+        import tempfile
+        import geotiles
+        import heightmap
+        import numpy as np
+        s = _server(late_pool=None, short=[])
+        a = s.anchors[1]
+        a.id = 1
+        key = geotiles.tile_of(40., 10.)
+        i, j = np.meshgrid(np.arange(-512, 640), np.arange(-512, 640))
+        world = ((i * 7 + j * 13) % 4000 + 1000).astype(np.uint16)
+        with tempfile.TemporaryDirectory() as tmp:
+            s.out_dir, s.hm, s.hm_committed = tmp, {}, []
+            self.assertEqual(earthd.Server.tile_ground(s, 1, [key]), {})
+            got = []
+            for cx in (0, 128):
+                heightmap.write_ter(os.path.join(tmp, f"{cx}.ter"), world[cx:cx + 1024, cx:cx + 1024].copy(), None, ["grass"])
+                s.hm[1, cx, cx] = {"ter": f"{cx}.ter", "cx": float(cx), "cy": float(cx), "zBase": 8., "maxHeight": 512.}
+                s.hm_committed.append((1, cx, cx))
+                got.append(earthd.Server.tile_ground(s, 1, [key])[key])
+        self.assertFalse(np.isnan(got[0]).any())
+        self.assertGreater(np.ptp(got[0]), 1.0)
+        np.testing.assert_array_equal(got[0], got[1])
+
+    def test_edges_off(self):
+        off = blockworker.edges_off
+        self.assertEqual(off([], []), 0.0)
+        self.assertEqual(off([(0, 0, 5.0), (0, 0, 9.0)], [(0, 0, 9.0), (0, 0, 5.0)]), 0.0)     # (two levels)
+        self.assertEqual(off([(0, 0, 5.0)], []), float("inf"))
+        self.assertEqual(off([], [(0, 0, 5.0)]), float("inf"))
+        self.assertEqual(off(None, []), float("inf"))
+        self.assertEqual(off([], None), float("inf"))
+
+    def test_ter_heights_read_back(self):
+        import tempfile
+        import heightmap
+        import numpy as np
+        g = np.arange(64 * 64, dtype=np.uint16).reshape(64, 64)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "b.ter")
+            heightmap.write_ter(p, g, None, ["grass"])
+            np.testing.assert_array_equal(heightmap.read_ter_heights(p), g)
+            self.assertEqual(blockworker.ground_off(1, 37.0, -79.9, 16, 0, 0, None, [
+                {"ter": "gone.ter", "cx": 0.0, "cy": 0.0, "zBase": 0.0, "maxHeight": 1.0}], tmp), float("inf"))
+
+    def test_end_short_wait(self):
+        import roads
+        tr = roads.GeoTracker()
+        tr.aid, tr.retry, tr.short_due = 1, {KEY: 50.0, (9, 9): 70.0}, {KEY: 50.0, (9, 9): 60.0}
+        self.assertFalse(tr.end_short_wait(2, KEY), "another anchor's")
+        self.assertFalse(tr.end_short_wait(1, (9, 9)), "a failure's cooldown stays")
+        self.assertTrue(tr.end_short_wait(1, KEY))
+        self.assertEqual(tr.retry[KEY], 0.0)
+
     def test_default_is_off(self):
         self.assertFalse(earthd.LIVE_LATE)      # (the suite runs without BNGE_LIVE_LATE)
 

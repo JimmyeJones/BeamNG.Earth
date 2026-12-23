@@ -2272,6 +2272,13 @@ class MapData:
         """CellData of one cell with the given layers (fetched / built / cached as needed)."""
         return self._cell_collect(self._cell_submit(key, layers, kind))
 
+    def cell_for_lidar(self, key, layers=LAYERS, kind="demand"):
+        """cell() for the lidar's own reads (roadz.lidar_inputs), which take the map's own features and the rule's
+        ranges, never the ranges made with the lidar's answers: a roads layer on the lidar rule (_lidar_rule) is
+        whole for them. Said short by it, the read of the very lidar the layer waits for was itself short, so never
+        kept, and tried again every minute for the whole session (Roanoke, 2026-12-23: 4-11 cells)."""
+        return self._cell_collect(self._cell_submit(key, layers, kind), for_lidar=True)
+
     def layer_unkept(self, key, layer, kind="background"):
         """One cell's decoded layer (as cell(key, (layer,)).layers[layer]) for a caller that reads many cells once:
         from memory when it is there, else decoded for this call alone and not kept in the MEM_MB cache. The modding
@@ -2358,7 +2365,7 @@ class MapData:
                     futs.append((layer, fut, shared))
         return key, cd, mem, futs, layers
 
-    def _cell_collect(self, state):
+    def _cell_collect(self, state, for_lidar=False):
         """cell()'s second half: the CellData once its layers are in (an error raised once all have finished)."""
         key, cd, mem, futs, layers = state
         provs = {}
@@ -2391,7 +2398,8 @@ class MapData:
                 revisit.fault(here=True)
             if layer == "buildings":
                 self._bdtopo(key, layer, cd.layers[layer])
-            elif layer == "roads" and getattr(cd.layers[layer], "__dict__", {}).get("_lidar_rule"):
+            elif (layer == "roads" and not for_lidar
+                  and getattr(cd.layers[layer], "__dict__", {}).get("_lidar_rule")):
                 # (its ranges made on the lidar rule for want of the lidar: what is made on them is kept on the layer,
                 # so whatever takes the layer is not kept either: revisit.fault in the taker's thread)
                 revisit.fault(lidar=True)

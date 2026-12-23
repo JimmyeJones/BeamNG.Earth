@@ -2,6 +2,7 @@
 built again, byte for byte (PNG, masks, .ter, info); a moved block reads its old chunks and computes only the new
 strip; every input in the key changes it; a short build keeps nothing; a damaged file is a miss; the folder is cut
 back least recently used first."""
+import functools
 import hashlib
 import json
 import os
@@ -119,6 +120,21 @@ def _flip(path, at):
 
 @unittest.skipUnless(getattr(fast._ef, "VERSION", 0) >= blockcache.NATIVE, "earthfast 269")
 class BlockCacheTest(unittest.TestCase):
+    def test_a_block_without_its_lidar_says_so(self):
+        """Lidar heights not in during the build, or in that of a chunk it took from the memory: lidarComplete False.
+        A block whole, or short of something else, has no such word."""
+        chunks = heightmap.ChunkCache()
+        with mock.patch.object(revisit, "fault", functools.partial(revisit.fault, lidar=True)):
+            first = _Built(self, self.cache, chunks, 0.0, 0.0, self.out("a"), fault=True)
+        self.assertIs(first.info.get("lidarComplete"), False)
+        self.assertFalse(first.kept)
+        beside = _Built(self, self.cache, chunks, 128.0, 0.0, self.out("b"))
+        self.assertIs(beside.info.get("lidarComplete"), False)
+        self.assertNotIn("lidarComplete", _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("c")).info)
+        other = _Built(self, self.cache, heightmap.ChunkCache(), 4096.0, 0.0, self.out("d"), fault=True)
+        self.assertFalse(other.kept)
+        self.assertNotIn("lidarComplete", other.info)
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="bnge_blockcache_")
         self.cache = os.path.join(self.tmp, "cache")

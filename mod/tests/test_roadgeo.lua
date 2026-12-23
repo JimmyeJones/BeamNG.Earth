@@ -561,4 +561,77 @@ do
     and k['/s/rc0_rail3.cdae'] == 'Visible Mesh Final', 'geotile without railcol*: rail, rail2 and rail3 collide')
   roads.reset()
 end
+-- A tile built short and whole now (msg.later): never replaced while a car is on it or can reach it before the new
+-- deck is solid; replaced as soon as none can (M.holdLater / stepLater)
+do
+  roads.clear()
+  roads.reset()
+  local vel = { x = 0, y = 0 }
+  local oldVehicle = getPlayerVehicle
+  getPlayerVehicle = function() return { getPosition = function() return vec3(car.x, car.y, car.z) end,
+    getVelocity = function() return vec3(vel.x, vel.y, 0) end } end
+  local cx, cy = A:geodeticToWorld(clat, clon, 0)
+  local function send(h, deck, later)
+    files['/s/l_' .. h .. '.json'] = string.format([[{ v = 1, key = "%s", frame = { %.10f, %.10f }, h = "%s",
+      deck = { shape = "%s", pos = { -118, -118, 0 }, pivot = 12, relief = 2 } }]], key, clat, clon, h, deck)
+    return roads.onTile({ anchorId = 1, key = key, path = '/s/l_' .. h .. '.json', n = 0, frame = { clat, clon }, h = h,
+      later = later }, 1, A)
+  end
+  local function solid(name)
+    local o = objsWith(name)[1]
+    return o ~= nil and o.fields.collisionType ~= 'None'
+  end
+  local function place(dx, v)
+    car.x, car.y, vel.x = cx + dx, cy, v or 0
+  end
+  local function begin()
+    roads.clear(); roads.reset(); roads.setFoci({}); place(0)
+    send('short', '/s/l_old.cdae'); run(1, A)
+    T.check(solid('l_old'), 'later: the short tile is in')
+  end
+
+  begin()
+  send('whole', '/s/l_new.cdae', true)
+  local gap = false
+  for _ = 1, 600 do step(1, A); gap = gap or not solid('l_old') end
+  T.check(not gap and #objsWith('l_new') == 0, 'later: a car standing on the tile keeps its deck, frame by frame')
+  place(-(128 + 160), 100 / 3.6)                 -- 160 m off, coming at 100 km/h
+  for _ = 1, 60 do step(1, A); gap = gap or not solid('l_old') end
+  T.check(not gap and #objsWith('l_new') == 0, 'later: a car coming at 100 km/h keeps the old deck')
+  place(-(128 + 160), 0)                         -- standing there
+  run(1, A)
+  for _ = 1, 40 do step(1, A) end
+  run(1, A)
+  T.check(solid('l_new') and #objsWith('l_old') == 0, 'later: no car near: the whole tile is in, the same session')
+
+  begin()
+  place(2000)
+  roads.setFoci({ { id = 7, x = cx, y = cy, z = 0, r = 80, kind = 'traffic' } })
+  send('whole', '/s/l_new.cdae', true)
+  for _ = 1, 120 do step(1, A) end
+  T.check(#objsWith('l_new') == 0, 'later: an AI car on the tile keeps the old one')
+  roads.setFoci({})
+  for _ = 1, 40 do step(1, A) end
+  T.check(next(roads._later) == nil and #objsWith('l_old') == 0, 'later: the AI car gone: the old one goes')
+  place(-(128 + 160))
+  for _ = 1, 60 do step(1, A) end
+  run(1, A)
+  T.check(solid('l_new'), 'later: ... and the new one is solid when the player comes')
+
+  begin()
+  send('whole', '/s/l_new.cdae', true)
+  roads.onSkin(skinOf(1, A), 1)
+  T.check(#roads._later['g:' .. key] == 2, 'later: its skin waits behind it')
+  send('whole2', '/s/l_new2.cdae')
+  T.check(#roads._later['g:' .. key] == 1 and #objsWith('l_new2') == 0, 'later: a newer content takes its place')
+  roads.onDrop({ anchorId = 1, key = key })
+  T.check(next(roads._later) == nil, 'later: nothing waits for a dropped tile')
+
+  begin()
+  send('other', '/s/l_new.cdae')                 -- (not a short one made whole: a setting changed, as ever)
+  run(1, A)
+  T.check(#objsWith('l_new') == 1, 'later: any other change is shown at once')
+  roads.clear(); roads.reset(); roads.setFoci({})
+  getPlayerVehicle = oldVehicle
+end
 T.done('test_roadgeo')

@@ -34,6 +34,7 @@ LATE_FAR_M = 6000.0         # m: a geotile this far from the player when its tur
 LATE_PAD_M = 300.0          # m round a geotile whose cells' lidar is waited for (its roads' neighbours: CLIP_PAD_M ...)
 LATE_POLL_S = 2.0           # s between looks when nothing is due
 LATE_WAIT_S = 5.0           # s before a geotile whose lidar is not in yet is looked at again
+LATE_STARVE_S = 60.0        # s the live work may leave no room at a stretch before one item is built all the same
 LATE_MAX = 600              # items queued at most (the nearest kept)
 LATE_SCAN_S = 10.0          # s between looks for the run's plan cells made short (scan)
 CELL_FIRST_M = 500.0        # m: a cell's plans before a geotile this much nearer (the blocks and tiles read them)
@@ -59,9 +60,14 @@ class LateWork:
     whose prefetch state says when they are in; scan() -> items to note (the run's plan cells made short), asked
     every LATE_SCAN_S."""
 
-    def __init__(self, build, kept, cells, lidar=None, workers=1, scan=None, idle=None):
+    def __init__(self, build, kept, cells, lidar=None, workers=1, scan=None, idle=None,
+                 made=None):
         self.build, self.kept, self.cells, self.lidar, self.scan = build, kept, cells, lidar, scan
-        self.idle = idle            # () -> bool: the live work leaves room (no build started meanwhile otherwise)
+        # () -> True: the live work leaves room; False: it does not (a build only every LATE_STARVE_S: _turn); None: no
+        # build now, however long that lasts
+        self.idle = idle
+        self.on_made = made         # item -> None: called once an item's complete copy is there (no lock held), or None
+        self.made = set()           # items whose complete copy is in the revisit cache (built here or found there)
         self.where = None           # item -> m from the player (the server's latest focus), or None
         self.q = {}                 # item -> [tries, not before (monotonic)]
         self.busy = set()           # items being looked at / built now
@@ -72,6 +78,7 @@ class LateWork:
         self.stop = False
         self.seen = set()           # items scan() named once (a cell's short plans file stays: noted once)
         self.scanned = 0.0
+        self.no_room = None         # when the live work was first seen leaving no room since the last build (monotonic)
 
     def note(self, gx, gy):
         """Geotile (gx, gy)'s content was built this session: built again later if it was not kept."""
@@ -156,6 +163,19 @@ class LateWork:
             prov.prefetch(todo)
         return not waiting
 
+    def _turn(self, room):
+        """May a build start now (under the lock)? With room, yes. Without: one at a time, once there was none for
+        LATE_STARVE_S with work waiting. A PC slow enough for its road processes never to run empty (a busy or a small
+        one) got no late work at all, its tiles short for the whole session; the late processes run at the lowest
+        priority, so one beside the live work costs it little."""
+        if room or room is None or not self.q:      # (None: never now, a first block being built)
+            self.no_room = None
+            return bool(room)
+        now = time.monotonic()
+        if self.no_room is None:
+            self.no_room = now
+        return not self.busy and now - self.no_room >= LATE_STARVE_S
+
     def _pick(self):
         """The nearest geotile due and ready (under the lock), or None; the ones far behind dropped."""
         now = time.monotonic()
@@ -176,11 +196,10 @@ class LateWork:
                 room = self.idle is None or self.idle()
             except Exception:
                 room = True
-            if not room:            # (the player's current needs first: the near ring, a teleport's first block)
-                with self.cv:
-                    self.cv.wait(LATE_POLL_S)
-                continue
             with self.cv:
+                if not self._turn(room):    # (the player's current needs first: the near ring, a teleport's first block)
+                    self.cv.wait(LATE_POLL_S)
+                    continue
                 k = self._pick()
                 if k is None:
                     self.cv.wait(LATE_POLL_S)
@@ -192,6 +211,14 @@ class LateWork:
             finally:
                 with self.cv:
                     self.busy.discard(k)
+
+    def _made(self, k):
+        self.made.add(k)
+        if self.on_made is not None:
+            try:
+                self.on_made(k)
+            except Exception as e:      # (a hint: the item is kept all the same)
+                log.debug("late work: %s made: %s: %s", _name(k), type(e).__name__, e)
 
     def _one(self, k, tries):
         """Look at geotile k (tries builds so far): waits on, already kept, or built (outside the lock)."""
@@ -206,13 +233,19 @@ class LateWork:
                     self.q.pop(k, None)
                     if tries == 0:
                         self.stats["already"] += 1
+                self._made(k)
                 return
             t0 = time.monotonic()
+            with self.cv:
+                if self.no_room is not None:
+                    self.no_room = t0       # (without room: the next LATE_STARVE_S after this one at the earliest)
             ok = self.build(k)
             took = time.monotonic() - t0
         except Exception as e:      # (tried again later)
             log.debug("late work: geotile %s: %s: %s", k, type(e).__name__, e)
             ok, took = False, 0.0
+        if ok:
+            self._made(k)
         with self.cv:
             self.stats["busy_s"] += took
             if ok is None:          # (could not run now: the pool gone)

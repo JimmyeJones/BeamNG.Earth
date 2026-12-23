@@ -3155,6 +3155,101 @@ def _tile_seat(aid, lat, lon, zoom, tile, q):
     return _seat_for(frame, cell_fn, tunnels, pre.elev, box, q)
 
 
+GROUND_FIT_PAD_M = 40.0     # m round a geotile whose ground counts as its own too (a deck's approach goes on there)
+
+
+def ground_off(aid, lat, lon, zoom, gx, gy, q, blocks, out_dir):
+    """How far (m, the largest) the ground geotile (gx, gy) is built for here lies from that of the terrain blocks the
+    game has ({ter, cx, cy, zBase, maxHeight}, their files in out_dir), on the blocks' own lattice under the tile and
+    GROUND_FIT_PAD_M round it; 0.0 where none lies. inf when it cannot be told (something read short, no file).
+    A block is graded with the heights of the bridges beside it: one built before their lidar was in has the ground up
+    to metres from where a whole tile's decks end (Roanoke's I-581: 2.2 m), and is not built again."""
+    import geotiles
+    import heightmap
+    import revisit
+    s = heightmap.SQUARE
+    xy = np.asarray(geotiles.quad(geodesy.EnuFrame(lat, lon), gx, gy), np.float64)
+    lo_, hi = xy.min(0) - GROUND_FIT_PAD_M, xy.max(0) + GROUND_FIT_PAD_M
+    off = 0.0
+    try:
+        with revisit.scope() as reads:
+            for b in blocks:
+                had = heightmap.heights(heightmap.read_ter_heights(os.path.join(out_dir, b["ter"])), b["zBase"],
+                                        b["maxHeight"])
+                n = had.shape[0]
+                i0, j0 = heightmap.lattice_index(b["cx"], n), heightmap.lattice_index(b["cy"], n)
+                a0, a1 = max(int(np.floor(lo_[0] / s)) - i0, 0), min(int(np.ceil(hi[0] / s)) - i0, n - 1)
+                b0, b1 = max(int(np.floor(lo_[1] / s)) - j0, 0), min(int(np.ceil(hi[1] / s)) - j0, n - 1)
+                if a1 < a0 or b1 < b0:
+                    continue
+                xs, ys = heightmap.lattice_coords(i0 + a0, a1 - a0 + 1), heightmap.lattice_coords(j0 + b0, b1 - b0 + 1)
+                box = (float(xs[0]), float(ys[0]), float(xs[-1]), float(ys[-1]))
+                frame, drawn, cell_fn, pre, tunnels = _anchor_drawn(aid, lat, lon, zoom, box)
+                seat = _seat_for(frame, cell_fn, tunnels, pre.elev, box, q)
+                X, Y = np.meshgrid(xs, ys)
+                la, lo, _ = frame.enu_to_geodetic(X.ravel(), Y.ravel(), 0.0)
+                h = np.asarray(drawn(la, lo), np.float64)
+                u = np.asarray(frame.geodetic_to_enu(la, lo, h)[2], np.float64).reshape(X.shape).copy()
+                if seat is not None:
+                    u = seat.apply_grid(u, i0 + a0, j0 + b0, box)
+                d = np.abs(u - had[b0:b1 + 1, a0:a1 + 1])
+                off = max(off, float(d.max()) if np.isfinite(d).all() else math.inf)
+        return off if reads.inputs_complete else math.inf
+    except (OSError, ValueError, KeyError) as e:
+        log.info("road geotile %d_%d: its block's ground cannot be read (%s: %s)", gx, gy, type(e).__name__, e)
+        return math.inf
+
+
+def deck_edges(aid, lat, lon, zoom, gx, gy):
+    """[(x, y, z)] where the bridges' and tunnels' lines, as planned here now, cross geotile (gx, gy)'s border (the
+    anchor's frame): what the neighbour's pieces of the same decks go on from. None when it cannot be told."""
+    import geotiles
+    import mapcells
+    try:
+        quad = np.asarray(geotiles.quad(geodesy.EnuFrame(lat, lon), gx, gy), np.float64)
+        box = (*(quad.min(0) - 10.0), *(quad.max(0) + 10.0))
+        frame, _, cell_fn, pre, tunnels = _anchor_drawn(aid, lat, lon, zoom, box)
+        la, lo, _ = frame.enu_to_geodetic(np.array(box)[[0, 2, 0, 2]], np.array(box)[[1, 1, 3, 3]], 0.0)
+        cells = [cell_fn(k) for k in mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()),
+                                                             float(lo.max()))]
+        lines = [p[2:4] for p in _bridges(None, frame, pre.elev).parts(cells, box)]
+        lines += [p[2:4] for p in tunnels.parts(cells, box)] + [p[2:4] for p in tunnels.open_parts(cells, box)]
+    except Exception as e:
+        log.info("road geotile %d_%d: its decks' heights at its border cannot be told (%s: %s)", gx, gy,
+                 type(e).__name__, e)
+        return None
+    out = []
+    for xy, z in lines:
+        p, z = np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)
+        d = np.diff(p, axis=0)
+        for k in range(4):
+            a, e = quad[k], quad[(k + 1) % 4] - quad[k]
+            den = d[:, 0] * e[1] - d[:, 1] * e[0]
+            w = a - p[:-1]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t = (w[:, 0] * e[1] - w[:, 1] * e[0]) / den
+                u = (w[:, 0] * d[:, 1] - w[:, 1] * d[:, 0]) / den
+            for i in np.flatnonzero((t >= 0) & (t <= 1) & (u >= 0) & (u <= 1)):
+                out.append((*(p[i] + t[i] * d[i]).tolist(), float(z[i] + t[i] * (z[i + 1] - z[i]))))
+    return out
+
+
+EDGE_NEAR_M = 1.0           # m two crossings of a tile's border may be apart to be the same line's
+
+
+def edges_off(had, now):
+    """How far (m, the largest) the decks at a tile's border lie from where the version shown had them (deck_edges);
+    inf when one is unknown, or a deck is in one alone."""
+    if had is None or now is None:
+        return math.inf
+    off = 0.0
+    for a, b in ((had, now), (now, had)):
+        for x, y, z in a:
+            dz = [abs(z - q[2]) for q in b if math.hypot(x - q[0], y - q[1]) <= EDGE_NEAR_M]
+            off = max(off, min(dz) if dz else math.inf)
+    return off
+
+
 def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
     """The revisit key of an anchor's skin of the geotile whose content has key ckey (_geo_skin); winter's roads
     (snowroad.skin_key of the wear's "snow": nothing without it) last."""
@@ -4192,12 +4287,14 @@ def _publish_skin(private, out_dir, vfs_dir, names, info, follow):
 
 def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
               gas_stations, buried=0.0, lamp_region=None, country=None, content=True, skin=True, exact=None, pole_profile=None,
-              de_junctions=False, towns_on=False, wear=None, deck_follow=None):
+              de_junctions=False, towns_on=False, wear=None, deck_follow=None, fit=None):
     """earthd.Server.build_roads_geo here (road-tile pool): geotile (gx, gy)'s content (content: built in its own
     frame, or from the revisit cache; gzoom its DEM zoom, the rules its own place's), anchor aid's skin (skin) and its
     parts' exact variants for that anchor (exact: {what: {pivot}}, or "auto": those of the content built here that its
     rigid placement would leave off, roads.geo_exact_auto). Returns {"content": (vfs path, chunks, info,
-    fuel pads) or None, "skin": (vfs path, info) or None, "exact": {what: vfs path}, "stages": {...}}."""
+    fuel pads) or None, "skin": (vfs path, info) or None, "exact": {what: vfs path}, "stages": {...}}. fit: the
+    blocks the game has, for a tile it has built short: "ground_off" (ground_off), and "deck_edges" with it and with
+    every short tile."""
     watch = _stack_watch(f"road geotile {gx}_{gy}")
     chk = _abandon_check(out_dir, aid)      # (given up once a teleport leaves aid: pools.Abandoned)
     chk.__enter__()
@@ -4295,6 +4392,13 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
                 out["skin"] = _publish_skin(private, out_dir, vfs_dir, names, out["skin"][1], follow)
         out["time"] = {"content_s": t1 - t0, "content_cpu": c1 - c0, "skin_s": t2 - t1, "skin_cpu": c2 - c1,
                        "exact_s": time.perf_counter() - t2}
+        c3 = time.process_time()
+        if fit or out.get("exact_short") or any((out[w][i] or {}).get("complete") is False
+                                                for w, i in (("content", 2), ("skin", 1)) if out[w] is not None):
+            out["deck_edges"] = deck_edges(aid, lat, lon, zoom, gx, gy)     # (where a neighbour goes on from it)
+        if fit:                         # (short again or whole: its plans may be whole before its skin is)
+            out["ground_off"] = ground_off(aid, lat, lon, zoom, gx, gy, q, fit, os.path.abspath(out_dir))
+        out["time"]["fit_cpu"] = time.process_time() - c3
         return out
     finally:
         workspace.close()

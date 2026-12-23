@@ -1122,6 +1122,61 @@ class ReviewTest(unittest.TestCase):
         self._deliver(tracker, got)
         self.assertEqual(tracker.shorts[key], 1)
 
+    def test_whole_tile_on_other_ground_is_kept_back(self):
+        """A tile the game has short comes out whole: sent (msg.later) when the ground it was made for is that of the
+        block in use, else nothing is sent and it is not built again until another block is in use."""
+        import time
+        import roads
+        from unittest.mock import Mock
+        short, whole = self._tile(short=True), self._tile(short=False)
+        path, n, info, pads = whole["content"]
+        whole = dict(whole, content=(path, n, dict(info, h="moved"), pads))
+        tracker = roads.GeoTracker()
+        tracker.aid, tracker.frame = 1, self.frame
+
+        def deliver(res):
+            conn, fut = SimpleNamespace(send=Mock()), concurrent.futures.Future()
+            fut.set_result(res)
+            tracker._built(conn, 1, key, fut, True, True, None)
+            return [c.args[0] for c in conn.send.call_args_list]
+        key = self.tile.gx, self.tile.gy
+        self.assertFalse(any(m.get("later") for m in deliver(short)))
+        for off in (roads.GROUND_FIT_M + 0.01, 2.2, float("inf")):
+            self.assertEqual(deliver(dict(whole, ground_off=off)), [])
+            self.assertGreater(tracker.retry[key], time.monotonic() + 3600.0)
+            self.assertIs(tracker.info[key]["complete"], False)     # (what the game has)
+            tracker.ground_changed(2)
+            self.assertGreater(tracker.retry[key], time.monotonic(), "another anchor's block")
+            tracker.ground_changed(1)
+            self.assertLessEqual(tracker.retry[key], time.monotonic())
+            self.assertIn(key, tracker.redo)
+        # content whole and moved, the skin still short (fx3, Roanoke: sent 0.40 m off its ground): kept back as well,
+        # and built again after a short tile's wait
+        part = dict(whole, ground_off=0.40, skin=(whole["skin"][0], dict(whole["skin"][1], complete=False)))
+        self.assertEqual(deliver(part), [])
+        self.assertLess(tracker.retry[key], time.monotonic() + 200.0)
+        self.assertNotIn(key, tracker.ground_held)
+        self.assertEqual(deliver(dict(short, ground_off=0.40)), [])
+        # the ground under it the same in the next block: not built again, whatever else ends short waits
+        g = np.full((4, 4), 100.0)
+        self.assertEqual(deliver(dict(whole, ground_off=0.40, ground_seen=g)), [])
+        due = tracker.retry[key]
+        part_of = np.where(np.arange(16).reshape(4, 4) < 8, np.nan, g)
+        for now in (g, part_of, g + 0.008):
+            tracker.ground_changed(1, lambda ks, now=now: {k: now for k in ks})
+            self.assertFalse(tracker.end_short_wait(1, key))
+            self.assertEqual(tracker.retry[key], due)
+        tracker.ground_changed(1, lambda ks: {k: g + 0.3 for k in ks})
+        self.assertLessEqual(tracker.retry[key], time.monotonic())
+        sent = deliver(dict(whole, ground_off=0.008))
+        self.assertEqual([m["type"] for m in sent][:1], ["roads_tile"])
+        self.assertIs(sent[0].get("later"), True)
+        self.assertNotIn(key, tracker.shorts)
+        tracker._keep_ground(key, 1.0)
+        tracker._drop_tile(SimpleNamespace(send=Mock()), 1, key)
+        self.assertFalse(tracker.ground_held)
+        self.assertNotIn(key, tracker.retry)
+
     def test_dropped_short_tile_revisited_before_its_wait_is_built(self):
         """Codex tq205b r1 #2: a short tile the car leaves (the native scheduler drops it) and comes back to before its
         short wait ran out is built again at once on the revisit, through on_pose's scheduler, not held for up to
