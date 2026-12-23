@@ -1102,6 +1102,8 @@ function M.uiState()
   local w = ext('beamngEarth_weather')
   status.weather = w and w.statusLine and w.statusLine() or nil
   status.gravity = w and w.gravityLine and w.gravityLine() or nil
+  -- (the numbers of the gravity, cache and memory lines: the page says them in the player's language)
+  status.gravityInfo = w and w.gravityInfo and w.gravityInfo() or nil
   local la = package.loaded['beamngEarth/liveaudio']
   status.weatherSound = la and la.status().text or 'Pre-recorded'
   -- the live air traffic: its line and the consent version its box asks for
@@ -1126,12 +1128,12 @@ function M.uiState()
   cachePolls = cachePolls + 1
   if core and core.cacheQuery and cachePolls % M.CACHE_POLL == 1 then core.cacheQuery() end
   local c = core and core.cacheState and core.cacheState() or nil
-  status.cache = { line = M.cacheLine(c), clears = c and c.clears or 0, clearedBytes = c and c.clearedBytes or nil,
+  status.cache = { line = M.cacheLine(c), info = c, clears = c and c.clears or 0, clearedBytes = c and c.clearedBytes or nil,
     clearedText = c and c.clearedBytes and size(c.clearedBytes) or nil }
   -- the world server's memory and its limit (the server's 'memory' message), asked with the cache numbers
   if core and core.memoryQuery and cachePolls % M.CACHE_POLL == 1 then core.memoryQuery() end
   local mem = core and core.memoryState and core.memoryState() or nil
-  status.memory = { line = M.memoryLine(mem) }
+  status.memory = { line = M.memoryLine(mem), info = mem }
   -- the cache folder and the BeamMP launcher (the server's app_paths), asked with the cache numbers
   if core and core.appPath and cachePolls % M.CACHE_POLL == 1 then core.appPath() end
   status.paths = core and core.appPathState and core.appPathState() or nil
@@ -1749,8 +1751,40 @@ function M.mapControls(on)
   end
 end
 
+-- Esc on our map's screen: the game's own back (ui/menuManager navigationBack) sees it too, goes to the screen's
+-- backTarget 'play' and says so with onMenuToggled(false). With a menu, box or list open on the map (EarthMap.vue says so:
+-- mapBox) that Esc closes it alone: the map's screen is shown again (as the 3D map: map3d.lua). The page may have closed
+-- its box just before the hook: BOX_S. The map's hold on the game stays on meanwhile (closed: the page went in between).
+M.BOX_S = 0.4
+M.MAP_RESHOW_S = 0.25
+M._esc = { box = false, boxAt = -math.huge, route = nil, from = nil, movedAt = -math.huge, reshowAt = nil, closed = false }
+function M.mapBox(on)
+  M._esc.box, M._esc.boxAt = on == true, os.clock()
+end
+function M._escCancel()
+  local e = M._esc
+  e.reshowAt = nil
+  if e.closed then M.mapOpened(false) end
+end
+function M.onUiChangedState(toState)
+  local e = M._esc
+  if type(toState) ~= 'string' or toState == e.route then return end
+  e.route, e.from, e.movedAt = toState, e.route, os.clock()
+  if e.reshowAt and toState ~= 'play' and toState ~= M.MAP_ROUTE then M._escCancel() end     -- (another screen now)
+end
+function M.onMenuToggled(show)
+  local e = M._esc
+  if show or not mapOpen then return end
+  local fromOurs = e.route == M.MAP_ROUTE or (e.route == 'play' and e.from == M.MAP_ROUTE and os.clock() - e.movedAt < 1.0)
+  if not fromOurs or not (e.box or os.clock() - e.boxAt < M.BOX_S) then return end
+  e.box, e.boxAt, e.reshowAt = false, -math.huge, os.clock() + M.MAP_RESHOW_S
+end
+
 function M.mapOpened(on)
+  if not on and M._esc.reshowAt then M._esc.closed = true return end     -- (shown again in a moment)
+  M._esc.closed = false
   mapOpen = on and true or false
+  if mapOpen then mapPolledAt = os.clock() end
   M.mapControls(mapOpen)
 end
 function M.isMapOpen() return mapOpen end
@@ -1887,6 +1921,9 @@ end
 -- extensions.ui_router.navigate(routeName, params) instead of guihooks.trigger('ChangeState', ...)"; it exists in 0.39.4
 -- too); the old ChangeState only without it.
 function M.navigate(state)
+  if M._esc.reshowAt then
+    if state == M.MAP_ROUTE then M._esc.reshowAt = nil else M._escCancel() end
+  end
   local r = rawget(_G, 'ui_router')
   local own = state == M.MAP_ROUTE or state == M.SETTINGS_ROUTE or state == M.WELCOME_ROUTE or state == M.MAP3D_ROUTE
   if own and not M.routeReady(state) then
@@ -2076,9 +2113,10 @@ local function keepMapMenuActions()
 end
 
 -- Our map's hold on the controls let go (the map is not open any more, or its close never came: MAP_LOST_S).
--- (also the map's own pause: it holds without the controls when the stock big map mode is missing)
+-- (also the map's own pause, and the note that it is open: both without the controls when the stock big map mode is missing)
 local function releaseMap(why)
-  if not mapCtl and not mapPaused then return end
+  M._esc.reshowAt, M._esc.closed, M._esc.box = nil, false, false
+  if not mapCtl and not mapPaused and not mapOpen then return end
   log('W', 'beamngEarth', 'map controls given back: ' .. why)
   mapOpen = false
   if mapCtl then M.mapControls(false) else M.mapHold(false) end
@@ -2090,7 +2128,8 @@ function M.onUpdate(dtReal)
     if lampSaveIn <= 0 then M.commit() end
   end
   if mapOpen then keepMapMenuActions() end
-  if (mapCtl or mapPaused) and mapPolledAt and os.clock() - mapPolledAt > M.MAP_LOST_S then
+  if M._esc.reshowAt and os.clock() >= M._esc.reshowAt then M.navigate(M.MAP_ROUTE) end
+  if (mapCtl or mapPaused or mapOpen) and mapPolledAt and os.clock() - mapPolledAt > M.MAP_LOST_S then
     releaseMap(string.format('the map has not asked for %.0f s', os.clock() - mapPolledAt))
   end
   if feedbackQ then
@@ -2111,6 +2150,7 @@ end
 -- (a page asked for in a level is not wanted after it)
 function M.onClientEndMission()
   waitingPage, waitingWelcome, welcomeAt = nil, nil, nil
+  M._escCancel()
 end
 
 -- other extensions (sky, dev) may load after this one: apply again once the level runs

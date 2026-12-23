@@ -12,6 +12,14 @@ T.check(sb.compose({ place = 'Monaco', region = 'Monaco', country = 'Monaco' }) 
 T.check(sb.loadingLine('Far field loading: 150/433 tiles') == 'Loading 150/433', 'far field loading')
 T.check(sb.loadingLine('Preparing terrain at 39.1, -76.2 ...') == 'Building terrain', 'a teleport')
 T.check(sb.loadingLine('Far field ready (433 tiles)') == nil, 'ready: no loading part')
+do   -- in the player's language
+  local i18n = require('beamngEarth/i18n')
+  local t = i18n.t
+  i18n.t = function(key, p) return key .. (p and (' ' .. p.done .. ' ' .. p.total) or '') end
+  T.check(sb.loadingLine('Far field loading: 150/433 tiles') == 'hud.loading.tiles 150 433', 'the loading text from the catalog')
+  T.check(sb.loadingLine('Building terrain') == 'hud.loading.terrain', 'the terrain text from the catalog')
+  i18n.t = t
+end
 -- the loading line is its own row (the user, 2026-10-23): the location row never carries it
 T.check(sb.loading('Anchor #3', 'Loading 40%  |  trees 2/9') == 'Loading 40%  |  trees 2/9', 'the loading row: the line given')
 T.check(sb.loading('Anchor #3', false) == '', 'no load: no loading row')

@@ -167,7 +167,7 @@
     </BngRow>
 
     <!-- Developer: the overlay presets (session only) -->
-    <div v-if="category.devPresets" class="earth-presets">
+    <div v-if="category.devPresets" class="earth-presets is-dev">
       <BngButton
         v-for="p in devPresets"
         :key="p.id"
@@ -286,6 +286,8 @@ function applyNumber(item) {
   gap: 0.5em;
   padding: 0.25em 0 0.5em;
 }
+
+.earth-presets.is-dev { grid-template-columns: repeat(auto-fit, minmax(7.5em, 1fr)); }     /* (longer words: "Ladevorgänge") */
 
 .earth-value { color: var(--bng-cool-gray-200, #ccc); text-align: right; }
 

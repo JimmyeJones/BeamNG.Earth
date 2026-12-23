@@ -56,9 +56,9 @@ export const settingsSchema = [
         options: [ { label: "settings.option.low", value: "low" }, { label: "settings.option.medium", value: "medium" }, { label: "settings.option.high", value: "high" } ] },
       { id: "nightLights", type: "select", default: "normal", name: "settings.item.nightLights.name", desc: "settings.item.nightLights.desc",
         options: [ { label: "settings.option.few", value: "few" }, { label: "settings.option.normal", value: "normal" }, { label: "settings.option.many", value: "many" } ] },
-      { id: "streetLampBrightness", type: "float", min: 0, max: 100, step: 1, default: 100, name: "Street lamp brightness (%)", desc: "Light cast onto the road by street lamps." },
-      { id: "streetLampGlow", type: "float", min: 0, max: 100, step: 1, default: 100, name: "Street lamp glow (%)", desc: "Glow from lamp lenses, lantern glass and distant halos." },
-      { id: "streetLampBeam", type: "float", min: 50, max: 150, step: 5, default: 100, name: "Street lamp beam width (%)", desc: "Width of the illuminated patch under each lamp. 100% uses its original beam angles." },
+      { id: "streetLampBrightness", type: "float", min: 0, max: 100, step: 1, default: 100, name: "settings.item.streetLampBrightness.name", desc: "settings.item.streetLampBrightness.desc" },
+      { id: "streetLampGlow", type: "float", min: 0, max: 100, step: 1, default: 100, name: "settings.item.streetLampGlow.name", desc: "settings.item.streetLampGlow.desc" },
+      { id: "streetLampBeam", type: "float", min: 50, max: 150, step: 5, default: 100, name: "settings.item.streetLampBeam.name", desc: "settings.item.streetLampBeam.desc" },
       { id: "roadDetail", type: "select", default: "full", name: "settings.item.roadDetail.name", desc: "settings.item.roadDetail.desc",
         options: [ { label: "settings.option.off", value: "off" }, { label: "settings.option.basic", value: "basic" }, { label: "settings.option.full", value: "full" } ] },
       { id: "distantTraffic", type: "bool", default: false, name: "settings.item.distantTraffic.name", desc: "settings.item.distantTraffic.desc" },
@@ -454,10 +454,19 @@ settingsSchema.forEach(cat => {
   cat.items.forEach(item => { if (item.default !== undefined && !item.virtual) defaultSettings[item.id] = item.default })
 })
 
+// (net.lua's states; an unknown one as it came)
+function connectionWord(state) {
+  if (state === "connected") return t("settings.connection.connected")
+  if (state === "connecting") return t("settings.connection.connecting")
+  if (state === "checking") return t("settings.connection.checking")
+  if (state === "disconnected") return t("settings.connection.disconnected")
+  return state
+}
+
 export const connectionText = computed(() => {
   const s = status.value
   if (!s.connection) return t('settings.modUnavailable')
-  let label = s.connection
+  let label = connectionWord(s.connection)
   if (s.session) label += " (" + t('settings.connectionSession', { id: s.session }) + ")"
   if (s.lastError) label += ` - ${s.lastError}`
   return label
@@ -545,6 +554,41 @@ function weatherSoundText(text) {
   return text
 }
 
+// The memory, cache and gravity lines, from the numbers settings.lua sends (uiState). bytes: decimal units, as the cap.
+function bytes(b, whole) {
+  if (b < 0.1e9) return `${number(Math.round(b / 1e6))} MB`
+  const gb = Math.round(b / 1e8) / 10
+  return `${number(gb, whole && Number.isInteger(gb) ? 0 : 1)} GB`
+}
+export function memoryText(m) {
+  if (!m || typeof m !== "object") return t("settings.serverNoInfo")
+  const gb = mb => `${number((Number(mb) || 0) / 1024, 1)} GB`
+  const p = { used: gb(m.usedMB), limit: gb(m.limitMB), processes: Number(m.processes) || 0 }
+  const out = [Number(m.setting) > 0 ? t("settings.memory.used", p) : t("settings.memory.usedAuto", p)]
+  if (m.effMB > 0 && m.effMB < (Number(m.limitMB) || 0) - 1) out.push(t("settings.memory.lowered", { size: gb(m.effMB) }))
+  if (m.tooLow) out.push(t("settings.memory.tooLow"))
+  if (m.restart) out.push(t("settings.memory.restart"))
+  return out.join("; ")
+}
+export function cacheText(c) {
+  if (!c || typeof c !== "object") return t("settings.serverNoInfo")
+  const used = bytes(Number(c.usedBytes) || 0), files = Number(c.files) || 0
+  if (!c.ready) return t("settings.cache.counting", { used })
+  if (!c.managed) return t("settings.cache.newer", { used, files })
+  const out = [c.capBytes > 0 ? t("settings.cache.used", { used, cap: bytes(c.capBytes, true), files })
+    : t("settings.cache.unlimited", { used, files })]
+  if (c.pinnedBytes > 0) out.push(t("settings.cache.pinned", { size: bytes(c.pinnedBytes) }))
+  return out.join("; ")
+}
+export function gravityText(g) {
+  if (!g || typeof g !== "object") return "-"
+  if (g.off) return t("settings.gravity.off", { gravity: number(g.default, 5) })
+  const source = g.source === "egm2008" ? t("settings.gravity.egm2008")
+    : g.source === "latitude" ? t("settings.gravity.latitude") : t("settings.gravity.normal")
+  return typeof g.value === "number" ? t("settings.gravity.value", { gravity: number(g.value, 5), source })
+    : t("settings.gravity.notSet", { source })
+}
+
 export function infoValue(item) {
   const s = status.value
   if (item.id === "connection") return connectionText.value
@@ -555,14 +599,14 @@ export function infoValue(item) {
   if (item.id === "weatherSounds") return t("settings.weatherSound.credits")
   if (item.id === "credits") return s.credits || "-"
   if (item.id === "weather" || item.id === "weatherNow") return s.weather || "-"
-  if (item.id === "gravity") return s.gravity || "-"
+  if (item.id === "gravity") return gravityText(s.gravityInfo)
   if (item.id === "airTrafficNow") {
     const message = s.airTrafficMessage
     return message?.key ? t(message.key, message.params) : s.airTraffic || t("settings.option.off")
   }
   if (item.id === "airTrafficCredit") return t("settings.airTraffic.credits")
-  if (item.id === "cacheUsage") return (s.cache && s.cache.line) || "-"
-  if (item.id === "memoryUsage") return (s.memory && s.memory.line) || "-"
+  if (item.id === "cacheUsage") return s.cache ? cacheText(s.cache.info) : "-"
+  if (item.id === "memoryUsage") return s.memory ? memoryText(s.memory.info) : "-"
   return ""
 }
 

@@ -18,7 +18,7 @@ Date.now = () => now
 // ---- the map: the pre-cache box open, over a picked area (selecting) or along the GPS route (not selecting)
 {
   const vue = read(MOD + "EarthMap.vue")
-  const body = cut(vue, "function padSelect()", "// X and Y: as the menus get them") + cut(vue, "function onEscape()", "function measure()")
+  const body = cut(vue, "function padSelect()", "// X and Y: as the menus get them") + cut(vue, "function onEscape()", "// The bars:")
   const make = o => {
     const did = []
     const say = name => (...a) => { did.push(name) }
@@ -166,6 +166,57 @@ Date.now = () => now
   env.told(true)
   assert.match(sent[0], /setBox\(true\)/, "the game's own back is told")
   assert.match(read(MOD + "EarthMap3d.vue"), /@keydown\.esc\.stop="onEscape"/)
+}
+
+// ---- the 2D map: the game's own back is told whether something is open (settings.lua mapBox)
+{
+  const vue = read(MOD + "EarthMap.vue")
+  const code = cut(vue, "const boxOpen = ", "function onEscape()")
+  const sent = [], names = ["playersPanel", "ctx", "selecting", "areaAsk", "layersPanel", "target", "searching", "query", "categoriesOpen"]
+  const env = { ...Object.fromEntries(names.map(n => [n, ref(null)])), results: ref([]), embedded: false,
+    computed: f => ({ get value() { return f() } }), watch: (_c, f) => { env.told = f }, engineLua: s => sent.push(s) }
+  const box = new Function(...Object.keys(env), code + "\nreturn boxOpen")(...Object.values(env))
+  assert.equal(box.value, false)
+  for (const n of names) {
+    env[n].value = 1
+    assert.equal(box.value, true, n)
+    env[n].value = null
+  }
+  env.told(true)
+  assert.match(sent[0], /mapBox\(true\)/)
+  assert.match(cut(vue, "onUnmounted(() => {\n  clearInterval(pollTimer)", "})"), /keepView/)
+}
+
+// ---- a text put after another one keeps its space: the template compiler drops a space at the start of an element
+// ("1 h 30 minto next stop")
+for (const file of ["EarthMap.vue", "EarthMap3d.vue", "EarthAddons.vue", "EarthSettingsBody.vue", "EarthSettingsSide.vue"]) {
+  const html = read(MOD + file).split("<script setup>")[0]
+  for (const [all] of html.matchAll(/<(?:span|template)\b[^>]*[^/>]> +\{\{[^}]*/g)) {
+    if (!all.includes("detectedPick")) assert.fail(`${file}: ${all}`)       // (after a line break: its own space)
+  }
+}
+
+// ---- the settings page's memory, cache and gravity lines: from the numbers, in the page's language
+{
+  const code = cut(read(MOD + "earthSettingsStore.js"), "function bytes(", "export function infoValue(").replace(/^export /gm, "")
+  const en = JSON.parse(read(MOD + "locales/en.json"))
+  const t = (k, p) => { assert.ok(en[k], k); return en[k].replace(/\{(\w+)\}/g, (_, n) => p[n]) }
+  const { memoryText, cacheText, gravityText } = new Function("t", "number", code + "\nreturn { memoryText, cacheText, gravityText }")(
+    t, (n, d) => (d === undefined ? String(n) : n.toFixed(d)))
+  assert.equal(memoryText(undefined), "no information from the server")
+  assert.equal(memoryText({ usedMB: 2048, limitMB: 8192, effMB: 8192, setting: 0, processes: 6 }), "2.0 GB of 8.0 GB (Auto), 6 processes")
+  const m = memoryText({ usedMB: 2048, limitMB: 8192, effMB: 6144, setting: 8, processes: 6, tooLow: true, restart: true })
+  assert.match(m, /^2\.0 GB of 8\.0 GB, 6 .*Lowered to 6\.0 GB.*Too low.*Restart/)
+  const c = { usedBytes: 1.23e9, capBytes: 20e9, files: 7, ready: true, managed: true }
+  assert.equal(cacheText(c), "1.2 GB of 20 GB, 7 files")
+  assert.equal(cacheText({ ...c, usedBytes: 45e6, capBytes: 0 }), "45 MB, 7 files (no limit)")
+  assert.match(cacheText({ ...c, pinnedBytes: 1e9 }), /1\.0 GB in saved areas/)
+  assert.match(cacheText({ ...c, ready: false }), /counting/)
+  assert.match(cacheText({ ...c, managed: false }), /newer version/)
+  assert.equal(gravityText({ off: true, default: 9.81 }), "off (level default 9.81000 m/s²)")
+  assert.equal(gravityText({ value: 9.79812, source: "egm2008" }), "9.79812 m/s², EGM2008 (server)")
+  assert.match(gravityText({ source: "latitude" }), /^not set yet, normal by latitude/)
+  assert.equal(gravityText(undefined), "-")
 }
 
 // ---- the update's "Download page": through the server, as every GitHub link (the game's openWebBrowser refuses them)

@@ -467,15 +467,7 @@ function M.uiState()
     end
     s.place = table.concat(parts, ', ')
   end
-  -- the GPS route's state for the screen's buttons (gps.lua)
-  local okG, g = pcall(function() return require('beamngEarth/gps').status() end)
-  if okG and g then
-    local txt = g.planning and 'Planning the route...' or g.routeError and ('No route: ' .. tostring(g.routeError)) or nil
-    if not txt and g.remaining then
-      txt = string.format('%s%.1f mi to go', g.name and g.name ~= '' and (g.name .. ': ') or '', g.remaining / 1609.344)
-    end
-    s.gps = {text = txt or (g.name ~= '' and g.name) or 'Route set'}
-  end
+  -- (the GPS route: the screen takes it from settings.uiMapState, as the 2D map)
   return s
 end
 
