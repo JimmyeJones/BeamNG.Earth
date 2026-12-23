@@ -407,7 +407,8 @@ class OverCrossedTest(unittest.TestCase):
     def run_over(self, levels=(1.0, 1.0, 1.0), **kw):
         a = dict(solved=self.solved, apart={(0, 2), (2, 0)}, ends=self.ends)
         a.update(kw)
-        return roads._over_crossed(self.lines, self.zs, a["solved"], [8.0] * len(self.lines), list(levels), a["apart"],
+        return roads._over_crossed(self.lines, self.zs, a["solved"], [8.0] * len(self.lines),
+                                   list(levels) + [1.0] * (len(self.lines) - len(levels)), a["apart"],
                                    a["ends"])
 
     def test_raised_over_the_one_it_crosses(self):
@@ -433,6 +434,39 @@ class OverCrossedTest(unittest.TestCase):
             self.solved = self.solved[:3] + [np.full(21, 25.0)]
             z = self.run_over((1.0, 1.0, 1.0, 2.0))[0]
             self.assertAlmostEqual(float(z.max()), 7.0 if gap is None else 5.0 + gap, places=6)
+
+    def test_not_up_into_a_deck_of_its_own_layer_over_it(self):
+        self.lines.append(np.c_[np.full(21, 6.0), np.arange(-40.0, 41.0, 4.0)])
+        self.ends = self.ends + [(6, 7)]
+        self.zs, self.solved = self.zs + [np.full(21, 10.5)], self.solved + [np.full(21, 19.0)]
+        z = self.run_over()[0]              # (was raised to 9.5 m, 1 m under it)
+        self.assertLessEqual(float(z.max()), 7.0 + 1e-9)
+
+    def test_over_a_raised_deck_at_its_new_height(self):
+        self.lines.append(np.c_[np.zeros(len(self.lines[0])), self.lines[0][:, 0]] + [30.0, 0.0])
+        self.lines[1] = self.lines[1] + [30.0, 0.0]
+        self.ends = self.ends + [(6, 7)]
+        n = len(self.lines[3])
+        self.zs, self.solved = self.zs + [np.full(n, 11.0)], self.solved + [np.full(n, 19.0)]
+        for flip in (False, True):          # (in whichever order the parts come)
+            o = [3, 1, 2, 0] if flip else [0, 1, 2, 3]
+            out = roads._over_crossed([self.lines[k] for k in o], [self.zs[k] for k in o], [self.solved[k] for k in o],
+                                      [8.0] * 4, [1.0] * 4, {(a, o.index(2)) for a in (o.index(0), o.index(3))},
+                                      [self.ends[k] for k in o])
+            low, high = out[o.index(0)], out[o.index(3)]
+            k = int(np.argmin(np.abs(self.lines[0][:, 0] - 30.0)))
+            self.assertGreaterEqual(float(high[len(high) // 2] - low[k]), roads.OBS_OVER_GAPS_M[-1] - 0.05)
+
+    def test_not_raised_off_the_deck_it_forks_from(self):
+        x = np.arange(0.0, 201.0, 4.0)
+        self.lines = [np.c_[x, np.zeros(len(x))], np.c_[np.full(21, 70.0), np.arange(-40.0, 41.0, 4.0)],
+                      np.c_[x, np.full(len(x), 100.0)], np.c_[x, x * 0.07]]      # (4 degrees apart: one surface for 110 m)
+        self.zs = [np.full(len(x), 7.0), np.full(21, 5.0), np.full(len(x), 25.0), np.full(len(x), 7.0)]
+        self.solved = [np.full(len(x), 13.0), self.zs[1], self.zs[2], np.full(len(x), 13.0)]
+        self.ends = [(0, 1), (2, 3), (4, 5), (0, 6)]
+        out = self.run_over()
+        both = self.lines[3][:, 1] < 7.0
+        self.assertLess(float(np.abs(out[0] - out[3])[both].max()), 0.31, "(was a wall of 2.5 m between the lanes)")
 
 
 @unittest.skipUnless(NATIVE, "earthfast deck_blend")
