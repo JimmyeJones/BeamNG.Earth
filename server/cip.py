@@ -246,43 +246,67 @@ class Reader(bnwt.Reader):
         self._heads = {}                    # cell -> its tile's section names (has_section)
 
     def _resolve(self, kind):
-        """The build in use (BNE_V2_CIP_BUILD, else latest.json of the release, else, without a network, the one on
-        disk), or Unavailable."""
+        """The build in use (BNE_V2_CIP_BUILD, else latest.json of the release, else, when that cannot be read, the one
+        on disk), or Unavailable. One for the whole run: the first process of the server to decide it decides for all
+        (pagesdata's session, as the weekly datasets' builds). Each process asking for itself, one failed request left
+        that process alone on an older build, its rails, lanes and stations another week's than its neighbours', its
+        plans under keys of their own."""
         if self.build:
             return self.build
+        import pagesdata
+        cache_dir = os.path.dirname(os.path.dirname(os.path.dirname(self.root)))    # (<cache>/mapdata/raw/cip)
+        ident = f"cip|{self.base}|{self.release}"
+        shared = pagesdata.session_dir(cache_dir) is not None and pagesdata.session_pinned(cache_dir) is None
+        if shared:
+            found, build = pagesdata.session_get(cache_dir, ident)
+            if found and build:
+                self.build = build
+                return build
         down = self._down
         if down is not None and time.monotonic() - down < bnwt.RETRY_S:
             raise bnwt.Unavailable("no CIP build known")
         rel = f"{self.base}/cip{FORMAT}/{self.release}/latest.json"
         try:
-            lp = bnwt._local_path(rel)
-            if lp is not None:
-                with open(lp, "rb") as f:
-                    b = f.read()
-            else:
-                b = self.fetcher.get(rel, kind=kind, lane=LANE).body
-            got = json.loads(b)
-            build = str(got["build"])
+            build = self._latest(kind)
         except Exception as e:      # (any: the sources as before)
             build = self._kept_build()
             if build is None:
                 self._down = time.monotonic()
                 raise bnwt.Unavailable(f"{rel}: {type(e).__name__}: {e}") from e
             log.info("cip: %s not read (%s: %s): build %s, on disk already", rel, type(e).__name__, e, build)
+        if shared:
+            build = pagesdata.session_put(cache_dir, ident, build, "cip")[0] or build
         self.build = build
         return build
 
+    def _latest(self, kind):
+        """The build latest.json of the release names (raises when it cannot be read)."""
+        rel = f"{self.base}/cip{FORMAT}/{self.release}/latest.json"
+        lp = bnwt._local_path(rel)
+        if lp is not None:
+            with open(lp, "rb") as f:
+                b = f.read()
+        else:
+            b = self.fetcher.get(rel, kind=kind, lane=LANE).body
+        return str(json.loads(b)["build"])
+
     def _kept_build(self):
-        """The build of this release whose index was read last and is on disk, or None. Only latest.json names the
-        build, and it is not kept: without this an offline session threw away every cell it had (visited places without
-        roads and buildings once anything was built again)."""
+        """The build of this release whose index was read last and is on disk, made by this code (code_inputs: another
+        would be refused for the whole run), or None. Only latest.json names the build, and it is not kept: without this
+        an offline session threw away every cell it had (visited places without roads and buildings once anything was
+        built again)."""
+        mine = code_inputs(self.release)
         kept = []
         try:
             root = os.path.join(self.root, self.release)
             for d in os.listdir(root):
+                path = os.path.join(root, d, ARCHIVE, "index.json")
                 try:
-                    kept.append((os.path.getmtime(os.path.join(root, d, ARCHIVE, "index.json")), d))
-                except OSError:
+                    with open(path, "rb") as f:
+                        m = json.loads(f.read())
+                    if m["build"] == d and m["inputs"]["code"] == mine:
+                        kept.append((os.path.getmtime(path), d))
+                except (OSError, ValueError, KeyError, TypeError):
                     pass
         except OSError:
             pass
