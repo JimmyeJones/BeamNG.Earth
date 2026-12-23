@@ -76,6 +76,29 @@ class TrimToEdgeTest(unittest.TestCase):
         self.assertLess(a, 5.01)
 
 
+class GirdersInTest(unittest.TestCase):
+    """The outer girders of a deck cut back beside a ramp hung past its slab, 1.4 m over the ramp's lane (Houston)."""
+
+    def low(self):
+        x = np.arange(0.0, 101.0, 4.0)
+        a = deck("a", 30.0, np.c_[x, np.zeros(len(x)), np.full(len(x), 22.0)].tolist())[1]
+        n = x[x <= 40.0]
+        b = deck("b", 13.0, np.c_[n, np.full(len(n), -14.0), np.full(len(n), 20.0)].tolist())[1]
+        with mock.patch.object(roadmesh.shells, "ON", False):
+            m = roadmesh.deck([a], (0.0, 0.0, 0.0), context=[b])
+        pts = np.asarray(m[0], np.float64)
+        cut = pts[(pts[:, 0] < 30.0) & (pts[:, 1] < 0.0)]
+        top, girder = cut[cut[:, 2] > 21.9], cut[cut[:, 2] < 20.9]
+        return float(top[:, 1].min()), float(girder[:, 1].min())
+
+    def test_inside_the_slab_where_it_is_cut(self):
+        edge, girder = self.low()
+        self.assertGreater(girder, edge)
+        with mock.patch.object(roadmesh, "GIRDERS_IN_ON", False):
+            edge, girder = self.low()
+            self.assertLess(girder, edge - 1.0)
+
+
 class PadBesideTest(unittest.TestCase):
     """The pad of an exit's fork lay 3.3 m into the carriageway of the other direction, its railing a wall along that
     one's left lane (Richmond's I-95, 37.53388, -77.42990)."""

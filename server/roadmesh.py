@@ -2378,6 +2378,10 @@ DECK_SIDE = "bne_bridge_concrete"  # the slab, girders, parapets, piers and tunn
 GIRDER_D = 1.0          # m of girders under the slab
 GIRDER_W = 0.6          # m wide each
 GIRDER_EVERY = 3.0      # m between girders across the deck
+# The girders keep to the deck where it is cut back beside another: placed by its usual width, the outer ones of a 31 m deck
+# in Houston hung past the slab's edge, a beam 1.4 m over the lane of the ramp beside it (29.726690, -95.467385,
+# 2026-12-23). BNE_GIRDERS_IN=off: as before
+GIRDERS_IN_ON = os.environ.get("BNE_GIRDERS_IN", "on") != "off"
 PARAPET_W = 0.45        # m: the slab reaches this far past the road's edge, a parapet on it ...
 PARAPET_H = 0.84        # ... this high over the road (a jersey barrier's: JERSEY_H)
 PARAPET_COVER_DZ = 2.0  # m: another deck's surface within this height at an edge point: no parapet there
@@ -2641,10 +2645,12 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
         if c.get("tunnel"):                     # a tunnel's floor: the slab alone
             continue
         # girders under the slab
-        half = float(np.median(dnp.hypot(lat[:, 0], lat[:, 1]))) / 2
+        hw = dnp.hypot(lat[:, 0], lat[:, 1]) / 2
+        half = float(np.median(hw))
+        room = np.where(hw < half - 0.05, np.maximum(hw - 0.6, 0.0), np.inf)[:, None] if GIRDERS_IN_ON else np.inf
         ng = max(2, int(round(2 * half / GIRDER_EVERY)))
         for off in np.linspace(-(half - 0.6), half - 0.6, ng):
-            mid = (left + right) / 2 + u * off
+            mid = (left + right) / 2 + u * np.clip(off, -room, room)
             gl, gr = mid + u * GIRDER_W / 2, mid - u * GIRDER_W / 2
             glz = active_field.at(gl) if active_field is not None else z
             grz = active_field.at(gr) if active_field is not None else z
