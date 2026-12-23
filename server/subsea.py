@@ -51,6 +51,28 @@ PIN_DROP_MAX_M = 0.25
 # steeper floor is RELAX's STEEP_GRADE, opt-in, and a network that needs it is left out as before.
 PORTAL_GRADE_MAX = .10
 PORTAL_GRADES = (.09, PORTAL_GRADE_MAX)
+# The last resort (BNE_SUBSEA_LAST=off: such a network is left out, as before): a network no stage above solves is solved
+# with its floor allowed over what bounds it, near its portals only, by what leaving them at the first of LAST_STAGES
+# that fits asks: (the reach's grade through the network from every portal, the floor's own grade limit, its curve limit
+# (K), m over the dry ground at most, m over the bed at most). A tunnel newer than the elevation: the Midtown Tunnel's
+# 2016 bore between Norfolk and Portsmouth, its Norfolk portal at 0.1 m on an elevation from before its approach was dug,
+# the ground 0.7 m lower 4 m inside, the river 76 m in: 18 % asked, the westbound bore left out and US 58 ended at the
+# bank (2026-12-22). Its floor runs on a low fill there; what of it lies under water without the soil of a tube over it
+# is a box (Floors.resort: roads.TunnelProfiles._solve), never an open road under water. A floor higher over a bed than the
+# last stage's is no tunnel but a bridge: left out.
+LAST_ON = os.environ.get("BNE_SUBSEA_LAST", "on").strip().lower() not in ("0", "off", "false", "no")
+LAST_STAGES = ((YIELD_GRADE, GRADE, 20., 1., 0.), (YIELD_GRADE, .10, 10., 2., 2.), (.03, .10, 5., math.inf, 5.))
+
+
+class Floors(dict):
+    """The floors (profiles' first answer) of a network not solved whole on its bounds. resort: the part keys LAST_STAGES
+    solved; apart: its bores were solved each on its own (_apart)."""
+
+    def __init__(self, floors, resort=(), apart=False):
+        super().__init__(floors)
+        self.resort, self.apart = frozenset(resort), apart
+
+
 # A portal pins its floor to the raw elevation there, unless the roads' own graded surface meeting it (owner.ends: the
 # road plans alone, as a dry tunnel's ends) lies more than PIN_ROAD_M from it: then the elevation holds something the
 # road does not run on (a plaza's structure, a deck over the mouth), and the floor is pinned to the road. The Detroit-
@@ -240,14 +262,15 @@ _failure_counts = Counter()
 _failure_lock = threading.Lock()
 
 
-def _final(owner, points, why):
+def _final(owner, points, why=None):
     """Is the network's shape final: its resolve (roads.TunnelProfiles._resolve) read the map cell at every loose end
     without reaching its limit of cells, and the cells at these chain ends (points, owner's frame) among them? Then
     the map holds no continuation, and waiting for one made the cell's plans short on EVERY visit: a 26 m covered
     ramp onto a Hudson pier (one end over the water, nothing mapped beyond) kept Times Square's map cell from ever
     being kept, and with it every terrain block and road geotile round it (a warm revisit's graded block 38 s,
     2026-11-13). Never while anything the solve read so far was short (revisit.scope_short: a map cell whose read
-    failed is in the resolve's cells all the same; a ground or water source that fell back). Logged once a network."""
+    failed is in the resolve's cells all the same; a ground or water source that fell back). Logged once a network (why;
+    None: asked only)."""
     import mapcells
     import revisit
     import roads
@@ -262,6 +285,8 @@ def _final(owner, points, why):
     cells = {str(mapcells.cell_of(float(a), float(b))) for a, b in zip(np.asarray(la), np.asarray(lo))}
     if not cells <= set(read):
         return False
+    if why is None:
+        return True
     said = owner.__dict__.setdefault("_subsea_final", set())
     key = (why, tuple(sorted(cells)), round(float(la[0]), 4), round(float(lo[0]), 4))
     if key not in said:
@@ -277,10 +302,76 @@ def profiles(owner, comp, pool, ground=None):
     portal's side), LEFT_OUT, or None (awaiting).
     ground: the network's ground roads ({(fid, "g"): [lines]}, roads.TunnelProfiles._resolve), for the approaches."""
     try:
-        return _profiles(owner, comp, pool, ground)
+        got = _profiles(owner, comp, pool, ground)
+        if LAST_ON and (got is None or got == LEFT_OUT):
+            got = _apart(owner, comp, pool, ground, got)
+        return got
     except (ValueError, RuntimeError, OSError) as e:
         log.warning("subsea inputs/solver unavailable: %s", e)
         return None
+
+
+def _apart(owner, comp, pool, ground, whole):
+    """profiles' answer for a gathered network (comp) that was not solved (whole: LEFT_OUT, or None while it awaits more
+    of the map): its parts that share no end are bores of their own (the resolver gathers bores beside each other), each
+    such group solved alone, so that one that cannot be built does not take its neighbours with it (Boston's I-93, a 72
+    part network left out for one stub in it). whole where none is solved; with some still awaiting a fault: what is
+    built now is not kept."""
+    import revisit
+    groups = {}                 # end -> its group's representative end
+    def root(a):
+        while groups.setdefault(a, a) != a:
+            a = groups[a]
+        return a
+    keys = [k for k in sorted(comp) if len(pool[k][1]) >= 2]
+    ends = {k: (node(pool[k][1][0]), node(pool[k][1][-1])) for k in keys}
+    for a, b in ends.values():
+        groups[root(a)] = root(b)
+    parts = {}
+    for k in keys:
+        parts.setdefault(root(ends[k][0]), []).append(k)
+    if len(parts) < 2:
+        return whole
+    floors, membership, resort, waits = {}, {}, set(), False
+    for ks in parts.values():
+        got = _profiles(owner, ks, pool, None)      # (no ground: the approaches' rows are a whole network's)
+        if got is None:
+            waits = True
+            continue
+        resort |= getattr(got[0], "resort", frozenset())
+        floors.update(got[0])
+        membership.update(got[1])
+    if not floors:
+        return whole
+    if waits:
+        revisit.fault()
+    return Floors(floors, resort, True), membership
+
+
+def _reach(chains, active, ends, pins, grade):
+    """Per active chain the lowest line its floor can be asked to be under: from the portals pinned (pins: {(chain, at):
+    height}) down at grade along the network, through its joints, the highest of them at every sample."""
+    at_node = {}
+    for (i, at), z in pins.items():
+        n = node(chains[i]["xy"][at])
+        at_node[n] = max(z, at_node.get(n, -math.inf))
+    for _ in range(len(active)):
+        moved = False
+        for i in active:
+            a, b = (node(chains[i]["xy"][at]) for at in (0, -1))
+            fall = grade * float(chains[i]["s"][-1])
+            for p, q in ((a, b), (b, a)):
+                z = at_node.get(p, -math.inf) - fall
+                if (z > at_node.get(q, -math.inf)) and len(ends[q]) > 1:
+                    at_node[q], moved = z, True
+        if not moved:
+            break
+    out = []
+    for i in active:
+        s = chains[i]["s"]
+        a, b = (at_node.get(node(chains[i]["xy"][at]), -math.inf) for at in (0, -1))
+        out.append(np.maximum(a - grade * s, b - grade * (s[-1] - s)))
+    return out
 
 
 def _survey(owner, c, s, wet, t, w, upper):
@@ -554,7 +645,10 @@ def _profiles(owner, comp, pool, roads_ground=None):
             offset += ss[-1]
         xy = np.concatenate(pieces)
         arc = np.r_[0., np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-        if arc[-1] <= 0 or node(xy[0]) == node(xy[-1]):
+        # (a chain that ends where it starts is a loop inside the network: its two ends are one joint, tied below, and the
+        # network's portals are its other chains'. Boston's I-93 and I-90 under Fort Point Channel, 72 parts with one such
+        # loop, were all left out for it)
+        if arc[-1] <= 0 or (node(xy[0]) == node(xy[-1]) and not (LAST_ON and len(sequences) > 1)):
             if _final(owner, xy[[0, -1]], "a chain without portals (a loop)"):
                 return LEFT_OUT
             log.warning("subsea chain has no identifiable portals")
@@ -675,7 +769,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
     # cannot be solved, to the raw elevation as before: such a network is never lost to the road pins.
     ok = lambda info: info["converged"] and info["feasible"]
 
-    def staged(pin):
+    def staged(pin, resort=False):
         targets, weights, lowers, uppers, reaches, params, yields, drops = [], [], [], [], [], [], [], []
         for i in active:
             c = chains[i]; s = c["s"]; wet = c["wet"]
@@ -731,6 +825,29 @@ def _profiles(owner, comp, pool, roads_ground=None):
                 pack(targets) if tg is None else tg, pack(weights) if wt is None else wt, pack(lo), up, offsets,
                 np.asarray(prm, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)),
                 carriageways.ROUNDS, math.inf)
+        if resort:
+            pins = {(i, at): float(chains[i][pin][0 if at == 0 else 1]) for i in active for at in (0, -1)
+                    if np.isfinite(lowers[local[i]][at])}
+            for reach_grade, grade, curve, over_dry, over_bed in LAST_STAGES:
+                up = []
+                for i, y, r in zip(active, yields, _reach(chains, active, ends, pins, reach_grade)):
+                    c = chains[i]
+                    up.append(np.maximum(y, np.minimum(r, c["ground"] + np.where(c["wet"], over_bed, over_dry))))
+                    for at in (0, -1):
+                        if (i, at) in pins:
+                            up[-1][at] = pins[(i, at)]
+                z, info = solve(pack(up), [[grade, curve] + p[2:] for p in params])
+                if ok(info):
+                    log.info("subsea profile at %s solved as a last resort: up to %.0f %%, its floor over the ground or "
+                             "the bed near its portals by up to %.1f m", chains[active[0]]["name"] or "an unnamed tunnel",
+                             100. * grade, max(0., float(np.max(np.asarray(z) - pack([chains[i]["ground"] for i in active])))))
+                    break
+                if info["timed_out"] or not info["infeasible"]:
+                    break
+            if ok(info):
+                z, info = _flat_floors(z, info, solve, last, [chains[i]["wet"] for i in active], offsets, pack(targets),
+                                       pack(weights), chains[active[0]]["name"])
+            return z, info
         z, info = solve(pack(uppers))
         if not ok(info) and info["infeasible"] and not info["timed_out"]:
             up = pack(yields)
@@ -786,6 +903,13 @@ def _profiles(owner, comp, pool, roads_ground=None):
         return z
     if not ok(info) and any(not np.array_equal(chains[i]["road_portal"], chains[i]["portal"]) for i in active):
         z, info = staged("portal")
+    resort = False
+    # (only where the map holds no more of it: a network whose continuation is not read yet awaits it, as below)
+    if LAST_ON and not ok(info) and info["status"] in _FINAL_SOLVE_STATUSES and info["infeasible"] \
+            and not info["timed_out"] and _final(owner, [c["xy"][e] for c in chains for e in (0, -1)]):
+        z2, info2 = staged("road_portal", resort=True)
+        if ok(info2):
+            z, info, resort = z2, info2, True
     if not ok(info):
         status = info["status"]
         with _failure_lock:
@@ -803,4 +927,4 @@ def _profiles(owner, comp, pool, roads_ground=None):
         if i in local:
             j = local[i]
             result[k] = dnp.interp(s, chains[i]["s"], z[offsets[j]:offsets[j + 1]])
-    return result, membership
+    return (Floors(result, result) if resort else result), membership

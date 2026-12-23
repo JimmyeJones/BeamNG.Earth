@@ -2233,6 +2233,13 @@ class ApproachPlansTest(unittest.TestCase):
         level = grading.Plan(service.xy.copy(), np.full(len(sx), -3.0), 4.0, road_half=3.0)
         level.rank = 102
         self.assertIs(grading._Planner._approach_yield([("level", level)], [trench], set())[0][1], level)
+        # (a last resort bore's trench, its own limit: cut back at 1 m too, kept within it)
+        out = grading._Planner._approach_yield([("level", level)], [trench + (grading.APPROACH_YIELD_LAST_M,)], set())
+        self.assertLess(len(out[0][1].xy), len(level.xy))
+        near = grading.Plan(service.xy.copy(), np.full(len(sx), -3.8), 4.0, road_half=3.0)
+        near.rank = 102
+        self.assertIs(grading._Planner._approach_yield([("near", near)], [trench + (grading.APPROACH_YIELD_LAST_M,)],
+                                                       set())[0][1], near)
 
 
 class SideBandCarriagewayTest(unittest.TestCase):

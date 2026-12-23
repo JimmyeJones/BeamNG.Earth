@@ -140,6 +140,7 @@ class SubseaInfeasibleTest(unittest.TestCase):
             got = subsea.profiles(owner, sorted(pool), pool)
         return got, b
 
+    @mock.patch.object(subsea, "LAST_ON", False)
     def test_final_once_every_end_cell_is_read(self):
         got, b = self.solve(_bore_owner({self.cell}, self.ground, self.wet))
         self.assertIs(got, subsea.LEFT_OUT)
@@ -339,8 +340,62 @@ class SubseaInfeasibleTest(unittest.TestCase):
         z = got[0][("f", 1)]
         self.assertAlmostEqual(float(z[-1]), 3.0, places=3)
 
+    def test_a_portal_newer_than_the_elevation_is_solved_as_a_last_resort(self):
+        # (the Midtown Tunnel's 2016 bore, Norfolk: its portal on an elevation from before its approach was dug, the
+        # ground 0.75 m lower 4 m inside, the river 76 m in: left out, US 58 ended at the bank, 2026-12-22)
+        n = 321
+        line = np.c_[np.linspace(0.0, 1280.0, n), np.zeros(n)]
+        pool = {("f", 1): (types.SimpleNamespace(width=14.0), line, None, 0, n)}
+        ground = lambda x: np.where(x < 1.0, 0.1, np.where(x < 76.0, -0.65 - 0.012 * x, np.where(x < 950.0, -4.4, 1.5)))
+        wet = lambda x: (x > 76.0) & (x < 950.0)
+        with mock.patch.object(subsea, "LAST_ON", False):
+            got, _ = self.solve(_bore_owner({self.cell}, ground, wet), pool)
+            self.assertIs(got, subsea.LEFT_OUT)
+        got, b = self.solve(_bore_owner({self.cell}, ground, wet), pool)
+        self.assertTrue(b.complete)
+        self.assertEqual(got[0].resort, {("f", 1)})
+        z, x = got[0][("f", 1)], line[:, 0]
+        self.assertAlmostEqual(float(z[0]), 0.1, places=3)
+        self.assertAlmostEqual(float(z[-1]), 1.5, places=3)
+        self.assertLessEqual(float(np.abs(np.diff(z) / np.diff(x)).max()), subsea.GRADE + 1e-3)
+        self.assertLessEqual(float((z - ground(x)).max()), 1.0)
+        self.assertLessEqual(float((z - ground(x))[(x > 260.0) & (x < 780.0)].max()), -subsea.COVER + 0.05)
+
+    def test_a_solved_network_is_none_of_the_last_resort(self):
+        pool = _bore(1000.0)
+        wet = lambda x: (x > 300.0) & (x < 700.0)
+        got, _ = self.solve(_bore_owner({self.cell}, self.ground, wet), pool)
+        self.assertNotIsInstance(got[0], subsea.Floors)
+
+    def test_a_bore_that_cannot_be_built_does_not_take_its_neighbour_with_it(self):
+        # (gathered with the bore beside it, no end shared)
+        spec = types.SimpleNamespace(width=7.0)
+        pool = {("f", 1): (spec, np.array([[0.0, 0.0], [1000.0, 0.0]]), None, 0, 2),
+                ("g", 1): (spec, np.array([[0.0, 30.0], [500.0, 30.0]]), None, 0, 2)}     # (ends under the water)
+        o = _bore_owner({self.cell}, self.ground, lambda x: (x > 300.0) & (x < 700.0))
+        got, b = self.solve(o, pool)
+        self.assertTrue(b.complete)
+        self.assertEqual(sorted(got[0]), [("f", 1)])
+        self.assertEqual(got[1], {("f", 1): True})
+        self.assertFalse(got[0].resort)
+
+    def test_a_loop_in_a_network_does_not_leave_it_out(self):
+        # (Boston's I-93: a loop hanging on one joint)
+        spec = types.SimpleNamespace(width=7.0)
+        ring = np.array([[500.0, 0.0], [600.0, 100.0], [500.0, 200.0], [400.0, 100.0], [500.0, 0.0]])
+        pool = {("a", 1): (spec, np.array([[0.0, 0.0], [500.0, 0.0]]), None, 0, 2),
+                ("b", 1): (spec, np.array([[500.0, 0.0], [1000.0, 0.0]]), None, 0, 2),
+                ("c", 1): (spec, ring, None, 0, 5)}
+        got, b = self.solve(_bore_owner({self.cell}, self.ground, lambda x: (x > 300.0) & (x < 700.0)), pool)
+        self.assertTrue(b.complete)
+        self.assertEqual(sorted(got[0]), sorted(pool))
+        at = float(got[0][("a", 1)][-1])
+        for z in (got[0][("b", 1)][0], got[0][("c", 1)][0], got[0][("c", 1)][-1]):
+            self.assertAlmostEqual(float(z), at, places=3)
+
+    @mock.patch.object(subsea, "LAST_ON", False)
     def test_a_dry_ground_under_a_portals_reach_is_final_by_default(self):
-        # (BNE_SUBSEA_RELAX off, the default: infeasible as it is, left out as today, no fault)
+        # (BNE_SUBSEA_RELAX off, the default, and no last resort: infeasible as it is, left out, no fault)
         old, subsea.RELAX = subsea.RELAX, False
         try:
             got, b = self.solve(*self._reach_case())
