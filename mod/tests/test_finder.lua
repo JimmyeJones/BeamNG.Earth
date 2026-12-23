@@ -79,6 +79,22 @@ F.nearest()
 T.check(msgs[#msgs] == 'Companion server not connected', 'not connected: ' .. tostring(msgs[#msgs]))
 connected = true
 
+-- the question lost before it went out (net.lua), or never answered: said, not silence
+sent, msgs = {}, {}
+F.nearest()
+F.onStations({ id = sent[1].id, items = {}, error = 'x', lost = true })
+T.check(msgs[#msgs] == 'No answer from the companion server', 'lost: ' .. tostring(msgs[#msgs]))
+msgs = {}
+F.nearest()
+clock = clock + F.NEAR_TIMEOUT_S - 1
+F.onUpdate(0.1)
+T.check(#msgs == 0, 'still waiting')
+clock = clock + 2
+F.onUpdate(0.1)
+T.check(#msgs == 1 and msgs[1] == 'No answer from the companion server', 'never answered: ' .. tostring(msgs[1]))
+F.onUpdate(0.1)
+T.check(#msgs == 1, 'said once')
+
 -- an answer nobody waits for (the world map's) is kept for take
 F.onStations({ id = 9999, items = { { lat = 1, lon = 1, kind = 'fuel', km = 1 } }, partial = false })
 local r = F.take(9999)

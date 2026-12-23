@@ -76,6 +76,11 @@ M.EXPENDABLE = { perf_log = true, perf_summary = true, ground = true, air_traffi
   place_details = true, geocode = true, where = true, server_list = true, plants = true, stations = true,
   space_clouds_req = true, globe_req = true, share_in = true }
 
+-- ... of these a search field, a panel or the station finder waits for the answer by its id: one given up here is told to
+-- core as { type = '_dropped', kind, id } (it answers "no answer", so the page says so or asks again). The others ask
+-- again by themselves (share_in: server mpshare.ASSEMBLE_S).
+M.ANSWERED = { geocode = true, plants = true, stations = true, debug_map = true, cache_map = true }
+
 local socket = nil
 local sock = nil
 local state = 'disconnected' -- 'disconnected' | 'connecting' | 'checking' | 'connected'
@@ -516,7 +521,11 @@ local function makeRoom(n)
   while i <= outTail and (outRetained + n > 0.75 * M.MAX_SEND_BYTES
       or outTail - outHead + 1 >= 0.75 * M.MAX_SEND_MESSAGES) do
     local q = outInfo[i]
-    if q and M.EXPENDABLE[q.kind] then unqueue(i); outDropped = outDropped + 1 else i = i + 1 end
+    if q and M.EXPENDABLE[q.kind] then
+      unqueue(i)
+      outDropped = outDropped + 1
+      if q.id ~= nil then events[#events + 1] = { type = '_dropped', kind = q.kind, id = q.id } end
+    else i = i + 1 end
   end
 end
 
@@ -529,7 +538,7 @@ function M.send(msg)
     info = { kind = kind, key = msg.anchorId }
     if outHead <= outTail then replaceOlder(msg, info) end
     info.slots = msg.slotsGone
-  elseif M.EXPENDABLE[kind] then info = { kind = kind } end
+  elseif M.EXPENDABLE[kind] then info = { kind = kind, id = M.ANSWERED[kind] and msg.id or nil } end
   local data = framing.encode(jsonEncode(msg))
   if over(#data) then makeRoom(#data) end
   if over(#data) then

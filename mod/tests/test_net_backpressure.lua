@@ -198,4 +198,20 @@ do
   jsonEncode = enc
 end
 
+-- a question given up before it went out is told to whoever waits for its id (a search field, the map's layers, Nearest)
+do
+  local enc = jsonEncode
+  jsonEncode = function(m) return m.type .. ':' .. tostring(m.id) end
+  local net = fresh(0)
+  for _, kind in ipairs({ 'geocode', 'plants', 'stations', 'debug_map', 'cache_map' }) do net.send({ type = kind, id = 7 }) end
+  net.send({ type = 'where', id = 8 })
+  for i = 1, net.MAX_SEND_MESSAGES do net.send({ type = 'commit_anchor', id = i }); if net.profileState().droppedMessages > 0 then break end end
+  local told = {}
+  for _, e in ipairs(net.update(0)) do if e.type == '_dropped' then told[#told + 1] = e.kind .. e.id end end
+  T.check(table.concat(told, ' ') == 'geocode7 plants7 stations7 debug_map7 cache_map7', 'given up: told by kind and id: '
+    .. table.concat(told, ' '))
+  net.close()
+  jsonEncode = enc
+end
+
 T.done('test_net_backpressure')

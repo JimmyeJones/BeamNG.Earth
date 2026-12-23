@@ -493,7 +493,7 @@ function M.update(anchorId, player)
   if nudge and player then
     local speed = math.sqrt((player.vx or 0) ^ 2 + (player.vy or 0) ^ 2 + (player.vz or 0) ^ 2)
     local veh = getPlayerVehicle and getPlayerVehicle(0)
-    if veh and speed < M.NUDGE_SPEED then
+    if veh and speed < M.NUDGE_SPEED and require('beamngEarth/simhold').own(veh) then
       local p, r = veh:getPosition(), quat(veh:getRotation())
       veh:setPositionRotation(p.x, p.y, p.z, r.x, r.y, r.z, r.w)
       M.nudges = M.nudges + 1

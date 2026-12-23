@@ -2,6 +2,7 @@
 // 2026-11-09: "a new layer on the map that you can enable, one for gas stations and one for ev's")
 import * as ms from "../beamng_earth/ui/ui-vue/mods/beamngEarth/mapstations.js"
 import assert from "node:assert"
+import { readFileSync } from "node:fs"
 
 const items = [
   { lat: 1, lon: 1, name: "Sheetz", kind: "fuel", km: 1 },
@@ -60,5 +61,44 @@ assert.equal(ms.NAMES.ev, "EV charger")
   while (t2.length) t2.shift()()
   assert.equal(n, 3)
   assert.equal(seen.length, 1)
+}
+// a question without an answer (the app busy for minutes: net.lua gave it up; no reply in time; not connected): the
+// icons shown stay and the layer asks again by itself (2026-12-22: it stayed empty until the map was moved). The real
+// EarthMap.vue handlers, run with stubs.
+{
+  const source = readFileSync(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/EarthMap.vue", import.meta.url), "utf8")
+  const from = source.indexOf("// ---- gas stations and EV chargers"), to = source.indexOf("const plantMarkers")
+  assert.ok(from > 0 && to > from, "the stations and plants section found")
+  const calls = [], timers = new Map()
+  let ids = 0
+  const ref = value => ({ value })
+  const api = new Function("ref", "shallowRef", "watch", "onUnmounted", "setTimeout", "clearTimeout", "engineLua", "stored",
+    "store", "t", "luaStr", "luaNum", "toArray", "view", "w", "h", "ms", "mp",
+    source.slice(from, to) + "\nreturn { askMapStations, askPlants, stationItems, plantItems, plantsOn }")(
+    ref, ref, () => {}, () => {}, (fn, ms_) => { timers.set(++ids, { fn, ms_ }); return ids }, id => timers.delete(id),
+    (script, cb) => calls.push({ script, cb }), (k, d) => d, () => {}, k => k, JSON.stringify, String,
+    x => Array.isArray(x) ? x : [], ref({ lat: 40, lon: -75, z: 14 }), ref(800), ref(600), ms,
+    { ICON_Z: 5, radiusKm: () => 10 })
+  const tick = () => { const [id, j] = [...timers][0]; timers.delete(id); j.fn(); return j.ms_ }
+  const reply = r => calls.pop().cb(r)
+  const waits = () => [...timers.values()].map(j => j.ms_)
+  for (const [ask, items] of [[api.askMapStations, api.stationItems], [api.askPlants, api.plantItems]]) {
+    api.plantsOn.value = true
+    ask(); reply({ id: 1 }); tick(); reply({ items: [{ lat: 1, lon: 1 }] })
+    assert.equal(items.value.length, 1)
+    assert.deepEqual(waits(), [], "answered: nothing more to ask")
+    ask(); reply({ id: 2 }); tick(); reply({ items: [], error: "No answer from the companion server" })
+    assert.equal(items.value.length, 1, "given up: the icons stay")
+    assert.deepEqual(waits(), [5000], "... and it asks again")
+    timers.clear()
+    ask(); reply({ error: "Companion server not connected" })
+    assert.deepEqual(waits(), [5000], "not connected: asks again")
+    timers.clear()
+    ask(); reply({ id: 3 })
+    for (let n = 0; n < 1000 && waits()[0] !== 5000; n++) { tick(); if (calls.length) reply(null) }
+    assert.deepEqual(waits(), [5000], "never answered: asks again")
+    assert.equal(items.value.length, 1)
+    timers.clear()
+  }
 }
 console.log("mapstations ok")

@@ -529,6 +529,7 @@
   "multiplayer.recommendTitle": "This server uses BeamNG.Earth",
   "multiplayer.tabHelp": "BeamNG.Earth servers. Server countries: IP Geolocation by DB-IP (db-ip.com, CC BY 4.0)",
   "navigation.arrived": "Arrived: {name}",
+  "navigation.bridgeMissing": "The bridge here did not load: you are under it. Teleport here again to retry.",
   "navigation.damage": "Autodrive off: the car is damaged",
   "navigation.destination": "destination",
   "navigation.evCharger": "EV charger",
