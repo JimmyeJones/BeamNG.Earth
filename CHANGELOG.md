@@ -36,6 +36,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Roads that were first built before their detailed height data arrived are now completed in the same session where the ground under them stays the same; the others are completed after you have been away. The world server no longer builds such roads again and again. Not tested in the game yet.
 - When a worker process of the world server dies just after a teleport, the finished ground with levelled roads is built again (up to three times). Before, the rough first ground could stay around the start for the rest of the session. Not tested in the game yet.
 - The world server no longer loses a worker process when one job takes longer than four minutes, as on a slow first visit on a busy PC. The note it writes about such a slow job could itself crash the process, and its work had to begin again. A rarer crash caused by Python's own question to Windows about the PC is avoided too.
 - A double click on BeamNG.Earth's tile in the main menu loads the level once. The second click could load it a second time, right after the first load had finished. Not tested in the game yet.
