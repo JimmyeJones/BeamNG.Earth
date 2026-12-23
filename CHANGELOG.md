@@ -191,6 +191,12 @@ What changed in each release of BeamNG.Earth, newest first.
 - A building over a tunnel's mouth should no longer close the tunnel with its walls where part of it reaches down into the road's cut (a player's report: the building over I-664 at the north end of the Monitor-Merrimac tunnel, Newport News). Not yet checked in a game.
 - With "More undersea tunnels" on, a tunnel whose portal island drops off too steeply for the usual 8 % ramp should now be built with a ramp of up to 15 % instead of being left out (both tubes of the Monitor-Merrimac tunnel). Not yet checked in a game.
 - The ground under the ends of an overpass should now slope down toward the road below, as at a real bridge, instead of standing as a block of earth right under the deck for several metres (a player's report: "land in the overpass" where Main Street crosses US 220 in Rocky Mount, Virginia). Where the road below runs close to the bridge's end the bank beside it is lower than before but still steep. `BNE_ABUT_SPILL=off` brings the old shape back. Measured offline, not yet checked in a game.
+- The Add-ons page, the messages about restarting the world server, the message about a wrong BeamNG user folder, the aircraft credits and a few smaller texts are now in all 13 languages; they were English only. An add-on's own name, description and options stay as its author wrote them. Not tested in the game yet.
+- The world map no longer keeps a grey square where a map picture was removed while the map was open, for example by Clear cache: it asks for the picture again, up to three times. Not tested in the game yet.
+- "Clearing..." and an open "Change..." on the settings page now end at once, with the reason, when the BeamNG.Earth app goes away, instead of waiting for minutes. Not tested in the game yet.
+- "Remove from my list" on the Add-ons page keeps the page open with the reason when it is refused; before, it went back to the list without a word. Not tested in the game yet.
+- 3D map: Esc closes an open menu, box, list or search first, and the map only when nothing is open. Not tested in the game yet.
+- The status bar no longer goes back to a street you already left when the names of a new region arrive late, and after a teleport it no longer shows the old place. Not tested in the game yet.
 
 ## 1.11.5 beta (2026-12-20)
 

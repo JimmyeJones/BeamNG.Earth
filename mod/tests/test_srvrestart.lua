@@ -80,6 +80,31 @@ T.check(r.phase == nil, 'the done line goes')
 r = sr.new()
 sr.request(r, 0, 's1')
 sr.answer(r, 1, false, 'this world server was not started by the BeamNG.Earth app')
+do -- the reasons in the player's language, unknown ones as they came
+  local i18n = require('beamngEarth/i18n')
+  local real, asked = i18n.t, {}
+  i18n.t = function(key, params, fallback) asked[#asked + 1] = { key, params }; return '<' .. key .. '>' end
+  T.check(sr.reason('no answer from the world server') == '<restart.error.noAnswer>', 'reason: translated')
+  T.check(sr.reason('the world server was restarted 5 times in the last 10 minutes: try again in 3 min, or start '
+    .. 'BeamNG.Earth again') == '<restart.error.tooOften>' and asked[2][2].count == '5' and asked[2][2].wait == '3',
+    'reason: the restart limit with its numbers')
+  T.check(sr.reason('something else') == 'something else' and sr.reason(nil) == nil and #asked == 2, 'reason: others as they are')
+  i18n.t = real
+  -- each text is still said by core.lua, this module or the server
+  local all = ''
+  for _, p in ipairs({ 'mod/beamng_earth/lua/ge/extensions/beamngEarth/core.lua', 'server/earthd.py', 'server/srvrestart.py' }) do
+    local f = io.open((arg[0]:match('^(.*)[/\\]') or '.') .. '/../../' .. p, 'rb')
+    all = all .. (f and f:read('*a') or '')
+    if f then f:close() end
+  end
+  all = all:gsub("\\'", "'"):gsub('["\']%s*%.*%s*["\']', '')
+  local own = { ['no answer from the world server'] = 1, ['the world server did not stop'] = 1, ['the world server refused'] = 1,
+    ['the restart did not work'] = 1, ['the world server did not come back: its BeamNG.Earth window says why (start '
+      .. 'BeamNG.Earth again if it stays away)'] = 1 }
+  for text in pairs(sr.REASONS) do
+    T.check(own[text] or all:find(text, 1, true), 'reason still said: ' .. text)
+  end
+end
 T.check(r.phase == 'failed' and sr.text(r):find('not started by the BeamNG.Earth app', 1, true) and sr.level(r) == 'warn',
   'refused: the reason')
 T.check(sr.step(r, ctx(2)) == false, 'refused: never held')

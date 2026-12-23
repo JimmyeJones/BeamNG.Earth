@@ -85,6 +85,89 @@ Date.now = () => now
   assert.equal(env.pathMsg.value.cache.text, "TRANSLATED", "in the player's language")
 }
 
+// ---- the server gone while the cache is cleared or a folder chosen: said at once, not after minutes
+{
+  const src = read(MOD + "earthSettingsStore.js")
+  const body = cut(src, "  const gone = ", "  if (airPending.value")
+  const run = (status, o = {}) => {
+    const env = { t: k => k, mapMessage: x => x, status: ref(status), cacheBusy: ref(true), cacheResult: ref(""), cacheSession: 1, cacheSentAt: now,
+      cacheClearsAt: 0, pathBusy: ref("cache"), pathSession: 1, pathSentAt: now, pathPick: ref(true), pathMsg: ref({}),
+      pathText: ref({}), pathAnswers: 0, ...o }
+    new Function(...Object.keys(env), "state", body)(...Object.values(env), { status })
+    return env
+  }
+  let e = run({ connection: "connected", session: 1, cache: { clears: 0 } })
+  assert.ok(e.cacheBusy.value && e.pathBusy.value, "the same server: waited for")
+  for (const st of [{ connection: "disconnected", session: 1 }, { connection: "connected", session: 2 }]) {
+    e = run(st)
+    assert.equal(e.cacheBusy.value, false, "Clear cache: over")
+    assert.equal(e.cacheResult.value, "common.interrupted")
+    assert.equal(e.pathBusy.value, "", "Change...: over")
+    assert.equal(e.pathMsg.value.cache.text, "common.interrupted")
+  }
+}
+
+// ---- "Remove from my list" refused: the add-on's page stays, with the reason
+{
+  const code = cut(read(MOD + "earthAddonsStore.js"), "export function forget(", "export function manage(").replace(/^export /gm, "")
+  const did = []
+  let res
+  const forget = new Function("call", "luaStr", "answer", "back", code + "\nreturn forget")((s, cb) => cb(res), JSON.stringify,
+    (id, r) => did.push(r.error || "ok"), () => did.push("back"))
+  res = { ok: false, error: "remove it first" }; forget({ id: "a" })
+  assert.deepEqual(did, ["remove it first"], "refused: the page stays")
+  did.length = 0; res = { ok: true }; forget({ id: "a" })
+  assert.deepEqual(did, ["ok", "back"])
+}
+
+// ---- a map tile whose file is gone: asked for again, three times, afresh once it loaded
+{
+  const code = cut(read(MOD + "EarthMap.vue"), "const TILE_RETRIES", "onUnmounted(() => { for (const id of tileTimers")
+  const timers = [], ready = ref({ map: new Set(["5/1/2", "5/1/3"]) })
+  let asked = 0
+  const tl = new Function("readyTiles", "readySet", "scheduleAsk", "tileLoads", "tileErrors", "setTimeout",
+    code + "\nreturn { onTileLoad, onTileError }")(ready, l => ready.value[l] || new Set(), () => { asked++ }, ref(0), ref(0),
+    (f, ms) => timers.push({ f, ms }))
+  const img = { style: {} }, tile = { layer: "map", z: 5, x: 1, y: 2 }
+  tl.onTileError({ target: img }, tile); tl.onTileError({ target: img }, tile)
+  assert.equal(timers.length, 1, "one wait a tile")
+  timers.shift().f()
+  assert.deepEqual([...ready.value.map], ["5/1/3"], "its file is no longer taken as there")
+  assert.equal(asked, 1, "the server is asked again")
+  const waits = []
+  for (let i = 0; i < 4; i++) {
+    ready.value = { map: new Set(["5/1/2"]) }
+    tl.onTileError({ target: img }, tile)
+    const w = timers.shift(); if (w) { waits.push(w.ms); w.f() }
+  }
+  assert.deepEqual(waits, [4000, 8000], "then it stays grey: not asked for ever")
+  tl.onTileLoad({ target: img }, tile)
+  assert.equal(img.style.visibility, "", "loaded: shown")
+  tl.onTileError({ target: img }, tile)
+  assert.equal(timers.length, 1, "and counted afresh")
+}
+
+// ---- the 3D map: Esc closes the open menu, box, list or search before the map
+{
+  const code = cut(read(MOD + "EarthMap3d.vue"), "const boxOpen = ", "function to2d()")
+  const did = [], sent = []
+  const env = { ctx: ref(1), target: ref(1), panel: ref("places"), query: ref("x"), results: ref([1]), searchMsg: ref("m"),
+    computed: f => ({ get value() { return f() } }), watch: (_c, f) => { env.told = f }, engineLua: s => sent.push(s),
+    closeCtx: () => { env.ctx.value = null; did.push("ctx") }, setTarget: v => { env.target.value = v; did.push("target") }, back: () => did.push("map") }
+  const m = new Function(...Object.keys(env), code + "\nreturn { onEscape, boxOpen }")(...Object.values(env))
+  m.onEscape(); m.onEscape(); m.onEscape()
+  assert.equal(env.panel.value, "")
+  assert.ok(m.boxOpen.value, "the search still open")
+  m.onEscape()
+  assert.equal(env.query.value + env.results.value.length, "0")
+  assert.ok(!m.boxOpen.value)
+  m.onEscape()
+  assert.deepEqual(did, ["ctx", "target", "map"])
+  env.told(true)
+  assert.match(sent[0], /setBox\(true\)/, "the game's own back is told")
+  assert.match(read(MOD + "EarthMap3d.vue"), /@keydown\.esc\.stop="onEscape"/)
+}
+
 // ---- the update's "Download page": through the server, as every GitHub link (the game's openWebBrowser refuses them)
 {
   const opened = []

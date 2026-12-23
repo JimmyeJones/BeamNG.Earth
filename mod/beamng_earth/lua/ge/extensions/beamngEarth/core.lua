@@ -1832,10 +1832,12 @@ local function onMessage(msg)
     st.userDirMismatch = msg
     log('E', 'beamngEarth', 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses '
       .. tostring(msg.game) .. ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)')
+    local i18n = require('beamngEarth/i18n')   -- (literal: BBCode in the game's message list)
     guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning',
-      msg = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
+      msg = i18n.literal(i18n.t('hud.userFolderMismatch', { folder = tostring(msg.game) },
+        'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
         .. 'cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
-        .. '(' .. tostring(msg.game) .. ').' })
+        .. '(' .. tostring(msg.game) .. ').')) })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
     st.loadProgress = msg
   elseif t == 'share_info' then        -- BeamMP shared generation v2: our share code and weight (mpsession poses)
@@ -4908,7 +4910,7 @@ function M.restartState(values, order, needs)
   return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed, needs),
     fixedParents = fp,
     restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
-    relaunch = st.userDirMismatch and M.RELAUNCH_TEXT or nil,
+    relaunch = st.userDirMismatch and sr.reason(M.RELAUNCH_TEXT) or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),
     mp = require('beamngEarth/simhold').mpSession() }
 end

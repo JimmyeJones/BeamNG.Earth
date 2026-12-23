@@ -425,11 +425,23 @@ end
 -- onMenuToggled(false); the re-show above then put the map's screen straight back, so Esc did nothing (the user,
 -- 2026-11-08: "pressing esc dosnt exit map mode"; the log: play / beamngEarthMap3d again 0.3 s later, six times). Back
 -- from our own screen closes the map; back from the pause menu over the map goes back to the map, as before.
+-- With a menu or box open on our screen (EarthMap3d.vue says so: setBox) the back closes that alone: the map is shown
+-- again, its screen fresh. The page's own Esc may have closed it just before this hook: BOX_S.
+M.BOX_S = 0.4
+local box, boxAt = false, -1e9
+function M.setBox(on)
+  box, boxAt = on == true, os.clock()
+end
 function M.onMenuToggled(show)
   if show or not active or transitioning then return end
   -- (on our screen still, or just left it for 'play': the back's own switch may be reported before this hook)
   local fromOurs = uiRoute == M.ROUTE or (uiRoute == 'play' and uiFrom == M.ROUTE and os.clock() - uiAt < 1.0)
   if not fromOurs then return end
+  if box or os.clock() - boxAt < M.BOX_S then
+    box, boxAt = false, -1e9
+    reshowAt = os.clock() + 0.25
+    return
+  end
   reshowAt = nil
   M.exit()
 end
