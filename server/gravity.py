@@ -639,6 +639,10 @@ MSG_VERSION = 1             # gravity.v: the message layout
 RECOMPUTE_M = 2000.0        # a new value once the player moved this far from the last one ...
 RECOMPUTE_DH = 200.0        # ... or this much up or down (the mod follows the free-air gradient between)
 DOWNLOAD_RETRY_S = 600.0    # after a failed EGM2008 download
+HOLD_LOOK_S = 3.0           # s between the looks at Provider.hold before the download ...
+HOLD_CALM = 3               # ... which starts once this many in a row found nothing to wait for (a place just entered
+                            # has asked for no road tile yet) ...
+HOLD_MAX_S = 300.0          # ... or this long after it was wanted
 
 
 def egm2008_cached(cache_dir=CACHE_DIR):
@@ -662,7 +666,9 @@ class Provider:
     loading them on first use; until then the normal formula, while a daemon thread downloads and
     converts them (74 MB, once; a failure is retried after DOWNLOAD_RETRY_S). Nothing here waits
     for the network. ``model``: a ready GravityModel (tests); ``download=False``: never fetch;
-    ``net``: earthd's netfetch.Fetcher (None = the process-wide one; --offline: no download)."""
+    ``net``: earthd's netfetch.Fetcher (None = the process-wide one; --offline: no download).
+    ``hold``: a callable, true while the download waits for others' (earthd.Server.first_roads_due; None: never). On a
+    5 MB/s line it took half of the first minute at a new place, the one the first roads' data comes in (2026-12-22)."""
 
     def __init__(self, cache_dir=CACHE_DIR, model=None, nmax=None, download=True, log=None, net=None):
         import logging
@@ -677,6 +683,7 @@ class Provider:
         self.lock = threading.Lock()
         self.fetcher = None             # the download thread while it runs
         self.failed_at = None           # monotonic time of the last failed download
+        self.hold = None
         self.broken = False             # the cached coefficients could not be loaded: normal from now on
 
     def source(self):
@@ -685,7 +692,21 @@ class Provider:
             return "egm2008"
         return "egm2008" if not self.broken and egm2008_cached(self.cache_dir) else "normal"
 
+    def _held(self):
+        """Wait (the download's own thread) while hold says so: HOLD_CALM looks in a row without, HOLD_MAX_S at most."""
+        end, calm = time.monotonic() + HOLD_MAX_S, 0
+        while self.hold is not None and time.monotonic() < end:
+            try:
+                calm = 0 if self.hold() else calm + 1
+            except Exception as e:      # (a connection changing while it was read: looked at again)
+                self.log.debug("gravity: hold: %s: %s", type(e).__name__, e)
+                calm = 0
+            if calm >= HOLD_CALM:
+                return
+            time.sleep(HOLD_LOOK_S)
+
     def _fetch(self):
+        self._held()
         try:
             ensure_egm2008(self.cache_dir, log=self.log.info, net=self.net)
             self.log.info("gravity: EGM2008 ready; real gravity from the next update")

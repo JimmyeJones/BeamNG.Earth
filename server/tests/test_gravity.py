@@ -386,6 +386,30 @@ class ProviderTest(unittest.TestCase):
             self.assertEqual(m["source"], "egm2008")
             self.assertAlmostEqual(m["g"], self.model.field(36.5785, -118.2923, 4400.0, msl=True).g, places=6)
 
+    def test_the_download_waits_for_the_first_roads(self):
+        """Provider.hold: nothing is fetched while a new place's roads are due, nor at the first quiet look; HOLD_MAX_S
+        at most."""
+        looks, naps = [], []
+        now = [0.0]
+
+        def nap(s):
+            naps.append(s)
+            now[0] += s
+        answers = [False, True, True, False, False, False]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(G.time, "sleep", nap), \
+                mock.patch.object(G.time, "monotonic", lambda: now[0]), \
+                mock.patch.object(G, "ensure_egm2008", lambda *a, **k: looks.append(len(naps))):
+            p = G.Provider(d)
+            p._fetch()
+            self.assertEqual(looks, [0], "no hold: at once")
+            p.hold = lambda: answers.pop(0)
+            p._fetch()
+            self.assertEqual((looks, answers), ([0, 5], []))
+            p.hold = lambda: True
+            naps.clear()
+            p._fetch()
+            self.assertAlmostEqual(sum(naps), G.HOLD_MAX_S, delta=G.HOLD_LOOK_S)
+
     def test_failed_download_retried_later(self):
         calls = []
 
