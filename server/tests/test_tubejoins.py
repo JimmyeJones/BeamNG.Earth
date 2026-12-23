@@ -14,6 +14,9 @@ import roadmesh  # noqa: E402
 import roads  # noqa: E402
 import tubejoins  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import floorholes  # noqa: E402
+
 BOX = (-256.0, -256.0, 256.0, 256.0)
 
 
@@ -47,6 +50,23 @@ def chunks(t, box=BOX):
 def mesh(ch):
     P, T = roadmesh.tunnel(ch, (0.0, 0.0, 0.0))[:2]
     return np.asarray(P)[np.asarray(T)]
+
+
+def scan(parts, cut=None, tris=None):
+    """A recording (tools/roadhits.py --dump) of the tunnels parts under level ground 30 m up; cut (iy, ix): its hole."""
+    t = tunnels(parts)
+    ch = chunks(t)
+    if tris is None:
+        got = [m(ch, (0.0, 0.0, 0.0)) for m in (roadmesh.deck, roadmesh.tunnel)]
+        tris = np.concatenate([np.asarray(g[0])[np.asarray(g[1])] for g in got])
+    at = np.arange(-100.0, 101.0)
+    holes = np.zeros((201, 201), bool)
+    if cut is not None:
+        holes[cut] = True
+    return {"lat": 0.0, "lon": 0.0, "tris": tris, "what": ["tunnel"] * len(tris),
+            "terrain": (at, at, np.full((201, 201), 30.0), holes),
+            "roads": [{"kind": "tunnel", "id": str(p[0]), "xy": p[2], "z": p[3], "half": np.full(len(p[3]), p[1].width / 2)}
+                      for p in parts]}
 
 
 def hits(tris, p, d, reach):
@@ -249,6 +269,40 @@ class Joins(unittest.TestCase):
         self.assertEqual(got[1], [False, False, True])      # ... or a street's 3 m over it: its edge stays
         View.stage = None
         self.assertFalse(roads._no_roads_ground(View, u, iy, ix, (0, 0, 8, 8), 1.0, own).any())
+
+    def test_no_hole_where_three_floors_meet(self):
+        # (the Porte Maillot, 48.878164, 2.280169: 8 m2 of three tunnels' lanes had none of their floors, each one's edge
+        # pulled in for another; tools/floorholes.py on a recorded scan)
+        for turn, dz, w in ((6.0, 0.4, 13.0), (10.0, 1.0, 13.0), (10.0, 1.9, 8.0), (16.0, 1.0, 13.0), (16.0, 1.9, 13.0)):
+            a, b = math.radians(turn), math.radians(turn / 2)
+            parts = [part("a", line((-90, 0, 0), (90, 0, 0)), 13.0),
+                     part("b", line((-90 * math.cos(a), -90 * math.sin(a), dz), (90 * math.cos(a), 90 * math.sin(a), dz)), w),
+                     part("c", line((-90 * math.cos(b), 90 * math.sin(b), dz / 2), (90 * math.cos(b), -90 * math.sin(b), dz / 2)), 8.0)]
+            with self.subTest(turn=turn, dz=dz, w=w):
+                self.assertEqual(floorholes.holes(scan(parts)), [])
+
+    def test_the_bed_lies_under_every_floor(self):
+        rows = line((0, 0, 5.0), (40, 0, 5.0))
+        got = tubejoins.bed(rows, np.full(len(rows), 7.0), [(line((-9, 8, 4.0), (60, 8, 4.0)), 7.0),
+                                                            (line((-9, 0, 0.0), (60, 0, 0.0)), 7.0)])
+        z = {round(p[2], 3) for q in got for p in q}
+        self.assertEqual(z, {4.0 - tubejoins.BED_UNDER_M})      # (not down to the road 5 m under it)
+        self.assertEqual(tubejoins.bed(rows, np.full(len(rows), 7.0), [(line((-9, 40, 5.0), (60, 40, 5.0)), 7.0)]), [])
+
+    def test_the_check_finds_a_hole(self):
+        parts = [part("a", line((-90, 0, 0), (90, 0, 0)), 13.0)]
+        whole = scan(parts)
+        self.assertEqual(floorholes.holes(whole), [])
+        keep = ~((whole["tris"][:, :, 0].max(1) > 0.0) & (np.abs(whole["tris"][:, :, 2]).max(1) < 2.0))
+        torn = scan(parts, tris=whole["tris"][keep])
+        got = floorholes.holes(torn)
+        self.assertEqual([h[0] for h in got], ["lane"])
+        self.assertGreater(got[0][1], 500.0)
+        self.assertEqual(floorholes.holes(torn, before=floorholes.open_cells(torn)), [])
+        # a square of the ground cut away: over the tunnel its floor is under it, beside it nothing is
+        self.assertEqual(floorholes.holes(scan(parts, cut=(100, 100))), [])
+        got = floorholes.holes(scan(parts, cut=(150, 100)))
+        self.assertEqual([(h[0], h[1], round(h[2], 3), round(h[3], 3)) for h in got], [("ground", 1.0, 0.5, 50.5)])
 
     def test_tubes_that_join_none_are_as_they_were(self):
         cases = {

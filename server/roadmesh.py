@@ -3855,7 +3855,7 @@ def _join_tubes(c, P, T, UV, M, t0, p0, nv0, floors, mid, u, z, sec, scale, th, 
         uv = np.concatenate([uv, sec[1:-1] / CONCRETE_UV_M])
     others = []
     o2 = np.asarray(origin, np.float64)
-    fills, slab = [], None
+    fills, slab, floors_by = [], None, []
     half_own = float(np.abs(sec[:, 0]).max() * np.max(scale))
     for q in c["joins"]:
         half = q["w"] / 2 + TUNNEL_SHOULDER
@@ -3866,6 +3866,7 @@ def _join_tubes(c, P, T, UV, M, t0, p0, nv0, floors, mid, u, z, sec, scale, th, 
         qmid, lat = (left + right) / 2 - o2[:2], left - right
         qu, qz = lat / np.maximum(dnp.hypot(lat[:, 0], lat[:, 1]), 1e-9)[:, None], qz - o2[2]
         one = np.ones(len(qmid))
+        floors_by.append((np.c_[qmid, qz], half))
         ends = []
         for on, at, nb in zip(q["end"], (0, -1), (1, -2)):
             way = qmid[nb] - qmid[at]                       # (one going on from a capped end is taken back over it)
@@ -3889,6 +3890,7 @@ def _join_tubes(c, P, T, UV, M, t0, p0, nv0, floors, mid, u, z, sec, scale, th, 
                        "lane": () if q["open"] else tubejoins.cells(qmid, qu, qz, lane, one, h)})
     fills = [p for n, ln, half in fills for p in tubejoins.fill(
         ln, half, mid - o2[:2], half_own, slab, [q for k, o in enumerate(others) if k != n for q in o["cells"]])]
+    fills += tubejoins.bed(np.c_[mid - o2[:2], z - o2[2]], np.abs(sec[:, 0]).max() * np.asarray(scale, np.float64), floors_by)
     mats = np.concatenate(mats)
     pts, tri, uv, src = tubejoins.opened(pts, np.concatenate(tri), uv, np.concatenate(kinds),
                                          (mid - o2[:2], z - o2[2]), others)
