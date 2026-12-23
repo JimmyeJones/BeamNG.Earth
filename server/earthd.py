@@ -8834,6 +8834,11 @@ class Server:
             # a restore writes the slot, or a delete of its old files runs: asked again once that is done (the
             # restored record then serves it, else a build starts), never a second writer meanwhile (farowner O3)
             fut = farowner.after(self, ck, lambda: self.tile(anchor, tile, shield=False))
+        elif prev is None and (failed := self._far_failed(ck)) is not None:
+            f = loop.create_future()        # (its last build failed a moment ago: FAR_FAIL_S)
+            f.set_exception(failed)
+            f.exception()
+            return f
         else:
             try:
                 lease = farowner.start(self, ck, "build", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
@@ -8925,6 +8930,43 @@ class Server:
             for old in list(itertools.islice(d, len(d) - LOD_ERRS_MAX * 3 // 4)):
                 del d[old]
 
+    def _far_failed(self, ck):
+        """The exception of far tile slot ck's last build while its next try is not due yet, or None."""
+        e = self.__dict__.get("far_fails", {}).get(ck)
+        return e[1] if e is not None and time.monotonic() < e[2] else None
+
+    def _far_fail(self, ck, exc):
+        """Event loop: a build of far tile slot ck failed (it has no record): not again before its wait is over
+        (FAR_FAIL_S), then asked for again by whoever still wants it. Not a build that never ran to its end (its anchor
+        gone, a worker process that ended)."""
+        if isinstance(exc, (farowner.AnchorGone, concurrent.futures.BrokenExecutor)):
+            return
+        fails = self.__dict__.setdefault("far_fails", {})
+        n = fails[ck][0] + 1 if ck in fails else 1
+        top = FAR_FAIL_OFFLINE_MAX_S if getattr(getattr(self, "net", None), "offline", False) else FAR_FAIL_MAX_S
+        wait = min(FAR_FAIL_S * 2 ** min(n - 1, 20), top)
+        fails[ck] = (n, exc, time.monotonic() + wait)
+        try:
+            exc.far_try = (n, wait)
+        except AttributeError:
+            pass
+        self.loop.call_later(wait, self._far_try_again, ck, exc)
+
+    def _far_try_again(self, ck, exc):
+        """Event loop: slot ck's wait after its failed build (exc) is over: the connections it is missing for ask again.
+        The count of its tries stays FAR_FAIL_KEEP_S more: a swap's regroup empties every connection's failed set, so
+        nobody missing it now does not mean that nobody asks for it next (forgotten here, it began at try 1 again)."""
+        fails = self.__dict__.get("far_fails", {})
+        if ck not in fails or fails[ck][1] is not exc:
+            return
+        fails[ck] = (fails[ck][0], exc, 0.0)
+        exc.__traceback__ = None
+        self.loop.call_later(FAR_FAIL_KEEP_S, lambda: fails.pop(ck, None) if ck in fails and fails[ck][1] is exc else None)
+        for c in list(self.connections):
+            if ck[0] in (GLOBAL_AID, c.active) and ck[1] in getattr(c, "failed", ()):
+                c._regroup()
+                c.wake.set()
+
     def _tile_done(self, ck, fut, lease):
         """Event loop: a write of slot ck under lease done (fut: its TileInfo). Released first, and only a lease that
         still holds the slot publishes (farowner O2): a finished writer whose lease went changes nothing."""
@@ -8948,8 +8990,11 @@ class Server:
                 prev.retex_repeat += 1
             if moved and prev is not None and prev.stale:   # (its last texture, marked stale meanwhile: queued now)
                 self.retex_request(ck)
+            if prev is None and not fut.cancelled():
+                self._far_fail(ck, fut.exception())
             self._far_redo(lease)
             return
+        self.__dict__.get("far_fails", {}).pop(ck, None)
         before = self.tiles.get(ck)
         info = self.tiles[ck] = fut.result()
         if before is not None and before is not info:
@@ -9803,9 +9848,40 @@ ANCHOR_TILE_FILES = ("roads", "road", "walks", "walkcol", "deck", "bld", "bldcol
                      "rs", "rx", "rail", "railcol", "tunnel", "buscol")
 
 
+# A far tile whose build failed is built again after FAR_FAIL_S, doubling to FAR_FAIL_MAX_S (offline, where the same read
+# fails again: FAR_FAIL_OFFLINE_MAX_S). FarState forgets a failed tile at every regroup, so each tile the game took
+# started the failed one again: 60-107 whole builds of one tile in one offline visit, each with a traceback in the log;
+# and once the rest was shown nothing asked for it any more: its place stayed as it was until the player moved on.
+FAR_FAIL_S = 2.0
+FAR_FAIL_MAX_S = 60.0
+FAR_FAIL_OFFLINE_MAX_S = 600.0
+FAR_FAIL_KEEP_S = 900.0         # (a failed tile nobody asked for again this long after its wait: its tries forgotten)
+
+
+class _FarLog:
+    """The log as FarState sees it: a failed build said once (Server.tile answers with the same exception until the
+    next try), its traceback the first time only."""
+
+    def __getattr__(self, name):
+        return getattr(log, name)
+
+    def error(self, msg, *args, exc_info=None):
+        exc = args[-1] if args else None
+        n, wait = getattr(exc, "far_try", (1, None))
+        if wait is not None:
+            if getattr(exc, "far_said", False):
+                return
+            exc.far_said = True
+            msg += " (try %d, the next in %.0f s)"
+            args += (n, wait)
+        log.error(msg, *args, exc_info=exc_info if n == 1 else None)
+        if wait is not None:
+            exc.__traceback__ = None        # (kept until its next try: not with every frame, and its arrays, of the build)
+
+
 def _far_cfg():
     """earthfast.FarState's constants and callables (Connection.far)."""
-    return {"log": log, "monotonic": lambda: time.monotonic(), "tile_of": farfield.tile_of,
+    return {"log": _FarLog(), "monotonic": lambda: time.monotonic(), "tile_of": farfield.tile_of,
             "group_deltas": farfield.group_deltas, "slot_number": matslotsmod.MatSlots.number,
             "delta_margin": DELTA_MARGIN, "global_aid": GLOBAL_AID, "imagery_prefetch": IMAGERY_PREFETCH,
             "prefetch_spare": IMAGERY_PREFETCH_SPARE, "prefetch_again": PREFETCH_AGAIN_S,
