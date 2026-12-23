@@ -221,7 +221,7 @@ class TrimLanesTest(unittest.TestCase):
         self.assertAlmostEqual(a, 3.8, delta=0.01)
         self.assertAlmostEqual(a + b, 5.6, delta=1e-6)      # (no gap between them)
         self.assertAlmostEqual(self.seam(dz=0.02)[0], 6.85, delta=0.01)
-        self.assertAlmostEqual(self.seam(dz=0.2, way=(1, 0))[0], 6.85, delta=0.01)      # (two-way: as before)
+        self.assertAlmostEqual(self.seam(dz=0.2, way=(1, 0))[0], 3.8, delta=0.01)       # (one of them two-way: alike)
         with mock.patch.object(roadmesh, "TRIM_SAME_DZ", None):
             self.assertAlmostEqual(self.seam(dz=0.2)[0], 6.85, delta=0.01)
 
@@ -298,6 +298,41 @@ class TrimTaperTest(unittest.TestCase):
         x, c = self.cut()
         start = int(np.flatnonzero(c >= c.max() - 1e-9)[0])
         np.testing.assert_allclose(self.cut(start // 2)[1], c, atol=1e-9)
+
+
+class NarrowRampTest(unittest.TestCase):
+    def test_a_narrow_ramp_stays_passable(self):
+        """The Zakim Bridge's approach, 42.378343, -71.075825: a 4 m ramp dives beside an 18 m deck whose outer lane is
+        mapped 0.4 m from the ramp's; halfway between the lanes the ramp kept 2.2 m, no truck's width."""
+        rb = [deck("road", 18.0, [[q, 0.0, 25.2] for q in (0.0, 20.0, 40.0)], tdir=1, lm=(5.5, 2.5)),
+              deck("ramp", 4.0, [[q, 5.9, 22.9] for q in (0.0, 20.0, 40.0)], tdir=0, lm=(0.0, 0.0))]
+        (road, _c), (ramp, _d) = roadmesh.trim_overlaps(rb)
+        k = len(ramp[0]) // 2
+        self.assertGreater(float(ramp[0][k, 1] - ramp[1][k, 1]), 2.9)
+        self.assertGreater(float(road[0][k, 1]), 2.9)           # (halfway between the lines or what the ramp does not reach)
+        self.assertLess(float(road[0][k, 1]), float(ramp[1][k, 1]) + 1e-9)
+
+
+class TwoWayRampTest(unittest.TestCase):
+    """The Zakim Bridge's approach, 42.378520, -71.076002: a two-way service ramp climbs past the level of a motorway's
+    deck 5 m beside it; where the two were under 0.3 m apart both kept their whole width, the deck across the ramp."""
+
+    def kept(self, dz, ramp=0, road=1):
+        """m the 14 m deck keeps on the side of the 4 m ramp, dz higher than it"""
+        rb = [deck("road", 14.0, [[q, 0.0, 20.0] for q in (0.0, 20.0, 40.0)], tdir=road, lm=(3.5, 0.5)),
+              deck("ramp", 4.0, [[q, -5.0, 20.0 - dz] for q in (0.0, 20.0, 40.0)], tdir=ramp, lm=(0.0, 0.0))]
+        edge = roadmesh.trim_overlaps(rb)[0][0][1]
+        return -float(edge[len(edge) // 2, 1])
+
+    def test_cut_at_every_height(self):
+        for dz in (-0.6, -0.2, -0.1, 0.1, 0.2, 0.6):
+            for road in (1, -1):
+                self.assertLess(self.kept(dz, road=road), 3.3, (dz, road))
+        with mock.patch.object(roadmesh, "TRIM_TWO_WAY_ON", False):
+            self.assertEqual(self.kept(0.2), 7.0)
+
+    def test_two_two_way_decks_stay_one_surface(self):
+        self.assertEqual(self.kept(0.2, road=0), 7.0)
 
 
 class SameWayEndTest(unittest.TestCase):

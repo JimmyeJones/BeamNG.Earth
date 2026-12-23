@@ -17964,12 +17964,13 @@ def _travel(spec):
     return -1 if getattr(spec, "dir", 0) and spec.dir < 0 else 1
 
 
-def outer_lane_mid(spec):
+def outer_lane_mid(spec, dc=0.0):
     """(m left, m right) from a road's line to the middles of its outermost lanes, as painted and driven (lane_layout,
     driving_offset: a one-way motorway's lanes lie toward its narrower inner shoulder; a ramp's one lane there wholly:
-    below 0 on the other side). Pure."""
+    below 0 on the other side); dc: from the line this far left of the road's, a deck's with a sidewalk on one side
+    (_deck_frame). Pure."""
     w, n = lane_layout(spec)
-    mid, off = (n - 1) * float(w) / (2 * n), float(driving_offset(spec))
+    mid, off = (n - 1) * float(w) / (2 * n), float(driving_offset(spec)) - float(dc)
     return round(mid + off, 3), round(mid - off, 3)
 
 
@@ -18726,7 +18727,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
             for c in split(densify(piece) if i in unioned else _deck_rows(piece, shp)):
                 if len(c) >= 2:
                     ch = _chunk({**_deck_look(spec), "deck": True}, dw, c)
-                    ch.update(fixed=True, deck=True, fid=fid, ctx=True, tdir=_travel(spec), lm=outer_lane_mid(spec))
+                    ch.update(fixed=True, deck=True, fid=fid, ctx=True, tdir=_travel(spec),
+                              lm=outer_lane_mid(spec, dc))
                     _sheet_tag(ch, frame_line, sheet.get(i))
                     if shp is not None:
                         ch["kr"] = True
@@ -18803,7 +18805,7 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                             if ws is not None:          # (tapering into another deck: roadmesh.ribbons' "ws")
                                 ch["ws"] = [round(float(x + w - spec.width), 3) for x in ws]
                             ch["tdir"] = _travel(spec)  # (roadmesh: opposite traffic beside it, a median)
-                            ch["lm"] = outer_lane_mid(spec)     # (roadmesh.trim_overlaps: TRIM_LANES_ON)
+                            ch["lm"] = outer_lane_mid(spec, dc)     # (roadmesh.trim_overlaps: TRIM_LANES_ON)
                             _sheet_tag(ch, line, sheet.get(i))
                             _cut_ends(ch, line, exact)
                             if DECK_JOINT_CUT_ON:
@@ -18912,7 +18914,8 @@ def _deck_reach(decks, shifted, walks, width_of, sheet, exact, joints=()):
             while e < len(inw) and inw[e]:
                 e += 1
             if e - j >= 2:
-                pieces.append((a + j, a + e, decks[i][0], outer_lane_mid(decks[i][1]), _travel(decks[i][1])))
+                pieces.append((a + j, a + e, decks[i][0], outer_lane_mid(decks[i][1], _deck_frame(decks[i][1], walks.get(decks[i][0]))[1]),
+                               _travel(decks[i][1])))
             j = e
     if pieces:
         tok = object()

@@ -199,10 +199,15 @@ pub fn deck_trim_overlaps<'py>(
                     let zo = oz[j] + bt * (oz[j1] - oz[j]);
                     let wo = ohw[j] + bt * (ohw[j1] - ohw[j]);
                     let dz = (zo - z[a0 + i]).abs();
-                    // (one way's traffic on both: from same_lo apart on)
+                    // (one way's traffic on both, or one of them two-way (way 2): from same_lo apart on)
                     let low = dz < dz_lo && dz >= same_lo && way.as_ref().is_some_and(|w| {
                         let d = segs[j].1;
-                        w[own] * w[o] != 0 && (d[0] * u[i][1] - d[1] * u[i][0]) * (w[own] * w[o]) as f64 > 0.0
+                        let (a, b) = (w[own], w[o]);
+                        if a.abs() == 2 || b.abs() == 2 {
+                            a * b != 0 && a.abs() != b.abs()
+                        } else {
+                            a * b != 0 && (d[0] * u[i][1] - d[1] * u[i][0]) * (a * b) as f64 > 0.0
+                        }
                     });
                     // (not where both begin or end, SAME_END_M: a deck going on from the other's end, its rows square to
                     // its own line, was cut beside the last metres of that one, a wedge open between them for the 10 m
