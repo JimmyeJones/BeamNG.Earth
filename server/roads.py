@@ -7914,6 +7914,17 @@ BORE_FIT_ARC = os.environ.get("BNE_BORE_FIT_ARC", "on").strip().lower() not in (
 ROAD_LID_ON = os.environ.get("BNE_TUNNEL_ROAD_LID", "on").strip().lower() not in ("0", "off", "false", "no")
 ROAD_LID_DIP = os.environ.get("BNE_TUNNEL_ROAD_DIP", "on").strip().lower() not in ("0", "off", "false", "no")
 ROAD_LID_CLEAR_M = 6.0
+# (LID_APPROACH) near such a tunnel's portal the floor and the road going on from it are one profile (_lid_approach): a
+# road over the tunnel a few metres in from its mouth left no length to go down under it (Paris, ab1594ff: the street
+# whole, the open section behind it shut by it), and a portal graded with the streets over the tunnel stood 9 m over its
+# floor (Paris, ea7bf85b: a wall across the mouth). The road out there is only ever lowered, handed to the grading as an
+# underwater tunnel's approach is (approaches, grading._approach_profiles). BNE_TUNNEL_LID_APPROACH=off: as before.
+LID_APPROACH_ON = os.environ.get("BNE_TUNNEL_LID_APPROACH", "on").strip().lower() not in ("0", "off", "false", "no")
+LID_APPROACH_M = 60.0       # m of road past the portal at most ...
+LID_APPROACH_MIN_M = 8.0    # ... and at least
+LID_APPROACH_GRADES = (0.08, 0.10, 0.12)    # the steepest it gets: the first that fits
+LID_APPROACH_EASE_M = 8.0   # m its changes of grade are spread over
+LID_APPROACH_STEEP = 0.20   # a floor steeper than this over LID_APPROACH_EASE_M at its portal is a wall there
 ROAD_LID_STEP_M = 1.0   # m along the tunnel between the points tested for a road over it ...
 ROAD_LID_READ_N = 4     # ... every such one of a road's read on the road stage (the rest between them)
 ROAD_LID_TOL_M = 0.05   # m short of the room a tube needs that still counts as cleared (the samples' straight lines)
@@ -13237,8 +13248,8 @@ class TunnelProfiles(BridgeProfiles):
                         kinds = _uw_shut(kinds, cover_ground - floor, joined, UW_SHUT_COVER)
                     if ROAD_LID_ON:         # (its floor is the water's to say: no dip)
                         kinds_was = kinds
-                        _f, kinds, lid, lid_s = self._road_lids(k, xy, s, floor, kinds, cover_ground, pool[k][0],
-                                                                ground, dip=False)
+                        _f, kinds, lid, lid_s, _a = self._road_lids(k, xy, s, floor, kinds, cover_ground, pool[k][0],
+                                                                    ground, dip=False)
                 if uw_box and olds.get(k) is not None and np.asarray(olds[k], bool).any():
                     # (t1j: on a pinned portal's side the sections as without the box: open for want of cover)
                     kinds = np.where(np.asarray(olds[k], bool),
@@ -13253,8 +13264,17 @@ class TunnelProfiles(BridgeProfiles):
                     kinds = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
                 if ROAD_LID_ON:
                     kinds_was = kinds
-                    floor, kinds, lid, lid_s = self._road_lids(k, xy, s, floor, kinds, g if gc is None else gc,
-                                                               pool[k][0], ground)
+                    free = [e for e in at if jdeg.get(jends[k][e], 0) == 1 and not pinned[e]
+                            and all(e != h_[0] for h_ in held)]
+                    floor, kinds, lid, lid_s, out_ = self._road_lids(k, xy, s, floor, kinds, g if gc is None else gc,
+                                                                     pool[k][0], ground, free=free)
+                    if out_:
+                        import geotiles
+                        approaches[k] = [
+                            (e == 1,) + tuple(np.asarray(v, np.float64) for v in geotiles.world_to_geodetic(
+                                self.frame, np.c_[xy_, z_]))
+                            + (np.asarray(geotiles.world_to_geodetic(self.frame, np.c_[xy_, g_])[2], np.float64),)
+                            for e, xy_, z_, g_ in out_]
                 kinds = self._cover_roads(xy, s, kinds, ground, (g if gc is None else gc) - floor)
                 if racedig.ON:          # (under a racetrack: dug under its band, the track's surface kept)
                     dug = self._race_dig(pool[k][0], xy, s, floor, kinds, ground)
@@ -13762,17 +13782,19 @@ class TunnelProfiles(BridgeProfiles):
                     halves.append(hw)
         return cover_roads(xy, s, kinds, lines, halves, cover)
 
-    def _road_lids(self, k, xy, s, floor, kinds, ground_z, spec, ground, dip=True):
-        """(ROAD_LID) (floor, kinds, lid, arcs): a part's floor and sections with the ground roads over its open
+    def _road_lids(self, k, xy, s, floor, kinds, ground_z, spec, ground, dip=True, free=()):
+        """(ROAD_LID) (floor, kinds, lid, arcs, approaches): a part's floor and sections with the ground roads over its open
         samples carried on its roof; lid the surface of the lowest such road per sample (NaN: none), arcs along s where
         those roads' carriageways are over it (every ROAD_LID_STEP_M); lid and arcs None where nothing changed. ground_z:
         the bare ground its cover is read on. A road is over a point of the line where the two carriageways overlap,
         at its height on the road stage (_stage_ground) at its point nearest to it; its own feature never is, nor a road
         ROAD_LID_MIN_M or less over the floor (at the tunnel's own level: one whose centre line lies in the tunnel's
-        lanes keeps the tunnel open there). dip: the floor may go down for them (not an underwater tunnel's)."""
+        lanes keeps the tunnel open there). dip: the floor may go down for them (not an underwater tunnel's); free: the
+        ends (0, 1) that are portals of its own, where the road going on may go down with it (LID_APPROACH; approaches:
+        [(end, xy from the portal outward, heights, the road's own there)])."""
         kinds, floor = np.asarray(kinds, np.int64), np.asarray(floor, np.float64)
         floor_was = floor
-        none = (floor, kinds, None, None)
+        none = (floor, kinds, None, None, [])
         if spec is None or len(xy) < 3 or not (kinds == 0).any():
             return none
         need = (MAJOR_LOW_H if spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + BORE_FIT_M
@@ -13829,9 +13851,16 @@ class TunnelProfiles(BridgeProfiles):
                 runs.append([i, i])
         if runs and dip and ROAD_LID_DIP:
             floor = self._lid_dips(s, floor, u, lid - fl, short, low, runs, need, *lid_dip_limits(spec))
+        outs = []
+        if dip and ROAD_LID_DIP and LID_APPROACH_ON:
+            for e in free:
+                got = self._lid_approach(e, k, xy, s, floor, u, lid, low, need, ground)
+                if got is not None:
+                    floor = got[0]
+                    outs.append((e,) + got[1:])
         roofed = np.isfinite(lid) & (lid - dnp.interp(u, s, floor) >= need - 2 * ROAD_LID_TOL_M)
         if not roofed.any():
-            return floor_was, kinds, None, None
+            return floor_was, kinds, None, None, []
         arcs, zl, lows = u[roofed], lid[roofed], u[low]
         out = np.full(len(s), np.nan)
         for i in range(len(s)):
@@ -13860,7 +13889,112 @@ class TunnelProfiles(BridgeProfiles):
                     and (s[j + 1] - s[i - 1] < SECTION_MIN_M or solid[i:j + 1].all()):
                 kinds[i:j + 1] = 1
             i = j + 1
-        return floor, kinds, out, arcs
+        return floor, kinds, out, arcs, outs
+
+    def _lid_approach(self, e, k, xy, s, floor, u, lid, low, need, ground):
+        """(LID_APPROACH) (a part's floor with its last stretch at end e (0: its start, 1: its end) and the road going on
+        from it made one profile, that road's points from the portal outward, their heights, the road's own there), or
+        None: nothing is wrong at that end (every road over it has its room, no wall at the portal), or no such profile
+        fits. u, lid, low, need: _road_lids'. The profile is the highest under every road's room and the road's own
+        surface out there that is no steeper than LID_APPROACH_GRADES; it meets the floor inside and the road outside."""
+        L = float(s[-1])
+        d = (lambda v: v) if e == 0 else (lambda v: L - v)          # (m from the portal, inwards)
+        x_u, fl = d(u), dnp.interp(u, s, floor)
+        lows = x_u[low]
+        far = min([L, 2 * LID_APPROACH_M] + lows.tolist())          # (inside: up to a road at the tunnel's own level)
+        on = np.isfinite(lid) & (x_u < far)
+        wants = on & (lid - fl < need - 2 * ROAD_LID_TOL_M) & (x_u <= LID_APPROACH_M)
+        z0 = float(floor[0 if e == 0 else -1])
+        step = z0 - float(dnp.interp(d(min(LID_APPROACH_EASE_M, L)), s, floor))
+        if not wants.any() and not (on.any() and step > LID_APPROACH_STEEP * LID_APPROACH_EASE_M):
+            return None
+        got = self._lid_road(e, xy, ground)
+        if got is None:
+            return None
+        pts, zr = got
+        xo = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.vstack([xy[0 if e == 0 else -1][None], pts]), axis=0).T))][1:]
+        # one axis: x < 0 out along the road, x > 0 into the tunnel, every metre
+        x = np.arange(-math.floor(xo[-1]), math.floor(far) + 1.0)
+        if x[-1] < LID_APPROACH_EASE_M:
+            return None
+        base = np.where(x < 0, dnp.interp(-x, xo, zr), dnp.interp(d(np.maximum(x, 0.0)), s, floor))
+        mouth = int(np.flatnonzero(x == 0)[0])
+        top = np.where(x < 0, base, np.inf)
+        room = np.full(len(x), np.inf)
+        i = np.clip(np.round(x_u[on] - x[0]).astype(int), 0, len(x) - 1)
+        for sh in (-1, 0, 1):                                       # (the points between two metres)
+            np.minimum.at(room, np.clip(i + sh, 0, len(x) - 1), lid[on] - need)
+        w = int(LID_APPROACH_EASE_M // 2)
+        for grade in LID_APPROACH_GRADES:
+            # (a mean over the ease's length lifts a dip's lowest point by a quarter of that length's climb)
+            cap = np.minimum(top, room - grade * w / 2)
+            cap[-1] = min(cap[-1], base[-1])
+            run = grade * np.arange(len(x))
+            p = np.minimum(np.minimum.accumulate(cap - run) + run, np.minimum.accumulate((cap + run)[::-1])[::-1] - run)
+            # (inside no lower than it must be: from the mouth down to the floor, then the floor)
+            p[mouth:] = np.minimum(p[mouth:], np.maximum(base[mouth:], p[mouth] - run[:len(x) - mouth]))
+            q = np.r_[np.full(w, base[0]) - (np.arange(w, 0, -1) * (base[1] - base[0])), p, np.full(w, base[-1])]
+            c = np.r_[0.0, np.cumsum(q)]
+            q = (c[2 * w + 1:] - c[:-2 * w - 1]) / (2 * w + 1)
+            q[:mouth] = np.minimum(q[:mouth], base[:mouth])
+            if abs(p[0] - base[0]) > 0.05 or abs(q[-1] - base[-1]) > 0.15 or (q > room + ROAD_LID_TOL_M).any():
+                continue
+            q[-1] = base[-1]
+            inner = s if e == 0 else L - s
+            new = np.where(inner <= x[-1], dnp.interp(inner, x, q), floor)
+            zo = dnp.interp(-np.r_[0.0, xo], x, q)
+            keep = np.r_[0.0, xo] <= -x[0] + 1e-6
+            line = np.vstack([xy[0 if e == 0 else -1][None], pts])[keep]
+            own = np.r_[z0, zr][keep]
+            log.debug("tunnel %s: its end %d and %.0f m of road one profile: %.2f m at the portal (%.2f before)",
+                      k, e, -x[0], q[mouth], z0)
+            return new, line, zo[keep], own
+        return None
+
+    def _lid_road(self, e, xy, ground):
+        """(LID_APPROACH) (points, the road stage's surface there) of the ground road going on from end e of the tunnel
+        line xy, from the portal outward, up to LID_APPROACH_M and to the first road meeting or crossing it (its junction
+        keeps its height); None: no such road, or under LID_APPROACH_MIN_M of it."""
+        import subsea
+        lines = []
+        for gk in sorted((ground or {}), key=str):
+            if self._hw.get(gk) is None:
+                continue
+            for ln in ground[gk]:
+                ln = np.asarray(ln, np.float64).reshape(-1, 2)
+                if len(ln) >= 2 and np.isfinite(ln).all():
+                    lines.append(ln)
+        if not lines:
+            return None
+        p = xy[0 if e == 0 else -1]
+        o = p - xy[1 if e == 0 else -2]
+        import fast
+        fast.require(667, "tunnel_approach_lines")
+        flat, _offs = fast._ef.tunnel_approach_lines(
+            np.asarray([p[0], p[1], o[0], o[1], 2.0], np.float64), np.ascontiguousarray(np.concatenate(lines).reshape(-1)),
+            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), float(LID_APPROACH_M),
+            float(subsea.APPROACH_JOIN_M), float(subsea.APPROACH_NODE_M), float(subsea.APPROACH_COS))
+        pts = np.asarray(flat, np.float64).reshape(-1, 2)
+        if len(pts) * 2.0 < LID_APPROACH_MIN_M:
+            return None
+        a, b = pts[:-1], pts[1:]
+        n = len(pts)
+        for ln in lines:
+            if (ln.max(0) < pts.min(0) - 1).any() or (ln.min(0) > pts.max(0) + 1).any():
+                continue
+            along = _seg_dist(pts, ln[:-1], ln[1:]).min(axis=1) < 0.5
+            if along.sum() > 2:             # (the road itself, or one that runs on along it)
+                continue
+            m = _seg_dist(np.asarray([ln[0], ln[-1]]), a, b).min(axis=0) < subsea.APPROACH_NODE_M
+            for j in range(min(n - 1, len(a))):
+                if m[j] or _crosses(pts[j:j + 2], ln):
+                    n = min(n, j + 1)
+                    break
+        if n * 2.0 < LID_APPROACH_MIN_M:
+            return None
+        pts = pts[:n]
+        z = np.asarray(self._ends_ground(pts), np.float64)
+        return (pts, z) if np.isfinite(z).all() else None
 
     @staticmethod
     def _lid_dips(s, floor, u, room, short, low, runs, need, grade, curv):
@@ -14574,6 +14708,42 @@ TUNNEL_HOLE_MARGIN = 0.5    # m around the tube a portal's terrain hole reaches 
 TWIN_MOUTH_CAP = os.environ.get("BNE_TWIN_MOUTH_CAP", "on").strip().lower() not in ("0", "off", "false", "no")
 
 
+# a twin tube's end lies square to the midline, halfway between its two roads' ends: past the end of the road whose
+# portal lies further in, its hole was cut through that road's ground too, where no floor is (2.5 m across the whole
+# northbound carriageway at the north mouth of I-664's Monitor-Merrimac tunnel, 36.95956,-76.41071, 2026-12-22). The
+# ground at the road's height out of either road's end stays. BNE_TWIN_ROAD_GROUND=off: as before.
+TWIN_ROAD_GROUND = os.environ.get("BNE_TWIN_ROAD_GROUND", "on").strip().lower() not in ("0", "off", "false", "no")
+TWIN_ROAD_OUT_M = 12.0      # m out of a road's end this reaches (less: where the twin tube's mouth is)
+TWIN_ROAD_DZ = 1.0          # m the ground may lie off the road's end and be its approach
+
+
+def _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own=None):
+    """mask (a twin tube's holes), in place, with none in the ground its two roads (pair: tunnel parts) go out on. own:
+    mask is this road's own tube's holes, pair the other road: its floor's squares stay holes."""
+    import roadmesh
+    iy, ix = np.nonzero(mask)
+    if not len(iy):
+        return
+    q = np.c_[x0 + (ix + 0.5) * square, y0 + (iy + 0.5) * square]       # (the squares' middles)
+    keep = np.zeros(len(q), bool)
+    for fid, spec, xy, z, _lon in pair:
+        xy, z = np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)
+        for on, line, ze in zip((mouths or {}).get(fid, (True, True)), (xy, xy[::-1]), (z[0], z[-1])):
+            d = line[1:] - line[0]
+            far = np.flatnonzero(dnp.hypot(d[:, 0], d[:, 1]) > 0.5)
+            if not on or not len(far):
+                continue
+            t = -d[far[0]] / float(dnp.hypot(*d[far[0]]))
+            w = q - line[0]
+            along = w @ t
+            keep |= ((along > 0.0) & (along <= TWIN_ROAD_OUT_M) & (np.abs(u[iy, ix] - ze) <= TWIN_ROAD_DZ)
+                     & (np.abs(w[:, 0] * t[1] - w[:, 1] * t[0]) <= spec.width / 2 + roadmesh.TUNNEL_SHOULDER))
+    k = np.flatnonzero(keep)
+    if own is not None and len(k):
+        k = k[_line_near(q[k], np.asarray(own[2], np.float64)[:, :2])[0] > own[1].width / 2 + roadmesh.TUNNEL_SHOULDER]
+    mask[iy[k], ix[k]] = False
+
+
 def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea=None):
     """Where the terrain block (heights u [iy, ix]: sample (ix, iy) at (cx - half + ix * square, cy - half +
     iy * square), half = n * square / 2) must be a hole for the tunnels `parts` ([(fid, spec, xy, z, lon)]: a
@@ -14592,8 +14762,15 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
     # covering what is above)
     parts = list(parts)
     n_own = len(parts)
-    parts += [(parts[i][0], parts[i][1]._replace(width=w), mid[:, :2], mid[:, 2], parts[i][4])
-              for i, j, mid, w in twin_tunnels([p for p in parts if np.isfinite(np.asarray(p[3])).all()]) if len(mid) >= 2]
+    sound = [p for p in parts if np.isfinite(np.asarray(p[3])).all()]
+    twins = [t for t in twin_tunnels(sound) if len(t[2]) >= 2]
+    parts += [(sound[i][0], sound[i][1]._replace(width=w), mid[:, :2], mid[:, 2], sound[i][4]) for i, j, mid, w in twins]
+    ground_of = {}              # (TWIN_ROAD_GROUND: part index -> the roads whose ground its holes leave, its own part)
+    if TWIN_ROAD_GROUND and twins:
+        at = {id(p): k for k, p in enumerate(parts[:n_own])}
+        for k, (i, j, _mid, _w) in enumerate(twins):
+            a, b = sound[i], sound[j]
+            ground_of.update({n_own + k: ((a, b), None), at[id(a)]: ((b,), a), at[id(b)]: ((a,), b)})
     fast.require(88, "tunnel_holes")
     u = np.ascontiguousarray(u, np.float64)
     for k_, (_fid, spec, xy, z, _lon) in enumerate(parts):
@@ -14604,6 +14781,9 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
         hw = spec.width / 2 + roadmesh.TUNNEL_SHOULDER + TUNNEL_HOLE_MARGIN
         th = (heights or {}).get(_fid, roadmesh.TUNNEL_H)       # heights: a low arch's tube (TunnelProfiles.heights)
         low = th < roadmesh.TUNNEL_H - 0.05
+        whole = mask
+        if k_ in ground_of:         # (a mask of its own, less the roads' ground)
+            mask = np.zeros(u.shape, bool)
         if k_ >= n_own and not low:     # a twin tube's mouths, whatever the height (the low arches' cut, no side reach)
             m0, m1 = (mouths or {}).get(_fid, (True, True))
             mouth_mask = np.zeros(u.shape, bool)
@@ -14635,6 +14815,11 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
                               np.ascontiguousarray(z), float(hw), float(th), bool(low), bool(m0), bool(m1),
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
                               float(ARCH_SIDE_M + 1.0), not low, *((True,) if band else ()))
+        if mask is not whole:
+            pair, own = ground_of[k_]
+            _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own)
+            whole |= mask
+            mask = whole
     if MOUTH_HANDOVER and subsea:
         _spare_mouth_ground(mask, parts, n_own, x0, y0, square, heights, mouths, subsea)
     return mask
@@ -14689,6 +14874,60 @@ def _spare_mouth_ground(mask, parts, n_own, x0, y0, square, heights, mouths, sub
 
 ARCH_SIDE_M = 1.0           # m beside a low arch's tube its soil is raised too
 ARCH_SOIL_MIN = 0.6         # m of ground kept over a low arch's vault (arch_raise)
+# the soil over a low arch stays off the road going out of a mouth beside it (_arch_lanes): where two tunnels merging
+# end at different points, the longer one's soil reached ARCH_SIDE_M past its wall over the shorter one's road, a 5 m
+# bank 1 m out of its mouth (Pittsburgh's Crosstown Boulevard ramp ba39f86a, 40.44024,-79.99334, 2026-12-22).
+# BNE_ARCH_LANES=off: as before.
+ARCH_LANES = os.environ.get("BNE_ARCH_LANES", "on").strip().lower() not in ("0", "off", "false", "no")
+ARCH_LANE_M = 30.0          # m out of a mouth its road is kept clear of the neighbours' soil
+
+
+def _arch_lanes(parts, heights, mouths):
+    """[(index, p, out, half width)] of arch_raise's low arches' mouths: the road going straight out of each."""
+    import roadmesh
+    out = []
+    if not ARCH_LANES:
+        return out
+    for i, (fid, spec, xy, zf, _lon) in enumerate(parts):
+        th = (heights or {}).get(fid)
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if th is None or th >= roadmesh.TUNNEL_H - 0.05 or len(xy) < 2 or not np.isfinite(np.asarray(zf, np.float64)).all():
+            continue
+        for on, line in zip((mouths or {}).get(fid, (True, True)), (xy, xy[::-1])):
+            d = line[1:] - line[0]
+            far = np.flatnonzero(dnp.hypot(d[:, 0], d[:, 1]) > 0.5)
+            if on and len(far):
+                d = d[far[0]]
+                out.append((i, line[0], -d / float(dnp.hypot(d[0], d[1])), spec.width / 2 + roadmesh.TUNNEL_SHOULDER))
+    return out
+
+
+def _in_arch_lanes(lanes, i, xy, half, qx, qy):
+    """Which points (qx, qy) lie on the road out of a mouth (lanes: _arch_lanes) beside arch i (its axis xy, half wide):
+    another arch's, abreast of i's own run (one before i's ends goes on into i or away from it), outside i's tube."""
+    hit = np.zeros(len(qx), bool)
+    a, ab = xy[:-1, :2], np.diff(xy[:, :2], axis=0)
+    L2 = np.maximum((ab * ab).sum(1), 1e-12)
+
+    def axis(q):                # distance to the axis, and whether abreast of it
+        qa = q[:, None, :] - a[None]
+        u = (qa * ab[None]).sum(2) / L2
+        e = qa - np.clip(u, 0.0, 1.0)[..., None] * ab[None]
+        d = dnp.hypot(e[..., 0], e[..., 1])
+        k = d.argmin(1)
+        n = np.arange(len(q))
+        return d[n, k], ~(((k == 0) & (u[:, 0] <= 0.0)) | ((k == len(a) - 1) & (u[:, -1] >= 1.0)))
+
+    for k, p, t, hw in lanes:
+        if k == i or not axis(p[None])[1][0]:
+            continue
+        ax, ay = qx - p[0], qy - p[1]
+        along = ax * t[0] + ay * t[1]
+        hit |= (along >= 0.0) & (along <= ARCH_LANE_M) & (np.abs(ax * t[1] - ay * t[0]) <= hw)
+    j = np.flatnonzero(hit)
+    if len(j):
+        hit[j] = axis(np.c_[qx[j], qy[j]])[0] > half
+    return hit
 
 
 def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None):
@@ -14696,16 +14935,18 @@ def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None):
     parts; heights: their tubes, TunnelProfiles.heights) to ARCH_SOIL_MIN over the vault, beside it too, but for
     their mouths (LOW_HOLE_M, cut there by tunnel_hole_mask): the ground dipping into a low tube near its mouths
     made one-sided terrain triangles from the road's level up to the soil, seen as dark wedges in the opening from
-    outside (Central Park, 2026-10-17). Pure."""
+    outside (Central Park, 2026-10-17). Not raised: the road out of another arch's mouth (ARCH_LANES). Pure."""
     import fast
     import roadmesh
+    parts = list(parts)
+    lanes = _arch_lanes(parts, heights, mouths)
     base = np.ascontiguousarray(z, np.float64)
     z = base.copy()
     aprons = []
     fast.require(0, "arch_raise_part")
     px = np.ascontiguousarray(px, np.float64)
     py = np.ascontiguousarray(py, np.float64)
-    for fid, spec, xy, zf, _lon in parts:
+    for i, (fid, spec, xy, zf, _lon) in enumerate(parts):
         th = (heights or {}).get(fid)
         if th is None or th >= roadmesh.TUNNEL_H - 0.05:
             continue
@@ -14729,6 +14970,9 @@ def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None):
                                      np.ascontiguousarray(xy), np.ascontiguousarray(zf), float(hw), float(th),
                                      float(ARCH_SOIL_MIN), float(LOW_HOLE_M), bool(m0), bool(m1),
                                      *((0.0,) if handover else ()))
+            if len(lanes) > 1 or (lanes and lanes[0][0] != i):
+                w = _in_arch_lanes(lanes, i, xy, hw - ARCH_SIDE_M, px[k], py[k])
+                zk[w] = z[k][w]
             z[k] = zk
     if aprons:
         fast.require(669, "tunnel_mouth_aprons")

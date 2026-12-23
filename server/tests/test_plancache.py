@@ -351,7 +351,7 @@ class PortalStageTest(unittest.TestCase):
                     for f, p in plans]
         for patch in (mock.patch.object(roads, "UNDERWATER_BOX", True),
                       mock.patch.object(grading._Planner, "_approach_plans", staticmethod(lowered)),
-                      mock.patch.object(grading._Planner, "_approach_profiles", lambda self, key: [])):
+                      mock.patch.object(grading._Planner, "_approach_profiles", lambda self, key, dry=None: [])):
             patch.start()
             self.addCleanup(patch.stop)
 
