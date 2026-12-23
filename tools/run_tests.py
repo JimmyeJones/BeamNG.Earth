@@ -40,6 +40,24 @@ START = re.compile(r"^(test\w*) \(([\w.]+)\)")
 VERDICT = re.compile(r"\b(ok|FAIL|ERROR|skipped.*|expected failure|unexpected success)$")
 
 
+def exit_text(code):
+    """A process's exit code as text: Windows' status codes in hex as well (3221225477 (0xc0000005, access
+    violation)), a POSIX signal by its name. 1 without a traceback in the log: stopped from outside (taskkill /F and
+    Stop-Process give 1 or -1 (4294967295)), or its output pipe was closed under it."""
+    if code is None:
+        return "unknown"
+    if code < 0 and os.name != "nt":
+        try:
+            return f"{code} ({signal.Signals(-code).name})"
+        except ValueError:
+            return str(code)
+    known = {0xC0000005: "access violation", 0xC0000008: "invalid handle", 0xC0000017: "out of memory",
+             0xC00000FD: "stack overflow", 0xC0000374: "heap corruption", 0xC0000409: "fast fail",
+             0xC000013A: "Ctrl+C"}
+    c = code & 0xFFFFFFFF
+    return str(code) if c < 0x80000000 else f"{code} ({c:#010x}{', ' + known[c] if c in known else ''})"
+
+
 class Runner:
     def __init__(self, mods, par, timeout, logs, hist):
         self.mods, self.par, self.timeout, self.logs, self.hist = mods, par, timeout, logs, hist
@@ -100,6 +118,12 @@ class Runner:
         res = "HANG" if st["killed"] else "OK" if p.returncode == 0 and "result" in st else "FAIL"
         self.say(f"== {m:26} {res:6} {dt:6.1f}s  {st['n']} tests"
                  + (f"  bad: {', '.join(st['bad'])}" if st["bad"] else ""))
+        if "result" not in st:
+            why = (f"ended without a result: exit code {exit_text(p.returncode)}, {dt:.1f} s after its start"
+                   + (f", in {st['current']}" if st["current"] else ""))
+            self.say(f"{m}: {why}")
+            with open(os.path.join(self.logs, f"{m}.log"), "a", encoding="utf-8") as log:
+                log.write(f"\n[run_tests] {why}\n")
         return m, res, dt
 
     def parse(self, m, st, line):
@@ -203,6 +227,13 @@ def worker(module, timeout):
     import faulthandler
     import unittest
     sys.path.insert(0, os.getcwd())  # parent starts each worker in the tests directory
+    sys.path.append(os.path.join(REPO_ROOT, "server"))
+    try:
+        import nowmi  # noqa: F401  (numpy.testing asks platform.machine() at its import: nowmi.py)
+    except ImportError:
+        pass
+    finally:
+        sys.path.pop()
     faulthandler.dump_traceback_later(max(1, timeout - 10))
     argv = ["unittest", "-v", module]
     if sys.version_info >= (3, 12):
