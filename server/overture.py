@@ -518,8 +518,14 @@ def keep_local_bundle(release, cache_dir, fetcher, kind="background"):
         return None
     path = overturepick.local_bundle_path(cache_dir, release)
     if not bundle_complete(overturepick.read_bundle(path, release)):
+        # (the app ships the newer releases' indexes too, tools/build_app.py _stac_bundles: kept from there, without the
+        # ~860 item requests a crawl took over the first three minutes at a new place, 2026-12-23)
+        shipped = overturepick.read_bundle(BUNDLED.format(release=release), release)
+        if bundle_complete(shipped):
+            write_bundle(path, release, shipped)
+            return schema
         index = StacIndex(release, os.path.join(cache_dir, "mapdata", "raw"), fetcher)
-        index._bundled = {}         # (from Overture's own index, never a bundle)
+        index._bundled = {}         # (from Overture's own index: no whole bundle of it here)
         write_bundle(path, release, bundle_rows(index, kind))
     return schema
 

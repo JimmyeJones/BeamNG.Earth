@@ -4807,6 +4807,26 @@ class Server:
                  "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
 
+    def first_reads(self, anchor, cx, cy):
+        """The elevation tiles and land cover the road plans of a teleport's first block's cells will read, fetched
+        ahead in a thread of its own (firstreads.run) until the place is left. The thread, or None (no grading,
+        --offline)."""
+        if not self.grading or self.mapdata is None or getattr(self.net, "offline_flag", False):
+            return None
+        import firstreads
+        half = self.layout.block * heightmap.SQUARE / 2
+
+        def run():
+            try:
+                firstreads.run(self.mapdata, self.dem, blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, half),
+                               gradingmod.PROFILE_ZOOM, lambda: self.is_abandoned(anchor.id),
+                               cover=self.surface is not None)
+            except Exception as e:      # (the head start alone)
+                log.debug("anchor %d: first reads: %s: %s", anchor.id, type(e).__name__, e)
+        t = threading.Thread(target=run, name="first-reads", daemon=True)
+        t.start()
+        return t
+
     def first_roads_due(self):
         """Does a player wait for a new place's ground and first road tiles now (a teleport asked for, a place being
         prepared, the ground under the car not final, or a road tile within CATCHUP_ROADS_M of it still to come)? From
@@ -12487,6 +12507,8 @@ class Connection:
                 log.warning("anchor %d: coarse far field ahead: %s: %s", anchor.id, type(e).__name__, e)
         # (the map data the first block's grading and the road tiles will ask for, fetched meanwhile)
         asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.warm_place, anchor, cx, cy)
+        if teleport:        # (and what the plans of its first cells read one after another otherwise)
+            self.s.first_reads(anchor, cx, cy)
         if teleport:        # (and the shared decision archives' blocks there: the planning reads them from the disk)
             asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.decisions_prefetch, lat, lon)
         self.status(f"Building terrain at {lat:.5f}, {lon:.5f}...")
