@@ -1734,4 +1734,40 @@ do
   check(not W.holdsOurs('0.5 1e999', '0.5 1e999'), 'holdsOurs: an infinite component, even the same text, is not ours')
 end
 
+-- the 3D map over a rainy place for ten minutes (the weather runs on while the game is paused): the car's dry road is dry
+-- after, its weather, gravity and clock zone are its own again at once
+do
+  local wl = require('beamngEarth/wetlook')
+  local DRY = { cover = { low = 0, mid = 0, high = 0 }, rainMmH = 0, snowCmH = 0, visM = 80000, slTempC = 30, code = 0,
+    lat = 33.4, lon = -112, utcOffsetS = -25200 }
+  local WET = { cover = { low = 100, mid = 90, high = 50 }, rainMmH = 9, snowCmH = 0, visM = 5000, slTempC = 9, code = 65,
+    lat = 51.5, lon = 0, utcOffsetS = 0 }
+  W.onClientStartMission()
+  W.setMode('real')
+  W.onWeather(DRY); W.onGravity({ g = 9.795, h = 300, source = 'egm2008' })
+  run(W.GRACE_S + 60)
+  T.check(wl.wetness() == 0, 'the car\'s road: dry')
+  local g0 = W.gravityLine()
+  W.hold(true)
+  W.onWeather(WET); W.onGravity({ g = 9.812, h = 0, source = 'egm2008' })
+  run(600)
+  T.check(wl.wetness() > 0.5, 'the place looked at is wet (' .. tostring(wl.wetness()) .. ')')
+  T.check(W.gravityLine() == g0, 'the gravity stays the car\'s')
+  local n = #sky.offsets
+  W.hold(false)
+  run(3)
+  T.check(wl.wetness() == 0 and wl.grip() == nil, 'back at the car: dry (' .. tostring(wl.wetness()) .. ')')
+  T.check(#sky.offsets > n and sky.offsets[#sky.offsets][1] == -7, '... its clock\'s zone')
+  T.check(W.current().lat == 33.4 and W.gravityLine() == g0, '... its weather and gravity')
+  -- the other way: a wet road at the car is still wet after a look at the desert
+  W.onWeather(WET); run(600)
+  local wet = wl.wetness()
+  W.hold(true); W.onWeather(DRY); run(1800); W.hold(false); run(3)
+  T.check(wet > 0.5 and math.abs(wl.wetness() - wet) < 0.05, 'a wet road at the car: wet as before')
+  -- Drive here: nothing of the old place comes back
+  W.hold(true); W.onWeather(DRY); W.onTeleport(); W.hold(false, true); run(3)
+  T.check(W.current().lat == 33.4 and wl.wetness() < 0.05, 'Drive here: the new place\'s weather, dry')
+  W.onClientEndMission()
+end
+
 T.done('test_weather')

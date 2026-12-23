@@ -33,9 +33,10 @@ import roads  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME, LAT, LON  # noqa: E402
 from test_approaches import overpass, flat_elev  # noqa: E402
+import luajit  # noqa: E402
 
 MOD = Path(__file__).resolve().parents[2] / "mod"
-LUAJIT = shutil.which("luajit")
+LUAJIT = luajit.CMD
 
 
 def east(lat, lon, km):
@@ -165,8 +166,8 @@ class LuaAgreementTest(unittest.TestCase):
             if isinstance(v, dict):
                 return "{" + ",".join(f"{k}={lua_table(x)}" for k, x in v.items()) + "}"
             return repr(float(v)) if isinstance(v, float) else str(v)
-        script = LUA_AGREE % (MOD, lua_table(inp))
-        out = subprocess.run([LUAJIT, "-"], input=script, capture_output=True, text=True, timeout=60)
+        script = LUA_AGREE % (MOD.as_posix(), lua_table(inp))
+        out = subprocess.run([*LUAJIT, "-"], input=script, capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         got = json.loads(out.stdout)
         want_keys = [list(geotiles.tile_of(la, lo, z)) for la, lo, z in points]

@@ -21,8 +21,9 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import benchmark as bm  # noqa: E402
+import luajit  # noqa: E402
 
-LUAJIT = shutil.which("luajit")
+LUAJIT = luajit.CMD
 
 
 # --- fakes -----------------------------------------------------------------------------------------
@@ -969,7 +970,7 @@ class CliTest(unittest.TestCase):
 @unittest.skipUnless(LUAJIT, "luajit not installed")
 class LuaChunkTest(unittest.TestCase):
     def test_chunk_under_luajit(self):
-        r = subprocess.run([LUAJIT, str(ROOT / "mod" / "tests" / "test_benchmark.lua")], capture_output=True,
+        r = subprocess.run([*LUAJIT, str(ROOT / "mod" / "tests" / "test_benchmark.lua")], capture_output=True,
                            text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("0 failed", r.stdout)

@@ -15,7 +15,10 @@ local function enabled(name, flags)
   return flags.natural
 end
 
+local last, made = nil, nil      -- the flags of the last configure, the names it loaded
+
 function M.configure(flags)
+  last, made = flags, nil
   if not flags or not (flags.natural or flags.roadCuts) then return end
   local text = readFile(SOURCE)
   local ok, materials = pcall(jsonDecode, text or '')
@@ -50,6 +53,13 @@ function M.configure(flags)
   FS:directoryCreate(ROOT, true)
   if readFile(path) ~= encoded then writeFile(path, encoded) end
   loadJsonMaterialsFile(path)
+  made = {}
+  for name in pairs(selected) do made[#made + 1] = name end
+end
+
+-- A level loaded: the materials went with the last one when they were loaded in it (a server that connected during it).
+function M.onMissionStart()
+  if made and not require('beamngEarth/matload').there(made) then M.configure(last) end
 end
 
 return M

@@ -145,4 +145,23 @@ T.check(dirt.fields.baseColorDetailTexSize == nil, "a level size left unset stay
 T.check(terrain.levelSizeAt('64', 2) == 32 and terrain.levelSizeAt('1', 2) == 1 and terrain.levelSizeAt('', 2) == nil,
   'levelSizeAt')
 
+-- a second visit on the 2 m ground: the level's materials are new objects with the level's own sizes, set for 2 m again
+do
+  local group = scenetree.MissionGroup
+  local function level(id)
+    scenetree.MissionGroup = { getID = function() return id end, addObject = group.addObject }
+    terrain.onLevelChanged()
+  end
+  local function two() terrain.load('/temp/hm.png', 2, 64, -512, -512, 0, masks2, '/temp/beamngEarth/s/hm_1_0_0_base.png', 1024) end
+  level(901); two()
+  T.check(lawn.fields.baseColorMacroTexSize == '32', '2 m ground')
+  level(901); two()                            -- (the extension loaded again in the same level)
+  T.check(lawn.fields.baseColorMacroTexSize == '32', 'the same level: not halved a second time')
+  lawn:setField('baseColorDetailTexSize', 0, '2'); lawn:setField('baseColorMacroTexSize', 0, '64')
+  level(902); two()
+  T.check(lawn.fields.baseColorDetailTexSize == '1' and lawn.fields.baseColorMacroTexSize == '32',
+    'the level loaded again: its new materials get the 2 m sizes too')
+  scenetree.MissionGroup = group
+end
+
 T.done('test_detail_mode')

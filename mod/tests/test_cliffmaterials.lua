@@ -33,4 +33,20 @@ T.check(selected.bne_cliff_strata and not selected.bne_cliff_roadcut and selecte
   'natural opt-in excludes limestone road cuts')
 T.check(selected.bne_cliff_roadcut_arid.Stages[1].detailMap==root..'detail.data.dds', 'prepared private detail retained')
 T.check(warnings==1 and loads==2, 'missing detail reports once for its configuration')
+-- the server connected during a level: its materials go with that level, and are loaded again for the next
+do
+  local scene = {}
+  scenetree = { findObject = function(n) return scene[n] end }
+  loadJsonMaterialsFile = function() loads = loads + 1; for n in pairs(selected) do scene[n] = {} end end
+  materials.configure({ natural = true })
+  local n = loads
+  materials.onMissionStart()
+  T.check(loads == n, 'still there: not loaded again')
+  scene = {}
+  materials.onMissionStart()
+  T.check(loads == n + 1 and scene.bne_cliff_strata, 'gone with the level: loaded again')
+  materials.configure({}); scene = {}
+  materials.onMissionStart()
+  T.check(loads == n + 1, 'cliffs off: nothing')
+end
 T.done('test_cliffmaterials')

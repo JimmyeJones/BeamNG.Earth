@@ -18,13 +18,12 @@ import exitsigns
 import signstates
 import milemarkers
 import medianbarriers
+import onwindows
 from tools import build_app, package
 
 
 def frozen_data(tmp):
-    with mock.patch.object(build_app.subprocess, "run") as run:
-        build_app.pyinstaller(tmp, "icon.ico", onefile=True, ver="0.0.0")
-    command = run.call_args.args[0]
+    command = onwindows.bundle_command(build_app, tmp)
     bundle = Path(tmp) / "bundle"
     bundle.mkdir()
     for i, arg in enumerate(command[:-1]):

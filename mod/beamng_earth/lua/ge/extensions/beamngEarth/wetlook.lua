@@ -787,6 +787,15 @@ function M.onTeleport()
   if ws then ws.onTeleport() end
 end
 
+-- The wetness of the car's place, kept while the 3D map looks far away (weather.hold), and put back after: the rain of
+-- the place looked at wet the car's dry road, for up to DRY_S after coming back.
+function M.keep() return { own = own, road = road, roadPlace = roadPlace, grip = grip, ws = ws and ws.keep() or nil } end
+function M.putBack(k)
+  own, road, roadPlace, grip = k.own, k.road, k.roadPlace, k.grip
+  if ws then if k.ws then ws.putBack(k.ws) else ws.reset() end end
+  timer = M.CHECK_S
+end
+
 -- Off now (the setting, weather Off): every material back at once.
 function M.restoreAll()
   for name in pairs(orig) do pcall(writeOne, name, 0) end

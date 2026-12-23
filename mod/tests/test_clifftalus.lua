@@ -58,4 +58,26 @@ T.check(rocks.isGroup('talus_abcdef') and rocks.isGroup('talus_abcdef'), 'cliff 
 T.check(not rocks.isGroup('ordinary_tree') and not rocks.isGroup('ordinary_tree'), 'ordinary groups stay ordinary')
 T.check(calls == 2, 'positive and negative group classifications are cached across repeated forest rows')
 rocks.kind = classify
+-- a second visit: the materials went with the first level (matload.lua), the group is prepared again
+do
+  local scene, json = {}, 0
+  scenetree = { findObject = function(n) return scene[n] end }
+  local g = 'talus_large_102030'
+  loadJsonMaterialsFile = function()
+    json = json + 1
+    for _, n in pairs(rocks.materialNames(g)) do scene[n] = {} end
+  end
+  rocks.remapModel = function() return 'model' end
+  rocks.configure({ natural = true })
+  local function prepare() for _ = 1, 20 do local c = rocks.catalog(g, true) if c then return c end end end
+  T.check(prepare() and json == 1, 'prepared once')
+  local forgot = {}
+  local function forget(n) if n == g then forgot[#forgot + 1] = n end end
+  rocks.onMissionStart(forget)
+  T.check(#forgot == 0 and prepare() and json == 1, 'the materials still there: nothing again')
+  scene = {}
+  rocks.onMissionStart(forget)
+  T.check(forgot[1] == g and #forgot == 1, 'gone with the level: the group is not ready any more')
+  T.check(prepare() and json == 2 and next(scene) ~= nil, '... and its materials are loaded again')
+end
 T.done('test_clifftalus')

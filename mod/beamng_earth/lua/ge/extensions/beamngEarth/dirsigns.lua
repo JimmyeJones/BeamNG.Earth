@@ -5,8 +5,9 @@
 -- mesh shows), once for each name: a board seen again (another tile, a revisit) shares it.
 --
 -- The engine's frame cost grows with every Material made (satmat.lua): the server makes a board's name from what it shows
--- (identical boards share one) and at most dirsigns.MAX_FACES a tile. Their number in a long drive is measured in game
--- (docs/new/001_direction-signs...: Material cost); nothing is deleted here yet.
+-- (identical boards share one) and at most dirsigns.MAX_FACES a tile. Nearly every board on a road is another one (its
+-- distances), so a Material no tile has used for KEEP_S is deleted (unref, update; roads.lua calls them), and its picture
+-- with it: they were all kept till 2026-12-23, so a long drive's memory and frame cost grew with its boards.
 local M = {}
 
 M.FIELDS = {                 -- the plain 1.0 Material, a mild gloss: a painted retroreflective board
@@ -18,7 +19,11 @@ M.FIELDS = {                 -- the plain 1.0 Material, a mild gloss: a painted 
 }
 M.FALLBACK_COLOR = '0.0 0.33 0.65 1'   -- picture missing: a plain blue board
 
-local mats = {}              -- name -> { texture, uses, seq }
+local mats = {}              -- name -> { texture, seq, refs = tiles using it, at = when the last one went }
+M.KEEP_S = 60                -- (longer than a dropped tile's objects wait for their deletion or hand-over)
+M.CHECK_S = 0.5              -- one Material a check at most
+M._now = function() return (os.clockhp or os.clock)() end
+local nextCheck, nUnused = 0, 0
 local order = 0
 M.count = 0                  -- Materials made
 
@@ -74,9 +79,14 @@ function M.register(faces)
   local n = 0
   for name, texture in pairs(faces) do
     local got = mats[name]
+    if got and not scenetree.findObject(name) then      -- (gone, with the level or deleted by another: made again)
+      if got.refs == 0 then nUnused = nUnused - 1 end
+      got = nil
+    end
     if not got then
       order = order + 1
-      mats[name] = { texture = texture, seq = order }
+      mats[name] = { texture = texture, seq = order, refs = 0, at = M._now() }
+      nUnused = nUnused + 1
       make(name, texture)
       n = n + 1
     elseif got.texture ~= texture then       -- a restarted server's session folder: the new file
@@ -87,9 +97,52 @@ function M.register(faces)
   return n
 end
 
--- Forget the names (a new level: the Materials stay, adopted when seen again).
+-- A tile's boards (its dirs_faces, registered) are in use / no longer.
+function M.ref(faces)
+  if not M.valid(faces) then return end
+  for name in pairs(faces) do
+    local e = mats[name]
+    if e then
+      if e.refs == 0 then nUnused = nUnused - 1 end
+      e.refs = e.refs + 1
+    end
+  end
+end
+local function unused(e)
+  if e.refs > 0 then e.refs, e.at, nUnused = 0, M._now(), nUnused + 1 end
+end
+function M.unref(faces)
+  if not M.valid(faces) then return end
+  for name in pairs(faces) do
+    local e = mats[name]
+    if e and e.refs == 1 then unused(e) elseif e and e.refs > 1 then e.refs = e.refs - 1 end
+  end
+end
+-- Every tile went at once (the level ended).
+function M.unrefAll() for _, e in pairs(mats) do unused(e) end end
+
+-- Each frame (roads.update): the Material unused the longest, once that is KEEP_S, deleted (as satmat.deleteNext).
+-- Returns true when one was.
+function M.update()
+  if nUnused <= 0 then return false end
+  local now = M._now()
+  if now < nextCheck then return false end
+  nextCheck = now + M.CHECK_S
+  local name, at = nil, now - M.KEEP_S
+  for n, e in pairs(mats) do
+    if e.refs == 0 and e.at <= at then name, at = n, e.at end
+  end
+  if not name then return false end
+  mats[name] = nil
+  nUnused = nUnused - 1
+  local m = scenetree.findObject(name)
+  if m then m:delete() end
+  return true
+end
+
+-- Forget the names (the Materials stay, adopted when seen again).
 function M.reset()
-  mats = {}
+  mats, nextCheck, nUnused = {}, 0, 0
   order = 0
 end
 

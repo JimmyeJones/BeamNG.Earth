@@ -76,6 +76,69 @@ class CrossedLevelTest(unittest.TestCase):
         self.assertEqual(self.stale(25.8, None), [])
 
 
+class OnCrossedRoadTest(unittest.TestCase):
+    """The ramp bc06d6f1 at I-610 / I-69 in Houston read 17 m where it crosses two streets, themselves at 17 m: its lidar is
+    from before it was built. It also crosses a cut 7 m deep, so it does not lie on the ground all along."""
+
+    def stale(self, raw, z=25.0, ground=None, ang=90.0, at=0.0, half_len=60.0):
+        u = np.array([np.cos(np.radians(ang)), np.sin(np.radians(ang))]) * half_len
+        deck = flat((-200, 0), (200, 0))
+        road = flat(np.array([at, 0.0]) - u, np.array([at, 0.0]) + u)
+        n = len(deck)
+        return roads._on_crossed_road([deck], [None if raw is None else np.broadcast_to(np.asarray(raw, float), (n,))],
+                                      [np.broadcast_to(np.asarray(z, float), (n,))], [6.5], [road],
+                                      ground or (lambda xy: np.full(len(xy), 17.0)))
+
+    def test_level_with_the_street_it_crosses(self):
+        self.assertEqual(self.stale(17.2), [0])
+
+    def test_clear_of_it(self):
+        self.assertEqual(self.stale(22.5), [])
+
+    def test_an_elevation_that_holds_the_bridge(self):
+        # (its ground under the deck is the deck: the street's own either side is lower)
+        self.assertEqual(self.stale(22.5, z=29.0, ground=lambda xy: np.where(np.abs(xy[:, 1]) < 10.0, 22.5, 17.0)), [])
+
+    def test_met_by_its_end(self):
+        self.assertEqual(self.stale(17.2, at=190.0), [])
+
+    def test_a_road_along_it_or_ending_under_it(self):
+        self.assertEqual(self.stale(17.2, ang=8.0), [])
+        self.assertEqual(self.stale(17.2, half_len=12.0), [])
+
+    def test_solved_level_too_or_unmeasured(self):
+        self.assertEqual(self.stale(17.2, z=18.0), [])
+        self.assertEqual(self.stale(None), [])
+        self.assertEqual(self.stale(np.nan), [])
+
+    def heights(self, cls):
+        deck, street = flat((-200, 0), (200, 0)), flat((0, -60), (0, 60))
+        k = ("ramp", 0)
+        pool = {k: (spec(13.0), deck, 0.0, 1.0)}
+        # (the cut it crosses 100 m on: 7 m over the ground there)
+        ground = lambda xy: np.where(np.abs(np.asarray(xy)[:, 0] - 100.0) < 15.0, 10.0, 17.0)
+        bp = roads.BridgeProfiles.__new__(roads.BridgeProfiles)
+        # (a frame whose heights are 5 m off the measured ones': they are compared in one frame)
+        bp.frame = types.SimpleNamespace(enu_to_geodetic=lambda x, y, z: (y, x, z),
+                                         geodetic_to_enu=lambda a, o, h: (o, a, np.asarray(h) - 5.0))
+        bp.wet = None
+        bp._gcls = {("street", "g"): cls}
+        bp._ground = ground
+        s = np.abs(deck[:, 0])
+        solved = 17.0 + 8.0 * np.clip((200.0 - s) / 120.0, 0.0, 1.0)
+        prov = types.SimpleNamespace(enabled=True, observed=lambda *a, **kw: np.full(len(deck), 22.2))
+        with mock.patch.object(roadz, "PROVIDER", prov):
+            return bp._observed([k], pool, [deck], [solved], pins=[], ground={("street", "g"): [street]})[0], solved
+
+    def test_the_decks_heights(self):
+        got, solved = self.heights("secondary")
+        np.testing.assert_allclose(got, solved)
+
+    def test_a_footway_tells_nothing(self):
+        got, _ = self.heights("footway")
+        self.assertLess(float(got[len(got) // 2]), 18.0)
+
+
 class OwnUnderTest(unittest.TestCase):
     """A ramp read beside the higher deck over it (Fort Pitt's east merge) keeps its own readings."""
     def setUp(self):

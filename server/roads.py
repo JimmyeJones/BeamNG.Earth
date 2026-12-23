@@ -10835,6 +10835,70 @@ def _crossed_level(lines, raws, zs, levels, covered):
     return stale
 
 
+# (_observed: ... nor was a deck measured level with a public road it crosses, mapped on the ground under it: the lidar saw the
+# street. The rule for a deck lying on the ground (OBS_NO_DECK_M) asks it of the whole deck, and a ramp of the same Houston
+# interchange, bc06d6f1, also crosses a cut 7 m deep: it lay on two streets at their height, then in a trench 1.5-2.7 m
+# deep under the ground of the approach beside it, 29.7255, -95.4608, 2026-12-23. The road's ground is read under the deck
+# and OBS_ROAD_SIDE_M past both its edges: an elevation holding the bridge itself falls away there.
+# BNE_OBS_ROAD=off: taken as measured)
+OBS_ROAD_ON = os.environ.get("BNE_OBS_ROAD", "on") != "off"
+OBS_ROAD_SIDE_M = 15.0
+OBS_ROAD_CLASSES = frozenset(("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
+                              "living_street"))
+
+
+def _on_crossed_road(lines, raws, zs, halves, roads_, ground):
+    """The parts (their numbers, sorted) measured level with a road on the ground they cross: measured before they were
+    built. lines, raws, zs: as _crossed_level's, the heights all in the lines' frame; halves: the parts' half widths; roads_: the ground roads' lines
+    [(k, 2+)]; ground(xy (n, 2)) -> (n,) heights. The solve must be out of the trim (OBS_STACK_GAP_M) over every one of
+    those roads the part crosses, away from its ends: else it is no better. Pure given ground."""
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    use = [i for i, r in enumerate(raws) if r is not None and len(pts[i]) >= 2 and np.isfinite(zs[i]).all()]
+    if not use or not roads_:
+        return []
+    gpts = [np.asarray(g, np.float64)[:, :2] for g in roads_]
+    arc = {i: np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts[i], axis=0).T))] for i in use}
+    at, asks = [], []
+    for g, crs in zip(gpts, _crossings_by([pts[i] for i in use], gpts)):
+        if not crs:
+            continue
+        ga = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(g, axis=0).T))]
+        for n, si, q in crs:
+            i, si, q = use[n], float(si), np.asarray(q, np.float64)[:2]
+            if min(si, arc[i][-1] - si) < OBS_CROSS_END_M:
+                continue
+            # (the road's place there, and its direction against the deck's)
+            d = np.diff(g, axis=0)
+            l2 = np.maximum((d * d).sum(1), 1e-12)
+            f = np.clip(((q - g[:-1]) * d).sum(1) / l2, 0.0, 1.0)
+            off = q - g[:-1] - f[:, None] * d
+            k = int(np.argmin((off * off).sum(1)))
+            m = min(max(int(np.searchsorted(arc[i], si, side="right")) - 1, 0), len(pts[i]) - 2)
+            u = pts[i][m + 1] - pts[i][m]
+            sin = abs(float(u[0] * d[k, 1] - u[1] * d[k, 0])) / max(float(dnp.hypot(*u) * dnp.hypot(*d[k])), 1e-12)
+            side = (halves[i] + OBS_ROAD_SIDE_M) / max(sin, OBS_CROSS_SIN)
+            sg = float(ga[k] + f[k] * (ga[k + 1] - ga[k]))
+            s3 = np.array([sg, sg - side, sg + side])
+            at.append((i, si, m, sin, bool(s3[1] >= 0.0 and s3[2] <= ga[-1])))
+            asks.append(np.c_[dnp.interp(s3, ga, g[:, 0]), dnp.interp(s3, ga, g[:, 1])])
+    if not at:
+        return []
+    gz = np.asarray(ground(np.concatenate(asks)), np.float64).reshape(-1, 3)
+    level, blocked = set(), set()
+    for (i, si, m, sin, whole), z3 in zip(at, gz):
+        if not np.isfinite(z3).all():
+            continue
+        if sin >= OBS_CROSS_SKEW and float(dnp.interp(si, arc[i], zs[i])) - z3[0] < OBS_STACK_GAP_M:
+            blocked.add(i)
+            continue
+        r = np.asarray(raws[i], np.float64)
+        if not whole or sin < OBS_CROSS_SIN or not (np.isfinite(r[m]) and np.isfinite(r[m + 1])):
+            continue
+        if (np.abs(z3 - float(dnp.interp(si, arc[i], r))) < OBS_CROSS_SAME_M).all():
+            level.add(i)
+    return sorted(level - blocked)
+
+
 def _cap_joints(arcs, zs, cons, floors, ends, deg, free):
     """{node: height} of the joints that go down with the hidden decks meeting there: free (the nodes every part end of
     which is hidden under a higher deck). arcs, zs: each part's; cons {part: [(arc, cap, top)]}: its samples too near
@@ -11857,7 +11921,7 @@ class BridgeProfiles:
         # _observed) (_end_ons)
         over = {}
         ons = self._end_ons_of(lines, [pool[c][0].width / 2 for c in comp], levels, ground)
-        final = self._observed(comp, pool, lines, zs, pins=pins) if ons else zs
+        final = self._observed(comp, pool, lines, zs, pins=pins, ground=ground) if ons else zs
         for k, at, j, arc in ons:
             lj = np.asarray(lines[j], np.float64)[:, :2]
             sj = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(lj, axis=0).T))]
@@ -11882,7 +11946,7 @@ class BridgeProfiles:
             # filled players' consoles, GitHub #391, TGForever Discord 2026-10-28)
             log.debug("bridge clearance below %.1f m target: %s; abutment/grade or map constraints prevent full headroom",
                       MIN_BRIDGE_HEADROOM_M, [(comp[i], round(h, 2)) for i, h in deficits[:3]])
-        out = final if (ons and not over) else self._observed(comp, pool, lines, zs, pins=pins)
+        out = final if (ons and not over) else self._observed(comp, pool, lines, zs, pins=pins, ground=ground)
         hook = DECK_Z_HOOK
         if hook is not None:
             # (a carriageway's deck: the height its roads and decks were solved for together, grading's
@@ -11958,7 +12022,7 @@ class BridgeProfiles:
             return None
         return np.where(low, np.nan, z)
 
-    def _observed(self, comp, pool, lines, zs, level=1, pins=None):
+    def _observed(self, comp, pool, lines, zs, level=1, pins=None, ground=None):
         """The chain's deck heights where a source measured them (roadz.py: IGN BD TOPO, NVDB, US lidar), the solved
         ones (the inference) elsewhere. Each joint ends up at one height: an abutment (a joint no other part of the
         chain shares) at the solved one (the graded road it meets), a joint between parts at the mean of their measured
@@ -12034,6 +12098,16 @@ class BridgeProfiles:
                                                                  pool[comp[j]][0].width / 2, pool[comp[j]][3], comp[j],
                                                                  pool, share=1.0)):
                 log.debug("observed deck %s: level with the decks it crosses: from before it was built, the solve kept",
+                          comp[i])
+                obs[i] = None
+        if OBS_ROAD_ON and level > 0 and ground:
+            gcls = self.__dict__.get("_gcls", {})
+            streets = [g for k, v in ground.items() if k[1] == "g" and str(gcls.get(k)) in OBS_ROAD_CLASSES
+                       for g in v if len(g) >= 2]
+            for i in _on_crossed_road(lines, [None if o is None else np.where(np.isfinite(r), o, np.nan)
+                                              for r, o in zip(raws, obs)], zs,
+                                      [pool[k][0].width / 2 for k in comp], streets, self._ground):
+                log.debug("observed deck %s: level with a road it crosses: from before it was built, the solve kept",
                           comp[i])
                 obs[i] = None
         if all(o is None for o in obs):
@@ -15444,15 +15518,16 @@ TWIN_ROAD_OUT_M = 12.0      # m out of a road's end this reaches (less: where th
 TWIN_ROAD_DZ = 1.0          # m the ground may lie off the road's end and be its approach
 
 
-def _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own=None):
+def _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own=None, even=False):
     """mask (a twin tube's holes), in place, with none in the ground its two roads (pair: tunnel parts) go out on. own:
-    mask is this road's own tube's holes, pair the other road: its floor's squares stay holes."""
+    mask is this road's own tube's holes, pair the other road: its floor's squares stay holes; even:
+    the two share a tube carried on to the farther mouth (even_mouths)."""
     import roadmesh
     iy, ix = np.nonzero(mask)
     if not len(iy):
         return
     q = np.c_[x0 + (ix + 0.5) * square, y0 + (iy + 0.5) * square]       # (the squares' middles)
-    keep = np.zeros(len(q), bool)
+    keep, level = np.zeros(len(q), bool), np.zeros(len(q))      # (level: the height of the road's end it is kept for)
     for fid, spec, xy, z, _lon in pair:
         xy, z = np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)
         for on, line, ze in zip((mouths or {}).get(fid, (True, True)), (xy, xy[::-1]), (z[0], z[-1])):
@@ -15463,11 +15538,23 @@ def _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own=None):
             t = -d[far[0]] / float(dnp.hypot(*d[far[0]]))
             w = q - line[0]
             along = w[:, 0] * t[0] + w[:, 1] * t[1]
-            keep |= ((along > 0.0) & (along <= TWIN_ROAD_OUT_M) & (np.abs(u[iy, ix] - ze) <= TWIN_ROAD_DZ)
+            on_it = ((along > 0.0) & (along <= TWIN_ROAD_OUT_M) & (np.abs(u[iy, ix] - ze) <= TWIN_ROAD_DZ)
                      & (np.abs(w[:, 0] * t[1] - w[:, 1] * t[0]) <= spec.width / 2 + roadmesh.TUNNEL_SHOULDER))
+            keep |= on_it
+            level[on_it] = ze
     k = np.flatnonzero(keep)
     if own is not None and len(k):
-        k = k[_line_near(q[k], np.asarray(own[2], np.float64)[:, :2])[0] > own[1].width / 2 + roadmesh.TUNNEL_SHOULDER]
+        near = _line_near(q[k], np.asarray(own[2], np.float64)[:, :2])[0]
+        out = near > own[1].width / 2 + roadmesh.TUNNEL_SHOULDER
+        if even:
+            # (beside its floor its walls' squares too, where all of the square is the other road's level ground: where the
+            # two are nearer than their tubes those lie in the other's lanes, and the pair has one tube there: a 1 m
+            # slot in the lane, even_mouths. A square with a corner up on the hillside stays a hole: a wall in the lane)
+            j, i, z = iy[k], ix[k], level[k]
+            j1, i1 = np.minimum(j + 1, u.shape[0] - 1), np.minimum(i + 1, u.shape[1] - 1)
+            flat = np.maximum.reduce([np.abs(u[a, b] - z) for a in (j, j1) for b in (i, i1)]) <= TWIN_ROAD_DZ
+            out |= flat & (near > own[1].width / 2)
+        k = k[out]
     mask[iy[k], ix[k]] = False
 
 
@@ -15490,14 +15577,15 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
     parts = list(parts)
     n_own = len(parts)
     sound = [p for p in parts if np.isfinite(np.asarray(p[3])).all()]
-    twins = [t for t in twin_tunnels(sound) if len(t[2]) >= 2]
+    pairs = [t for t in twin_tunnels(sound) if len(t[2]) >= 2]
+    twins = even_mouths(sound, pairs, lambda fid: (mouths or {}).get(fid, (True, True)))
     parts += [(sound[i][0], sound[i][1]._replace(width=w), mid[:, :2], mid[:, 2], sound[i][4]) for i, j, mid, w in twins]
-    ground_of = {}              # (TWIN_ROAD_GROUND: part index -> the roads whose ground its holes leave, its own part)
+    ground_of = {}              # (TWIN_ROAD_GROUND: part index -> the roads whose ground its holes leave, its own part, even_mouths')
     if TWIN_ROAD_GROUND and twins:
         at = {id(p): k for k, p in enumerate(parts[:n_own])}
         for k, (i, j, _mid, _w) in enumerate(twins):
-            a, b = sound[i], sound[j]
-            ground_of.update({n_own + k: ((a, b), None), at[id(a)]: ((b,), a), at[id(b)]: ((a,), b)})
+            a, b, even = sound[i], sound[j], len(_mid) > len(pairs[k][2])
+            ground_of.update({n_own + k: ((a, b), None, even), at[id(a)]: ((b,), a, even), at[id(b)]: ((a,), b, even)})
     fast.require(88, "tunnel_holes")
     u = np.ascontiguousarray(u, np.float64)
     for k_, (_fid, spec, xy, z, _lon) in enumerate(parts):
@@ -15543,8 +15631,8 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
                               float(ARCH_SIDE_M + 1.0), not low, *((True,) if band else ()))
         if mask is not whole:
-            pair, own = ground_of[k_]
-            _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own)
+            pair, own, even = ground_of[k_]
+            _twin_road_ground(mask, u, x0, y0, square, pair, mouths, own, even)
             whole |= mask
             mask = whole
     if MOUTH_HANDOVER and subsea:
@@ -17292,6 +17380,60 @@ def bore_rows(parts, subsea):
             for members, line, width in rows]
 
 
+# (TWIN_EVEN) a pair's shared tube goes on to the farther of its two mouths where that one's own tube (twin_overhangs) would
+# have its portal in the other road's way: at the Monitor-Merrimac tunnel's north end (36.95953, -76.41073) one bore
+# comes out 2 m past the other, 13 m beside it, and its 2 m tube's headwall stood 6.6 m high in the other's outer lane,
+# 2026-12-23. BNE_TWIN_EVEN=off: as before.
+TWIN_EVEN = os.environ.get("BNE_TWIN_EVEN", "on").strip().lower() not in ("0", "off", "false", "no")
+TWIN_EVEN_M = 3.0       # m the shared tube goes on at most: beside it the nearer road lies on bare ground, its portal's slab
+                        # gone out with the mouth. 4.4 m on (the Monitor-Merrimac's south end) the uncut hill stood in a
+                        # lane there, and the farther bore's own portal had left every lane clear
+
+
+def even_mouths(parts, twins, mouth):
+    """(TWIN_EVEN) twins (twin_tunnels' (i, j, midline, width)) with each midline carried on, beside the part that comes
+    out farther, to that part's mouth, where both ends are mouths (mouth(fid) -> (start, end)) and its own tube there
+    would stand in the other road going straight on. Pure."""
+    import portals
+    import roadmesh
+    if not TWIN_EVEN:
+        return twins
+    out = []
+    for i, j, mid, w in twins:
+        mid = np.asarray(mid, np.float64)
+        for at in (0, -1) if len(mid) >= 2 else ():
+            ends = []                       # per part: (m its floor goes on past the shared line, its points there, ...)
+            for k in (i, j):
+                fid, spec, xy, z, _lon = parts[k]
+                p = np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)]
+                e = 0 if dnp.hypot(*(p[0, :2] - mid[at, :2])) <= dnp.hypot(*(p[-1, :2] - mid[at, :2])) else -1
+                p = p if e == 0 else p[::-1]            # (from its mouth in)
+                s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p[:, :2], axis=0).T))]
+                sd = np.linspace(0.0, s[-1], max(int(s[-1] / 0.5), 1) + 1)
+                pd = np.c_[dnp.interp(sd, s, p[:, 0]), dnp.interp(sd, s, p[:, 1])]
+                far = float(sd[int(np.argmin(dnp.hypot(pd[:, 0] - mid[at, 0], pd[:, 1] - mid[at, 1])))])
+                ends.append((far, p, s, bool(mouth(fid)[e]), spec.width / 2 + roadmesh.TUNNEL_SHOULDER))
+            a, b = sorted(ends, key=lambda q: -q[0])            # (a: comes out farther)
+            if not (a[3] and b[3] and TWIN_OVERHANG_MIN_M < a[0] <= TWIN_EVEN_M and b[0] <= TWIN_OVERHANG_MIN_M):
+                continue
+            pa, sa, pb, sb = a[1], a[2], b[1], b[2]
+            n = int(np.searchsorted(sb, 0.5))
+            if n >= len(pb) or abs(pa[0, 2] - pb[0, 2]) > TWIN_DZ_M:
+                continue
+            t = pb[0, :2] - pb[n, :2]
+            t = t / float(dnp.hypot(*t))
+            d = pa[0, :2] - pb[0, :2]
+            beside = abs(float(d[0] * t[1] - d[1] * t[0]))
+            if beside >= a[4] + portals.FACE_SIDE_MIN + portals.ROAD_GAP + b[4] - roadmesh.TUNNEL_SHOULDER:
+                continue                    # (room for its own portal)
+            q = np.r_[a[0], sa[(sa > 0.0) & (sa < a[0])][::-1], 0.0]
+            on = np.c_[tuple(dnp.interp(q, sa, pa[:, c]) for c in range(3))]
+            on = on[1:] + (mid[at] - on[0])
+            mid = np.r_[mid, on] if at else np.r_[on[::-1], mid]
+        out.append((i, j, mid, w))
+    return out
+
+
 def tube_groups(parts, subsea):
     """(rows, twins) of the tunnel parts ([(fid, spec, xy, z, lon)]) that one tube is built round: rows of three or more
     side-by-side solved underwater bores (bore_rows: [(members, line (k, 3), width)]) and of the rest the pairs side by
@@ -17379,6 +17521,10 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     # (UNDERWATER_BOX, t1g: rows of three or more side-by-side solved underwater bores, one tube round each row; the
     # rest paired as before)
     rows, twins = tube_groups(parts, subsea)
+    dry = [t for t in twins if str(parts[t[0]][0]).split("#")[0] not in subsea]
+    if dry and TWIN_OVERHANG:
+        ev = iter(even_mouths(parts, dry, getattr(tunnels, "mouth", None) or (lambda fid: (True, True))))
+        twins = [t if str(parts[t[0]][0]).split("#")[0] in subsea else next(ev) for t in twins]
     in_row = {n for members, _l, _w in rows for n in members}
     twinned = {k for i, j, _, _ in twins for k in (i, j)} | in_row
     jobs = []                                   # (fid, its ends, [(look, width, line)])

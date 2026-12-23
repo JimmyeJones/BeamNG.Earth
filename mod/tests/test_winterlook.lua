@@ -52,4 +52,11 @@ seasonlook.setSnow({ mode = 'heavy', cover = 8, depth = 4 })
 seasonlook.restore()
 T.check(m.fields.normalDetailTexSize == '4' and gc.snow == 1 and not W.looked, 'the level ended: restored')
 
+-- back in the level, the server's state unchanged (it sends none): the snow layer and the grass again
+W.resume()
+T.check(m.fields.normalDetailTexSize == '2' and gc.snow == W.GRASS[4] and W.looked, 'the next visit: snow again')
+seasonlook.setSnow(nil)
+W.resume()
+T.check(gc.snow == 1 and not W.looked, 'winter off: nothing')
+
 T.done('test_winterlook')

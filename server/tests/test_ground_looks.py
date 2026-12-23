@@ -3,17 +3,17 @@ and 2 m in the level, the level's dirt no detail repeat and a 128 m macro): the 
 tools/make_level_assets.py; our level uses it) and terrain.lua's M.LOOKS (other levels make the layers at runtime from
 it), every texture, repeat (metres there, 1 m samples here), strength and distance."""
 import json
-import shutil
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+import luajit  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 ROOT = Path(__file__).resolve().parents[2]
 LEVEL_JSON = ROOT / "mod" / "beamng_earth" / "levels" / "beamng_earth" / "art" / "terrains" / "main.materials.json"
-LUAJIT = shutil.which("luajit")
+LUAJIT = luajit.CMD
 LEVEL_SQUARE = 1.0          # terrain.lua M.LEVEL_SQUARE: the level's sizes are samples of 1 m
 
 
@@ -25,7 +25,7 @@ def _num_list(v):
 class GroundLooksTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        out = subprocess.run([LUAJIT, str(ROOT / "mod" / "tests" / "dump_ground_looks.lua"), "all"],
+        out = subprocess.run([*LUAJIT, str(ROOT / "mod" / "tests" / "dump_ground_looks.lua"), "all"],
                              capture_output=True, text=True, check=True, timeout=60).stdout
         cls.looks = {}
         for line in out.splitlines():

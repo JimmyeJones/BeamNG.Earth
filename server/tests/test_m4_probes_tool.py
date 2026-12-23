@@ -5,7 +5,6 @@ pass criteria applied to the probe chunk's answers under luajit with a fake engi
 (mod/tests/test_m4_probes.lua --json). Nothing here talks to the game."""
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,8 +19,9 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "tools"))
 import heightmap  # noqa: E402
 import m4_probes  # noqa: E402
+import luajit  # noqa: E402
 
-LUAJIT = shutil.which("luajit")
+LUAJIT = luajit.CMD
 
 
 def info(**kw):
@@ -97,7 +97,7 @@ class PreparationTest(unittest.TestCase):
         """step() passes the config as a Lua string literal holding JSON."""
         cfg = {"orig": {"path": "/temp/beamngEarth/20261010-1-ab/hm_3_512_-256.png", "maxH": 1024.0}, "cx": 512.0}
         lit = json.dumps(json.dumps(cfg))
-        res = subprocess.run([LUAJIT, "-e", f"io.write({lit})"], capture_output=True, text=True, timeout=30)
+        res = subprocess.run([*LUAJIT, "-e", f"io.write({lit})"], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(res.stdout), cfg)
 
 
@@ -109,7 +109,7 @@ class CriteriaOnFakeEngineTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        res = subprocess.run([LUAJIT, "test_m4_probes.lua", "--json"], capture_output=True, text=True, timeout=60,
+        res = subprocess.run([*LUAJIT, "test_m4_probes.lua", "--json"], capture_output=True, text=True, timeout=60,
                              cwd=str(ROOT / "mod" / "tests"))
         if res.returncode != 0:
             raise AssertionError(res.stdout + res.stderr)

@@ -1017,6 +1017,7 @@ function M.reset()
   deleteAll()
   owners, index, plumes, order, nLive, cursor = {}, {}, {}, {}, 0, 1
   windHist, windT.set, pathCache = {}, false, {}
+  materialsLoaded = false        -- (they go with the level: matload.lua)
   wind.vx, wind.vy, wind.ms, wind.yaw, wind.tempC, wind.rh = 0, 0, 0, 0, 10, nil
   clock, acc, nextTick, nextWind, nextSelect, nextHist = 0, 0, 0, 0, 0, 0
 end

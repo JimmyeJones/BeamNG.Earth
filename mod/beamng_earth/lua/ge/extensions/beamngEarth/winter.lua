@@ -331,8 +331,13 @@ local function rows()
   return road, deck
 end
 
+-- The 3D map's view frame (core.lua): the states that come are the place's looked at; the car, still in its own frame
+-- (and in BeamMP not paused), keeps the grip of its own place (M.hold).
+local held = nil
+
 -- Apply the current targets to every name (only the changed ones reach the engine).
 function M.apply()
+  if held then return 0 end
   local gms = envModels()
   if not gms then return 0 end
   if gmTable == nil then gmTable, gmProbe = gms, gms.ASPHALT_OLD and gms.ASPHALT_OLD.cdata or nil end
@@ -360,6 +365,7 @@ end
 
 -- Every touched name back to its stock values.
 function M.restore()
+  if held then return end
   local gms = envModels()
   if gms then
     for name, s in pairs(applied) do
@@ -565,6 +571,7 @@ local function ownVehicle(id) return require('beamngEarth/simhold').ownId(id) en
 
 -- Send the flags to every own vehicle where they changed (or VEH_RESEND_S passed). Returns the count sent.
 function M.syncVehicles(now, off)
+  if held then return 0 end
   local abs, wet = false, false
   if not off then
     local road, deck = rows()
@@ -659,9 +666,40 @@ function M.farFrom(at, lat, lon, m)
   return dx * dx + dy * dy > m * m
 end
 
+-- core.lua: the 3D map's view frame begins (on) or ends: the car's own state again, at once; drop: it ends with a
+-- teleport (the car goes to the new place, nothing of the old one put back).
+function M.hold(on, drop)
+  if on then
+    held = held or { state = state, shown = shown, place = place, placeAt = placeAt, cls = cls }
+    return
+  end
+  local h = held
+  if not h then return end
+  held = nil
+  if not drop then
+    state, shown, place, placeAt, cls, teleported = h.state, h.shown, h.place, h.placeAt, h.cls, false
+    if M._road and state and type(state.look) == 'table' then pcall(M._road.onState, state) end
+  end
+  if state or shown or forced then
+    hook(true)
+    M.apply()
+    refreshReadout()
+  else
+    M.restore()
+    readoutText = ''
+    hook(false)
+  end
+end
+-- (loaded only while the map is already there: held from the first thing it hears)
+local function holdInView()
+  local c = rawget(_G, 'beamngEarth_core')
+  if not held and c and c.inViewFrame and c.inViewFrame() then M.hold(true) end
+end
+
 -- core.lua: a snowstate from the server.
 function M.onState(msg)
   if type(msg) ~= 'table' or type(msg.roads) ~= 'table' then return end
+  holdInView()
   if teleported or M.farFrom(placeAt, msg.lat, msg.lon, M.PLACE_M) then
     place, teleported = place + 1, false
     placeAt = (tonumber(msg.lat) and tonumber(msg.lon)) and { tonumber(msg.lat), tonumber(msg.lon) } or nil
@@ -699,6 +737,7 @@ end
 function M.setShown(cond)
   cond = (cond == 'damp' or cond == 'wet') and cond or nil
   if cond == shown then return false end
+  holdInView()
   shown = cond
   if shown or state or forced then
     hook(true)
@@ -763,6 +802,7 @@ function M.update(dt)
 end
 
 function M.reset()
+  held = nil
   if M._road then M._road.reset() end
   M.restore()
   hook(false)

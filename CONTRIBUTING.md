@@ -78,7 +78,7 @@ its Python gate selects 64 of the 600+ server test modules (`test_areas` and `te
 
 **What CI runs** is defined in `.github/workflows/quality.yml`, the source of truth; every job in it must pass. Its
 `regression` job (Linux and Windows) checks the checked-in Rust module, rebuilds it, then runs `tools/quality_gate.py`
-(the selected server modules, the Lua tests, some `.mjs` tests, one Rust crate's tests and a package build); other
+(the selected server modules, the Lua and `.mjs` tests, one Rust crate's tests and a package build); other
 jobs test Rust crates with their own feature flags. To run the gate locally, build the Rust module (below), then run
 it with the environment quality.yml gives that step and the whole workflow (today these two; check the file):
 

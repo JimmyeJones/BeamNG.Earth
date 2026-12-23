@@ -525,10 +525,10 @@ class HubTest(unittest.TestCase):
 
     def test_plugin_relays_only_between_plans_codes(self):
         """Round 2 #16: the plugin relays between two players only when both said a plans code (none said: none)."""
-        import shutil as _sh
         import subprocess
-        lj = _sh.which("luajit")
-        if lj is None:
+
+        import luajit
+        if luajit.CMD is None:
             self.skipTest("no luajit")
         main = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                             "beammp", "Server", "BeamNGEarth", "main.lua")
@@ -538,7 +538,7 @@ class HubTest(unittest.TestCase):
                "local none = G.nearShare(1, 2)\n"
                "G.sh.seen[1].codes.plans = 'aaaaaaaaaaaaaaaa'; G.sh.seen[2].codes.plans = 'aaaaaaaaaaaaaaaa'\n"
                "io.write(tostring(none), ' ', tostring(G.nearShare(1, 2)))\n")
-        out = subprocess.run([lj, "-e", lua], capture_output=True, text=True, timeout=30)
+        out = subprocess.run([*luajit.CMD, "-e", lua], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.stdout.strip(), "false true", out.stderr)
 
 
