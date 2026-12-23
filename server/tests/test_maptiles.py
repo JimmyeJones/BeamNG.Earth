@@ -22,6 +22,48 @@ import imagery  # noqa: E402
 import maptiles  # noqa: E402
 
 S = imagery.SOURCES
+
+
+def _no_link_right(e):
+    """Windows without the right to make symbolic links (no Developer Mode, not elevated): WinError 1314."""
+    return getattr(e, "winerror", None) == 1314
+
+
+def link_dir(target, link):
+    """A folder link: a symbolic link, or a junction where Windows gives no right to one (as test_cache's)."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError as e:
+        if not _no_link_right(e):
+            raise
+        import _winapi
+        _winapi.CreateJunction(target, link)
+
+
+def link_file(target, link):
+    """A file link; a context manager to use it in. Where Windows gives no right to one (there is no junction to a
+    file) link is a copy of target, its times too, whose lstat says reparse point meanwhile, as a link's does."""
+    import contextlib
+    import types
+    from unittest import mock
+    try:
+        os.symlink(target, link)
+        return contextlib.nullcontext()
+    except OSError as e:
+        if not _no_link_right(e):
+            raise
+    shutil.copy2(target, link)
+    real_lstat, at = os.lstat, os.path.normcase(os.path.abspath(link))
+
+    def lstat(path, *a, **k):
+        st = real_lstat(path, *a, **k)
+        if isinstance(path, (str, os.PathLike)) and os.path.normcase(os.path.abspath(path)) == at:
+            return types.SimpleNamespace(st_mode=st.st_mode, st_mtime=st.st_mtime, st_size=st.st_size,
+                                         st_file_attributes=0x400)
+        return st
+    return mock.patch("os.lstat", lstat)
+
+
 # The default chain with the CDN's Sentinel-2 packs on (cdn.chain): bngs2 before USGS, its second place after it
 CHAIN = tuple(n for d in imagery.DEFAULT_CHAIN for n in (("bngs2", "usgs", "bngs2fine") if d == "usgs" else (d,)))
 RED = {"usgs": 60, "bngs2": 140, "eox2016": 200}
@@ -649,8 +691,11 @@ class TileFilesTest(unittest.TestCase):
         deadline = time.monotonic() + 5
         got = None
         while time.monotonic() < deadline:
-            with open(marker) as f:
-                got = f.read()
+            try:
+                with open(marker) as f:
+                    got = f.read()
+            except PermissionError:         # (Windows: the sweep is replacing it just now)
+                got = None
             if got == want and not os.path.exists(sat):
                 break
             time.sleep(0.02)
@@ -800,7 +845,7 @@ class TileFilesTest(unittest.TestCase):
         parent = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, parent, True)
         linked = os.path.join(parent, maptiles.MAP_DIR)
-        os.symlink(outside, linked, target_is_directory=True)
+        link_dir(outside, linked)
         tf = maptiles.TileFiles(ChainLayers(maptiles.chain_digest(["eox2016"])), linked, self.ready, workers=1)
         self.addCleanup(tf.close)
         tf.start_sweep()
@@ -925,27 +970,31 @@ class TileFilesTest(unittest.TestCase):
         victims = [put(os.path.join(outside, "3", "4.jpg")), put(os.path.join(outside, "notes.txt")),
                    put(os.path.join(outside, "9", "9", "9.jpg"))]
         os.makedirs(self.root, exist_ok=True)
-        os.symlink(outside, os.path.join(self.root, "17"))                     # a zoom folder linked outside
+        link_dir(outside, os.path.join(self.root, "17"))                       # a zoom folder linked outside
         os.makedirs(os.path.join(self.root, "16"))
-        os.symlink(os.path.join(outside, "3"), os.path.join(self.root, "16", "5"))     # a column linked outside
+        link_dir(os.path.join(outside, "3"), os.path.join(self.root, "16", "5"))       # a column linked outside
         os.makedirs(os.path.join(self.root, "15", "2"))
-        os.symlink(victims[0], os.path.join(self.root, "15", "2", "1.jpg"))    # a tile linked outside
+        tile = os.path.join(self.root, "15", "2", "1.jpg")
+        linked_tile = link_file(victims[0], tile)                              # a tile linked outside
         own = [put(maptiles.tile_path(self.root, "sat", 14, 1, 2)), put(os.path.join(self.root, "14", "1", "x.txt"))]
-        self.assertEqual(maptiles.sweep_sat(self.root, time.time(), gap_s=0), 1)
+        with linked_tile:
+            self.assertEqual(maptiles.sweep_sat(self.root, time.time(), gap_s=0), 1)
         self.assertFalse(os.path.exists(own[0]), "its own old tile goes")
+        self.assertTrue(os.path.lexists(tile), "a link is no tile file: kept")
         self.assertTrue(os.path.exists(own[1]), "not a tile file: kept")
         self.assertTrue(all(os.path.exists(p) for p in victims), "nothing outside the folder is touched")
         # the same without directory descriptors (Windows): paths checked to stay inside
         from unittest import mock
         os.remove(os.path.join(self.root, maptiles.FORMAT_FILE))
         put(own[0])
-        with mock.patch.object(maptiles, "_DIR_FD", False):
+        with linked_tile, mock.patch.object(maptiles, "_DIR_FD", False):
             self.assertEqual(maptiles.sweep_sat(self.root, time.time(), gap_s=0), 1)
         self.assertFalse(os.path.exists(own[0]))
+        self.assertTrue(os.path.lexists(tile), "a link is no tile file: kept (paths)")
         self.assertTrue(all(os.path.exists(p) for p in victims), "nothing outside the folder is touched (paths)")
         linked = tempfile.mkdtemp()
         os.rmdir(linked)
-        os.symlink(self.root, linked, target_is_directory=True)                 # the folder itself a link
+        link_dir(self.root, linked)                                             # the folder itself a link
         self.addCleanup(os.unlink if os.name != "nt" else os.rmdir, linked)     # (the link, not its target)
         self.assertEqual(maptiles.sweep_sat(linked, time.time(), gap_s=0), 0)
         self.assertTrue(os.path.exists(os.path.join(self.root, maptiles.FORMAT_FILE)))
@@ -1010,8 +1059,9 @@ class TileFilesTest(unittest.TestCase):
         target = os.path.join(outside, "fmt")
         with open(target, "w") as f:
             f.write(str(maptiles.SAT_FORMAT))
-        os.symlink(target, os.path.join(self.root, maptiles.FORMAT_FILE))
-        self.assertEqual(maptiles._marker_format(os.path.join(self.root, maptiles.FORMAT_FILE)), 0)
+        self.assertEqual(maptiles._marker_format(target), maptiles.SAT_FORMAT, "a valid marker, read as a plain file")
+        with link_file(target, os.path.join(self.root, maptiles.FORMAT_FILE)):
+            self.assertEqual(maptiles._marker_format(os.path.join(self.root, maptiles.FORMAT_FILE)), 0)
 
     @unittest.skipUnless(os.name == "nt", "Windows junctions")
     def test_sweep_junctions_on_windows(self):

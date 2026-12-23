@@ -243,6 +243,7 @@ APPROACH_WIDEN_M = 1.5      # m a plan's core is wider each side at the mouth of
 APPROACH_WIDE_M = 20.0      # m from the approach's line a road that lies on it somewhere and draws away is still lowered
                             # by its cut (less and less: a slip road, a fork's other branch)
 APPROACH_REACH_M = 150.0
+LID_APPROACH_BLEND_M = 1.0  # (roads.LID_APPROACH's end at the road's own height by themselves)
 APPROACH_COS = 0.866        # ... the plan within this of the approach's direction there
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
 # A lower-ranked road that crosses a lowered approach's carriageway, or ends in it, out of grade with it (not lowered
@@ -3600,8 +3601,12 @@ class _Planner:
                         # (a portal's trench: a lower road crossing it out of grade gives way, _approach_yield)
                         trench.append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
                                        float(spec.width) / 2, p.rank))
+            dry = []
+            appr = self._approach_profiles(key, dry)
+            if dry:                     # (a dry tunnel's under roads near its mouth: roads.LID_APPROACH)
+                plans = self._approach_plans(plans, dry, (), blend=LID_APPROACH_BLEND_M)
             if roadsmod.UNDERWATER_BOX:
-                plans = self._approach_plans(plans, self._approach_profiles(key), trench)
+                plans = self._approach_plans(plans, appr, trench)
             elif trench:
                 plans = self._approach_yield(plans, trench, set())
             plans.extend(self._mouth_plans(secs, portals, lids))
@@ -3830,7 +3835,8 @@ class _Planner:
         road as the road tiles draw it, None for none. The widest of its copies in every cell it spans: the town test
         pools a way's pieces by cell, so two cells can draw one road 7.2 and 9.5 m wide, and the ground must be the same
         whichever cell plans it. Where the town test cannot be asked: the wider of its two answers."""
-        copies, seen = {}, {}       # feature: [(spec, tapers) of each copy] or None; layer: its _town_specs
+        copies, seen = {}, {}       # feature: [(spec, tapers) of each copy] or None; id of a layer: (it, its _town_specs)
+        # (the layer kept with them: the neighbours are held weakly, and one let go of here left its id to the next)
         for i, sp in enumerate(specs):
             if sp is None or sp.cls in UNGRADED:
                 continue
@@ -3839,8 +3845,8 @@ class _Planner:
             rows = []
             for f, k in (roadsmod._ctx_copies(ctx, fid) if ctx else ()):
                 if id(f) not in seen:
-                    seen[id(f)] = self._town_specs(f)
-                got = seen[id(f)]
+                    seen[id(f)] = (f, self._town_specs(f))
+                got = seen[id(f)][1]
                 if got is None:
                     rows = None
                     break
@@ -8644,14 +8650,20 @@ class _Planner:
                             portals[(str(sub), tuple(np.round(pxy[at], 3)))] = bool(is_mouth)
         return out
 
-    def _approach_profiles(self, key):
+    def _approach_profiles(self, key, dry=None):
         """(t1j, subsea.ONE_PROFILE) [(xy (n, 2) in this frame from the portal outward, its solved heights in the
         plans' datum, its cut under the road's own surface there (<= 0))] of the underwater networks' approaches near cell key: of every tunnel part within
         APPROACH_REACH_M of its box, in the cells that box touches (their keys' order; a network once). The same
-        whichever cell is planned first: a pure reading of those cells and their networks' solves."""
+        whichever cell is planned first: a pure reading of those cells and their networks' solves. dry: a list filled
+        with the same of the dry tunnels' (roads.LID_APPROACH), of those within roads.LID_APPROACH_M of the box; the
+        underwater networks' only with roads.UNDERWATER_BOX."""
+        lids = dry is not None and roadsmod.ROAD_LID_ON and roadsmod.LID_APPROACH_ON
+        if not lids and not roadsmod.UNDERWATER_BOX:
+            return []
         import pools
         import mapcells
-        box = self._clip_box(key, APPROACH_REACH_M)
+        box = self._clip_box(key, APPROACH_REACH_M if roadsmod.UNDERWATER_BOX else roadsmod.LID_APPROACH_M)
+        near = self._clip_box(key, roadsmod.LID_APPROACH_M)
         if box is None:
             return []
         la, lo, _ = self.frame.enu_to_geodetic(np.array([box[0], box[2], box[2], box[0]]),
@@ -8693,8 +8705,12 @@ class _Planner:
                     k = (fid, j)
                     try:
                         st = cs.store_at(float(ring[0][1]), float(ring[0][0]))
-                        if not st.drowned(k, ring):
-                            continue            # (a dry network has no approach profile: not solved for this cell)
+                        wet = st.drowned(k, ring)
+                        if not wet and not (lids and near is not None and any(
+                                near[0] <= e_[q] <= near[2] and near[1] <= n_[q] <= near[3] for q in (0, -1))):
+                            continue            # (a dry network with no portal near: not solved for this cell)
+                        if wet and not roadsmod.UNDERWATER_BOX:
+                            continue
                         roadsmod.BridgeProfiles.parts_todo(st, [(k, feats, i)])
                         pid = st._part_id(st._canon_key(k))
                         with st.lock:
@@ -8712,7 +8728,7 @@ class _Planner:
                         if len(h) < 2 or not np.isfinite(h).all() or not np.isfinite(hg).all():
                             continue
                         pe, pn, _ = self.frame.geodetic_to_enu(la_, lo_, 0.0)
-                        out.append((np.stack([np.asarray(pe, np.float64), np.asarray(pn, np.float64)], axis=1),
+                        (out if wet else dry).append((np.stack([np.asarray(pe, np.float64), np.asarray(pn, np.float64)], axis=1),
                                     np.asarray(h, np.float64) - ROAD_LIFT,
                                     np.minimum(np.asarray(h, np.float64) - np.asarray(hg, np.float64), 0.0)))
         return out
@@ -8731,7 +8747,7 @@ class _Planner:
         return False
 
     @staticmethod
-    def _approach_plans(plans, appr, trench=()):
+    def _approach_plans(plans, appr, trench=(), blend=APPROACH_BLEND_M):
         """(t1j) plans ([(fid, Plan)]) with the road plans along the solved approaches (appr: _approach_profiles) at
         their heights (earthfast tunnel_approach_apply); a railway's bed yields to them as to a ramped approach
         (_ramp_yield), and a lower road crossing them out of grade gives way to them and to the portals' trenches
@@ -8751,7 +8767,7 @@ class _Planner:
             np.ascontiguousarray(np.concatenate([a[1] for a in appr]), np.float64),
             np.ascontiguousarray(np.concatenate([a[2] for a in appr]), np.float64),
             np.r_[0, np.cumsum([len(a[1]) for a in appr])].astype(np.int64), float(APPROACH_JOIN_M),
-            float(APPROACH_COS), float(APPROACH_BLEND_M), float(APPROACH_WIDE_M))
+            float(APPROACH_COS), float(blend), float(APPROACH_WIDE_M))
         z = np.asarray(z, np.float64)
         mouth = np.asarray(mouth, np.float64)
         out = list(plans)

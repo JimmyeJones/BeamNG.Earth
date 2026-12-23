@@ -1767,6 +1767,9 @@ end
 -- How many times a graph went into the game's map (gps.lua: the map's node table stays the same table across them).
 function M.applies() return stats.applies end
 
+-- Is the game's map the graph of anchor aid now (its nodes in that frame)?
+function M.appliedFor(aid) return applied ~= nil and applied.anchor == aid end
+
 -- The server's last graph, unclipped ({anchor, serial, nodes, edges}; nil before one): the cars' navigation screens
 -- draw its roads (dashboard.lua). Read-only. (The accessor as in iambobab's PR #472.)
 function M.graph() return graph end

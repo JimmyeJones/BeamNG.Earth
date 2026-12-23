@@ -4443,7 +4443,7 @@ class Server:
             "season_mode": getattr(im, "season_mode", None),
             **({"winter": True} if snowcovermod.ON else {}),     # (BNE_WINTER; the snow itself: a spec in each key)
             # road plans (plancache.for_grader's signature)
-            "plans": f"w{int(self.road_widths is not None)}s{int(self.sea is not None)}",
+            "plans": plancachemod.signature_of(self.road_widths, self.sea, getattr(self, "surface", None)),
         }
 
     def set_base_px(self, px):
@@ -11075,6 +11075,7 @@ class Connection:
                 first = None
                 if msg is None:
                     break
+                msg = protocol.latest_pose(self.reader, msg)
                 try:
                     self.dispatch(msg)
                 except (KeyError, TypeError, ValueError) as e:  # a malformed field must not drop the connection
@@ -11082,6 +11083,10 @@ class Connection:
                 except Exception:
                     log.exception("client %s: message %r failed", self.peer, msg.get("type"))
                 await self.writer.drain()
+                # neither read_message (the message already here) nor drain (nothing to wait for) lets the loop turn:
+                # after a stall it handled the ~100 messages that had come meanwhile, for minutes, and answered no one,
+                # until the game gave the connection up (in game, 2026-12-22)
+                await asyncio.sleep(0)
         except (protocol.ProtocolError, ConnectionError) as e:
             log.warning("client %s: %s", self.peer, e)
         finally:

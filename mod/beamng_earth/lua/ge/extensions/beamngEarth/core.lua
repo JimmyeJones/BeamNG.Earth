@@ -1262,12 +1262,17 @@ local function placePlayer(z, again)
   -- "Where you left off": the heading the car was left with (teleportTo's heading, once: floorCheck's second placement
   -- keeps the car's own, which it is by then)
   local hx, hy = M.headingDir(st.startHeading, x, y)
+  local kept = st.startHeading ~= nil
   st.startHeading = nil
   if hx then dir = vec3(hx, hy, 0) end
   if dir:length() < 1e-3 then dir = vec3(0, 1, 0) end
   dir = dir:normalized()
   spawn.safeTeleport(veh, vec3(x, y, z), quatFromDir(dir, vec3(0, 0, 1)), nil, nil, false, nil, true)
   st.placedAt = { x = x, y = y, z = z, t = st.clock }
+  -- (once its roads are in: is it a spot to drive off from? carplace.lua. Not in a tunnel's tube, nor a tool's)
+  if st.anchor and not st.floorZ and not again and not st.placeByTool then
+    M._carplace.request(M._vehId(veh), not kept, st.anchorId)
+  else M._carplace.cancel() end
   if camToo and M.freeCamera() then
     -- (over the ground behind the car too: a slope up behind it, a wall; in a tunnel's tube (again) close behind and
     -- low: the tube is ~9 m wide, its vault 3.6 m at the lowest, and the car's heading need not be along it)
@@ -1513,6 +1518,16 @@ local function onMessage(msg)
     -- to its end, committed or rolled back, and only then is the car let go: the new terrain was left under the old
     -- skins when the connection went in between)
     if st.swap and not M._swapLive() then st.swap.cancel = 'the connection was lost' end
+    -- a teleport under way is asked again after the next hello (with an anchor: without one the level start's is):
+    -- the player stayed where they were and nothing said why
+    do
+      local p = st.pending
+      local lost = p and p.purpose == 'teleport' and p or st.teleportRetry
+      if lost and st.anchor then
+        st.teleportLost = { lat = lost.lat, lon = lost.lon, cx = lost.cx, cy = lost.cy, place = lost.place,
+          requestId = lost.requestId }
+      end
+    end
     st.pending, st.sessionId, st.terrainPending = nil, nil, nil
     st.teleportRetry, st.loadingFault = nil, nil
     M.fastAreaPause(nil)        -- (a fast pre-cache's pause ends with the app that ran it)
@@ -1712,6 +1727,7 @@ local function onMessage(msg)
     pcall(places.syncLevel)     -- the level select's place pictures (the server makes the missing ones)
     if st.releaseHold then
       st.resync = st.anchor ~= nil    -- (the block does not follow, no anchor is asked: nothing of the other release)
+      st.teleportLost = nil
       M._releaseMismatch(msg.overtureRelease)
     elseif st.anchor then
       -- A (re)started server knows nothing of our anchor: re-register the SAME geodetic origin under
@@ -1721,7 +1737,16 @@ local function onMessage(msg)
       -- asked again in updateWorld).
       st.resync = true
       M._worldNote('server connected again with a new session: the world is asked for again round the car')
-      requestAnchor(st.anchor.lat, st.anchor.lon, 'resync', resyncHint())
+      -- (a teleport the connection was lost under: that place instead, by updateWorld's retry; the resync follows if it
+      -- fails)
+      local lost = st.teleportLost
+      st.teleportLost = nil
+      if lost then
+        lost.n, lost.at, lost.firstAt = 0, st.clock, st.clock
+        st.teleportRetry = lost
+      else
+        requestAnchor(st.anchor.lat, st.anchor.lon, 'resync', resyncHint())
+      end
     elseif st.inOurLevel and not st.anchor and not st.autoTeleportDone then
       st.autoTeleportDone = true
       startTeleport()
@@ -2384,6 +2409,38 @@ function M._resendLateTerrain()   -- (a field: the main chunk is at LuaJIT's 200
   net.send({ type = 'prepare_terrain', requestId = id, anchorId = tp.anchorId, cx = tp.cx, cy = tp.cy })
   log('W', 'beamngEarth', string.format('terrain request (%d, %d) unanswered for %.0f s: sent again', tp.cx, tp.cy,
     st.clock - tp.sentAt))
+end
+
+-- The player's car set in the lane beside it when it was put, or picked, where it cannot drive off from (carplace.lua).
+-- Every frame of the world; nothing without a car waiting to be judged.
+M._carplace = require('beamngEarth/carplace')
+function M._vehId(veh) return veh and veh.getId and veh:getId() or nil end
+function M._carPlace(dt)
+  local cp = M._carplace
+  cp.tick(dt)
+  local veh = getPlayerVehicle(0)
+  local id = M._vehId(veh)
+  cp.watch(id, veh ~= nil and not (veh.getJBeamFilename and veh:getJBeamFilename() == 'unicycle'), st.anchorId)
+  if not cp.pending() or not veh or not st.anchor or st.paused or st.placeFrames or st.floorZ or st.rebasing
+    or (st.pending and st.pending.purpose == 'teleport') or st.teleportRetry or st.viewFrame or dropHold.active
+    or not rawget(_G, 'castRayStatic') then return end
+  local gps, mp = require('beamngEarth/gps'), rawget(_G, 'MPVehicleGE')
+  local done = cp.update(dt, { anchorId = st.anchorId, id = id, veh = veh, ready = function(x, y)
+    if type(mp) == 'table' and type(mp.isOwn) == 'function' then       -- (BeamMP knows a new car's owner a moment later)
+      local okO, own = pcall(mp.isOwn, id)
+      if not (okO and own) then return false end
+    end
+    return navgraph.appliedFor(st.anchorId) and roads.settledFor(st.anchorId, x, y)
+      and roads.readyAround(st.anchorId, x, y, cp.TILES_M)
+  end }, function()
+    return { gps = gps, nodes = map.getMap().nodes, rightHandDrive = (navgraph.rules or {}).rightHandDrive, wetAt = gps.wetAt,
+      ray = function(x, y, z, dx, dy, dz, len) return castRayStatic(vec3(x, y, z), vec3(dx, dy, dz), len) end }
+  end, function(s, half)
+    spawn.safeTeleport(veh, vec3(s.x, s.y, s.z + math.abs(half.z) + 0.3), quatFromDir(vec3(s.dx, s.dy, 0), vec3(0, 0, 1)),
+      nil, nil, false, true, true)
+    st.placedAt = { x = s.x, y = s.y, z = s.z + 1.0, t = st.clock }
+  end)
+  if done then log('I', 'beamngEarth', 'car placement: ' .. done) end
 end
 
 local function updateWorld(dt)
@@ -3692,6 +3749,10 @@ local function onUpdate(dtReal, dtSim)
     end
     t = mark('player', t)
     updateWorld(dtReal)
+    if not M._carPlaceBroken then
+      local ok, err = pcall(M._carPlace, dtReal)
+      if not ok then M._carPlaceBroken = true; log('E', 'beamngEarth', 'car placement off: ' .. tostring(err)) end
+    end
     t = mark('world', t)
     -- the roads before the far tiles: they share the governor's budget and the first to ask gets it; after a
     -- teleport the far field's hundreds of tiles took it frame after frame and the road meshes under the car
@@ -3911,6 +3972,7 @@ local function onLevelStart()
   groundcover.enginePatch(st.inOurLevel)
   if st.inOurLevel then M._enginepatches.levelStart(os.time()) else M._enginepatches.levelEnd() end
   M._psum.epDone, M._psum.epAt = false, 0
+  M._carplace.reset()
   M._gcpace.reset()               -- (the level's load ran full collections of its own: estimate afresh)
   if M._roadstate then M._roadstate.reset(); M._stopRoadState() end
   if not st.inOurLevel then return end
@@ -4114,7 +4176,8 @@ teleportTo = function(lat, lon, name, kind, heading)
     end
   end
   st.placeSnapped = place ~= nil and not (okA and adLat)
-  st.teleportRetry = nil       -- (a new teleport replaces a failed one's retry)
+  st.teleportRetry, st.teleportLost = nil, nil       -- (a new teleport replaces a failed one's retry)
+  st.placeByTool = kind == 'tool'      -- (test tools: the car stays on the exact spot, M._carPlace)
   if requestAnchor(aLat, aLon, 'teleport', cx, cy, place) then
     -- (degrees clockwise from true north) for this request only: taken when its anchor commits (commitTeleport), so a
     -- placement before that (the level start's flat ground) or another request never uses it (Codex on 2ffc2fcc)
@@ -4840,7 +4903,7 @@ M.onVehicleSwitched = function(oldId, newId, player)
 end
 -- (vehicles spawned / removed, traffic's pooled ones shown / hidden: a slow frame's context in the anonymous summary;
 -- GitHub #594, freezes as traffic despawns)
-M.onVehicleSpawned = function() M._psum.mod.note('spawn') end
+M.onVehicleSpawned = function(id) M._psum.mod.note('spawn'); M._carplace.spawned(id) end
 M.onVehicleDestroyed = function() M._psum.mod.note('despawn') end
 M.onVehicleActiveChanged = function(_, active) M._psum.mod.note(active and 'spawn' or 'despawn') end
 M.onClientEndMission = onClientEndMission

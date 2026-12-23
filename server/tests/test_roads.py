@@ -2869,6 +2869,20 @@ class CellContextTest(unittest.TestCase):
         self.assertGreaterEqual(ww, roads._mw_floor(2) - 1e-9)
 
 
+class LateTagsTest(unittest.TestCase):
+    def test_context_facts_follow_lane_enrichment(self):
+        """Tags joined after the specs were first asked for (roadlanes.invalidate): the context's facts and the home
+        copies' ramp junctions are read again too."""
+        import roadlanes
+        f = features([[(0.0, 0.0), (400.0, 0.0)]], ["motorway"])
+        self.assertTrue(math.isnan(float(roads._ctx_index(f)["lanes"][0])))
+        roads._ramp_junction_home(f)
+        f.attrs["osm_lanes"] = np.array(["3"], dtype=object)
+        roadlanes.invalidate(f)
+        self.assertEqual(float(roads._ctx_index(f)["lanes"][0]), 3.0)
+        self.assertNotIn("_ramp_junction_home", f.__dict__)
+
+
 class NamedMotorwayOverlapTest(unittest.TestCase):
     def pair(self, gap, levels=(), lanes=(2.0, 2.0)):
         f = features([[(0.0, 0.0), (400.0, 0.0)], [(0.0, gap), (400.0, gap)]], ["motorway", "motorway"],

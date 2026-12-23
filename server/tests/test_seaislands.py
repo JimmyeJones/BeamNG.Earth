@@ -104,6 +104,24 @@ class IslandsTest(unittest.TestCase):
         self.assertEqual(np.asarray(j.apply(la, lo, np.zeros(5), portals=True)).tobytes(), z.tobytes())
         self.assertEqual(np.asarray(j.apply(la, lo, np.zeros(5))).tobytes(), terrain.tobytes())
 
+    def test_the_ends_order_changes_nothing(self):
+        """An end on a second island, or under the water, inside an island's box: the same ground whichever end is
+        looked at first."""
+        def land(x, y):
+            a = ((np.abs(x) <= 30) & (np.abs(y) <= 250)) | ((x >= -30) & (x <= 230) & (y >= 190) & (y <= 250))
+            return a | ((np.abs(x - 150) <= 40) & (np.abs(y) <= 60))
+        carver = FakeCarver()
+        carver.dem = FakeDem(lambda x, y: np.zeros(np.shape(x)))
+        carver.water = lambda la, lo: (np.where(land(*_xy(la, lo)), 0.0, 8.0),
+                                       np.where(land(*_xy(la, lo)), np.nan, 0.0))
+        seeds = [tuple(float(v) for v in _ll(*p)) for p in ((0.0, -240.0), (150.0, 50.0), (60.0, 0.0))]
+        la, lo = _ll(np.array([150.0, 0.0, 0.0, 200.0]), np.array([-40.0, 0.0, 100.0, 220.0]))
+        got = [[np.asarray(self.isl(carver, s).apply(la, lo, np.zeros(4), portals=p)) for p in (False, True)]
+               for s in (seeds, seeds[::-1], seeds[1:] + seeds[:1])]
+        self.assertAlmostEqual(float(got[0][0][0]), seaislands.ABOVE_M, places=6)    # (the second island is one)
+        for g in got[1:]:
+            np.testing.assert_array_equal(g, got[0])
+
     def test_the_tunnels_raw_ground_leaves_it_out(self):
         # (blockworker.ground: the terrain lifted; islands=False, the tunnels' raw ground: the DEM's as before)
         import blockworker as bw

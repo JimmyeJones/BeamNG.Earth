@@ -1061,11 +1061,7 @@ def write_atomic(path, body):
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
-    fd = os.open(d, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    _fsync_dir(d)
 
 
 def _commit():
@@ -1288,6 +1284,10 @@ def _cs(c):
 
 
 def _fsync_dir(d):
+    """d's entries on the disk. Nothing on Windows: a folder cannot be opened there (os.open: PermissionError) and has
+    no fsync; the files' own fsyncs stand."""
+    if os.name == "nt":
+        return
     fd = os.open(d, os.O_RDONLY)
     try:
         os.fsync(fd)

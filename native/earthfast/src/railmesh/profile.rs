@@ -261,56 +261,16 @@ fn rail_foot_limits<'p>(
     let side = points(side)?;
     let mut lim = foot;
     check(lim.len() == p.len() && side.len() == p.len())?;
-    let mut clip = |line: Vec<Point>, extra: f64| {
-        if line.len() < 2 {
-            return;
-        }
-        let bbox = line.iter().fold(
-            [
-                f64::INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::NEG_INFINITY,
-            ],
-            |[a, b, c, d], q| [a.min(q.0), b.min(q.1), c.max(q.0), d.max(q.1)],
-        );
-        for (i, &pt) in p.iter().enumerate() {
-            if !contains(expanded(bbox, lim[i] + (extra + 1.)), pt) {
-                continue;
-            }
-            let mut best = f64::INFINITY;
-            let mut near = Point::default();
-            for w in line.windows(2) {
-                let d = w[1] - w[0];
-                let t = ((pt - w[0]).dot(d) / d.dot(d).max(1e-9)).clamp(0., 1.);
-                let q = w[0] + d * t;
-                let v = (q - pt).norm();
-                if v < best {
-                    best = v;
-                    near = q;
-                }
-            }
-            let edge = best - extra;
-            if (near - pt).dot(side[i]) > 0. && edge > 0. && edge < lim[i] {
-                lim[i] = edge;
-            }
-        }
-    };
+    let mut lines = vec![];
     for c in crossers.try_iter()? {
         let c = c?;
-        clip(
-            points(c.get_item(0)?.extract()?)?,
-            c.get_item(1)?.extract::<f64>()? + 0.5,
-        );
+        lines.push((points(c.get_item(0)?.extract()?)?, c.get_item(1)?.extract::<f64>()? + 0.5, None));
     }
     for t in others.try_iter()? {
-        clip(points(t?.get_item(1)?.extract()?)?, 2.4 + 1.);
+        lines.push((points(t?.get_item(1)?.extract()?)?, 2.4 + 1., None));
     }
-    for v in &mut lim {
-        if *v < 1.8 + 0.01 {
-            *v = 1.8 + 0.01
-        }
-    }
+    let reach = lim.iter().copied().fold(0., f64::max);
+    FootLines::new(&lines, &p, reach).clip(&p, &side, &mut lim, None);
     Ok(lim.into_pyarray(py))
 }
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
