@@ -452,9 +452,11 @@ TRIM_LANES_MIN_W = 4.5
 TRIM_LANE_HALF_M = 1.75     # m from a lane's middle to its edge: a deck gives no lane of its own (_past_halfway)
 # ... and decks of one way's traffic from this far apart in height, not only from TRIM_DZ[0], with no gap: under 0.3 m both
 # kept their whole slabs, the higher one's side a kerb along the lower one's lanes and, where the cut began, right across
-# them (the ramp by the West Seattle Bridge, 0.35 m, 47.57140, -122.36308, 2026-12-23). (Nearer than this the step is one a
-# tyre rolls over, and there is no telling which is the higher one.) BNE_TRIM_SAME=off: from TRIM_DZ[0]
-TRIM_SAME_DZ = 0.04 if os.environ.get("BNE_TRIM_SAME", "on") != "off" else None
+# them (the ramp by the West Seattle Bridge, 0.35 m, 47.57140, -122.36308, 2026-12-23). (Not from less: two decks a few cm
+# apart rise over and under each other from row to row, and each change cut an edge back or left it whole, its railing
+# turning across the lane: 13 such steps at the West Seattle joint from 0.04 m on, 1 from 0.16 m; the fork in Prague,
+# 50.040231, 14.482478.) BNE_TRIM_SAME=off: from TRIM_DZ[0]
+TRIM_SAME_DZ = 0.16 if os.environ.get("BNE_TRIM_SAME", "on") != "off" else None
 # ... and a one-way road's deck beside a two-way one's (earthfast 910): a ramp climbing past a motorway's level kept its
 # whole width, and so did the motorway, for the metres they are under TRIM_DZ[0] apart: its slab lay 0.7 m high across the
 # ramp (the Zakim Bridge's approach, 42.378520, -71.076002, 2026-12-23). BNE_TRIM_TWO_WAY=off: as before

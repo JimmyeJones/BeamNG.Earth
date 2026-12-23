@@ -220,7 +220,8 @@ class TrimLanesTest(unittest.TestCase):
         a, b = self.seam(dz=0.2)
         self.assertAlmostEqual(a, 3.8, delta=0.01)
         self.assertAlmostEqual(a + b, 5.6, delta=1e-6)      # (no gap between them)
-        self.assertAlmostEqual(self.seam(dz=0.02)[0], 6.85, delta=0.01)
+        for dz in (0.02, 0.1):          # (one over the other from row to row: a step there would be in the lane)
+            self.assertAlmostEqual(self.seam(dz=dz)[0], 6.85, delta=0.01)
         self.assertAlmostEqual(self.seam(dz=0.2, way=(1, 0))[0], 3.8, delta=0.01)       # (one of them two-way: alike)
         with mock.patch.object(roadmesh, "TRIM_SAME_DZ", None):
             self.assertAlmostEqual(self.seam(dz=0.2)[0], 6.85, delta=0.01)
@@ -325,7 +326,7 @@ class TwoWayRampTest(unittest.TestCase):
         return -float(edge[len(edge) // 2, 1])
 
     def test_cut_at_every_height(self):
-        for dz in (-0.6, -0.2, -0.1, 0.1, 0.2, 0.6):
+        for dz in (-0.6, -0.2, 0.2, 0.6):
             for road in (1, -1):
                 self.assertLess(self.kept(dz, road=road), 3.3, (dz, road))
         with mock.patch.object(roadmesh, "TRIM_TWO_WAY_ON", False):
