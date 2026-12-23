@@ -76,6 +76,31 @@ class QuickThreadTest(unittest.TestCase):
         got = subprocess.run([sys.executable, "-c", code, os.path.dirname(HERE)], capture_output=True, text=True, timeout=120)
         self.assertEqual((got.returncode, sorted(got.stdout)), (0, list("01234567")), got.stderr)
 
+    def test_everywhere(self):
+        """Any thread of the server's: its start is not waited for, it counts as alive until it has run, one start."""
+        code = ("import sys, threading, time; sys.path.insert(0, sys.argv[1]); import quickthread as q\n"
+                "q.everywhere(); q.everywhere()\n"
+                "go, boot, out = threading.Event(), threading.Thread._bootstrap, []\n"
+                "threading.Thread._bootstrap = lambda t: (go.wait(20), boot(t))\n"
+                "class Sub(threading.Thread):\n"
+                "    def run(self): out.append('sub')\n"
+                "ts = [threading.Thread(target=out.append, args=('plain',), daemon=True), Sub(), q.QuickThread(target=out.append, args=('quick',))]\n"
+                "t0 = time.monotonic()\n"
+                "for t in ts: t.start()\n"
+                "assert time.monotonic() - t0 < 5 and not out and all(t.is_alive() for t in ts)\n"
+                "ts[0].join(0.05); assert ts[0].is_alive()\n"
+                "for t in ts:\n"
+                "    try: t.start()\n"
+                "    except RuntimeError: out.append('twice')\n"
+                "go.set()\n"
+                "for t in ts: t.join(20)\n"
+                "assert sorted(out) == ['plain', 'quick', 'sub', 'twice', 'twice', 'twice'], out\n"
+                "assert not any(t.is_alive() for t in ts)\n"
+                "try: ts[0].start(); assert 0\n"
+                "except RuntimeError: pass\n")
+        got = subprocess.run([sys.executable, "-c", code, os.path.dirname(HERE)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stderr)
+
     def test_disk_short_does_not_wait(self):
         import tempfile
         import cache

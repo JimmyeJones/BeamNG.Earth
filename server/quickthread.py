@@ -5,9 +5,14 @@ threads under a lock all the process's pools share, so on a PC at 100% one pool 
 as long as Windows left the new thread waiting: the server's event loop stood still 2-19 s at a time in submit (the far
 tiles' dispatch, run_in_executor) and in cache.disk_short's Thread.start, and the game dropped the connection (Norfolk,
 2026-12-22). Here start() returns when the system has made the thread; join() waits for it to have begun, as start() did.
+
+everywhere(): every threading.Thread of the process so (the world server's own, earthd.main_async). One class at a time
+was not enough: the event loop's own small threads (the credits' provenance reader, a stuck tile's stack dump, the road
+heights' prefetch) each held it as long, up to 10.9 s, and so does a worker starting one under a lock the loop wants.
 """
 import sys
 import threading
+import time
 import weakref
 from concurrent.futures import thread as _pool
 
@@ -22,8 +27,8 @@ class QuickThread(threading.Thread):
     def start(self):
         if not ON:
             return super().start()
-        if self._asked:
-            raise RuntimeError("threads can only be started once")
+        if getattr(self, "_asked", False):
+            _twice()
         self._asked = True
         with threading._active_limbo_lock:
             threading._limbo[self] = self
@@ -55,6 +60,38 @@ def adjust_thread_count(self):
         t.start()
         self._threads.add(t)
         _pool._threads_queues[t] = self._work_queue
+
+
+def everywhere():
+    """threading.Thread itself starts without waiting from here on (its subclasses too, but for one with a start() of
+    its own). A thread asked to start and not begun yet is alive (Thread.is_alive says no then: "none running, start
+    one" would start a second)."""
+    if not ON or getattr(threading.Thread.start, "quick", False):
+        return
+    start, join, alive = threading.Thread.start, threading.Thread.join, threading.Thread.is_alive
+
+    def quick_start(self):
+        if not self._initialized or self._started.is_set():
+            start(self)                 # (its errors: Thread.__init__ not called, started already)
+        else:
+            QuickThread.start(self)
+
+    def quick_join(self, timeout=None):
+        if getattr(self, "_asked", False) and not self._started.is_set():
+            t0 = time.monotonic()
+            if not self._started.wait(timeout):
+                return
+            timeout = None if timeout is None else max(0.0, timeout - (time.monotonic() - t0))
+        join(self, timeout)
+
+    def quick_alive(self):
+        return (getattr(self, "_asked", False) and not self._started.is_set()) or alive(self)
+    quick_start.quick = True
+    threading.Thread.start, threading.Thread.join, threading.Thread.is_alive = quick_start, quick_join, quick_alive
+
+
+def _twice():
+    raise RuntimeError("threads can only be started once")
 
 
 if ON:          # (every pool of the process, asyncio's own too: they share the lock)
