@@ -17075,7 +17075,9 @@ def _pad_beside(decks, parts, own, q, z):
             continue
         limit = ((at[j] - q) / best, max(best / 2, best - w)) if half + w > best else None
         out.append((ln, np.asarray(zz, np.float64), w, limit))
-    return out
+    # (in one order whichever way the decks came: the pad's rim is cut by one after the other)
+    return sorted(out, key=lambda d: (d[3] is None, *((*map(float, d[3][0]), float(d[3][1])) if d[3] is not None else ()),
+                                      d[0].tolist()))
 
 
 def _clip_ring(ring, n, reach):
