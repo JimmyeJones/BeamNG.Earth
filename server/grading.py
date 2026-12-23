@@ -31,6 +31,7 @@ import itertools
 import jobtrace
 import logging
 import math
+import copy
 import os
 import threading
 from collections import OrderedDict
@@ -1016,6 +1017,78 @@ STRUCT_NEAR_M = 110.0       # m round an end group's ends the decks are taken fr
 STRUCT_SEAM_GRADE = 0.01    # an approach's end moved to its structure's height is eased out at this grade at most ...
 STRUCT_SEAM_K = 15.0        # ... and a vertical curve of this K (m per 1 % of grade change) at least ...
 STRUCT_SEAM_RUN_M = (24.0, 120.0)   # ... over this (within its plan; a move needing more is left)
+
+
+# Two roads leaving the ends of two decks that lie side by side as one (a fork on the bridge, its branches' ends a few
+# metres apart) start from one height there: each planned on the ground at its own line, the slip road off Prague's 5.
+# kvetna began at 276.5 m and the road beside it, 5.8 m away and under the same 23 m of paving, at 273.8. The decks read
+# the ground between the two, 275 m: a 1.5 m ledge at one deck's end and a 0.9 m drop at the other's (50.04009, 14.48254,
+# 2026-12-22). BNE_TWIN_ENDS=off: each at its own
+TWIN_ENDS_ON = os.environ.get("BNE_TWIN_ENDS", "on") != "off"
+TWIN_ENDS_SHARE = 0.7       # (their lines nearer than this share of their half widths together: lanes on lanes)
+TWIN_ENDS_ALONG_M = 8.0     # m: ... and their ends at most this far apart along them
+TWIN_ENDS_COS = 0.94        # ... leaving the same way (within 20 degrees)
+TWIN_ENDS_DZ_M = (0.1, 3.5)     # m apart in height: more is another level
+TWIN_ENDS_GRADE = 0.03      # each is eased back into its own profile at this grade at most ...
+TWIN_ENDS_RUN_M = (24.0, 80.0)  # ... over this
+
+
+def meet_twin_ends(plans, specs):
+    """The bridge ends (Plan.abut) of plans [(fid, Plan)] lying side by side (TWIN_ENDS_*) brought to one height, the mean
+    by their widths, each eased back into its own profile. Plans changed in place; whether any was. Pure."""
+    ends = []
+    for n, ((fid, p), sp) in enumerate(zip(plans, specs)):
+        ab = getattr(p, "abut", None)
+        if sp is None or ab is None or not (ab[0] or ab[1]) or TUNNEL_TAG in fid or len(p.xy) < 2:
+            continue
+        xy = np.asarray(p.xy, np.float64)[:, :2]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        for end in (0, -1):
+            if not ab[end]:
+                continue
+            a = min(15.0, float(s[-1]))
+            a = a if end == 0 else float(s[-1]) - a
+            v = np.array([dnp.interp(a, s, xy[:, k]) for k in (0, 1)]) - xy[end]
+            m = float(dnp.hypot(*v))
+            if m > 1.0:
+                ends.append((n, end, xy[end], v / m, float(p.z[end]), float(p.road_half or p.half), s))
+    group = list(range(len(ends)))
+    for i, a in enumerate(ends):
+        for j in range(i):
+            b = ends[j]
+            if a[0] == b[0] or float((a[3] * b[3]).sum()) < TWIN_ENDS_COS:
+                continue
+            way, gap = a[3] + b[3], b[2] - a[2]
+            way = way / float(dnp.hypot(*way))
+            if abs(float((gap * way).sum())) > TWIN_ENDS_ALONG_M or \
+                    abs(float(gap[0] * way[1] - gap[1] * way[0])) > TWIN_ENDS_SHARE * (a[5] + b[5]) or \
+                    abs(a[4] - b[4]) > TWIN_ENDS_DZ_M[1]:
+                continue
+            gi, gj = group[i], group[j]
+            if gi != gj:
+                group = [min(gi, gj) if g in (gi, gj) else g for g in group]
+    move = {}
+    for g in sorted(set(group)):
+        own = [e for e, k in zip(ends, group) if k == g]
+        z = [e[4] for e in own]
+        if len(own) < 2 or not TWIN_ENDS_DZ_M[0] <= max(z) - min(z) <= TWIN_ENDS_DZ_M[1]:
+            continue
+        # (in the order of their heights: the same sum whatever order a cell has its roads in)
+        own.sort(key=lambda e: (e[4], e[5]))
+        mean = sum(e[4] * e[5] for e in own) / sum(e[5] for e in own)
+        for n, end, _q, _v, ze, _h, s in own:
+            move.setdefault(n, []).append((end, mean - ze, s))
+    for n, ms in move.items():
+        fid, p = plans[n]
+        z = np.array(p.z, np.float64)
+        for end, d, s in ms:
+            run = float(np.clip(1.5 * abs(d) / TWIN_ENDS_GRADE, *TWIN_ENDS_RUN_M))
+            t = np.clip(1.0 - (s if end == 0 else s[-1] - s) / min(run, max(float(s[-1]), 1e-3)), 0.0, 1.0)
+            z = z + d * t * t * (3.0 - 2.0 * t)
+        np_ = copy.copy(p)
+        np_.z = z
+        plans[n] = (fid, np_)
+    return bool(move)
 
 
 def median_profile(z, step, width):
@@ -4089,6 +4162,13 @@ class _Planner:
                 except Exception as e:      # the welded heights alone rather than no grading
                     _caught(e)
                     log.debug("grading: junctions after welding of %s: %s: %s", key, type(e).__name__, e)
+            if TWIN_ENDS_ON and plans:
+                try:            # the roads off two decks lying side by side as one start from one height
+                    if meet_twin_ends(plans, pspecs) and JUNCTION_SNAP_ON:
+                        snap_junctions([p for _f, p in plans], pspecs)      # (the side roads meet it again)
+                except Exception as e:      # the plans as the passes left them rather than no grading
+                    _caught(e)
+                    log.debug("grading: twin ends of %s: %s: %s", key, type(e).__name__, e)
             if _st.ABUT and APPROACH_ON and plans:
                 try:            # one abutment height per structure end (BNE_DECK_STRUCT=abut), after every pass that moves ends
                     if self._pin_struct_ends(plans, pspecs) and JUNCTION_SNAP_ON:

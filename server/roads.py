@@ -276,6 +276,13 @@ def paints_edge_line(cls, style):
 LINK_SHOULDER_M = 1.75
 LINK_M = {1: 8.3, 2: 13.1}
 LINK_LANE_M = 4.8       # a one-lane ramp's lane between its shoulders
+# A link under trunk class of three or more lanes: its lanes of 3.6 m and one ramp's shoulders. At a one-lane ramp's
+# 4.8 m a lane the four-lane links under the Military Highway bridge in Norfolk were 22.7 m wide, wider than a four-lane
+# motorway's lanes, 2.7 m into the bridge's approach beside them: a 3.75 m wall in its outer lane (36.856557,
+# -76.210109). BNE_LINK_LANES=off: as before.
+LINK_MORE_LANE_M = 3.6
+if os.environ.get("BNE_LINK_LANES", "on").lower() not in ("off", "0", "false"):
+    LINK_M.update({_n: round(2 * LINK_SHOULDER_M + LINK_MORE_LANE_M * _n, 2) for _n in range(3, 13)})
 URBAN_ARTERIAL = {"trunk": 13.2}     # primaries in towns are often 2 lanes (Lancaster County's PA-340)
 LANE_M = 3.3            # m per lane when counting the lanes a carriageway holds
 # carriageways painted into the drawn ground instead of meshes (surface.photo_roads; the user, 2026-10-22: "I dont love
@@ -1075,7 +1082,7 @@ def _facts_load(feats, kind, extra):
 # (bakepack.py), in place of the code hash; the plans' key holds it too (plancache.plans_format). Bump it whenever a
 # change makes other facts (level ranges, specs, lane flow, grade separations or their inputs' rules), or players keep
 # the old ones; tests/test_bake_formats.py fails until it is bumped.
-FACTS_FORMAT = 47     # 47 (fix-rev-morning): a short tunnel piece at a longer tunnel's mouth kept from its joint on, whichever way it is drawn (_portals_under_streets); 45 (fix-tunnelmerge; 43 and 44 are fix-decks5's and fix-lanewalls' own): a merging tunnel's portal stays under the street over it (_portals_under_streets); 42 (integ-1223b, 2026-12-22): a neighbour cell's bridge counted once in the rule ranges, narrow town sides get their lanes back; 41 (integ-1223): 39 and 40 together, 2026-12-22; 40 (the roads3 branch's): a road's specs the same in every cell: the home copy's ramp junction for its lane count, the kernel's dual in each road's own frame and with the other cells' carriageways as partners (_dual_context), nameless motorways' room in _motorway_rooms (earthfast 845), 2026-12-22; 39 (fix-ramps): the two sides of a divided rural road give up their paved strips before their median, their lanes last, one width and median in every cell (_divided_rooms), 2026-12-22; 38 (the roads2 branch's): the width rules that read a road's neighbours read every cell the road spans (roads._context_layers: _through_driveway, _slip_lanes, _motorway_rooms, the same width in every copy), an unpaired named motorway capped beside another at its level and mapped lanes in Python not the kernel (kernel 821), a named service street's kind its own mapped surface, 2026-12-22; 37 (merged): the specs of kernel 740 (slip roads under trunk class, two-way roads paired only beside another) and the named service streets' width, 2026-12-22; 36: two nameless one-way motorway carriageways side by side share the room between them (dual_carriageways, earthfast 780: I-581 in Roanoke), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
+FACTS_FORMAT = 48     # 48 (fix-decks5, with fix-lanewalls): wide links' lane width (LINK_M), decks' floors at joints; 47 (fix-rev-morning): a short tunnel piece at a longer tunnel's mouth kept from its joint on, whichever way it is drawn (_portals_under_streets); 45 (fix-tunnelmerge; 43 and 44 are fix-decks5's and fix-lanewalls' own): a merging tunnel's portal stays under the street over it (_portals_under_streets); 42 (integ-1223b, 2026-12-22): a neighbour cell's bridge counted once in the rule ranges, narrow town sides get their lanes back; 41 (integ-1223): 39 and 40 together, 2026-12-22; 40 (the roads3 branch's): a road's specs the same in every cell: the home copy's ramp junction for its lane count, the kernel's dual in each road's own frame and with the other cells' carriageways as partners (_dual_context), nameless motorways' room in _motorway_rooms (earthfast 845), 2026-12-22; 39 (fix-ramps): the two sides of a divided rural road give up their paved strips before their median, their lanes last, one width and median in every cell (_divided_rooms), 2026-12-22; 38 (the roads2 branch's): the width rules that read a road's neighbours read every cell the road spans (roads._context_layers: _through_driveway, _slip_lanes, _motorway_rooms, the same width in every copy), an unpaired named motorway capped beside another at its level and mapped lanes in Python not the kernel (kernel 821), a named service street's kind its own mapped surface, 2026-12-22; 37 (merged): the specs of kernel 740 (slip roads under trunk class, two-way roads paired only beside another) and the named service streets' width, 2026-12-22; 36: two nameless one-way motorway carriageways side by side share the room between them (dual_carriageways, earthfast 780: I-581 in Roanoke), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
 
 
 # The measured widths' specs' own version (road_specs with widths: in their facts key's extra, beside FACTS_FORMAT, so
@@ -3882,6 +3889,60 @@ SHIFT_M_PER_M = 40.0
 SHIFT_M = (40.0, 160.0)         # m of easing at the least and most ...
 SHIFT_SHARE = 0.6               # ... and at most this share of the road's length
 SHIFT_MIN_M = 0.5
+# The easing runs along the road. Measured as the crow flies, a loop ramp's shift at one joint moved its other end too,
+# back beside it: the loop off the West Seattle Bridge onto SR 99, 10.4 m aside at its upper end, started 10.3 m off the
+# ramps it goes on from, whose lanes ran against the side of its slab (47.57141, -122.33953, 2026-12-23). A road coming
+# back within a shift's length of its joint carries its own line on that shift's row (its fifth value: ((lon, lat, m along
+# the road from the joint), ...)). BNE_SHIFT_ALONG=off: as the crow flies.
+SHIFT_ALONG_ON = os.environ.get("BNE_SHIFT_ALONG", "on") != "off"
+SHIFT_ON_LINE_M = 1.0       # m: a point this near the line's nearest pass may be on another pass as near (a loop over itself)
+
+
+def _shift_along(feats, i, row):
+    """row (lon, lat, shift, length) of road i with its line's (lon, lat, m from the joint) where the road comes back
+    within that length of the joint (SHIFT_ALONG_ON); else row. Pure."""
+    lon, lat, shift, span = row[:4]
+    ll = np.asarray(feats.lonlat[feats.coord_off[feats.ring_off[feats.part_off[i]]]:
+                                 feats.coord_off[feats.ring_off[feats.part_off[i + 1]]]], np.float64)
+    if len(ll) < 3 or span <= 0:
+        return row
+    q = (ll - (lon, lat)) * (111320.0 * dmath.cos(math.radians(lat)), 110540.0)
+    d = dnp.hypot(q[:, 0], q[:, 1])
+    if d[-1] < d[0]:
+        ll, q, d = ll[::-1], q[::-1], d[::-1]
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(q, axis=0).T))]
+    # (the nearest the road comes past the shift's length: its points and the foot on each piece)
+    a, ab = q[:-1], np.diff(q, axis=0)
+    t = np.clip(-(a * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0.0, 1.0)
+    f = a + ab * t[:, None]
+    past = s[:-1] + t * (s[1:] - s[:-1]) >= span
+    if not (past & (dnp.hypot(f[:, 0], f[:, 1]) < span)).any():
+        return row
+    return (lon, lat, shift, span, tuple((float(x), float(y), float(m)) for (x, y), m in zip(ll, s)))
+
+
+def _along_m(line, lon, lat, slat):
+    """Per point (lon, lat) the m along line (a shift row's fifth value) of the place on it nearest the point; where the
+    line passes over itself there, the pass nearest the points' run before it. Pure."""
+    k = np.array((111320.0 * dmath.cos(math.radians(slat)), 110540.0))
+    q = np.asarray(line, np.float64)
+    a, ab, s0, ds = q[:-1, :2], np.diff(q[:, :2], axis=0) * k, q[:-1, 2], np.diff(q[:, 2])
+    l2 = np.maximum((ab * ab).sum(1), 1e-12)
+    out = np.empty(len(lon))
+    last = None
+    for n, p in enumerate(np.stack([lon, lat], 1)):
+        r = (p - a) * k
+        t = np.clip((r * ab).sum(1) / l2, 0.0, 1.0)
+        g = r - ab * t[:, None]
+        d = dnp.hypot(g[:, 0], g[:, 1])
+        m = s0 + t * ds
+        near = np.flatnonzero(d <= d.min() + SHIFT_ON_LINE_M)
+        j = near[d[near].argmin()] if last is None else near[np.abs(m[near] - last).argmin()]
+        if last is not None:        # (the nearest place on that pass, not a corner of it within the tolerance)
+            same = near[np.abs(m[near] - m[j]) <= 4 * SHIFT_ON_LINE_M]
+            j = same[d[same].argmin()]
+        out[n] = last = float(m[j])
+    return out
 
 
 def lane_shifts(feats, urban_fn=None, widths=None, left_hand=False):
@@ -3933,6 +3994,8 @@ def _lane_shifts_made(feats, urban_fn, widths, left_hand):
                 sp = specs[i] or bridge[i]
                 if is_placed(feats, i, sp):
                     out[i] = tuple(r for r in out[i] if not _end_shift(feats, i, sp, _nearest_end(feats, i, r[0], r[1])))
+    if SHIFT_ALONG_ON:
+        out = [tuple(_shift_along(feats, i, r) for r in rows) if rows else rows for i, rows in enumerate(out)]
     import lanesections
     if lanesections.PROFILE in feats.attrs:
         for i in range(n):
@@ -4024,9 +4087,12 @@ def shift_at(shifts, lon, lat):
         return None
     lon, lat = np.asarray(lon, np.float64), np.asarray(lat, np.float64)
     out, hit = np.zeros(lon.shape), False
-    for slon, slat, shift, span in shifts:
+    for slon, slat, shift, span, *line in shifts:
         d = dnp.hypot((lon - slon) * 111320.0 * dmath.cos(math.radians(slat)), (lat - slat) * 110540.0)
         near = d < span
+        if line and near.any():     # (a road coming back beside its joint: along it, SHIFT_ALONG_ON)
+            d = np.reshape(_along_m(line[0], np.ravel(lon), np.ravel(lat), slat), lon.shape)
+            near = d < span
         if span > 0 and near.any():
             hit = True
             t = np.clip(d / span, 0.0, 1.0)
@@ -10402,6 +10468,10 @@ OBS_BLEND_MIN_M = 10.0  # m, the shortest easing
 OBS_NO_DECK_M = 2.0     # m: a measured deck at most this far over the ground under it ...
 OBS_STALE_M = 3.5       # ... where the solve stands this much higher is a measurement from before the bridge (kept out)
 OBS_MAX_GRADE = 0.14    # a measured deck steeper than this after the easing (2 m steps) keeps the inference
+# A joint of measured decks is not under what every one of them is kept over (the lower of its solve and its measurement,
+# below) either: at the mean of its parts' measurements, 2.6 m apart, it lay 1.3 m under one part's floor, and that ramp
+# climbed 1.3 m in its first 3.3 m, in every lane (Houston, 29.729774, -95.452870, 2026-12-22). BNE_OBS_FLOOR=off: the mean
+OBS_FLOOR_JOINT_ON = os.environ.get("BNE_OBS_FLOOR", "on") != "off"
 OBS_WATER_ON = os.environ.get("BNE_OBS_WATER", "on") != "off"     # (BridgeProfiles._off_water)
 OBS_WATER_DECK_M = 1.0  # m: a measured deck height over water at most this over the water's surface is the water itself
 OBS_WATER_SHORE_ON = os.environ.get("BNE_OBS_WATER_SHORE", "on") != "off"   # (... and the shore stations going on from it)
@@ -10932,6 +11002,12 @@ def portal_deck_height(prov, lon, lat, ring, half, name=""):
     if float(np.abs(b - m * a).max()) > PORTAL_DECK_OFF_M:
         return None
     return float(z.mean() - m * t.mean())
+
+
+def _joint_floor(mean, parts):
+    """The height of a joint whose measured parts end at a mean height: not under any part's floor there, the lower of its
+    solve and its measurement (parts: [(solved, measured)] at the joint). Pure."""
+    return max([mean, *(min(z, o) for z, o in parts if np.isfinite(z) and np.isfinite(o))])
 
 
 class BridgeProfiles:
@@ -11914,6 +11990,10 @@ class BridgeProfiles:
                    if o is not None and node in (a, b) and not (h[0] if a == node else h[-1])]
             if got:
                 target[node] = float(np.mean(got))
+                if OBS_FLOOR_JOINT_ON:
+                    target[node] = float(_joint_floor(target[node], [
+                        (float(z[at]), float(o[at])) for o, z, e in zip(obs, zs, ends) if o is not None and len(z)
+                        for at, nd in ((0, e[0]), (-1, e[1])) if nd == node]))
         import fast
         out = []
         for k, (ln, z, o, (a, b)) in enumerate(zip(lines, zs, obs, ends)):
@@ -17814,6 +17894,18 @@ def shifted_parts(parts, shift_of):
     return out
 
 
+# The median barriers and mapped rails on decks stand by the decks as drawn (moved aside at merges and splits, as the
+# pads'), not by the map's lines: a run of jersey barriers laid between two directions' mapped lines stood 0.5 to 1 m from
+# the middle of the one-lane deck drawn 5 m aside there (Boston, I-93's upper lanes by the Leverett Circle Connector,
+# 42.37546, -71.07337, 2026-12-23). BNE_RAILS_AS_DRAWN=off: the map's lines
+RAILS_AS_DRAWN_ON = os.environ.get("BNE_RAILS_AS_DRAWN", "on") != "off"
+
+
+def drawn_parts(parts, frame, cells, urban_fn=None, widths=None, left_hand=False):
+    """bridges.parts' (fid, spec, xy, z, lon) where the tile draws them (deck_shift_fn; RAILS_AS_DRAWN_ON)."""
+    return shifted_parts(parts, deck_shift_fn(frame, cells, urban_fn, widths, left_hand)) if RAILS_AS_DRAWN_ON else parts
+
+
 def _pad_height_groups(parts):
     """Split XY-coincident incident roads by endpoint height, with no transitive joins between levels.
 
@@ -17916,6 +18008,91 @@ def _shaped_line(xy, rec, raw_n):
 
 class _Merged(np.ndarray):
     """A merged pad's centre (the joints' mean) carrying its joints."""
+
+
+# A pad beside another deck: roadmesh.trim_overlaps ends two decks running along each other at the line between them, but
+# a joint's pad was the hull of its own decks' whole widths: at the exit from I-95 south in Richmond it lay 3.3 m into the
+# northbound carriageway, its rim's railing a 0.9 m high wall 12 m long in the left lane there (37.53388, -77.42990). So
+# the pad ends at that line too, and has no railing where the other deck goes on from it at about its height.
+# BNE_PAD_TRIM=off: as before.
+PAD_TRIM_ON = os.environ.get("BNE_PAD_TRIM", "on") != "off"
+
+
+def _pad_beside(decks, parts, own, q, z):
+    """[(line (k, 2), its heights, half width, limit)] of the decks beside the pad at joint q (its height z), none of its
+    own (the deck indices own): those running along one of its parts within roadmesh.PARAPET_COVER_DZ of it. limit: (unit
+    toward that deck, m the pad may reach from q that way) where it lies over one of them, else None."""
+    cos_ = roadmesh.TRIM_ALONG_COS
+    ways = []
+    for line, _z, half in parts:
+        ln = np.asarray(line, np.float64)[:, :2]
+        v = ln[min(len(ln) - 1, 3)] - ln[0]
+        n = float(dnp.hypot(*v))
+        if n > 1e-6:
+            ways.append((v / n, float(half)))
+    out = []
+    for di, (_fid, spec, xy, zz) in enumerate(decks):
+        if di in own:
+            continue
+        ln = np.asarray(xy, np.float64)[:, :2]
+        far = PAD_REACH_M + spec.width
+        if len(ln) < 2 or (ln.min(0) > q + far).any() or (ln.max(0) < q - far).any():
+            continue
+        d = np.diff(ln, axis=0)
+        l2 = np.maximum((d * d).sum(1), 1e-12)
+        t = np.clip(((q - ln[:-1]) * d).sum(1) / l2, 0.0, 1.0)
+        at = ln[:-1] + d * t[:, None]
+        gap = dnp.hypot(*(at - q).T)
+        j = int(gap.argmin())
+        zo = float(zz[j] + t[j] * (zz[j + 1] - zz[j]))
+        best, w = float(gap[j]), float(spec.width) / 2
+        if best < 1e-3 or not np.isfinite(zo) or abs(zo - z) > roadmesh.PARAPET_COVER_DZ:
+            continue
+        way = d[j] / np.sqrt(l2[j])
+        half = max((h for v, h in ways if abs(float(v[0] * way[0] + v[1] * way[1])) >= cos_), default=None)
+        if half is None:
+            continue
+        # (past its end: a deck going on from one of them, not beside it)
+        if abs(float(((at[j] - q) * way).sum())) > 0.5 * best:
+            continue
+        limit = ((at[j] - q) / best, max(best / 2, best - w)) if half + w > best else None
+        out.append((ln, np.asarray(zz, np.float64), w, limit))
+    # (in one order whichever way the decks came: the pad's rim is cut by one after the other)
+    return sorted(out, key=lambda d: (d[3] is None, *((*map(float, d[3][0]), float(d[3][1])) if d[3] is not None else ()),
+                                      d[0].tolist()))
+
+
+def _clip_ring(ring, n, reach):
+    """The convex ring (k, 3) cut to p . n <= reach. Pure."""
+    s = ring[:, 0] * n[0] + ring[:, 1] * n[1] - reach
+    if (s <= 1e-6).all():
+        return ring
+    out = []
+    for i in range(len(ring)):
+        j = (i + 1) % len(ring)
+        if s[i] <= 0.0:
+            out.append(ring[i])
+        if (s[i] < 0.0 < s[j]) or (s[j] < 0.0 < s[i]):
+            out.append(ring[i] + (ring[j] - ring[i]) * (s[i] / (s[i] - s[j])))
+    return np.asarray(out, np.float64).reshape(-1, 3)
+
+
+def _on_deck(pts, beside):
+    """Per point (k, 3) whether one of the decks beside a pad (_pad_beside) goes on there, no more than
+    roadmesh.PARAPET_DROP_M lower."""
+    got = np.zeros(len(pts), bool)
+    for ln, zz, w, _limit in beside:
+        d = np.diff(ln, axis=0)
+        l2 = np.maximum((d * d).sum(1), 1e-12)
+        t = np.clip(((pts[:, None, :2] - ln[None, :-1]) * d[None]).sum(2) / l2[None], 0.0, 1.0)
+        rel = pts[:, None, :2] - ln[None, :-1] - t[..., None] * d[None]
+        gap = dnp.hypot(rel[..., 0], rel[..., 1])
+        j = gap.argmin(1)
+        i = np.arange(len(pts))
+        zo = zz[j] + t[i, j] * (zz[j + 1] - zz[j])
+        got |= (gap[i, j] <= w + roadmesh.PARAPET_W) & (pts[:, 2] - zo <= roadmesh.PARAPET_DROP_M) \
+            & (zo - pts[:, 2] <= roadmesh.PARAPET_COVER_DZ)
+    return got
 
 
 def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
@@ -18032,6 +18209,15 @@ def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
         if len(hull) < 3:
             continue
         zc = float(np.mean([p[1][0] for p in parts]))
+        beside = []
+        if PAD_TRIM_ON:
+            q0 = np.asarray(q, np.float64)[:2]
+            beside = _pad_beside(decks, parts, {owner[id(p)][0] for p in parts if id(p) in owner}, q0, zc)
+            for _ln, _zz, _w, limit in beside:
+                if limit is not None and len(hull) >= 3:
+                    hull = _clip_ring(hull, limit[0], float((q0 * limit[0]).sum()) + limit[1])
+            if len(hull) < 3:
+                continue
         r_pts, r_off, r_halves = pts, off, halves
         # (its own level's only: a ramp left out of a pad below or above opens nothing here, Codex P2c r2)
         extra = [o for o in omitted if abs(float(o[1][0]) - zc) <= PAD_JOIN_Z_M
@@ -18047,6 +18233,8 @@ def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
         if len(rim):
             drop = rim[:, 2] - np.asarray(ground_fn(rim[:, :2]), np.float64)
             wall = (rim[:, 5] < 0.5) & (drop >= PAD_WALL_DROP_M)
+            if beside:
+                wall &= ~_on_deck(rim[:, :3], beside)
             # runs round the ring (one closing over its start joined)
             k = len(rim)
             if wall.all():
@@ -18137,6 +18325,16 @@ def _travel(spec):
     if not spec.oneway:
         return 0
     return -1 if getattr(spec, "dir", 0) and spec.dir < 0 else 1
+
+
+def outer_lane_mid(spec, dc=0.0):
+    """(m left, m right) from a road's line to the middles of its outermost lanes, as painted and driven (lane_layout,
+    driving_offset: a one-way motorway's lanes lie toward its narrower inner shoulder; a ramp's one lane there wholly:
+    below 0 on the other side); dc: from the line this far left of the road's, a deck's with a sidewalk on one side
+    (_deck_frame). Pure."""
+    w, n = lane_layout(spec)
+    mid, off = (n - 1) * float(w) / (2 * n), float(driving_offset(spec)) - float(dc)
+    return round(mid + off, 3), round(mid - off, 3)
 
 
 def _deck_frame(spec, walk):
@@ -18892,7 +19090,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
             for c in split(densify(piece) if i in unioned else _deck_rows(piece, shp)):
                 if len(c) >= 2:
                     ch = _chunk({**_deck_look(spec), "deck": True}, dw, c)
-                    ch.update(fixed=True, deck=True, fid=fid, ctx=True, tdir=_travel(spec))
+                    ch.update(fixed=True, deck=True, fid=fid, ctx=True, tdir=_travel(spec),
+                              lm=outer_lane_mid(spec, dc))
                     _sheet_tag(ch, frame_line, sheet.get(i))
                     if shp is not None:
                         ch["kr"] = True
@@ -18969,6 +19168,7 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                             if ws is not None:          # (tapering into another deck: roadmesh.ribbons' "ws")
                                 ch["ws"] = [round(float(x + w - spec.width), 3) for x in ws]
                             ch["tdir"] = _travel(spec)  # (roadmesh: opposite traffic beside it, a median)
+                            ch["lm"] = outer_lane_mid(spec, dc)     # (roadmesh.trim_overlaps: TRIM_LANES_ON)
                             _sheet_tag(ch, line, sheet.get(i))
                             _cut_ends(ch, line, exact)
                             if DECK_JOINT_CUT_ON:
@@ -19051,8 +19251,8 @@ def _deck_reach(decks, shifted, walks, width_of, sheet, exact, joints=()):
                     roadmesh.MEDIAN_ALONG_M, roadmesh.MEDIAN_INSIDE_M, roadmesh.PARAPET_COVER_DZ,
                     roadmesh.MEDIAN_BARRIER_M, roadmesh.MEDIAN_NOSE_M, roadmesh.NOSE_LOOK_PTS, roadmesh.NOSE_WIDEN_M,
                     roadmesh.MEDIAN_FILL_PTS, roadmesh.REACH_SLOPE, roadmesh.NOSE_WALK_PTS, roadmesh.SHEET_REACH_MAX_M,
-                    roadmesh.SHEET_TOL_M], np.float64)
-    fast.require(518, "deck_reach")
+                    roadmesh.SHEET_TOL_M] + ([1.0] if roadmesh.MEDIAN_SIDE_ON else []), np.float64)
+    fast.require(905 if roadmesh.MEDIAN_SIDE_ON else 518, "deck_reach")
     st, soff = fast._ef.deck_stations(
         np.ascontiguousarray(np.concatenate(pts)), np.r_[0, np.cumsum([len(p) for p in pts])].astype(np.int64),
         np.ascontiguousarray(np.concatenate(hw)), float(roadmesh.REACH_STEP_M))
@@ -19077,13 +19277,15 @@ def _deck_reach(decks, shifted, walks, width_of, sheet, exact, joints=()):
             while e < len(inw) and inw[e]:
                 e += 1
             if e - j >= 2:
-                pieces.append((a + j, a + e, decks[i][0]))
+                pieces.append((a + j, a + e, decks[i][0], outer_lane_mid(decks[i][1], _deck_frame(decks[i][1], walks.get(decks[i][0]))[1]),
+                               _travel(decks[i][1])))
             j = e
     if pieces:
         tok = object()
         cut = roadmesh.trim_overlaps([((st[a:b, 4:6].copy(), st[a:b, 6:8].copy(), None, None, None, st[a:b, 3].copy()),
-                                       {"fid": f}) for a, b, f in pieces], (), {f: tok for f in joints} or None)
-        for (a, b, _f), ((left, right, *_r), _c) in zip(pieces, cut):
+                                       {"fid": f, "lm": lm, "way": way}) for a, b, f, lm, way in pieces],
+                                     (), {f: tok for f in joints} or None)
+        for (a, b, *_p), ((left, right, *_r), _c) in zip(pieces, cut):
             st[a:b, 4:6], st[a:b, 6:8] = left, right
     st, soff = fast._ef.deck_reach(
         np.ascontiguousarray(st), np.asarray(soff, np.int64), hide, np.array(owner, np.int64),

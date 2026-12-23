@@ -231,7 +231,8 @@ pub fn deck_stations<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, off:
 /// (parts of one id are one deck), tdir (P) its traffic (+1 / -1 along / against the line, 0 two-way); win (4) the
 /// window box; far (M, 2) the exit unions' outer edges (roadmesh._sheet_reach; far_off (F+1), far_part (F) the part's
 /// index, far_side (F) +1 its left); prm: step (unused here), wide, join, along, along_m, inside_m, dz, barrier, nose_m,
-/// look_pts, widen, fill_pts, slope, walk_pts, sheet_max, sheet_tol (roadmesh's constants).
+/// look_pts, widen, fill_pts, slope, walk_pts, sheet_max, sheet_tol (roadmesh's constants); (905) a 17th non-zero:
+/// an opposite deck's edge over this slab counts for the edge on that deck's side alone (roadmesh.MEDIAN_SIDE_ON).
 /// (stations (S, 4): s, reach left, reach right (NaN outside the window), flags: 1 covered left, 2 right, 4 a nose's
 /// or median barrier's point left, 8 right, 16 in the window; soff (P+1)).
 #[pyfunction]
@@ -251,6 +252,7 @@ pub fn deck_reach<'py>(py: Python<'py>, st: PyReadonlyArray2<'py, f64>, soff: Py
     let p = Prm { wide: pr[1], join: pr[2], along: pr[3], along_m: pr[4], inside_m: pr[5], dz: pr[6], barrier: pr[7],
                   nose_m: pr[8], look: pr[9] as usize, widen: pr[10], fill: pr[11] as usize, slope: pr[12],
                   walk: pr[13] as usize, sheet_max: pr[14], sheet_tol: pr[15] };
+    let own_side = pr.len() >= 17 && pr[16] != 0.0;
     let (x0, y0, x1, y1) = (wv[0], wv[1], wv[2], wv[3]);
     let fars: Vec<(usize, f64, Vec<[f64; 2]>)> = (0..fp.len()).map(|f| {
         let (a, b) = (fo[f] as usize, fo[f + 1] as usize);
@@ -366,8 +368,10 @@ pub fn deck_reach<'py>(py: Python<'py>, st: PyReadonlyArray2<'py, f64>, soff: Py
                         let ends = (i == 0 || i == k - 1) && (j == 0 || j == op.xy.len() - 1);
                         let against = mine[i][0] * op.tv[j][0] + mine[i][1] * op.tv[j][1] < -0.5;
                         let ro = rel[0] * out_[0] + rel[1] * out_[1];
+                        let facing = !own_side || (op.xy[j][0] - pt.xy[i][0]) * out_[0]
+                            + (op.xy[j][1] - pt.xy[i][1]) * out_[1] > 0.0;
                         let hit = d < p.join && (g[i] == 0.0 || d < g[i]) && along <= (p.along * d).max(p.along_m)
-                            && (ro > -p.inside_m || against) && !ends;
+                            && (ro > -p.inside_m || (against && facing)) && !ends;
                         if hit {
                             g[i] = d.max(1e-3);
                             opp[i] = against;
