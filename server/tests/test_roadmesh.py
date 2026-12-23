@@ -582,7 +582,7 @@ class DeckWalkTest(unittest.TestCase):
         chunks = self.roadway("low", 0., 10.) + self.roadway("high", 12., 13.)
         chunks.extend(dict(c, rs_hide=True) for c in self.roadway("hidden", 6., 11.))
         with patch.multiple(self.roadsys, MODE="surface", STRUCTURES=True, SURFACE=True, HEIGHTS=True):
-            self.assertEqual(self.digest(self.skin(chunks)), "1d5655861e5abe645bfbea1b8396056254c75e60d5026b54986e085eef1f6f50")
+            self.assertEqual(self.digest(self.skin(chunks)), "e354341bb0c1b20e53cae5fc631ace906396700577070bef34b5ddb971ff212a")
             self.assertEqual(self.digest(roadmesh.deck(chunks, self.origin), collider=True), "cfaa6569d15165bf53a5d87652eaafb33e29e65e08cd9b9c7dfe0e5703dbbf87")
 
 
