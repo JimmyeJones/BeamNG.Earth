@@ -96,12 +96,12 @@ class Damaged(unittest.TestCase):
         self.assertTrue(paths, "no file kept")
         for path in paths:
             body = Path(path).read_bytes()
-            n = read(body)
-            for how, bad in damaged(body[:n]).items():
+            used = read(body)
+            for how, bad in damaged(body[:used]).items():
                 if how in skip:
                     continue
                 if how in ("zeros", "a hole"):
-                    bad += bytes(len(body) - n) if how == "zeros" else body[n:]
+                    bad += bytes(len(body) - used) if how == "zeros" else body[used:]
                 with self.subTest(file=os.path.basename(path), how=how):
                     Path(path).write_bytes(bad)
                     n = made()
