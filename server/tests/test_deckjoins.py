@@ -363,6 +363,65 @@ class MeasuredApartTest(unittest.TestCase):
         zs[1] = np.linspace(9.0, 25.0, len(self.X))         # (a fork: together at one end)
         self.assertEqual(roads._measured_apart(lines, zs, [True, True], free, [1.0, 1.0]), set())
 
+    def test_measured_decks_beside_each_other_keep_their_heights(self):
+        lines, zs = self.pair(3.0, 20.0)
+        old = roads._merge_overlaps(lines, zs, [8.0, 8.0], [1.0, 1.0])
+        self.assertGreater(float(old[0].max()), 9.5, "(the case the rule is for)")
+        out = roads._merge_overlaps(lines, zs, [8.0, 8.0], [1.0, 1.0], hold={(0, 1)})
+        np.testing.assert_allclose(out[0], zs[0])
+
+    def test_held_are_the_split_decks_and_those_joined_to_them(self):
+        ends = [(0, 1), (2, 3), (1, 4), (4, 5), (5, 6), (7, 8)]     # (0 - 2 - 3 - 4 end to end; 1 and 5 alone)
+        got = roads._held({(0, 1), (1, 0)}, [True] * 6, ends)
+        self.assertEqual({i for i, _j in got}, {0, 1, 2, 3})
+        self.assertIn((3, 5), got)
+        got = roads._held({(0, 1), (1, 0)}, [True, True, False, True, True, False], ends)
+        self.assertEqual({i for i, _j in got}, {0, 1}, "(not over an inferred one)")
+        self.assertNotIn((0, 5), got, "(an inferred one lifts as before)")
+        self.assertEqual(roads._held((), [True] * 6, ends), set())
+
+
+class OverCrossedTest(unittest.TestCase):
+    """A deck no longer merged with the one beside it stays over the decks of its own layer it crosses, and under the
+    higher ones (roads._over_crossed): the ramp to FDR Drive came 1.3 m over the ramp crossing under it."""
+
+    def setUp(self):
+        x, y = np.arange(-100.0, 101.0, 4.0), np.arange(-40.0, 41.0, 4.0)
+        self.lines = [np.c_[x, np.zeros(len(x))], np.c_[np.zeros(len(y)), y], np.c_[x, np.full(len(x), 100.0)]]
+        self.zs = [np.full(len(x), 7.0), np.full(len(y), 5.0), np.full(len(x), 25.0)]
+        self.solved = [np.full(len(x), 13.0), self.zs[1], self.zs[2]]
+        self.ends = [(0, 1), (2, 3), (4, 5)]
+
+    def run_over(self, levels=(1.0, 1.0, 1.0), **kw):
+        a = dict(solved=self.solved, apart={(0, 2), (2, 0)}, ends=self.ends)
+        a.update(kw)
+        return roads._over_crossed(self.lines, self.zs, a["solved"], [8.0] * len(self.lines), list(levels), a["apart"],
+                                   a["ends"])
+
+    def test_raised_over_the_one_it_crosses(self):
+        out = self.run_over()
+        mid = len(out[0]) // 2
+        self.assertAlmostEqual(float(out[0][mid]), 5.0 + roads.OBS_OVER_GAPS_M[0], places=6)
+        self.assertEqual((out[0][0], out[0][-1]), (7.0, 7.0), "(ends kept)")
+        self.assertLessEqual(float(np.abs(np.diff(out[0])).max()) / 4.0, roads.DECK_MAX_GRADE + 1e-9)
+        for a, b in zip(out[1:], self.zs[1:]):
+            np.testing.assert_allclose(a, b)
+
+    def test_left_alone(self):
+        for what, kw in (("no apart pair", dict(apart=())),
+                         ("the solve had it no clearance", dict(solved=self.zs)),
+                         ("they meet at a joint", dict(ends=[(0, 1), (1, 2), (4, 5)]))):
+            np.testing.assert_allclose(self.run_over(**kw)[0], self.zs[0], err_msg=what)
+
+    def test_between_two_decks_the_largest_gap_that_fits(self):
+        self.lines.append(np.c_[np.full(21, 6.0), np.arange(-40.0, 41.0, 4.0)])
+        self.ends = self.ends + [(6, 7)]
+        for top, gap in ((13.2, 3.9), (9.0, None)):
+            self.zs = self.zs[:3] + [np.full(21, top)]
+            self.solved = self.solved[:3] + [np.full(21, 25.0)]
+            z = self.run_over((1.0, 1.0, 1.0, 2.0))[0]
+            self.assertAlmostEqual(float(z.max()), 7.0 if gap is None else 5.0 + gap, places=6)
+
 
 @unittest.skipUnless(NATIVE, "earthfast deck_blend")
 class RejoinTest(unittest.TestCase):

@@ -95,6 +95,10 @@ class OwnUnderTest(unittest.TestCase):
         for top in (np.full(10, 233.0), np.full(10, np.nan)):
             np.testing.assert_array_equal(roads._own_under(self.z, self.cov, top, self.xy), self.cov)
 
+    def test_over_the_higher_decks_own_top_is_no_reading_of_it(self):
+        self.assertFalse(roads._own_under(self.z, self.cov, self.z - 0.5, self.xy).any())
+        np.testing.assert_array_equal(roads._own_under(self.z, self.cov, self.z - 0.1, self.xy), self.cov)
+
     def test_nothing_carried_over_a_gap(self):
         z = self.z.copy()
         z[6] = np.nan
