@@ -10740,6 +10740,70 @@ def _crossed_level(lines, raws, zs, levels, covered):
     return stale
 
 
+# (_observed: ... nor was a deck measured level with a public road it crosses, mapped on the ground under it: the lidar saw the
+# street. The rule for a deck lying on the ground (OBS_NO_DECK_M) asks it of the whole deck, and a ramp of the same Houston
+# interchange, bc06d6f1, also crosses a cut 7 m deep: it lay on two streets at their height, then in a trench 1.5-2.7 m
+# deep under the ground of the approach beside it, 29.7255, -95.4608, 2026-12-23. The road's ground is read under the deck
+# and OBS_ROAD_SIDE_M past both its edges: an elevation holding the bridge itself falls away there.
+# BNE_OBS_ROAD=off: taken as measured)
+OBS_ROAD_ON = os.environ.get("BNE_OBS_ROAD", "on") != "off"
+OBS_ROAD_SIDE_M = 15.0
+OBS_ROAD_CLASSES = frozenset(("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
+                              "living_street"))
+
+
+def _on_crossed_road(lines, raws, zs, halves, roads_, ground):
+    """The parts (their numbers, sorted) measured level with a road on the ground they cross: measured before they were
+    built. lines, raws, zs: as _crossed_level's, the heights all in the lines' frame; halves: the parts' half widths; roads_: the ground roads' lines
+    [(k, 2+)]; ground(xy (n, 2)) -> (n,) heights. The solve must be out of the trim (OBS_STACK_GAP_M) over every one of
+    those roads the part crosses, away from its ends: else it is no better. Pure given ground."""
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    use = [i for i, r in enumerate(raws) if r is not None and len(pts[i]) >= 2 and np.isfinite(zs[i]).all()]
+    if not use or not roads_:
+        return []
+    gpts = [np.asarray(g, np.float64)[:, :2] for g in roads_]
+    arc = {i: np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts[i], axis=0).T))] for i in use}
+    at, asks = [], []
+    for g, crs in zip(gpts, _crossings_by([pts[i] for i in use], gpts)):
+        if not crs:
+            continue
+        ga = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(g, axis=0).T))]
+        for n, si, q in crs:
+            i, si, q = use[n], float(si), np.asarray(q, np.float64)[:2]
+            if min(si, arc[i][-1] - si) < OBS_CROSS_END_M:
+                continue
+            # (the road's place there, and its direction against the deck's)
+            d = np.diff(g, axis=0)
+            l2 = np.maximum((d * d).sum(1), 1e-12)
+            f = np.clip(((q - g[:-1]) * d).sum(1) / l2, 0.0, 1.0)
+            off = q - g[:-1] - f[:, None] * d
+            k = int(np.argmin((off * off).sum(1)))
+            m = min(max(int(np.searchsorted(arc[i], si, side="right")) - 1, 0), len(pts[i]) - 2)
+            u = pts[i][m + 1] - pts[i][m]
+            sin = abs(float(u[0] * d[k, 1] - u[1] * d[k, 0])) / max(float(dnp.hypot(*u) * dnp.hypot(*d[k])), 1e-12)
+            side = (halves[i] + OBS_ROAD_SIDE_M) / max(sin, OBS_CROSS_SIN)
+            sg = float(ga[k] + f[k] * (ga[k + 1] - ga[k]))
+            s3 = np.array([sg, sg - side, sg + side])
+            at.append((i, si, m, sin, bool(s3[1] >= 0.0 and s3[2] <= ga[-1])))
+            asks.append(np.c_[dnp.interp(s3, ga, g[:, 0]), dnp.interp(s3, ga, g[:, 1])])
+    if not at:
+        return []
+    gz = np.asarray(ground(np.concatenate(asks)), np.float64).reshape(-1, 3)
+    level, blocked = set(), set()
+    for (i, si, m, sin, whole), z3 in zip(at, gz):
+        if not np.isfinite(z3).all():
+            continue
+        if sin >= OBS_CROSS_SKEW and float(dnp.interp(si, arc[i], zs[i])) - z3[0] < OBS_STACK_GAP_M:
+            blocked.add(i)
+            continue
+        r = np.asarray(raws[i], np.float64)
+        if not whole or sin < OBS_CROSS_SIN or not (np.isfinite(r[m]) and np.isfinite(r[m + 1])):
+            continue
+        if (np.abs(z3 - float(dnp.interp(si, arc[i], r))) < OBS_CROSS_SAME_M).all():
+            level.add(i)
+    return sorted(level - blocked)
+
+
 def _cap_joints(arcs, zs, cons, floors, ends, deg, free):
     """{node: height} of the joints that go down with the hidden decks meeting there: free (the nodes every part end of
     which is hidden under a higher deck). arcs, zs: each part's; cons {part: [(arc, cap, top)]}: its samples too near
@@ -11762,7 +11826,7 @@ class BridgeProfiles:
         # _observed) (_end_ons)
         over = {}
         ons = self._end_ons_of(lines, [pool[c][0].width / 2 for c in comp], levels, ground)
-        final = self._observed(comp, pool, lines, zs, pins=pins) if ons else zs
+        final = self._observed(comp, pool, lines, zs, pins=pins, ground=ground) if ons else zs
         for k, at, j, arc in ons:
             lj = np.asarray(lines[j], np.float64)[:, :2]
             sj = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(lj, axis=0).T))]
@@ -11787,7 +11851,7 @@ class BridgeProfiles:
             # filled players' consoles, GitHub #391, TGForever Discord 2026-10-28)
             log.debug("bridge clearance below %.1f m target: %s; abutment/grade or map constraints prevent full headroom",
                       MIN_BRIDGE_HEADROOM_M, [(comp[i], round(h, 2)) for i, h in deficits[:3]])
-        out = final if (ons and not over) else self._observed(comp, pool, lines, zs, pins=pins)
+        out = final if (ons and not over) else self._observed(comp, pool, lines, zs, pins=pins, ground=ground)
         hook = DECK_Z_HOOK
         if hook is not None:
             # (a carriageway's deck: the height its roads and decks were solved for together, grading's
@@ -11863,7 +11927,7 @@ class BridgeProfiles:
             return None
         return np.where(low, np.nan, z)
 
-    def _observed(self, comp, pool, lines, zs, level=1, pins=None):
+    def _observed(self, comp, pool, lines, zs, level=1, pins=None, ground=None):
         """The chain's deck heights where a source measured them (roadz.py: IGN BD TOPO, NVDB, US lidar), the solved
         ones (the inference) elsewhere. Each joint ends up at one height: an abutment (a joint no other part of the
         chain shares) at the solved one (the graded road it meets), a joint between parts at the mean of their measured
@@ -11939,6 +12003,16 @@ class BridgeProfiles:
                                                                  pool[comp[j]][0].width / 2, pool[comp[j]][3], comp[j],
                                                                  pool, share=1.0)):
                 log.debug("observed deck %s: level with the decks it crosses: from before it was built, the solve kept",
+                          comp[i])
+                obs[i] = None
+        if OBS_ROAD_ON and level > 0 and ground:
+            gcls = self.__dict__.get("_gcls", {})
+            streets = [g for k, v in ground.items() if k[1] == "g" and str(gcls.get(k)) in OBS_ROAD_CLASSES
+                       for g in v if len(g) >= 2]
+            for i in _on_crossed_road(lines, [None if o is None else np.where(np.isfinite(r), o, np.nan)
+                                              for r, o in zip(raws, obs)], zs,
+                                      [pool[k][0].width / 2 for k in comp], streets, self._ground):
+                log.debug("observed deck %s: level with a road it crosses: from before it was built, the solve kept",
                           comp[i])
                 obs[i] = None
         if all(o is None for o in obs):
