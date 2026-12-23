@@ -36,6 +36,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- A piece of distant ground that cannot be built (for example without internet, when a part of its data was never downloaded) is tried again after 2 seconds, then after longer and longer pauses, instead of again and again without a pause; and it is now tried again even when you stand still. Not tested in the game yet.
 - One failed request while BeamNG.Earth starts can no longer leave part of it on last week's map data while the rest uses this week's: the whole session now uses one version. Not tested in the game yet.
 - Playing without internet: places you have visited keep their roads, buildings and other map data. The data was on your disk, but without a connection BeamNG.Earth could not tell which version it was and left it out whenever something had to be built again (for example after an update). Not tested in the game yet.
 - When the game uses another BeamNG user folder and BeamNG.Earth could not save that folder for its next start, it now says so instead of telling you that a restart is enough (not yet tested in the game).

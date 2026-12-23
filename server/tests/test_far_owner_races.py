@@ -1607,6 +1607,65 @@ class TerminalCleanup(unittest.TestCase):
             s.renew_slot(ck, info, self.h.anchor, tile)
         self.assertEqual((s.far_owner, s.renewing), ({}, set()), "a renewal with no loop left its lease behind")
 
+    # --- a build that cannot succeed: its next try waits --------------------------------------------------------
+    def test_a_failed_tile_waits_for_its_next_try(self):
+        """An offline visit at a tile without its elevation built it again at every swap of the others (60-107 whole
+        builds in a few minutes, a traceback each). Until its wait is over a request gets the same failure, said once
+        in the log; then the connection it is missing for asks again by itself, and a build that works ends it."""
+        s, tile, ck = self.s, self.tiles[0], self.cks[0]
+        tries, works, real = [], [], s.make_tile
+
+        def make_tile(anchor, t, prev=None):
+            tries.append(t.key)
+            if works:
+                return real(anchor, t, prev)
+            raise OSError("no elevation")
+        s.make_tile = make_tile
+        self.h.go("build")
+        asked = []
+
+        async def run():
+            c = self.h.connect()
+            c.failed = {tile.key}
+            c._regroup = lambda: asked.append(time.monotonic())
+            errors = []
+            for _ in range(5):
+                fut = s.tile(self.h.anchor, tile)
+                await asyncio.wait([fut])
+                errors += self.collect(1, {ck: fut}, desired=[tile.key])[1]
+            self.assertEqual(len(tries), 1, "built again before its wait was over")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("Traceback", errors[0])
+            await self.h.until(lambda: asked, "the connection asking again")
+            self.assertTrue(c.wake.is_set())
+            fut = s.tile(self.h.anchor, tile)
+            await asyncio.wait([fut])
+            errors = self.collect(1, {ck: fut}, desired=[tile.key])[1]
+            self.assertEqual((len(tries), len(errors)), (2, 1))
+            self.assertIn("try 2", errors[0])
+            self.assertNotIn("Traceback", errors[0])
+            works.append(True)
+            await self.h.until(lambda: len(asked) > 1, "the connection asking again")
+            await s.tile(self.h.anchor, tile)
+            self.assertEqual((len(tries), s.far_fails), (3, {}))
+            c.failed = set()
+        with mock.patch.object(earthd, "FAR_FAIL_S", 0.4):
+            asyncio.run(run())
+
+    def test_a_failed_tile_nobody_wants_is_forgotten(self):
+        s, tile = self.s, self.tiles[0]
+
+        def make_tile(anchor, t, prev=None):
+            raise OSError("no elevation")
+        s.make_tile = make_tile
+
+        async def run():
+            await asyncio.wait([s.tile(self.h.anchor, tile)])
+            self.assertEqual(len(s.far_fails), 1)
+            await self.h.until(lambda: not s.far_fails, "the failure forgotten")
+        with mock.patch.object(earthd, "FAR_FAIL_S", 0.05):
+            asyncio.run(run())
+
     # --- collect: demand before a failed future -----------------------------------------------------------------
     def collect(self, aid, inflight, desired, sent=()):
         """FarState.collect over `inflight` ({ck: future}) with `desired` keys wanted under active anchor aid: (the
