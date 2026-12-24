@@ -669,6 +669,7 @@
   "navigation.autodriveRadialHelp": "BeamNG.Earthの地図で設定したGPSルートを車両が自動で走行します",
   "navigation.autodriveTeleport": "自動運転を解除しました：車両が移動されました",
   "navigation.autodriveWaits": "自動運転は待機中です：車両の下または前方の道路がまだ読み込まれていません",
+  "navigation.autodriveWrongWay": "自動運転は待機中です：車両が逆走方向を向いています。向きを変えるか、反対側の車線へ移動してください",
   "navigation.bridgeMissing": "ここの橋を読み込めなかったため、橋の下にいます。もう一度ここにテレポートしてください。",
   "navigation.damage": "自動運転を解除しました：車両が損傷しています",
   "navigation.destination": "目的地",

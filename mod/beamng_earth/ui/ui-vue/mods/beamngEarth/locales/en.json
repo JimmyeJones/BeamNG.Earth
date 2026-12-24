@@ -670,6 +670,7 @@
   "navigation.autodriveRadialHelp": "Your car drives itself along the GPS route set on the BeamNG.Earth map",
   "navigation.autodriveTeleport": "Autodrive off: the car was moved",
   "navigation.autodriveWaits": "Autodrive waits: no loaded road under the car or ahead yet",
+  "navigation.autodriveWrongWay": "Autodrive waits: the car faces against the traffic. Turn around or cross to the other side.",
   "navigation.bridgeMissing": "The bridge here did not load: you are under it. Teleport here again to retry.",
   "navigation.damage": "Autodrive off: the car is damaged",
   "navigation.destination": "destination",

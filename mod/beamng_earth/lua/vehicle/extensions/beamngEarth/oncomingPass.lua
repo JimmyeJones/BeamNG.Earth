@@ -158,7 +158,11 @@ function M.reset()
   -- An unloaded/reset helper must not be resumed by a suspended obstacle probe.
   local S=beamngEarth_staticObstacles
   if S and S.cancelProbe then S.cancelProbe() end
-  if goal and ai and ai.driveInLane then ai.driveInLane('on') end
+  if goal and ai and ai.driveInLane then
+    local A=beamngEarth_autodrive
+    local lane=type(ai.bngePanel)=='table' and ai.bngePanel.lane or 'on'      -- (the player's, autodrive.lua)
+    if A and A.put then A.put('driveInLane',lane) else ai.driveInLane(lane) end
+  end
   goal,why,waiting,waitLeft=nil,nil,nil,nil
 end
 M.onReset=M.reset

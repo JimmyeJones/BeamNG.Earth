@@ -671,6 +671,7 @@
   "navigation.autodriveRadialHelp": "Tu auto sigue por sí solo la ruta GPS elegida en el mapa de BeamNG.Earth",
   "navigation.autodriveTeleport": "Conducción automática desactivada: el auto fue movido",
   "navigation.autodriveWaits": "Conducción automática en espera: aún no hay un camino cargado bajo el auto o adelante",
+  "navigation.autodriveWrongWay": "Conducción automática en espera: el auto está en sentido contrario al tránsito. Da la vuelta o cruza al otro lado.",
   "navigation.bridgeMissing": "El puente de este lugar no se cargó: estás debajo de él. Teletranspórtate aquí de nuevo para reintentar.",
   "navigation.damage": "Conducción automática desactivada: el auto está dañado",
   "navigation.destination": "destino",

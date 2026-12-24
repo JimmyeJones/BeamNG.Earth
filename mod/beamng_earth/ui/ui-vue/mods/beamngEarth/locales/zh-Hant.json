@@ -669,6 +669,7 @@
   "navigation.autodriveRadialHelp": "車輛沿 BeamNG.Earth 地圖上設定的 GPS 路線自動行駛",
   "navigation.autodriveTeleport": "已關閉自動駕駛：車輛已被移動",
   "navigation.autodriveWaits": "自動駕駛等待中：車輛下方或前方的道路尚未載入",
+  "navigation.autodriveWrongWay": "自動駕駛等待中：車輛正處於逆向。請迴轉或駛到道路另一側",
   "navigation.bridgeMissing": "此處的橋梁未能載入：您目前位於橋下。請再次傳送到此處重試。",
   "navigation.damage": "已關閉自動駕駛：車輛受損",
   "navigation.destination": "目的地",

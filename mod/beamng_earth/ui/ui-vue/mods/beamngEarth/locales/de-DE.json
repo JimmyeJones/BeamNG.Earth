@@ -670,6 +670,7 @@
   "navigation.autodriveRadialHelp": "Dein Fahrzeug folgt selbstständig der GPS-Route von der BeamNG.Earth-Karte",
   "navigation.autodriveTeleport": "Automatisches Fahren aus: Das Fahrzeug wurde versetzt",
   "navigation.autodriveWaits": "Automatisches Fahren wartet: Unter dem Fahrzeug oder voraus ist noch keine Straße geladen",
+  "navigation.autodriveWrongWay": "Automatisches Fahren wartet: Das Fahrzeug steht entgegen der Fahrtrichtung. Wende oder wechsle auf die andere Seite.",
   "navigation.bridgeMissing": "Die Brücke hier wurde nicht geladen: Du bist darunter. Teleportiere dich erneut hierher, um es noch einmal zu versuchen.",
   "navigation.damage": "Automatisches Fahren aus: Das Fahrzeug ist beschädigt",
   "navigation.destination": "Ziel",

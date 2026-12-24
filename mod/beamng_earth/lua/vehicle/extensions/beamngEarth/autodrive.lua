@@ -3,6 +3,73 @@
 local M = {}
 local lastPath, lastMap, lastVersion, lastSpeed, lastAggression
 local lastBypass=false
+local lastMode          -- the speed mode the AI drives with (approach)
+
+-- The game's AI app (Vehicle AI: Risk, Route Speed and its Mode, In Lane, Awareness) is the player's, also while Autodrive
+-- drives: every new path (a rebuilt graph, a hold, a stall: every few hundred metres) set our own values, and what the
+-- player had picked was gone (the user, 2026-12-23: "the risk, speed, and mode keep getting reset"). What the player sets
+-- is kept in ai.bngePanel (data only: it stays with the AI's own state) and used for every path; ours are the defaults.
+-- The app calls these functions of `ai`; stock ai.lua itself uses its local ones, and our own writes go through M.put.
+local PANEL = { setAggression = 'aggression', setSpeed = 'speed', setSpeedMode = 'mode', driveInLane = 'lane',
+  setAvoidCars = 'avoid' }
+local stock = {}
+local MODES = { set = true, limit = true, legal = true, off = true }
+local want              -- (below)
+local function panel()
+  if type(ai.bngePanel) ~= 'table' then ai.bngePanel = {} end
+  return ai.bngePanel
+end
+-- An own write to the AI, not a choice of the player.
+function M.put(name, ...)
+  local f = stock[name] or ai[name]
+  if f then return f(...) end
+end
+-- The speed and its mode the AI is to drive with. A speed without a mode picked: up to that speed, slower where the road
+-- asks for it ("limit"). fallback: the tools' own speed (gps.lua speedOverride).
+function M.speedPolicy(fallback)
+  local p = ai and panel() or {}
+  local speed, mode = p.speed, p.mode
+  if not mode then
+    if speed and speed > 0 then mode = 'limit'
+    elseif fallback then speed, mode = fallback, 'set'
+    else speed, mode = nil, 'legal' end
+  end
+  return speed, mode
+end
+local function hookPanel()
+  if not ai or stock.hooked then return end
+  stock.hooked = true
+  if type(ai.bngePanel) ~= 'table' then        -- what was set before Autodrive first ran (the rest is the game's default)
+    local p = panel()
+    local risk, speed = tonumber(ai.extAggression), tonumber(ai.routeSpeed)
+    if risk and math.abs(risk - 0.3) > 1e-6 then p.aggression = risk end
+    if speed and speed > 0 then p.speed = speed end
+    if MODES[ai.speedMode] then p.mode = ai.speedMode end
+    if ai.driveInLaneFlag == 'on' then p.lane = 'on' end
+    if ai.extAvoidCars == 'on' or ai.extAvoidCars == 'off' then p.avoid = ai.extAvoidCars end
+  end
+  for name, key in pairs(PANEL) do
+    local f = ai[name]
+    if f then
+      stock[name] = f
+      ai[name] = function(v, ...)
+        local p = panel()
+        if key == 'aggression' or key == 'speed' then p[key] = tonumber(v)
+        elseif key == 'mode' then p.mode = MODES[v] and v or nil
+        else p[key] = v end
+        local r = f(v, ...)
+        if key == 'speed' or key == 'mode' then
+          local _, mode = M.speedPolicy(lastSpeed)
+          if want == 'manual' then
+            lastMode = mode
+            if key == 'speed' and not p.mode then M.put('setSpeedMode', mode) end   -- (a speed typed, no mode: used at once)
+          end
+        end
+        return r
+      end
+    end
+  end
+end
 
 -- Who drives (updateGFX, every SAMPLE_S and only while the AI drives for us or holds the car): the player taking over, or
 -- another AI mode picked in the game's AI app, ends Autodrive at once, here, and GE is told (gps.lua onAiEnded).
@@ -11,7 +78,7 @@ M.PEDAL = 0.15          -- a pedal pressed past this (from under it: one held si
 M.STEER = 0.3           -- the steering moved this much within a sample: a key or a stick. Not a slower move: the AI's own
                         -- steering turns a force feedback wheel, which reports that as input
 M.ASK_S = 0.5           -- the AI without a target this long after "manual" was picked: it has none (askTarget)
-local want = nil        -- the AI mode we set: 'manual' (driving), 'stop' (held), nil (not ours)
+want = nil              -- the AI mode we set: 'manual' (driving), 'stop' (held), nil (not ours)
 local since, asking = 0, nil
 local seen = {}         -- the player's inputs at the last sample
 
@@ -136,6 +203,7 @@ function M.released() if want then giveBack() end end
 
 -- "Manual" was picked for this car (gps.lua onAiModeChange): has the AI a target? It writes the controls when it has.
 function M.askTarget()
+  hookPanel()
   if want or ai.mode ~= 'manual' then return end
   if input and input.lastInputs then input.lastInputs.ai = nil end
   asking = M.ASK_S
@@ -261,7 +329,7 @@ end
 -- here: 'set' otherwise overrides the planner's stopping profile, even at the end of the road.
 function M.approach(distance)
   if ai.mode ~= 'manual' then return end
-  if lastSpeed then ai.setSpeedMode('limit') end
+  if lastMode == 'set' then M.put('setSpeedMode', 'limit') end
   ai.setStopPoint(nil, math.max(0, distance - 5))
 end
 
@@ -275,6 +343,7 @@ function M.arrive()
 end
 
 function M.drive(ids, version, force, speed, aggression)
+  hookPanel()
   local md = mapmgr.mapData
   if not valid(ids, md) then
     M.hold()
@@ -295,11 +364,14 @@ function M.drive(ids, version, force, speed, aggression)
     -- In BeamNG 0.40, explicit path input leaves ego.currentSegment empty. The first plan then aims at the
     -- road centre instead of the occupied lane. Waypoint input runs getPointNodePath and seeds that segment;
     -- every adjacent node remains a waypoint so the local route still follows the GPS's chosen turns.
-    local args={ wpTargetList = ids, driveInLane = 'on', avoidCars = 'on', aggression = aggression,
-      routeSpeedMode = speed and 'set' or 'legal', routeSpeed = speed }
+    local p = panel()
+    local top, mode = M.speedPolicy(speed)
+    lastMode = mode
+    local args={ wpTargetList = ids, driveInLane = p.lane or 'on', avoidCars = p.avoid == 'off' and 'off' or 'on',
+      aggression = p.aggression or aggression, routeSpeedMode = mode, routeSpeed = top }
     if bypass then
       args.path=ids;args.wpTargetList=nil;args.driveInLane='off'
-      args.routeSpeed=math.min(3,speed or 3);args.routeSpeedMode='limit'
+      args.routeSpeed=math.min(3,top or 3);args.routeSpeedMode='limit'
     end
     ai.driveUsingPath(args)
     action = 'start'

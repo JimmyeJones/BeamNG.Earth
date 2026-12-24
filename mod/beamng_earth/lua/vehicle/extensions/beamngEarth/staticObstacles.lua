@@ -352,21 +352,31 @@ local function reportGap(active)
   end
   gapReported=active
 end
+-- (our own writes: autodrive.lua keeps what the player sets in the game's AI app apart from them)
+local function put(name,v)
+  local A=beamngEarth_autodrive
+  if A and A.put then A.put(name,v) else ai[name](v) end
+end
 local function release()
   reportSignalWait(false)
   if policy and ai and ai.routeSpeed==applied and ai.speedMode=='limit' then
-    ai.setSpeed(policy.speed);ai.setSpeedMode(policy.mode)
+    put('setSpeed',policy.speed);put('setSpeedMode',policy.mode)
   end
   policy,applied,lastCap=nil,nil,nil
 end
 
 local function limit(cap,legal)
   if not policy or ai.routeSpeed~=applied or ai.speedMode~='limit' then
-    policy={speed=ai.routeSpeed,mode=ai.speedMode}
+    -- (changed in the AI app under a ceiling: one of the two was still the ceiling's, and stayed after it)
+    local A=policy and beamngEarth_autodrive
+    if A and A.speedPolicy then
+      local speed,mode=A.speedPolicy()
+      policy={speed=speed,mode=mode}
+    else policy={speed=ai.routeSpeed,mode=ai.speedMode} end
   end
   if finite(policy.speed) and policy.speed>=0 then cap=math.min(cap,policy.speed) end
   if (policy.mode==nil or policy.mode=='legal') and finite(legal) and legal>0 then cap=math.min(cap,legal) end
-  applied,lastCap=cap,cap;ai.setSpeed(cap);ai.setSpeedMode('limit')
+  applied,lastCap=cap,cap;put('setSpeed',cap);put('setSpeedMode','limit')
 end
 
 -- Optional passage helpers cancel an in-flight snapshot when their policy changes.

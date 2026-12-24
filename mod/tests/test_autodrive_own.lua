@@ -412,6 +412,24 @@ do
   MPVehicleGE = nil
 end
 
+-- a destination without a name; the car on a road that only goes the other way
+do
+  local w = world()
+  w.car(1)
+  w.gps.setDestination(0, 0.05, '')
+  w.gps.startAutodrive()
+  T.check(w.said('driving to destination'), 'a point on the map without a name: "destination"')
+  w = world()
+  local c = w.car(1)
+  local nodes = map.getMap().nodes
+  for from, n in pairs(nodes) do for to, e in pairs(n.links) do e.oneWay, e.inNode = true, from end end
+  c.veh.getDirectionVector = function() return { x = -1, y = 0, z = 0 } end
+  w.speed, w.moving = 0, false
+  w.gps.setDestination(0, 0.05, 'Town hall')
+  w.gps.startAutodrive(); w.run(8)
+  T.check(w.gps.autodrive() and c.env.ai.mode ~= 'manual' and w.said('against the traffic'), 'facing against a one-way road: held, and told why')
+end
+
 -- off: nothing done per frame in the car, nothing sent
 do
   local w, c = driving()

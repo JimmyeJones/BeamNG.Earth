@@ -135,6 +135,7 @@ local info = nil        -- { dist, bearing, remaining, eta } at the last check
 local auto = false      -- autodrive on
 local autoId = nil      -- ... the id of the car it was started on
 local autoSeen = nil    -- { lat, lon, speed, at }: that car at the last check (JUMP_M)
+local wrongWay = false  -- held because the road under the car only goes the other way
 local blockedAt = nil   -- os.clock() since the AI is held (WAIT_TELL_S); false: told
 local autoPath = nil    -- the node ids last given to the AI
 local autoRoadPath = nil -- the same path including its rear endpoint, for underfoot edge continuity
@@ -1072,7 +1073,7 @@ local function driveArrowsPath(gm, nodes, target)
   autoPath, autoSerial, stillSince = ids, graphSerial(), nil
   autoRoadPath = { a } -- the rear node is context only; the vehicle still drives toward b first
   for _, id in ipairs(ids) do autoRoadPath[#autoRoadPath + 1] = id end
-  autoForce, autoBlocked = false, false
+  autoForce, autoBlocked, wrongWay = false, false, false
   -- A continuation gets its own progress window; waiting at the old endpoint was not a failed attempt.
   if autoFinished and not surfaceGap then progRemaining, progAt, stuckTries = nil, nil, 0 end
   autoFinished = nil
@@ -1205,7 +1206,12 @@ local function setArrows(key, target, tail, nodes, projections)
     local hl = d and math.sqrt(d.x * d.x + d.y * d.y) or 0
     local a, b
     if hl > 0.1 then a, b = M.edgeUnder(nodes, p.x, p.y, d.x / hl, d.y / hl, p.z, nil, autoRoadPath) end
-    if not b then if veh then holdAutodrive(veh) end; return end
+    if not b then
+      -- (no road this way under the car: one that only goes the other way? The player must turn round, and is told so)
+      wrongWay = hl > 0.1 and M.edgeUnder(nodes, p.x, p.y, -d.x / hl, -d.y / hl, p.z) ~= nil
+      if veh then holdAutodrive(veh) end
+      return
+    end
     -- Pin the planner to the forward junction before the distant route waypoints. Otherwise it can choose a
     -- parallel road as its start, even though that road cannot be reached from the vehicle's current segment.
     local anchored = { b }
@@ -1233,7 +1239,7 @@ function M.setAutodrive(on, brake, quiet)
   auto = on
   autoFinished = nil
   autoPath, autoRoadPath, autoSerial, stillSince, paused, pathWait = nil, nil, nil, nil, false, nil
-  autoForce, autoBlocked = true, false
+  autoForce, autoBlocked, wrongWay = true, false, false
   signalWaitAt, signalWaitSince = nil, nil
   progRemaining, progAt, stuckTries = nil, nil, 0
   if on then
@@ -1253,6 +1259,7 @@ end
 function M.autodrive() return auto end
 
 local function tell(key, params, text)
+  if log then log('I', 'beamngEarth', 'gps: ' .. text) end     -- (what the player was told, for their bug reports)
   if ui_message then pcall(ui_message, i18n.t(key, params, text), 6, 'beamngEarthGps') end
 end
 
@@ -1287,8 +1294,9 @@ function M.startAutodrive()
   end
   M.setAutodrive(true)
   local to = chained and vias[1] or dest
-  tell('navigation.autodriveOn', { name = to.name or i18n.t('navigation.destination', nil, 'destination') },
-    'Autodrive: driving to ' .. (to.name or 'destination') .. '. Brake, accelerate or steer to take over.')
+  local name = type(to.name) == 'string' and to.name:find('%S') and to.name or nil     -- (a point on the map has '')
+  tell('navigation.autodriveOn', { name = name or i18n.t('navigation.destination', nil, 'destination') },
+    'Autodrive: driving to ' .. (name or 'destination') .. '. Brake, accelerate or steer to take over.')
   return auto
 end
 function M.toggleAutodrive()
@@ -1359,7 +1367,11 @@ local function watchCar(player, now)
   if not autoBlocked then blockedAt = nil
   elseif blockedAt and now - blockedAt >= M.WAIT_TELL_S then
     blockedAt = false
-    tell('navigation.autodriveWaits', nil, 'Autodrive waits: no loaded road under the car or ahead yet')
+    if wrongWay then
+      tell('navigation.autodriveWrongWay', nil, 'Autodrive waits: the car faces against the traffic. Turn around or cross to the other side.')
+    else
+      tell('navigation.autodriveWaits', nil, 'Autodrive waits: no loaded road under the car or ahead yet')
+    end
   end
 end
 

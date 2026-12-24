@@ -2,6 +2,7 @@ local root=(arg[0]:match('^(.*[/\\])') or './')..'../beamng_earth/lua/vehicle/ex
 local S=dofile(root..'staticObstacles.lua')
 local M=dofile(root..'oncomingPass.lua')
 local H=dofile(root..'autodrive.lua')
+beamngEarth_autodrive=H      -- (as extensions.load leaves it)
 assert(M.enabled==false and S.enabled==false,'expensive controllers default off')
 S.setEnabled(true);M.setEnabled(true)
 local n=0
