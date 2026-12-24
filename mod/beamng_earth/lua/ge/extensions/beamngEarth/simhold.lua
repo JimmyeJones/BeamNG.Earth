@@ -13,6 +13,16 @@ local M = {}
 -- on another player's, and a hold took that one, its gravity off on this screen, while the player's own fell.
 local held = nil
 local heldGravity = false   -- ... held with its gravity on (an edge hold: the car stands on loaded ground; M.tick)
+-- The game's pause gives a car its speed back by itself; our hold in BeamMP zeroes it, and the car then stood at 0 mph on
+-- the highway once the ground was there (2026-12-23: 149, 116, 111 and 107 mph lost to waits of 0.3 to 2.5 s). So an edge
+-- hold keeps the velocity it took, and gives it back when the ground came (pause(false, nil, true)): not after a longer
+-- wait, not to a car that was moved meanwhile (a reset), not while the player brakes (asked in the car).
+M.GIVE_BACK_S = 10          -- s: a hold longer than this ends at a standstill
+M.GIVE_BACK_MIN = 3         -- m/s: slower is not worth it
+M.GIVE_BACK_MOVED = 5       -- m: moved this far while held: not the same drive any more
+M.ROLL_MAX = 80             -- m/s: the most beamngEarth_spawnMotion spins wheels to
+local took = nil            -- { id, vx, vy, vz, x, y, z, at }: what the edge hold took
+local giving = nil          -- ... on its way back (giveBack)
 local sent = 0              -- ticks since the gravity was last sent off
 M.RESEND_TICKS = 15         -- (the weather sets every car's gravity again, and a car's reset does its own: M.tick)
 
@@ -89,6 +99,34 @@ local function still(veh)
   end
 end
 
+-- The car asked whether its player brakes; it answers with giveBack(id).
+local function askBack(t)
+  local veh = byId(t.id)
+  if not veh or not veh.queueLuaCommand or os.clock() - t.at > M.GIVE_BACK_S then return end
+  if t.vx * t.vx + t.vy * t.vy < M.GIVE_BACK_MIN ^ 2 then return end
+  local p = veh:getPosition()
+  if (p.x - t.x) ^ 2 + (p.y - t.y) ^ 2 + (p.z - t.z) ^ 2 > M.GIVE_BACK_MOVED ^ 2 then return end
+  giving = t
+  veh:queueLuaCommand('local i=input or {}; if (i.brake or 0)<0.3 and (i.parkingbrake or 0)<0.3 then '
+    .. 'obj:queueGameEngineLua("require(\'beamngEarth/simhold\').giveBack("..obj:getId()..")") end')
+end
+
+-- The velocity the hold took, given back at once to every node, the wheels spun to match (else all four skid).
+function M.giveBack(id)
+  local t = giving
+  giving = nil
+  if not t or t.id ~= id or held then return false end
+  local veh = byId(id)
+  if not veh or not veh.applyClusterVelocityScaleAdd then return false end
+  veh:applyClusterVelocityScaleAdd(-1, 0, t.vx, t.vy, t.vz)
+  local speed = math.sqrt(t.vx * t.vx + t.vy * t.vy + t.vz * t.vz)
+  veh:queueLuaCommand(string.format(
+    'if not beamngEarth_spawnMotion then extensions.load("beamngEarth_spawnMotion") end; '
+    .. 'if beamngEarth_spawnMotion then beamngEarth_spawnMotion.applyRollingSpeed(%.3f) end', math.min(M.ROLL_MAX, speed)))
+  log('I', 'beamngEarth', string.format('BeamMP: our car drives on at %.0f m/s after %.1f s', speed, os.clock() - t.at))
+  return true
+end
+
 -- Hold (on) or let go: the game's pause, or in a BeamMP session the player's own car only.
 -- keepGravity (BeamMP only): the car stands on loaded ground (the edge guard's hold), so its gravity stays on and its
 -- velocity is zeroed every frame instead (M.tick). With gravity off a car whose springs were loaded rose off the road
@@ -96,7 +134,8 @@ end
 -- for the holds over ground not there yet (a drop, a generation swap).
 -- BeamMP with the camera on another player's car: one of the player's own cars instead. None: nothing is held (never the
 -- game: that stops every player's car here); with no car at all the game pauses as before.
-function M.pause(on, keepGravity)
+-- giveBack (letting go only): the ground came: an edge hold's car gets its speed back.
+function M.pause(on, keepGravity, giveBack)
   if on then
     if M.mpSession() then
       local cam = rawget(_G, 'getPlayerVehicle') and getPlayerVehicle(0)
@@ -106,6 +145,14 @@ function M.pause(on, keepGravity)
         if held and not held[id] then M.pause(false) end       -- (another car was held: let go first)
         heldGravity = keepGravity == true
         if not heldGravity then veh:queueLuaCommand('obj:setGravity(0)') end
+        if not (held and took and took.id == id) then
+          -- (held again before the speed was back: the first hold's)
+          took, giving = heldGravity and giving and giving.id == id and giving or nil, nil
+          if not took and heldGravity and veh.getVelocity and veh.getPosition then
+            local v, p = veh:getVelocity(), veh:getPosition()
+            took = { id = id, vx = v.x, vy = v.y, vz = v.z, x = p.x, y = p.y, z = p.z, at = os.clock() }
+          end
+        end
         still(veh)
         held, sent = { [id] = true }, 0
         local s = sta()
@@ -130,6 +177,9 @@ function M.pause(on, keepGravity)
     end
     held, heldGravity = nil, false
     log('I', 'beamngEarth', 'BeamMP: our car let go')
+    local t = took
+    took = nil
+    if giveBack and t then askBack(t) end
     return
   end
   local s = sta()

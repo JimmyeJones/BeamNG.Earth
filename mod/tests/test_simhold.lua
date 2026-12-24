@@ -53,6 +53,58 @@ for _ = 1, 20 do H.tick() end
 T.check(car.cmds[1] == 'obj:setGravity(0)' and #car.cmds == 1, 'its gravity sent off again a few times a second')
 H.pause(false)
 
+-- an edge hold gives the speed back once the ground came (2026-12-23: 149 mph to 0 for a block 0.3 s late)
+do
+  local now, clock = 100, os.clock
+  os.clock = function() return now end
+  local c = { v = { 50, 0, 0 }, p = { x = 10, y = 0, z = 0 }, cmds = {} }
+  function c:getID() return 21 end
+  function c:getRefNodeId() return 0 end
+  function c:getVelocity() return { x = self.v[1], y = self.v[2], z = self.v[3] } end
+  function c:getPosition() return self.p end
+  function c:queueLuaCommand(s) self.cmds[#self.cmds + 1] = s end
+  function c:applyClusterVelocityScaleAdd(_, k, x, y, z)
+    self.v = { self.v[1] * k + (x or 0), self.v[2] * k + (y or 0), self.v[3] * k + (z or 0) }
+  end
+  local pv, bo = getPlayerVehicle, getObjectByID
+  getPlayerVehicle = function() return c end
+  getObjectByID = function(id) return id == 21 and c or nil end
+  -- the car's own Lua (LuaJIT), its answer delivered to H
+  local function answer(brake)
+    local todo = {}
+    for _, s in ipairs(c.cmds) do
+      local env = { input = { brake = brake }, extensions = { load = function() end },
+        obj = { getId = function() return 21 end, setGravity = function() end, queueGameEngineLua = function(_, q) todo[#todo + 1] = q end } }
+      setfenv(assert(loadstring(s)), env)()
+    end
+    c.cmds = {}
+    for _, q in ipairs(todo) do assert(loadstring(q))() end
+  end
+  local function hold(secs, came, brake, during)
+    c.v, c.p, c.cmds = { 50, 0, 0 }, { x = 10, y = 0, z = 0 }, {}
+    H.pause(true, true); H.pause(true, true)         -- (asked twice: the first velocity counts)
+    for _ = 1, 5 do H.tick() end
+    if during then during() end
+    local stood = c.v[1] == 0
+    now = now + secs
+    H.pause(false, nil, came); answer(brake or 0)
+    return stood and c.v[1]
+  end
+  T.check(hold(0.3, true) == 50, 'edge hold, the ground came: the speed given back')
+  T.check(c.cmds[1] and c.cmds[1]:find('applyRollingSpeed(50.000)', 1, true), '... and the wheels spun to match')
+  T.check(hold(0.3, false) == 0, 'let go for another reason (a teleport, the guard off): it stands')
+  T.check(hold(0.3, true, 1) == 0, 'the player brakes: it stands')
+  T.check(hold(30, true) == 0, 'after a long wait: it stands')
+  T.check(hold(0.3, true, 0, function() c.p = { x = 60, y = 0, z = 0 } end) == 0, 'reset or moved meanwhile: it stands')
+  c.v = { 50, 0, 0 }; c.p = { x = 10, y = 0, z = 0 }
+  H.pause(true, true); H.pause(false, nil, true); H.pause(true, true)   -- (held again before the answer)
+  c.cmds = {}; H.pause(false, nil, true); answer(0)
+  T.check(c.v[1] == 50, 'held twice in a row: the first speed still comes back')
+  H.pause(true); H.pause(false, nil, true); answer(0)
+  T.check(H.giveBack(21) == false, 'a hold over missing ground (gravity off) gives nothing back')
+  getPlayerVehicle, getObjectByID, os.clock = pv, bo, clock
+end
+
 -- the held car deleted: no hold any more (it stayed "paused" for good)
 H.pause(true)
 local was = car.id

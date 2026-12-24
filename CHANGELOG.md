@@ -36,6 +36,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- The game's AI Control app keeps what you set there while Autodrive drives: Risk, Route Speed and its Mode, In Lane and Awareness. Every few hundred metres, whenever the car was given its route again, they went back to risk 0.3 and the legal speed. A speed typed without a mode now counts as a top speed. The car still brakes for the destination.
+- Autodrive says so when it cannot start because the car faces against the traffic, and "driving to" has a name again for a plain point on the map. What Autodrive tells you is also written to the game's log now.
+- In BeamMP, a car stopped because the ground ahead was not there yet drives on at the speed it had once the ground comes, as in single player, unless you are braking. It used to start again from 0 mph: a wait of 0.3 seconds could cost all of 149 mph. The stop also comes later, so ground that is only a moment late no longer causes one.
 - Roads that were first built before their detailed height data arrived are now completed in the same session where the ground under them stays the same; the others are completed after you have been away. The world server no longer builds such roads again and again. Not tested in the game yet.
 - When a worker process of the world server dies just after a teleport, the finished ground with levelled roads is built again (up to three times). Before, the rough first ground could stay around the start for the rest of the session. Not tested in the game yet.
 - The world server no longer loses a worker process when one job takes longer than four minutes, as on a slow first visit on a busy PC. The note it writes about such a slow job could itself crash the process, and its work had to begin again. A rarer crash caused by Python's own question to Windows about the PC is avoided too.

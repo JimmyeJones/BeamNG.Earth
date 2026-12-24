@@ -2950,7 +2950,7 @@ local function updateGuard()
   local yw = g.yieldWanted
   g.yieldWanted = nil
   if yw and yw == p and p.ready and g.pausedByUs and st.clock >= (p.yieldAgainAt or -math.huge) then
-    edgeguard.release(g)
+    edgeguard.release(g, true)
     g.yieldTo, g.yieldFrames, p.yieldAgainAt = p, 0, st.clock + M.YIELD_AGAIN_S
   end
   -- a guard pause runs on until the car is well inside the (followed) block or the player resumes (edgeguard.update).

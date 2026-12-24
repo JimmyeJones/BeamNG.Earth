@@ -50,6 +50,9 @@ M.RAY_MARGIN = 50       -- m beyond the warn distance where the ray starts
 M.PULL = 0.5            -- 1/s: pull back speed per m past the stop line
 M.PULL_MAX = 2.0        -- m/s: at most
 M.PAUSE_LEAD_S = 0.5    -- s: pause when the car would reach the stop line this soon
+-- In BeamMP the hold stops the car itself (simhold.lua) instead of pausing everything: only at the last moment there. Most
+-- late blocks are late by a fraction of a second (2026-12-23: 0.3 s, held from 149 mph).
+M.PAUSE_LEAD_MP_S = 0.2
 M.PAUSE_MIN_SPEED = 0.3 -- m/s towards the edge below which it is not moving there
 M.RESUME_INSIDE_M = 60  -- m past the stop line before a guard pause resumes by itself
 M.RESUME_GRACE_M = 128  -- m driven after the player resumed by hand: no new pause meanwhile (lattice.GRID: a block step)
@@ -131,14 +134,15 @@ end
 local function clamp(v, a, b) return min(max(v, a), b) end
 
 -- (module level, not closures made each step: no allocation per frame)
+local lead = M.PAUSE_LEAD_S     -- (step's: inp.lead)
 -- towards an edge at dEdge: the car reaches the stop line soon, at s
 local function soon(dEdge, s)
-  return s > M.PAUSE_MIN_SPEED and dEdge - M.STOP_M <= s * M.PAUSE_LEAD_S + 1
+  return s > M.PAUSE_MIN_SPEED and dEdge - M.STOP_M <= s * lead + 1
 end
 -- ... reaching EDGE_STOP_M soon, or creeping on within it. ps: the speed towards it dt s ago (nil: none); manual, react:
 -- resumed by hand (and still within RESUME_REACT_S)
 local function edgeSoon(dEdge, s, ps, dt, manual, react)
-  if not ((s > M.PAUSE_MIN_SPEED and dEdge - M.EDGE_STOP_M <= s * M.PAUSE_LEAD_S + 1)
+  if not ((s > M.PAUSE_MIN_SPEED and dEdge - M.EDGE_STOP_M <= s * lead + 1)
       or (s > M.CREEP_MIN and dEdge <= M.EDGE_STOP_M)) then
     return false
   end
@@ -154,9 +158,10 @@ end
 
 -- One frame (pure). g: M.new() state; inp = { clock, x, y, z, vx, vy, box = { x0, y0, x1, y1 } (the
 -- collidable area), ground = the reference node's height above the ground or nil (no hit within
--- the ray) }. Returns mode, setV ({ vx, vy } to set, or nil), rescue ({ x, y, z } or nil).
+-- the ray), lead (s; PAUSE_LEAD_S when nil) }. Returns mode, setV ({ vx, vy } to set, or nil), rescue ({ x, y, z } or nil).
 function M.step(g, inp)
   local x, y, z, vx, vy = inp.x, inp.y, inp.z, inp.vx, inp.vy
+  lead = inp.lead or M.PAUSE_LEAD_S
   local b = inp.box
   local x0, y0, x1, y1 = b[1], b[2], b[3], b[4]
   local inside = x >= x0 and x <= x1 and y >= y0 and y <= y1
@@ -238,12 +243,12 @@ end
 -- (in a BeamMP session: our own car held, not every car on the screen: simhold.lua)
 local simhold = require('beamngEarth/simhold')
 local function simPaused() return simhold.paused() end
-local function simPause(on) simhold.pause(on) end
 
 -- A guard pause ends: the block followed (the car RESUME_INSIDE_M past the stop line), or the guard is turned off
 -- (the server healthy again: core.lua calls this then).
-function M.release(g)
-  if g.pausedByUs and simPaused() then simPause(false) end
+-- followed: the ground is there: in BeamMP the car gets back the speed the hold took.
+function M.release(g, followed)
+  if g.pausedByUs and simPaused() then simhold.pause(false, nil, followed) end
   g.pausedByUs = nil
 end
 
@@ -282,7 +287,7 @@ function M.update(g, veh, box, clock)
       M.startGrace(g, p.x, p.y, box)
       g.grace.manualAt = clock                    -- (RESUME_REACT_S, braking: step)
     elseif d > M.STOP_M + M.RESUME_INSIDE_M then  -- the block followed
-      M.release(g)
+      M.release(g, true)
     else
       g.mode = 'hold'
       return g.mode
@@ -293,7 +298,7 @@ function M.update(g, veh, box, clock)
     return g.mode
   end
   local mode, _, rescue, pause, edge = M.step(g, { clock = clock, x = p.x, y = p.y, z = p.z, vx = v.x, vy = v.y, box = box,
-    ground = M.groundBelow(p), warnCap = g.warnCap })
+    ground = M.groundBelow(p), warnCap = g.warnCap, lead = simhold.mpSession() and M.PAUSE_LEAD_MP_S or nil })
   -- (a grace never lets the car past the edge: EDGE_STOP_M pauses it regardless. g.yieldTo: core.lua let go of the pause
   -- for a rebase / resync commit that runs in the next unpaused frame; no pause before it, it is the car's ground)
   if pause and not simPaused() and not g.yieldTo and (edge or not M.inGrace(g, box)) then
