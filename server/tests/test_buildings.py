@@ -4946,6 +4946,21 @@ class LidarHeightTest(unittest.TestCase):
         low = bldlidar.Points(g[:, 0], g[:, 1], np.where(inside, 4.0, 3.0), ~inside)
         self.assertIsNone(low.height(sq))                                   # (1 m: not there at the survey)
 
+    def test_a_mast_on_bare_ground_is_no_roof(self):
+        """A house built after the survey, a 60 m cell mast in its outline (Wirtz VA, 2026-12-23)."""
+        import bldlidar
+        xs, ys = np.meshgrid(np.arange(-40.0, 41.0, 1.0), np.arange(-40.0, 41.0, 1.0))
+        x, y = xs.ravel(), ys.ravel()
+        mast = np.linspace(2.0, 60.0, 40)
+        px, py = np.r_[x, np.full(40, 5.0)], np.r_[y, np.full(40, 3.0)]
+        z, gr = np.r_[np.zeros(len(x)), mast], np.r_[np.ones(len(x), bool), np.zeros(40, bool)]
+        ring = np.array([[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]])
+        self.assertIsNone(bldlidar.Points(px, py, z, gr).height(ring))
+        # the same mast over a house that stands: its roof's points cover it
+        roof = (np.abs(x) < 10) & (np.abs(y) < 10)
+        z = np.r_[np.where(roof, 5.0, 0.0), mast]
+        self.assertAlmostEqual(bldlidar.Points(px, py, z, np.r_[~roof, np.zeros(40, bool)]).height(ring), 5.0, delta=0.5)
+
     def test_nodes_kept_on_disk_checked_and_bounded(self):
         import bldlidar
         d = tempfile.mkdtemp()

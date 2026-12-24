@@ -45,6 +45,12 @@ GROUND_R_M = 25.0               # m round it its ground is taken from
 SHRINK_M = 1.0                  # m in from its walls the points count (a neighbour's taller wall, an eave)
 MIN_H_M = 2.5                   # m: lower is no building at the survey (built since): the prediction
 MAX_H_M = 600.0
+# A roof lies over its footprint: of the COVER_M squares of it with any point, at least this share has one above half the
+# height. A house built after the survey stood on bare ground with a 60 m cell mast in it (Wirtz VA, 2026-12-23): the
+# mast's points were its only surface, a windowless 13.6 m block came of them. Of 416 measured footprints there and in
+# downtown Norfolk, Richmond and Roanoke (to 116 m) it is the only one this leaves out.
+COVER_MIN = 0.3
+COVER_M = 4.0
 BIN_M = 16.0
 SURFACE_OUT = (2, 3, 4, 5, 7, 9, 18)    # ground, vegetation, noise, water, high noise: not a roof
 WAIT_S = 30.0                   # s a tile waits for its read at most
@@ -224,27 +230,39 @@ class Points:
                for j in range(int(math.floor(y0 / BIN_M)), int(math.floor(y1 / BIN_M)) + 1) if (i, j) in self._bins]
         return np.sort(np.concatenate(got)) if got else np.zeros(0, np.int64)
 
+    def _squares(self, i):
+        """The COVER_M squares the points i lie in."""
+        return np.unique(np.stack([np.floor(self.x[i] / COVER_M), np.floor(self.y[i] / COVER_M)], 1), axis=0)
+
     def height(self, ring):
         """The footprint's height (m: the median of the points over it, SHRINK_M inside its walls, above the median
-        of its ground within GROUND_R_M), or None (too few points, or under MIN_H_M / over MAX_H_M). ring (k, 2) in
-        the anchor frame."""
+        of its ground within GROUND_R_M), or None (too few points, under MIN_H_M / over MAX_H_M, or a mast's
+        points and no roof: COVER_MIN). ring (k, 2) in the anchor frame."""
         ring = np.asarray(ring, np.float64)[:, :2]
         x0, y0 = ring.min(0)
         x1, y1 = ring.max(0)
         idx = self._near(x0 - GROUND_R_M, y0 - GROUND_R_M, x1 + GROUND_R_M, y1 + GROUND_R_M)
         if not len(idx):
             return None
+        inner = shrink(ring, SHRINK_M)
         s = idx[self.surf[idx]]
-        s = s[pip(self.x[s], self.y[s], shrink(ring, SHRINK_M))] if len(s) else s
+        s = s[pip(self.x[s], self.y[s], inner)] if len(s) else s
         g = idx[self.ground[idx]]
         if len(g):
             gx, gy = self.x[g], self.y[g]
             g = g[(gx >= x0 - GROUND_R_M) & (gx <= x1 + GROUND_R_M) & (gy >= y0 - GROUND_R_M) & (gy <= y1 + GROUND_R_M)]
+            bare = g[pip(self.x[g], self.y[g], inner)] if len(g) else g
             g = g[~pip(self.x[g], self.y[g], ring)] if len(g) else g
         if len(s) < MIN_PTS or len(g) < GROUND_PTS:
             return None
-        h = float(np.median(self.z[s]) - np.median(self.z[g]))
-        return h if MIN_H_M <= h <= MAX_H_M else None
+        ground = float(np.median(self.z[g]))
+        h = float(np.median(self.z[s])) - ground
+        if not MIN_H_M <= h <= MAX_H_M:
+            return None
+        up = s[self.z[s] - ground > h / 2]
+        if len(self._squares(up)) < COVER_MIN * len(self._squares(np.concatenate([s, bare]))):
+            return None
+        return h
 
 
 
