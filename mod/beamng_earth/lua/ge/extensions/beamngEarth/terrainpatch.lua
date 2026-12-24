@@ -19,6 +19,9 @@ M.PIECE_M = 128         -- as the server's terrainpatch.PIECE_M: each cell's sid
 -- box made a Steam Deck keep 977 cells as another player drove 4 km, 2026-10-24).
 M.PATCH_R = 256
 M.MAX_SIDE_M = 1280
+-- A player's car whose island touches the active car's (they do up to 640 m apart) gets a patch of its own once this
+-- near the block's edge: the block reaches 512 m, so between the two a car had no ground (ownhold.lua).
+M.EDGE_CAR_M = 160
 M.KEEP_S = 10
 M.MAX_INFLIGHT = 2
 M.RETRY_S = 5
@@ -55,9 +58,16 @@ function M.snap(x0, y0, x1, y1)
 end
 
 -- Pure: key -> box of the patches wanted: islands (collisionfoci.islands with the active car as its first member,
--- marked active) that are not the active car's and not well inside the block box b {x0, y0, x1, y1} (nil: none).
+-- marked active) that are not the active car's and not well inside the block box b {x0, y0, x1, y1} (nil: none); of the
+-- active car's island the players' cars near the block's edge or off it.
 function M.wanted(islands, b)
   local out = {}
+  local function add(bx0, by0, bx1, by1)
+    local x0, y0, x1, y1 = M.snap(bx0, by0, bx1, by1)
+    local key = (string.format('%d_%d_%d_%d', x0, y0, x1, y1):gsub('-', 'm'))
+    out[key] = { x0, y0, x1, y1 }
+  end
+  local e, r = M.EDGE_CAR_M, M.PATCH_R
   for _, isl in ipairs(islands) do
     local hasActive = false
     for _, m in ipairs(isl.members) do if m.active then hasActive = true end end
@@ -70,9 +80,14 @@ function M.wanted(islands, b)
         bx1, by1 = math.max(bx1, m.x + M.PATCH_R), math.max(by1, m.y + M.PATCH_R)
       end
       if bx0 > bx1 then bx0, by0, bx1, by1 = isl.x0, isl.y0, isl.x1, isl.y1 end
-      local x0, y0, x1, y1 = M.snap(bx0, by0, bx1, by1)
-      local key = (string.format('%d_%d_%d_%d', x0, y0, x1, y1):gsub('-', 'm'))
-      out[key] = { x0, y0, x1, y1 }
+      add(bx0, by0, bx1, by1)
+    elseif hasActive and b then
+      for _, m in ipairs(isl.members) do
+        if not m.active and m.kind == 'player'
+          and (m.x < b[1] + e or m.y < b[2] + e or m.x > b[3] - e or m.y > b[4] - e) then
+          add(m.x - r, m.y - r, m.x + r, m.y + r)
+        end
+      end
     end
   end
   return out

@@ -27,7 +27,7 @@ function M.compute(vehicles, activeId, ax, ay)
       if far then
         local player = v.kind == 'player'
         out[#out + 1] = { x = v.x, y = v.y, z = v.z, r = player and M.PLAYER_R or M.TRAFFIC_R, trees = player, id = v.id,
-          kind = v.kind }
+          kind = v.kind, controlled = v.controlled }
       end
     end
   end

@@ -4018,6 +4018,11 @@ local function onUpdate(dtReal, dtSim)
       t = mark('foci', t)
       ok, err = pcall(terrainpatch.update, dtReal, st.anchorId, collisionfoci.last, st.player, pb, net.send)
       if not ok then fociBroken = true; log('E', 'beamngEarth', 'terrain patches: ' .. tostring(err)) end
+      if not st.viewFrame then        -- (a view frame: the cars are in their own frame, the block is not theirs)
+        local av = getPlayerVehicle(0)
+        ok, err = pcall(M._lazy('ownhold').update, collisionfoci.last, av and av:getID(), terrainpatch.groundReady, simhold.ownId)
+        if not ok then log('E', 'beamngEarth', 'own parked cars: ' .. tostring(err)) end
+      end
       ok, err = pcall((M._spaceclouds or M._lazy('spaceclouds')).update, dtReal, st.anchor, st.anchorId, net.send)
       if not ok then log('E', 'beamngEarth', 'space clouds: ' .. tostring(err)) end
       ok, err = pcall((M._globe or M._lazy('globe')).update, dtReal, st.anchor, st.anchorId, net.send)
@@ -4260,6 +4265,7 @@ local function onClientEndMission()
   postfx.restore()
   require('beamngEarth/enginepref').restore()
   pcall(terrainpatch.clear)
+  pcall(require('beamngEarth/ownhold').reset)
   pcall(require('beamngEarth/spaceclouds').clear)
   pcall(require('beamngEarth/globe').clear)
   pcall(gasstations.reset)
