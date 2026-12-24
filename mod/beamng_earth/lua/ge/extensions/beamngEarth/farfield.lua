@@ -558,6 +558,10 @@ end
 --     (the terrain message's `cover`, server Connection.far_cover) when it sent one, else by the error bound.
 M.PARTIAL_SINK_K = 1.2     -- a 'partial' tile sinks at least this many times its error (the crossover bound's factor) ...
 M.PARTIAL_SINK_M = 0.3     -- ... plus this (m)
+-- ... plus this (m) while the server's exact sink is not known: the tile's error does not know the block's road cuts.
+-- After a rebase that is every kept tile (the new anchor's terrain message names only its own, none sent yet), and a
+-- sheet of coarse ground hung 2-3 m over US 220 for half a minute (2026-12-23, 15 km from the old origin).
+M.PARTIAL_CUT_M = 6
 M.FLOOR_MARGIN = 0.5       -- m: an 'edge' tile's top this far under the block's floor
 local function visibleCover(c) return c == 'none' or c == 'partial' end
 local function coverOf(inst)
@@ -604,9 +608,12 @@ end
 local function coverTarget(inst, cover)
   if cover == 'none' then return 0, false end
   if cover == 'partial' then
-    local bound = M.PARTIAL_SINK_K * (inst.err or 0) + M.PARTIAL_SINK_M
     local x = exactSink(inst)
-    return -(x and max(x, M.PARTIAL_SINK_M) or bound), false
+    if x then
+      inst.exactMax = max(x, inst.exactMax or 0)       -- (the deepest an earlier block needed: kept over a rebase)
+      return -max(x, M.PARTIAL_SINK_M), false
+    end
+    return -max(M.PARTIAL_SINK_K * (inst.err or 0) + M.PARTIAL_SINK_M + M.PARTIAL_CUT_M, inst.exactMax or 0), false
   end
   if cover == 'interior' then return -(inst.sink or M.HIDE_DEPTH), true end
   local fl, top = block and block.floor, nil

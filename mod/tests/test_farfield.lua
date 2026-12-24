@@ -312,7 +312,7 @@ step(free, camNorth)
 farfield.onSwap(swap(1, 304, { key(3, 0, 0) }))
 for _ = 1, 30 do step(free, camNorth) end
 local part = obj(key(3, 0, 0))
-T.check(visible(part) and math.abs(part.pos.z - (50 - (farfield.PARTIAL_SINK_K * 2 + farfield.PARTIAL_SINK_M))) < 1e-6,
+T.check(visible(part) and math.abs(part.pos.z - (50 - (farfield.PARTIAL_SINK_K * 2 + farfield.PARTIAL_SINK_M + farfield.PARTIAL_CUT_M))) < 1e-6,
   'straddling coarse tile: shown, sunk by its error')
 T.check(farfield.stats().partial == 1 and farfield.stats().overBlock == 0, 'counted as partial, none at its own height')
 -- the server's exact sink against the block in use (terrain message `cover`) replaces the bound, in the commit frame
@@ -321,7 +321,10 @@ T.near(part.pos.z, 50 - 7.25, 1e-9, 'straddling coarse tile: sunk by the exact c
 farfield.onBlockCommit(0, 0, { zBase = 0, cover = { [key(3, 0, 0)] = 0.1 } })
 T.near(part.pos.z, 50 - farfield.PARTIAL_SINK_M, 1e-9, '... at least the margin')
 farfield.onBlockCommit(0, 0, { zBase = 0, cover = {} })
-T.near(part.pos.z, 50 - (farfield.PARTIAL_SINK_K * 2 + farfield.PARTIAL_SINK_M), 1e-9, 'none sent for it: the error bound')
+T.near(part.pos.z, 50 - (farfield.PARTIAL_SINK_K * 2 + farfield.PARTIAL_SINK_M + farfield.PARTIAL_CUT_M), 1e-9, 'none sent for it: the error bound')
+farfield.onBlockCommit(0, 0, { zBase = 0, cover = { [key(3, 0, 0)] = 14 } })
+farfield.onBlockCommit(0, 0, { zBase = 0, cover = {} })
+T.near(part.pos.z, 50 - 14, 1e-9, '... but as deep as an earlier block needed (a rebase forgets the exact sinks)')
 T.check(farfield.stats().partialExact >= 2 and farfield.stats().partialBound >= 1, 'exact / bound partial sinks counted')
 farfield.onBlockCommit(0, 0)
 farfield.onRemove({ type = 'far_remove', anchorId = 1, key = key(3, 0, 0) })
