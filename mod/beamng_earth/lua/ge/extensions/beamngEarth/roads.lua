@@ -248,7 +248,7 @@ local lateCells = {}       -- ... and points due only within hardReach (M.reques
 local lateN = 0            -- LATE_CELL_M cell ("gx_gy" -> { x0, y0 }); lateN: how many cells
 local farDeletes = {}      -- ids of colliders dropped far from the car or behind it (updateCollideRange): their deletion
                            -- waits for any later rebuild (deletesDirty), never a prompt one
-local CUSTOM_MATERIALS_PATH = '/levels/beamng_earth/art/shapes/beamngEarth/three_dmr.materials.json'
+local CUSTOM_MATERIALS_PATH = '/temp/beamngEarth/threedmr_cache/three_dmr.materials.json'   -- (threedmr.MATERIALS_REL)
 local customMaterialsNeverLoaded = {}   -- sentinel: matches no readFile() result, so the very first spawnCustom always loads
 local customMaterialsContent = customMaterialsNeverLoaded   -- three_dmr.materials.json (3dmr custom meshes): its
     -- own text as of the last load, re-loaded whenever it changes - the server keeps appending materials for

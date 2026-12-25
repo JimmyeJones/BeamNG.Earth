@@ -61,11 +61,11 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 29  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 30  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
-# move a model that used to sit at its stale api point; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
+# move a model that used to sit at its stale api point; 30: the materials in MATERIALS_REL; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
 # turned bounding box, its deck traced along its own axis past its piers, laid onto its mapped bridge, the rail and
 # walkway bridges under it left out too)
 # The settings page's "3D models from 3dmr.eu" switch (cpupin.apply_player_settings sets BNE_3DMR=off when it is off;
@@ -77,16 +77,10 @@ NO_YAW_ENV = "BNGE_3DMR_NO_YAW"  # set: skip osm_yaw's OSM lookup entirely, mode
 NO_REPOSITION_ENV = "BNGE_3DMR_NO_REPOSITION"  # set: skip model_position's OSM-polygon level and buildings.
 # _custom_tile_entries' nearest-footprint level - a model sits at its POSITION_OVERRIDES/threedmr_position_fixes.json
 # entry if it has one, else its own api point, exactly as before this feature (owner debugging switch)
-MOD_MATERIALS_REL = (
-    "mods",
-    "unpacked",
-    "beamng_earth",
-    "levels",
-    "beamng_earth",
-    "art",
-    "shapes",
-    "beamngEarth",
-)
+# The models' materials lie beside their textures in the game's temp folder, which every setup reads: in the unpacked mod
+# (before 2026-12-25) a game that runs the mod from BeamMP's zip never saw them, and an update of the mod deleted them
+# (the Burj Khalifa flat orange, the engine's "no material" colour, 2026-12-23).
+MATERIALS_REL = ("temp", "beamngEarth", "threedmr_cache")
 MATERIALS_FILE = "three_dmr.materials.json"
 # The translucency fields a material carries at its TOP level (BeamNG reads them there only, never off a
 # Stage - example_glass_dmg): _material_stage's second return value's keys, and what update_materials'
@@ -2651,7 +2645,7 @@ def update_materials(
     alpha_cutoff=None,
     double_sided=True,
 ):
-    """Ensure <user_dir>/mods/unpacked/beamng_earth/.../beamngEarth/three_dmr.materials.json has a material
+    """Ensure <user_dir>/temp/beamngEarth/threedmr_cache/three_dmr.materials.json (MATERIALS_REL) has a material
     named material_name using texture_vfs (its game-path, "/temp/beamngEarth/<sid>/threedmr_<id>.png") as its
     colour map, or a grey fallback if texture_vfs is None. factor: baseColorFactor RGB to use as diffuseColor
     instead of the white/grey default (_material_stage) - a textureless material would otherwise come out
@@ -2663,18 +2657,8 @@ def update_materials(
     Stale entries (every other threedmr_* material whose Stage 0 colorMap names a file that no longer exists -
     its /temp/beamngEarth/<sid>/... session folder was wiped on an anchor change, revisit() can still return a
     tile whose cdae references that dead material) are dropped from the file on every call, logged; the entry
-    for material_name itself is never dropped this way (it is about to be written below instead). None (no mod
-    installed, logged) if the mod isn't there to write into."""
-    mod_root = os.path.join(user_dir, *MOD_MATERIALS_REL[:3])
-    if not os.path.isdir(mod_root):
-        log.warning(
-            "beamng_earth mod not installed under %s: skipped material %s",
-            user_dir,
-            material_name,
-        )
-        return None
-
-    materials_dir = os.path.join(user_dir, *MOD_MATERIALS_REL)
+    for material_name itself is never dropped this way (it is about to be written below instead)."""
+    materials_dir = os.path.join(user_dir, *MATERIALS_REL)
     os.makedirs(materials_dir, exist_ok=True)
     path = os.path.join(materials_dir, MATERIALS_FILE)
     with _materials_locked(path):

@@ -2542,14 +2542,13 @@ class CustomModelTextureSurvivesSweepTest(unittest.TestCase):
             cache_dir = os.path.join(user_dir, "temp", "beamngEarth")
             out_dir_a = os.path.join(cache_dir, "AAA")
             os.makedirs(out_dir_a)
-            os.makedirs(os.path.join(user_dir, *threedmr.MOD_MATERIALS_REL[:3]))
 
             with mock.patch("threedmr.fetch_model", return_value=b"glb"), \
                  mock.patch("threedmr.gltf_mesh", side_effect=self._gltf_mesh):
                 entries, _radii, _b = bld._custom_tile_entries(f, custom, ground, out_dir_a,
                                                             "/temp/beamngEarth/AAA")
 
-            materials_path = os.path.join(user_dir, *threedmr.MOD_MATERIALS_REL, threedmr.MATERIALS_FILE)
+            materials_path = os.path.join(user_dir, *threedmr.MATERIALS_REL, threedmr.MATERIALS_FILE)
             with open(materials_path) as fh:
                 data = json.load(fh)
             color_map = data["threedmr_4"]["Stages"][0]["colorMap"]

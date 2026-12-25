@@ -918,8 +918,6 @@ class WriteModelAlphaFlagTest(unittest.TestCase):
 class UpdateMaterialsAlphaTest(unittest.TestCase):
     def test_translucent_written(self):
         with tempfile.TemporaryDirectory() as d:
-            root = os.path.join(d, *threedmr.MOD_MATERIALS_REL[:3])
-            os.makedirs(root, exist_ok=True)
             threedmr.update_materials(
                 d,
                 "threedmr_4_0",
@@ -927,7 +925,7 @@ class UpdateMaterialsAlphaTest(unittest.TestCase):
                 has_alpha=True,
                 alpha_cutoff=0.5,
             )
-            path = os.path.join(d, *threedmr.MOD_MATERIALS_REL, threedmr.MATERIALS_FILE)
+            path = os.path.join(d, *threedmr.MATERIALS_REL, threedmr.MATERIALS_FILE)
             with open(path) as f:
                 data = json.load(f)
             entry = data["threedmr_4_0"]
@@ -1629,12 +1627,12 @@ class WriteModelTexCacheDirTest(unittest.TestCase):
 
 class UpdateMaterialsTest(unittest.TestCase):
     def _mod_dir(self, d):
-        root = os.path.join(d, *threedmr.MOD_MATERIALS_REL[:3])
+        root = os.path.join(d, *threedmr.MATERIALS_REL)
         os.makedirs(root, exist_ok=True)
         return root
 
     def _materials_path(self, d):
-        return os.path.join(d, *threedmr.MOD_MATERIALS_REL, threedmr.MATERIALS_FILE)
+        return os.path.join(d, *threedmr.MATERIALS_REL, threedmr.MATERIALS_FILE)
 
     def test_creates_entry(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1718,13 +1716,17 @@ class UpdateMaterialsTest(unittest.TestCase):
             self.assertEqual(before, after)
             self.assertEqual(mtime1, os.path.getmtime(path))
 
-    def test_no_mod_installed_returns_none_quietly(self):
+    def test_written_where_every_setup_reads_it(self):
+        # (BeamMP runs the mod from its zip: a file in mods/unpacked is not there for the game; and the mod reads it
+        # from the same place)
         with tempfile.TemporaryDirectory() as d:
-            result = threedmr.update_materials(
-                d, "threedmr_1", "/temp/beamngEarth/s1/threedmr_1.png"
-            )
-            self.assertIsNone(result)
+            threedmr.update_materials(d, "threedmr_119_0", None, (0.62, 0.7, 0.78))
             self.assertFalse(os.path.exists(os.path.join(d, "mods")))
+            self.assertTrue(os.path.exists(self._materials_path(d)))
+        lua = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "mod", "beamng_earth", "lua", "ge",
+                           "extensions", "beamngEarth", "roads.lua")
+        with open(lua, encoding="utf-8") as f:
+            self.assertIn("'/" + "/".join(threedmr.MATERIALS_REL + (threedmr.MATERIALS_FILE,)) + "'", f.read())
 
     def test_factor_material(self):
         # id 47: a material with no texture at all gets its baseColorFactor as a plain diffuseColor,
@@ -1993,8 +1995,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_29(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 29)
+    def test_version_is_30(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 30)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (
