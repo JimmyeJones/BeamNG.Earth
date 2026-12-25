@@ -440,13 +440,17 @@ class NewZealandStyleTest(unittest.TestCase):
         sydney = self.plans(where=(-33.87, 151.21))
         self.assertLess(self.single(sydney), 0.4)
 
-    def test_attached_school_elsewhere_keeps_its_big_box(self):
-        """Codex r1 P2-1 on S1 of #1574: the attached-roof branch's own `low` overwrote the one-storey flag, so a
-        Sydney school with one mapped storey and a shared wall got windows (the NZ schools' exemption)."""
-        s = bld.plan(rect(0, 0, 30, 50), {"class": "school", "num_floors": 1, "seed_id": "s1"}, 1, -33.87, 151.21)
+    def test_attached_school_has_windows_a_store_keeps_its_big_box(self):
+        """Codex r1 P2-1 on S1 of #1574: the attached-roof branch's own `low` overwrote the one-storey flag, so what
+        a low attached building outside New Zealand looked like changed with it. A store keeps its windowless panels;
+        a school has windows everywhere since 2026-12-24 (PUBLIC_CLASSES), not in New Zealand alone."""
+        s, school = (bld.plan(rect(0, 0, 30, 50), {"class": c, "num_floors": 1, "seed_id": "s1"}, 1, -33.87, 151.21)
+                     for c in ("retail", "school"))
         self.assertEqual(s.roof, "flat")
         self.assertIs(s.windows, False, "dev's windowless panel walls")
         self.assertTrue(str(s.wall).startswith(bld.PANEL + "|"), s.wall)
+        self.assertEqual(school.roof, "flat")
+        self.assertTrue(school.windows)
 
     def test_a_long_building_is_one_height_across_a_tile_seam(self):
         """Codex r1 P2-3: a level 440 x 20 m Wellington warehouse, no mapped height, across two 256 m tiles, one of
@@ -1693,6 +1697,38 @@ class BuildingPlacesTest(unittest.TestCase):
         self.assertEqual(len(got), 3)
         strip = bldpois.classes([rect(0, 0, 60, 20)], [(5, 5, "church"), (20, 5, "retail"), (40, 5, "restaurant")])
         self.assertEqual(strip[0][0], "retail")         # (a storefront church in a strip)
+
+    def test_a_church_that_rents_a_unit(self):
+        # (Wirtz VA, 2026-12-23: a strip with a flooring store, a massage studio and a congregation got a steeple)
+        import bldpois
+        self.assertEqual(bldpois._decide(["church", "retail", "tenant"]), ("retail", 3))
+        self.assertIsNone(bldpois._decide(["church", "tenant", "tenant"]))      # (an office block)
+        self.assertIsNone(bldpois._decide(["church", "host"]))                  # (an arena)
+        self.assertEqual(bldpois._decide(["church", "hotel"]), ("hotel", 1))
+        self.assertIsNone(bldpois._decide(["tenant", "tenant", "tenant"]))      # (offices say nothing, as before)
+        self.assertEqual(bldpois._decide(["church", "tenant"]), ("church", 1))  # (its caterer, its yoga class)
+        self.assertEqual(bldpois._decide(["church", "church"]), ("church", 2))
+        self.assertIsNone(bldpois._decide(["church", "retail"] + ["tenant"] * 9))   # (a city hall)
+        self.assertEqual(bldpois._decide(["retail", "tenant", "tenant"]), ("retail", 1))    # (a big store's bank)
+        self.assertIsNone(bldpois._company_of("preschool", "preschool"))
+        self.assertIsNone(bldpois._company_of("civic_organization", "charity_organization"))
+        self.assertEqual(bldpois._company_of("wellness_service", "massage_therapy"), "tenant")
+        self.assertEqual(bldpois._company_of("stadium_arena", "stadium_arena"), "host")
+
+    def test_a_big_low_school_is_no_store(self):
+        # (Roanoke Valley Governor's School, 2026-12-23: windowless panels, a storefront and a scrap dealer's advert)
+        ring = rect(0, 0, 70, 50)
+        for at in ({"class": "school"}, {"class": "library"}, {"class": "", "subtype": "education"}):
+            for sid in range(12):
+                spec = bld.plan(ring, dict(at, height=4.8, seed_id=f"s{sid}"), lat=37.25, lon=-79.98)
+                self.assertTrue(spec.windows, at)
+                self.assertFalse(spec.shop, at)
+                bld.doors([(spec, 0.0, 0.0)], [(np.array([[-50.0, -8.0], [120.0, -8.0]]), 4.0, "primary", True)],
+                                0.0, 0.0)
+                self.assertFalse(spec.shop, at)     # (nor on a main street)
+                self.assertIsNone(spec.sign, at)
+        self.assertFalse(bld.plan(ring, {"class": "retail", "height": 4.8, "seed_id": "s"}, lat=37.25,
+                                        lon=-79.98).windows)     # (a store still is a big box)
 
     def test_a_place_inside_a_building_is_its_alone(self):
         # (review 2026-12-22: the house 4 m from a church took the church's place when the church was classed)

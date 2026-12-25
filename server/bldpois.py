@@ -33,6 +33,20 @@ _RETAIL_CATS = {"shopping", "supermarket", "grocery_store", "department_store", 
 # the building classes (plan's: CHURCH_CLASSES, SHOP_CLASSES) and their rank when a footprint holds several kinds
 KIND_RANK = {"church": 3, "hotel": 2, "restaurant": 1, "retail": 0}
 
+# Who else is in a church's building. A congregation that rents a unit of a strip, an office block or a hall is one of
+# its tenants (Crosspointe Church between a flooring store and a massage studio, Wirtz VA, 2026-12-23: the strip was
+# drawn with a steeple). Of 40 shared buildings in Roanoke, Norfolk, Lynchburg, Danville and Rocky Mount every real
+# church had at most one unrelated place (a caterer, a yoga class) besides a church's own kinds (_CHURCH_KIN); the
+# others had CHURCH_TENANTS of them or more, or are a place no church is (_HOST_CATS).
+TENANT = "tenant"           # rows' kind of any other place: it only says that a church is not alone here
+HOST = "host"
+CHURCH_TENANTS = 2
+CHURCH_NEAR_M = 80.0        # m: only the places this near a church are read for it (a city cell has thousands of others)
+_HOST_CATS = {"stadium_arena", "gas_station", "movie_theater", "shopping_center", "shopping_mall"}
+_CHURCH_KIN = ("religious", "worship", "church", "christian", "ministry", "school", "seminary", "learning", "education",
+               "child", "day_care", "family_service", "youth", "civic_organization", "charity", "community", "non_profit",
+               "nonprofit", "social", "park", "cemetery", "historic", "landmark", "food_bank", "wedding", "event")
+
 
 def kind_of(cat, tax):
     """The building class (KIND_RANK's) a place of basic_category cat and taxonomy tax says, or None."""
@@ -50,8 +64,39 @@ def kind_of(cat, tax):
     return None
 
 
+def _company_of(cat, tax):
+    """What a place kind_of knows no building class for says of a church in its building: HOST, TENANT, or None (a
+    church's own: its preschool, its charity; or a place of no known kind)."""
+    cat, tax = str(cat or "").lower(), str(tax or "").lower()
+    if cat in _HOST_CATS or tax in _HOST_CATS:
+        return HOST
+    if not (cat or tax) or any(w in cat or w in tax for w in _CHURCH_KIN):
+        return None
+    return TENANT
+
+
+def _near_churches(feats, rs):
+    """rows without the TENANTs and HOSTs farther than CHURCH_NEAR_M from every church's place."""
+    ch = [r for r, k in rs if k == "church"]
+    co = [r for r, k in rs if k in (TENANT, HOST)]
+    if not co:
+        return rs
+    near = set()
+    if ch:
+        import dmath
+        ll = np.asarray(feats.lonlat, np.float64)[np.asarray(feats.coord_off, np.int64)[
+            np.asarray(feats.ring_off, np.int64)[np.asarray(feats.part_off, np.int64)[:-1]]]]
+        k_ = np.array([111320.0 * dmath.cos(float(ll[0, 1]) * 0.017453292519943295), 111320.0])
+        c, o = ll[ch] * k_, ll[co] * k_
+        for p in c:
+            d = o - p
+            near.update(np.asarray(co)[(d * d).sum(1) <= CHURCH_NEAR_M * CHURCH_NEAR_M].tolist())
+    return [(r, k) for r, k in rs if k not in (TENANT, HOST) or r in near]
+
+
 def rows(feats):
-    """[(row, kind)] of the places layer feats that say a building's class (kind_of; open, MIN_CONF), memoized on it."""
+    """[(row, kind)] of the places layer feats that say a building's class (kind_of; open, MIN_CONF) or who shares it
+    with a church (_company_of), memoized on it."""
     memo = feats.__dict__.get("_bld_pois")
     if memo is not None:
         return memo
@@ -62,7 +107,8 @@ def rows(feats):
     conf, st = a.get("confidence"), a.get("operating_status")
     if n and (cat is not None or tax is not None):
         for i in range(n):
-            k = kind_of(cat[i] if cat is not None else "", tax[i] if tax is not None else "")
+            ct = (cat[i] if cat is not None else "", tax[i] if tax is not None else "")
+            k = kind_of(*ct) or _company_of(*ct)
             if k is None:
                 continue
             if conf is not None:
@@ -72,6 +118,7 @@ def rows(feats):
             if st is not None and str(st[i] or "") in CLOSED:
                 continue
             out.append((i, k))
+    out = _near_churches(feats, out)
     feats.__dict__["_bld_pois"] = out
     return out
 
@@ -79,7 +126,18 @@ def rows(feats):
 def _decide(ks):
     """(class, places) of a footprint holding the places of kinds ks: their highest-ranked kind (KIND_RANK: a church's
     cafe stays a church), "retail" where it holds restaurants and stores both (a strip of them); with STRIP_SHOPS of
-    them, a church or a hotel among them does not decide it."""
+    them, a church or a hotel among them does not decide it; nor does a church among CHURCH_TENANTS unrelated places,
+    in a hotel or a HOST. None: they say nothing of it (TENANTs alone)."""
+    full, n_all = ks, len(ks)
+    others = [k for k in ks if k not in (TENANT, HOST)]
+    guest = "church" in ks and (sum(k not in ("church", HOST) for k in ks) >= CHURCH_TENANTS
+                                or HOST in ks or "hotel" in ks)
+    ks = [k for k in others if k != "church"] if guest else others
+    if not ks:
+        return None
+    if guest and all(k in ("restaurant", "retail") for k in ks):
+        # (a strip, every unit of it counts; one shop among a city hall's or a YMCA's many places makes no strip)
+        return ("retail", n_all) if 2 * len(ks) >= n_all - full.count("church") else None
     shops = sum(k in ("restaurant", "retail") for k in ks)
     if shops >= STRIP_SHOPS:
         ks = [k for k in ks if k in ("restaurant", "retail")]     # (a storefront church in a strip: the strip)
@@ -167,7 +225,7 @@ def classes(rings, pts, classed=None):
     """{ring index: (class, places)} (_decide) of the unclassed footprints among rings the places pts say (assign;
     classed: per ring, None: none classed)."""
     got = assign(rings, classed if classed is not None else [False] * len(rings), pts)
-    return {i: _decide(ks) for i, ks in got.items()}
+    return {i: d for i, d in ((i, _decide(ks)) for i, ks in got.items()) if d is not None}
 
 
 def cell_owners(places, buildings):
@@ -246,4 +304,4 @@ def tile_classes(cells):
     for places, buildings in cells:
         for bid, ks in cell_owners(places, buildings).items():
             got.setdefault(bid, []).extend(ks)
-    return {bid: _decide(ks) for bid, ks in got.items()}
+    return {bid: d for bid, d in ((bid, _decide(ks)) for bid, ks in got.items()) if d is not None}

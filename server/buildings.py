@@ -155,6 +155,20 @@ STONE = "bne_bld_stone"     # dressed stone (old villages and towns of southern 
                             # grey plaster, 2026-10-15)
 STONE_FLOORS = 4            # stone walls on buildings this low at most
 BIG_BOX_M2 = 1200.0         # m2: a low commercial building this big is a big box (blank walls, one storefront)
+# ... never these (a flat-roofed school of one storey in Roanoke came out a windowless box with a scrap dealer's
+# advert, 2026-12-23): they keep the walls and windows of their storeys, and no shopfront on a main street either
+PUBLIC_CLASSES = {"school", "kindergarten", "university", "college", "library", "hospital", "clinic", "public",
+                  "government", "courthouse", "townhall", "fire_station", "police", "police_station", "prison", "museum",
+                  "church", "chapel", "cathedral", "religious", "mosque", "synagogue", "temple", "monastery", "shrine",
+                  "presbytery"}
+PUBLIC_SUBTYPES = {"education", "medical", "religious"}     # (Overture's, where it gives no class)
+
+
+def is_public(cls, subtype=None):
+    """A building of PUBLIC_CLASSES, or one without a class of PUBLIC_SUBTYPES."""
+    return cls in PUBLIC_CLASSES or (cls in ("", "yes") and str(subtype or "").lower() in PUBLIC_SUBTYPES)
+
+
 CHURCH_CLASSES = ("church", "chapel", "cathedral")
 BARN_CLASSES = {"barn", "farm_auxiliary", "stable", "cowshed"}
 # The mesh's materials (vertColor: each building's colours are its vertices'); the names above are the
@@ -1759,7 +1773,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     windows = True
     strip = shop and not industrial and int(attrs.get("_pois") or 0) >= STRIP_POIS     # (a row of stores: shopfronts)
     if not (shed or barn or row or house or terminal or garage or church or strip) and nf <= 2 and roof == "flat" \
-            and (area >= BIG_BOX_M2 or industrial) and not (low and cls in NZ_SCHOOL_CLASSES) \
+            and (area >= BIG_BOX_M2 or industrial) and not is_public(cls, attrs.get("subtype")) \
             and cls not in HOUSE_CLASSES and cls != "apartments":
         kind = METALWALL if industrial else PANEL
         wall = f"{kind}|{int(_hash01(seed, 'wc') * len(WALL_TINTS[kind]))}"
@@ -6911,7 +6925,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             continue
         if no_door:
             continue
-        if on_main and not spec.wall and spec.roof == "flat" and spec.cls not in CHURCH_CLASSES \
+        if on_main and not spec.wall and spec.roof == "flat" and not is_public(spec.cls) \
                 and _hash01(spec.seed, "shop") < MAIN_STREET_SHOPS:
             spec.shop = True                    # a main street's ground floor: a shopfront, no house door
             if not spec.plain:
