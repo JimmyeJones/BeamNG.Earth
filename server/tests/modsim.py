@@ -303,7 +303,7 @@ def follow_decide(px, py, vx, vy, cx, cy, pending, now=0.0, retry_at=0.0, gate=N
     return ("prepare", tx, ty)
 
 
-def rebase_decide(dist, pending, stale, distance, now=0.0, retry_at=0.0, edge=None, size=1024):
+def rebase_decide(dist, pending, stale, distance, now=0.0, retry_at=0.0, edge=None, size=1024, high=False):
     if not pending:
         return "prefetch" if dist >= distance - REBASE["PREFETCH_MARGIN"] and now >= retry_at else None
     if pending["purpose"] != "rebase" or not pending.get("ready"):
@@ -311,7 +311,7 @@ def rebase_decide(dist, pending, stale, distance, now=0.0, retry_at=0.0, edge=No
     if dist < distance:
         return None
     R = rebase_table(size)
-    if stale is not None and stale > R["STALE_DIST"]:
+    if stale is not None and stale > R["STALE_DIST"] and not high:
         if R["KEEP_EDGE"] > 0 and edge is not None and edge >= R["KEEP_EDGE"]:
             return "commit"
         return "discard"

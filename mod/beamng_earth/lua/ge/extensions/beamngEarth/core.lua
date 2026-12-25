@@ -2727,7 +2727,7 @@ local function updateWorld(dt)
     local x0, y0, x1, y1 = lattice.groundBox(tr.cx or 0, tr.cy or 0)
     edgeDist = math.min(nx - x0, x1 - nx, ny - y0, y1 - ny)
   end
-  local action = rebase.decide(pl.dist, p, staleDist, st.clock, st.retryAt, edgeDist)
+  local action = rebase.decide(pl.dist, p, staleDist, st.clock, st.retryAt, edgeDist, st.followHeld)
   -- (the 3D map open, map3d.lua: the origin follows the view, not the car: no rebase to the car; and the map's own
   -- rebases commit with the car paused and far from them (nothing has to drive meanwhile) - the car's rebase, and the
   -- resync's "the car is off its prepared terrain" re-ask, undid the map's at once and the view a continent away stayed

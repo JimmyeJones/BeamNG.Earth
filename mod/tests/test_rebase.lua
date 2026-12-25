@@ -44,6 +44,8 @@ T.check(d(10000, { purpose = 'rebase', ready = true }, 360, 0, 0, 150) == 'commi
 T.check(d(10000, { purpose = 'rebase', ready = true }, 361, 0, 0, 149) == 'discard', '512: stale and < 150 m from an edge: discard')
 T.check(d(10000, { purpose = 'rebase', ready = true }, 600, 0, 0, -90) == 'discard', '512: off the prepared terrain: discard')
 T.check(d(10000, { purpose = 'rebase', ready = true }, 300, 0, 0, nil) == 'discard', '512: no edge distance: discard')
+T.check(d(22000, { purpose = 'rebase', ready = true }, 9000, 0, 0, -8000, true) == 'commit', 'high above the ground: a stale block is committed')
+T.check(d(9900, { purpose = 'rebase', ready = true }, 9000, 0, 0, -8000, true) == nil, 'high, below the distance: hold')
 T.check(d(9900, { purpose = 'rebase', ready = true }, 300, 0, 0, 200) == nil, '512: below the distance: hold')
 T.check(rebase.aheadLead(nil) == rebase.LATENCY_S + rebase.LEAD_EXTRA_S and rebase.aheadLead(3) == 4,
   're-request lead = measured anchor latency + 1 s')

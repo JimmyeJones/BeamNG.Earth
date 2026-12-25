@@ -54,19 +54,22 @@ end
 --   both in the new anchor's frame.
 -- edgeDist: only when pending.ready: the player's distance to the nearest edge of that terrain's
 --   valid (collidable) area, new frame (negative outside); used by the stale-anchor rule (KEEP_EDGE).
+-- high: terrain-follow is held high above the ground (follow.HOLD_AGL): nothing needs the block, so a stale one is
+--   committed (the next follow centres it once the player is lower). At 1,900 m/s every answer was
+--   stale, each was discarded, and the origin stayed 260 km behind (2026-12-24).
 -- Returns 'prefetch', 'commit', 'discard' or nil. Teleport/resync requests commit as soon as they
 -- are ready, which the caller handles; this rule only covers the distance-driven rebase.
 -- Staleness is judged only at the commit: the terrain was centred for where the player will be
 -- at the rebase distance (core.lua rebaseHint), up to PREFETCH_MARGIN + 424 m ahead of the player
 -- at the prefetch, so judging it earlier discards a good answer and re-requests in a loop.
-function M.decide(dist, pending, staleDist, now, retryAt, edgeDist)
+function M.decide(dist, pending, staleDist, now, retryAt, edgeDist, high)
   if not pending then
     if dist >= M.distance - M.PREFETCH_MARGIN and now >= (retryAt or 0) then return 'prefetch' end
     return nil
   end
   if pending.purpose ~= 'rebase' or not pending.ready then return nil end
   if dist < M.distance then return nil end
-  if staleDist and staleDist > M.STALE_DIST then
+  if staleDist and staleDist > M.STALE_DIST and not high then
     if M.KEEP_EDGE > 0 and edgeDist and edgeDist >= M.KEEP_EDGE then return 'commit' end
     return 'discard'
   end
