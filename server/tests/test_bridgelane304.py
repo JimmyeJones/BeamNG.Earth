@@ -1288,6 +1288,7 @@ class SwapInventoryTest(unittest.TestCase):
         "GeoTracker _built self.swap_versions pop #1": "under local_swap",
         "GeoTracker _built self.redo add #1": "swap-owned: a local swap's short result (local_swap: tr.swap set)",
         "GeoTracker _built self.redo add #2": "swap-owned: an exact part of a held tile (key in swap_held: tr.swap set)",
+        "GeoTracker _keep_ground self.redo add": "an ordinary short retry (_built calls it only while tr.swap is None)",
         "GeoTracker _built self.redo discard": "the tile built again: a removal",
         "GeoTracker _built self.swap_held pop": "a removal",
         "GeoTracker _built self.swap_decks pop": "a removal",
