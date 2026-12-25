@@ -1,0 +1,430 @@
+"""US lane counts and speed limits where the map has none: the Highway Performance Monitoring System.
+
+Every state reports its roads from local collectors up to the Federal Highway Administration each year (HPMS): the
+through lanes of each stretch, for many the posted speed. OpenStreetMap leaves the lanes out of most small towns' main
+streets, which then took two (Pell Avenue in Rocky Mount VA has four, the testers 2026-12-23: "you need a data set for
+lane count"). The FHWA serves the year's file per state (geo.dot.gov, public domain); this reads the rows of one
+block at a time (a ZOOM tile: 16 map cells), once, and keeps them on disk.
+
+apply (mapdata's _osm_join, after OpenStreetMap's own tags) fills attrs osm_lanes / lane_count and osm_maxspeed of the
+roads whose own OSM way says nothing: the row a road runs along (within MATCH_M, MATCH_DEG) at SAMPLES of its length,
+MIN_AGREE of them the same. A sample is looked up in the block it lies in, so every cell that draws the road finds the
+same. The map's own count or limit always wins; the count osmtags guesses from a same-named way does not.
+
+Checked on 2,900 roads with an OSM count in ten cities (VA, NC, CO, OH, TX, PA, TN; 2026-12-24): the same count, or
+one less than OSM's with its turn lane, for 91-97 % in Virginia and Pennsylvania, 63 % in Columbus, the lowest. Of 501
+two-way streets it gives four lanes, OSM says three or more for 85 %. An odd count of a two-way road (which side has
+the extra lane is not in the data: half of them are mapped with two) is not taken.
+
+Fail safe: a block's rows that cannot be read make the roads as before, in a build that is not kept (the fetcher's
+revisit.fault); after DOWN_AFTER failures in a row nothing is asked for DOWN_S and the roads are as before, kept.
+BNE_HPMS=off: none.
+"""
+import collections
+import concurrent.futures
+import json
+import logging
+import math
+import os
+import threading
+import time
+import urllib.parse
+import zlib
+
+import numpy as np
+import dmath
+import netfetch
+
+log = logging.getLogger("earthd.hpms")
+
+ON = os.environ.get("BNE_HPMS", "on").lower() not in ("off", "0", "false")
+YEAR = 2025
+HOST = "geo.dot.gov"
+URL = "https://geo.dot.gov/server/rest/services/Hosted/HPMS_FULL_{st}_{year}/FeatureServer/0/query?"
+FIELDS = "through_lanes,facility_type,speed_limit"
+ZOOM = 12                       # one request for ~8 km (0.4-0.9 s, 20-55 kB; a map cell alone took 0.3-0.5 s, and a
+                                # first visit asked for 35 of them, 2026-12-24)
+SIMPLIFY_DEG = 1e-5             # ~1 m: the lines are only matched against, a quarter of the bytes
+PAGE = 2000                     # rows the service gives at once
+MAX_PAGES = 10
+PAD_DEG = 0.0005                # deg read round a block (~50 m: a sample at its edge finds the line across it)
+CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary"}
+MATCH_M = 12.0                  # m from a road's sample to the state's line
+MATCH_ONEWAY_M = 30.0           # ... a one-way road's: a divided road is often one line in the middle, or on one side
+MATCH_COS = 0.94                # (20 degrees)
+SAMPLES = (0.3, 0.5, 0.7)       # of the road's length
+MIN_AGREE = 2
+MIN_LEN_M = 3.0                 # (a street's short pieces between junctions too: one left out pinches it)
+MAX_ONEWAY = 6
+TWO_WAY = (2, 4, 6)
+MPH = (15, 85)
+DOWN_AFTER = 3
+DOWN_S = 600.0
+MEM_BLOCKS = 64
+WAIT_S = 4.0                    # s a roads layer waits for its blocks at most (read on; the layer is a stand-in then)
+THREADS = 4
+_MAGIC = b"BNEHPMS1"
+ONE_WAY_ROAD, TWO_WAY_ROAD, RAMP = 1, 2, 4     # facility_type
+
+
+class Rows:
+    """A block's rows as segments: seg (n, 4) lon0 lat0 lon1 lat1, val (n, 3) through lanes, facility type, mph (0:
+    none)."""
+
+    def __init__(self, seg, val):
+        self.seg, self.val = seg, val
+
+    def pack(self):
+        body = zlib.compress(np.asarray([len(self.seg)], "<i8").tobytes() + self.seg.astype("<f8").tobytes()
+                             + self.val.astype("<i2").tobytes(), 6)
+        return _MAGIC + zlib.crc32(body).to_bytes(4, "little") + body
+
+    @classmethod
+    def unpack(cls, raw):
+        """The Rows of pack()'s bytes; ValueError for anything else (a cut-short or damaged file)."""
+        if raw[:8] != _MAGIC or zlib.crc32(raw[12:]) != int.from_bytes(raw[8:12], "little"):
+            raise ValueError("not an hpms cell")
+        b = zlib.decompress(raw[12:])
+        n = int(np.frombuffer(b, "<i8", 1)[0])
+        if len(b) != 8 + n * (32 + 6):
+            raise ValueError("an hpms cell of another length")
+        return cls(np.frombuffer(b, "<f8", 4 * n, 8).reshape(n, 4).astype(np.float64),
+                   np.frombuffer(b, "<i2", 3 * n, 8 + 32 * n).reshape(n, 3).astype(np.int64))
+
+
+def _int(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return 0
+    return int(v) if math.isfinite(v) and 0 <= v < 1000 else 0
+
+
+def parse(doc):
+    """Rows of a query's answer (its "features"); ValueError where it is an error or no answer."""
+    if not isinstance(doc, dict) or doc.get("error") or not isinstance(doc.get("features"), list):
+        raise ValueError(f"hpms: {str((doc or {}).get('error') if isinstance(doc, dict) else doc)[:200]}")
+    segs, vals = [], []
+    for f in doc["features"]:
+        a = f.get("attributes") or {}
+        v = [_int(a.get("through_lanes")), _int(a.get("facility_type")), _int(a.get("speed_limit"))]
+        if not v[0] and not v[2]:
+            continue
+        for p in (f.get("geometry") or {}).get("paths") or ():
+            p = np.asarray([q[:2] for q in p], np.float64)
+            if len(p) >= 2 and np.isfinite(p).all():
+                segs.append(np.concatenate([p[:-1], p[1:]], 1))
+                vals.append(np.tile(np.asarray(v, np.int64), (len(p) - 1, 1)))
+    if not segs:
+        return Rows(np.zeros((0, 4)), np.zeros((0, 3), np.int64))
+    return Rows(np.concatenate(segs), np.concatenate(vals))
+
+
+def lanes_of(through, facility, oneway):
+    """A road's lanes from a row's through lanes: a one-way road's from a one-way row or a ramp, half of a two-way
+    row's (the state's one line of a divided road); a two-way road's from a two-way row. None: the row does not say."""
+    if oneway:
+        n = through if facility in (ONE_WAY_ROAD, RAMP) else \
+            through // 2 if facility == TWO_WAY_ROAD and through % 2 == 0 else 0
+        return n if 1 <= n <= MAX_ONEWAY else None
+    return through if facility == TWO_WAY_ROAD and through in TWO_WAY else None
+
+
+def _agreed(vs):
+    """The value MIN_AGREE of vs have, or None."""
+    vs = [v for v in vs if v is not None]
+    if not vs:
+        return None
+    v, n = collections.Counter(vs).most_common(1)[0]
+    return v if n >= MIN_AGREE else None
+
+
+def samples(line):
+    """[(lon, lat, dx, dy)] at SAMPLES of a road's line ((k, 2) lon/lat): the point and the road's direction there (a
+    unit vector, east and north); none for one shorter than MIN_LEN_M."""
+    line = np.asarray(line, np.float64)
+    if len(line) < 2:
+        return []
+    d = np.diff(line, axis=0) * _metres(float(line[0, 1]))
+    seg = np.sqrt((d * d).sum(1))
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    if not cum[-1] >= MIN_LEN_M:
+        return []
+    out = []
+    for u in SAMPLES:
+        s = u * float(cum[-1])
+        j = min(max(int(np.searchsorted(cum, s)) - 1, 0), len(seg) - 1)
+        if seg[j] > 0:
+            p = line[j] + (line[j + 1] - line[j]) * ((s - cum[j]) / seg[j])
+            out.append((float(p[0]), float(p[1]), float(d[j, 0] / seg[j]), float(d[j, 1] / seg[j])))
+    return out
+
+
+def _metres(lat):
+    return np.array([111320.0 * dmath.cos(math.radians(lat)), 111320.0])
+
+
+def match(pts, oneway, rows_at):
+    """(lanes or None, mph or None) of a road from the rows its samples pts lie along. rows_at(lon, lat): the Rows of
+    the block there, or None."""
+    lanes, mph = [], []
+    reach = MATCH_ONEWAY_M if oneway else MATCH_M
+    for lon, lat, dx, dy in pts:
+        rows = rows_at(lon, lat)
+        if rows is None or not len(rows.seg):
+            continue
+        k = _metres(lat)
+        a = (rows.seg[:, :2] - np.array([lon, lat])) * k
+        e = (rows.seg[:, 2:] - rows.seg[:, :2]) * k
+        ee = np.maximum((e * e).sum(1), 1e-9)
+        t = np.clip(-(a * e).sum(1) / ee, 0.0, 1.0)
+        q = a + e * t[:, None]
+        dist = (q * q).sum(1)
+        along = np.abs(e[:, 0] * dx + e[:, 1] * dy) / np.sqrt(ee)
+        dist = np.where((along >= MATCH_COS) & (dist <= reach * reach), dist, np.inf)
+        b = int(np.argmin(dist))
+        if not np.isfinite(dist[b]):
+            continue
+        n, ft, v = (int(x) for x in rows.val[b])
+        lanes.append(lanes_of(n, ft, oneway))
+        mph.append(v if MPH[0] <= v <= MPH[1] and v % 5 == 0 else None)
+    return _agreed(lanes), _agreed(mph)
+
+
+class Source:
+    """The blocks' rows: in memory (MEM_BLOCKS), under root, from the service."""
+
+    def __init__(self, raw_dir, fetcher):
+        self.root = os.path.join(raw_dir, "hpms", str(YEAR))
+        self.fetcher = fetcher
+        self._mem = collections.OrderedDict()
+        self._lock = threading.Lock()
+        self._locks = [threading.Lock() for _ in range(32)]
+        self._pool = None
+        self._fails, self._down_until = 0, 0.0
+        self.stats = {"fetched": 0, "bytes": 0, "failed": 0}
+
+    def tiles(self, keys, kind="demand", wait=WAIT_S):
+        """({block key: Rows or None}, ok) of the blocks keys, read side by side; ok False: one failed or took longer
+        than wait s (it is read on, for the next to ask)."""
+        out, todo = {}, {}
+        for k in keys:
+            with self._lock:
+                if tuple(k) in self._mem:
+                    out[k] = self._mem[tuple(k)]
+                    continue
+                if self._pool is None:
+                    self._pool = concurrent.futures.ThreadPoolExecutor(THREADS, thread_name_prefix="hpms")
+                todo[k] = self._pool.submit(self.tile, k, kind)
+        end, ok = time.monotonic() + wait, True
+        for k, fut in todo.items():
+            out[k] = None
+            try:
+                out[k] = fut.result(max(0.0, end - time.monotonic()))
+            except (netfetch.PolicyDenied, netfetch.BudgetExceeded, netfetch.Offline):
+                pass
+            except Exception as e:
+                log.debug("hpms %s: %s: %s", k, type(e).__name__, e)
+                ok = ok and self.down()
+        return out, ok
+
+    def path(self, key):
+        return os.path.join(self.root, f"{key.z}_{key.x}_{key.y}.bin")
+
+    def down(self):
+        return time.monotonic() < self._down_until
+
+    @staticmethod
+    def states_of(key):
+        """The states whose files have rows in block key (none outside the US): a grid of 5 x 5 points in it."""
+        import signstates
+        w, s, e, n = key.bounds()
+        la, lo = np.meshgrid(np.linspace(s, n, 5), np.linspace(w, e, 5))
+        got = signstates.states(la.ravel(), lo.ravel())
+        return sorted({str(x) for x in got.tolist() if x})
+
+    def tile(self, key, kind="demand"):
+        """The Rows of block key (a ZOOM tile), or None: outside the US, or the service is down for now. The fetcher's
+        errors are raised."""
+        k = (key.z, key.x, key.y)
+        with self._lock:
+            if k in self._mem:
+                self._mem.move_to_end(k)
+                return self._mem[k]
+        with self._locks[hash(k) % len(self._locks)]:
+            with self._lock:
+                if k in self._mem:
+                    return self._mem[k]
+            sts = self.states_of(key)
+            rows = self._read(key) if sts else None
+            if sts and rows is None:
+                if self.fetcher is None or self.down():
+                    return None
+                rows = self._fetch(key, sts, kind)
+            with self._lock:
+                self._mem[k] = rows
+                while len(self._mem) > MEM_BLOCKS:
+                    self._mem.popitem(last=False)
+            return rows
+
+    def _read(self, key):
+        try:
+            with open(self.path(key), "rb") as f:
+                return Rows.unpack(f.read())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, zlib.error) as e:
+            log.info("hpms: %s: %s, read again", self.path(key), e)
+            return None
+
+    def _fetch(self, key, sts, kind):
+        w, s, e, n = key.bounds()
+        parts = []
+        try:
+            for st in sts:
+                for page in range(MAX_PAGES):
+                    q = {"f": "json", "where": "through_lanes > 0 OR speed_limit > 0", "outFields": FIELDS,
+                         "geometry": f"{w - PAD_DEG:.6f},{s - PAD_DEG:.6f},{e + PAD_DEG:.6f},{n + PAD_DEG:.6f}",
+                         "geometryType": "esriGeometryEnvelope", "spatialRel": "esriSpatialRelIntersects",
+                         "inSR": 4326, "outSR": 4326, "geometryPrecision": 6, "maxAllowableOffset": SIMPLIFY_DEG, "orderByFields": "objectid",
+                         "resultOffset": page * PAGE, "resultRecordCount": PAGE}
+                    r = self.fetcher.get(URL.format(st=st, year=YEAR) + urllib.parse.urlencode(q), kind=kind,
+                                         retry_fault="final")
+                    doc = json.loads(r.body)
+                    parts.append(parse(doc))
+                    self.stats["fetched"] += 1
+                    self.stats["bytes"] += len(r.body)
+                    if not doc.get("exceededTransferLimit"):
+                        break
+        except (netfetch.Deferred, netfetch.PolicyDenied, netfetch.BudgetExceeded, netfetch.Offline):
+            raise                       # (not the service's failure)
+        except Exception as err:
+            self.stats["failed"] += 1
+            with self._lock:
+                self._fails += 1
+                if self._fails >= DOWN_AFTER:
+                    self._fails, self._down_until = 0, time.monotonic() + DOWN_S
+                    log.warning("hpms: %s does not answer (%s): US lane counts from the map alone for %d min", HOST,
+                                type(err).__name__, DOWN_S // 60)
+            raise
+        with self._lock:
+            self._fails = 0
+        rows = Rows(np.concatenate([p.seg for p in parts]), np.concatenate([p.val for p in parts]))
+        self._write(key, rows)
+        return rows
+
+    def _write(self, key, rows):
+        path = self.path(key)
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            os.makedirs(self.root, exist_ok=True)
+            with open(tmp, "wb") as f:
+                f.write(rows.pack())
+            os.replace(tmp, path)
+        except OSError as e:
+            log.info("hpms: %s not kept: %s", path, e)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _known(v):
+    """Is an attrs value there (a finite number)?"""
+    try:
+        return v is not None and math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
+
+
+def _own(tags):
+    """(lanes, speed): does the road's own OSM way say them?"""
+    import roadlanes
+    lanes = any(roadlanes.count(tags.get(k)) is not None for k in ("lanes", "lanes:forward", "lanes:backward"))
+    return lanes, _known(tags.get("maxspeed"))
+
+
+def apply(source, f, tags, kind="demand"):
+    """Fills f's attrs (module docstring) from source for the roads whose own ways (tags: osmtags' {way id: tags})
+    leave them out. True: every block asked has answered (or never will: down, offline, outside the US); False: one
+    could not be read now, and those roads are as the map has them."""
+    import mapcells
+    import osmtags
+    import roadlanes
+    n = len(f)
+    cls = f.attrs.get("class")
+    if not ON or source is None or not n or cls is None or f.lonlat is None:
+        return True
+    want = np.zeros(n, bool)
+    for c in sorted(CLASSES):
+        want |= np.asarray(cls) == c
+    want &= ~roadlanes.links(f)
+    ring = f.attrs.get("osm_junction")
+    if ring is not None:
+        want &= ~roadlanes._equals(ring, n, ("roundabout", "circular"))
+    idx = np.flatnonzero(want).tolist()
+    if not idx:
+        return True
+    rec, ow, ms = f.attrs.get("src_record"), f.rules.get("oneway"), f.rules.get("max_speed_kmh")
+    one = ow.majors(n) >= 0 if ow is not None and len(ow.feature) else np.zeros(n, bool)
+    limit = ms.majors(n) >= 0 if ms is not None and len(ms.feature) else np.zeros(n, bool)
+    asked = []                  # (road, its samples, its way has lanes, a limit)
+    for i in idx:
+        way = osmtags.way_id(str(rec[i])) if rec is not None else None
+        has_l, has_v = _own(tags.get(way) or {}) if way is not None else (False, False)
+        has_v = has_v or bool(limit[i])
+        if has_l and has_v:
+            continue
+        a = f.coord_off[f.ring_off[f.part_off[i]]]
+        b = f.coord_off[f.ring_off[f.part_off[i + 1]]]
+        pts = samples(f.lonlat[a:b])
+        if pts:
+            asked.append((i, pts, has_l, has_v))
+    blocks, ok = source.tiles(sorted({mapcells.cell_of(p[1], p[0], ZOOM) for _i, pts, _l, _v in asked for p in pts}),
+                              kind)
+
+    def rows_at(lon, lat):
+        return blocks[mapcells.cell_of(lat, lon, ZOOM)]
+
+    lanes, speed = {}, {}
+    for i, pts, has_l, has_v in asked:
+        m, v = match(pts, bool(one[i]), rows_at)
+        if m is not None and not has_l:
+            lanes[i] = m
+        if v is not None and not has_v:
+            speed[i] = v * 1.609344
+    f.__dict__["_hpms_lanes"] = sorted(lanes)
+    if lanes:
+        _fill(f, "osm_lanes", lanes, n)
+        if "lane_count" in f.attrs:
+            _fill(f, "lane_count", lanes, n)
+    if speed:
+        _fill(f, "osm_maxspeed", speed, n)
+    if lanes or speed:
+        roadlanes.invalidate(f)
+    return ok
+
+
+def yield_to(f, filled):
+    """Takes back the counts apply gave the roads filled (its f's "_hpms_lanes") that the lane tags, joined after it,
+    say something of (lanes:forward without lanes, turn:lanes): the map's own."""
+    import roadlanes
+    cols = [f.attrs.get(k) for k in ("osm_lane_total", "osm_lanes_forward", "osm_lanes_backward", "osm_turn_lanes",
+                                     "osm_turn_lanes_forward", "osm_turn_lanes_backward")]
+    cols = [c for c in cols if c is not None]
+    back = [i for i in filled or () if any(str(c[i]) not in ("", "nan", "None") for c in cols)]
+    if back:
+        n = len(f)
+        for name in ("osm_lanes", "lane_count"):
+            if name in f.attrs:
+                _fill(f, name, dict.fromkeys(back, np.nan), n)
+        roadlanes.invalidate(f)
+
+
+def _fill(f, name, got, n):
+    old = f.attrs.get(name)
+    col = np.full(n, np.nan) if old is None else np.array([float(v) if _known(v) else np.nan
+                                                           for v in np.asarray(old).tolist()], np.float64)
+    for i, v in got.items():
+        col[i] = float(v)
+    f.attrs[name] = col

@@ -24,6 +24,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cog  # noqa: E402
+import hpms  # noqa: E402
 import mapcells  # noqa: E402
 import mapdata  # noqa: E402
 import mapfixtures as mf  # noqa: E402
@@ -52,11 +53,16 @@ REPO = Path(__file__).resolve().parents[2]
 _SOURCE = mock.patch.object(mapdata, "MAP_SOURCE", "parquet")
 
 
+_NO_HPMS = mock.patch.object(hpms, "ON", False)     # (the US lane counts: a request of their own; test_hpms, below)
+
+
 def setUpModule():
+    _NO_HPMS.start()
     _SOURCE.start()
 
 
 def tearDownModule():
+    _NO_HPMS.stop()
     _SOURCE.stop()
 
 
@@ -931,6 +937,37 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertIsNone(f.__dict__.get("_bnge_fallback"))
         self.assertEqual(f.__dict__.get("_osm_built"), "layercake")
         self.assertIn("osm_lanes", f.attrs, "the join's columns")
+
+    def test_the_us_lane_counts_are_joined_at_the_decode(self):
+        # hpms.py's rows over the whole cell: every major road without a count of its own takes the row's, the roads
+        # layer kept; without an answer a stand-in with the map's own
+        import osmtags
+        cache = os.path.join(self.tmp, "cache")
+
+        def lanes(tile):
+            with mock.patch.object(hpms, "ON", True), mock.patch.object(osmtags.OsmTags, "cell", return_value=({}, [])), \
+                    mock.patch.object(hpms.Source, "tile", side_effect=tile):
+                md, _ = self.mapdata(cache=cache)
+                f = md.cell(mf.CELL, ("roads",)).layers["roads"]
+            return f, f.attrs.get("osm_lanes")
+
+        def fails(key, kind="demand"):
+            raise netfetch.FetchFailed("503")
+
+        def answers(key, kind="demand"):
+            w, s, e, n = mf.CELL.bounds()
+            at = [(lo, la) for lo in np.linspace(w, e, 60) for la in np.linspace(s, n, 60)]
+            d = 2e-4                    # (a grid of short lines in every direction the match may ask for)
+            seg = [(lo - d * c, la - d * v, lo + d * c, la + d * v) for lo, la in at
+                   for c, v in ((1, 0), (0.87, 0.4), (0.6, 0.63), (0.33, 0.75), (0, 0.8), (-0.33, 0.75), (-0.6, 0.63),
+                                (-0.87, 0.4))]
+            return hpms.Rows(np.array(seg), np.tile(np.array([[4, 2, 0]]), (len(seg), 1)))
+        f, got = lanes(fails)
+        self.assertIsNotNone(f.__dict__.get("_bnge_fallback"))
+        self.assertFalse(got is not None and (np.asarray(got, float) == 4).any())
+        f, got = lanes(answers)
+        self.assertIsNone(f.__dict__.get("_bnge_fallback"))
+        self.assertTrue((np.asarray(got, float) >= 2).any())
 
     def test_one_build_per_cell_across_processes(self):
         # two MapData over one cache (two of the server's processes): the second waits for the first's layer file

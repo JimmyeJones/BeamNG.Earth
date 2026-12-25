@@ -19,6 +19,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parents[1]), str(HERE.parents[2] / "tools"), str(HERE.parent)]
+import hpms  # noqa: E402
 import mapcells  # noqa: E402
 import mapdata  # noqa: E402
 import mapfixtures as mf  # noqa: E402
@@ -72,6 +73,10 @@ def roads_file(key, rows):
            "attr.cx": cx, "attr.cy": cy,
            "provenance": np.array(json.dumps({"id": "overture:test", "datasets": []}))}
     return out
+
+
+_NO_HPMS = mock.patch.object(hpms, "ON", False)     # (the US lane counts: a request of their own, test_hpms)
+setUpModule, tearDownModule = _NO_HPMS.start, _NO_HPMS.stop
 
 
 class Week:

@@ -38,6 +38,7 @@ For the OpenStreetMap keys read by the server and weekly data builders, see the
 | Overture Maps vector tiles (the bucket behind the CDN) | `overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com`, `overturemaps-extras-us-west-2.s3.amazonaws.com` | The same tiles, used when the CDN is slower or does not answer. | Only matters while the CDN is down too. | named |
 | Overture Maps file index | `stac.overturemaps.org` | The list of which file holds which part of the world. | The app carries its own copy of the list, which is used instead. | named |
 | OpenStreetMap road details (OSM US Layercake) | `data.openstreetmap.us` | OpenStreetMap's own road tags matched to the roads: lanes, widths, sidewalks, surfaces, speed limits, roads under construction. | Roads keep their width, lane and sidewalk estimates from their class and the land around them. | optional |
+| US lane counts and speed limits (Federal Highway Administration, HPMS 2025) | `geo.dot.gov` | The states' own road inventory: how many lanes a main road has, and its speed limit, where OpenStreetMap does not say. | Those roads keep their estimates. | optional |
 
 ## Terrain heights (elevation)
 

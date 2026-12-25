@@ -366,6 +366,11 @@ POLICIES = {
     # on 2, the user's OK 2026-10-30; no mirror of the file exists)
     "data.openstreetmap.us": HostPolicy(rate=8.0, burst=16.0, max_conc=4, daily_budget=5000, allow_prefetch=True,
                                         offline_ok=True, miss_ttl=None, binary=True, timeout=30.0, optional=True),
+    # The FHWA's yearly road inventory (hpms.py: US lane counts and speed limits the map leaves out): one ArcGIS query
+    # per ~8 km block once, 20-55 kB in 0.4-0.9 s (2026-12-24), kept on disk; optional (the map alone)
+    "geo.dot.gov": HostPolicy(rate=4.0, burst=16.0, max_conc=4, daily_budget=3000, daily_hard=6000,
+                              allow_prefetch=True, offline_ok=True, miss_ttl=None, connect_timeout=4.0, timeout=12.0,
+                              max_attempts=2, max_wait=10.0, optional=True, gzip=True),
     # USGS 3DEP lidar point clouds (roadz.py: the US bridge decks, BNE_LIDAR_DECKS): EPT metadata (kept on disk) and
     # ~0.3 MB LAZ nodes along a cell's bridges once (the decks made from them are kept); optional (the inference)
     # (10 a second, 4 at once held a cold place's decks: Joplin's 158 nodes took 16 s at least; the user, 2026-11-11: "We
@@ -574,6 +579,7 @@ ROLES = {
     "dataforgood-fb-data.s3.amazonaws.com": "the trees; places not visited before have none meanwhile",
     "gis.ngdc.noaa.gov": "sea depths; new coasts get a plain sloping sea floor meanwhile",
     "davidmegginson.github.io": "the airport list; the copy on disk is used meanwhile",
+    "geo.dot.gov": "US lane counts and speed limits where the map has none; estimated meanwhile",
     "data.openstreetmap.us": "road details from OpenStreetMap (lanes, widths, sidewalks); estimated meanwhile",
     "s3-us-west-2.amazonaws.com": "US lidar for bridge deck heights; estimated meanwhile",
     "nvdbapiles.atlas.vegvesen.no": "Norway's measured road, bridge and tunnel heights; estimated meanwhile",

@@ -1,0 +1,176 @@
+"""hpms: US lane counts and limits joined where the map has none (no network)."""
+import json
+import os
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import hpms  # noqa: E402
+import mapcells  # noqa: E402
+import mapgeom as mg  # noqa: E402
+import netfetch  # noqa: E402
+
+LAT, LON = 37.0, -79.88         # Rocky Mount VA
+K = np.array([111320.0 * np.cos(np.radians(LAT)), 111320.0])
+
+
+def ll(*xy):
+    return np.array(xy, float) / K + [LON, LAT]
+
+
+def row(line, lanes, facility=2, mph=None):
+    return {"attributes": {"through_lanes": lanes, "facility_type": facility, "speed_limit": mph},
+            "geometry": {"paths": [line.tolist()]}}
+
+
+class Fetch:
+    def __init__(self, rows, err=None):
+        self.rows, self.err, self.urls = rows, err, []
+
+    def get(self, url, **_k):
+        self.urls.append(url)
+        if self.err:
+            raise self.err
+        return types.SimpleNamespace(body=json.dumps({"features": self.rows}).encode())
+
+
+def roads(lines, classes=None, oneway=(), attrs=None):
+    n = len(lines)
+    f = mg.build("roads", mg.text_column([f"r{i}" for i in range(n)]), [(mg.LINE, [[x]]) for x in lines])
+    f.attrs = {"class": mg.text_column(classes or ["primary"] * n), "subclass": mg.text_column([""] * n),
+               "src_record": mg.text_column([f"w{i + 1}@1" for i in range(n)]), **(attrs or {})}
+    f.rules = {"oneway": mg.rule_table([(i, 1.0, None) for i in oneway], "float")} if oneway else {}
+    return f
+
+
+class HpmsTest(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = d.name
+
+    def src(self, rows, err=None):
+        return hpms.Source(self.dir, Fetch(rows, err))
+
+    def test_fills_what_the_map_leaves_out(self):
+        street, east = ll((0, 0), (300, 0)), ll((0, 400), (300, 400))
+        rows = [row(ll((-50, 4), (350, 4)), 4, mph=35), row(ll((-50, 404), (350, 404)), 4, mph=35),
+                row(ll((150, -200), (150, 600)), 2, mph=25)]           # (a street across both)
+        f = roads([street, east], attrs={"osm_lanes": np.array([np.nan, 2.0]), "osm_maxspeed": np.array([np.nan, 72.4])})
+        self.assertTrue(hpms.apply(self.src(rows), f, {2: {"lanes": 2.0, "maxspeed": 72.4}}))
+        self.assertEqual(f.attrs["osm_lanes"].tolist(), [4.0, 2.0])     # (the map's own count stays)
+        self.assertAlmostEqual(f.attrs["osm_maxspeed"][0], 56.3, delta=0.1)
+        self.assertEqual(f.attrs["osm_maxspeed"][1], 72.4)
+
+    def test_a_guess_from_a_same_named_way_gives_way(self):
+        f = roads([ll((0, 0), (300, 0))], attrs={"osm_lanes": np.array([2.0]), "lane_count": np.array([2.0])})
+        self.assertTrue(hpms.apply(self.src([row(ll((-50, 0), (350, 0)), 4)]), f, {1: {"name": "Pell Avenue"}}))
+        self.assertEqual((f.attrs["osm_lanes"][0], f.attrs["lane_count"][0]), (4.0, 4.0))
+
+    def test_lanes_of_a_row(self):
+        self.assertEqual(hpms.lanes_of(4, 2, True), 2)          # (half of a divided road)
+        self.assertEqual(hpms.lanes_of(3, 1, True), 3)
+        self.assertIsNone(hpms.lanes_of(3, 2, True))
+        self.assertIsNone(hpms.lanes_of(3, 2, False))           # (which side has two?)
+        self.assertIsNone(hpms.lanes_of(4, 1, False))
+        self.assertEqual(hpms.lanes_of(4, 2, False), 4)
+
+    def test_not_a_road_beside_or_across(self):
+        rows = [row(ll((-50, 20), (350, 20)), 4), row(ll((150, -50), (150, 50)), 6)]
+        f = roads([ll((0, 0), (300, 0))])
+        self.assertTrue(hpms.apply(self.src(rows), f, {}))
+        self.assertNotIn("osm_lanes", f.attrs)
+        one = roads([ll((0, 0), (300, 0))], oneway=(0,))        # (a divided road's half finds the line 20 m off)
+        self.assertTrue(hpms.apply(self.src(rows), one, {}))
+        self.assertEqual(one.attrs["osm_lanes"].tolist(), [2.0])
+
+    def test_small_streets_and_other_countries_are_not_asked(self):
+        s = self.src([])
+        self.assertTrue(hpms.apply(s, roads([ll((0, 0), (300, 0))], ["residential"]), {}))
+        self.assertTrue(hpms.apply(s, roads([ll((0, 0), (300, 0)) + [85.0, 12.0]]), {}))
+        self.assertEqual(s.fetcher.urls, [])
+
+    def test_kept_on_disk_and_read_again_when_damaged(self):
+        line = ll((0, 0), (300, 0))
+        s = self.src([row(line, 4)])
+        key = mapcells.cell_of(LAT, LON + 0.001, hpms.ZOOM)
+        got = s.tile(key)
+        again = self.src([])
+        self.assertEqual(again.tile(key).val.tolist(), got.val.tolist())
+        np.testing.assert_array_equal(again.tile(key).seg, got.seg)
+        self.assertEqual(again.fetcher.urls, [])
+        with open(s.path(key), "r+b") as h:
+            h.truncate(30)
+        self.assertEqual(len(self.src([row(line, 4)]).tile(key).seg), 1)
+
+    def test_an_outage_costs_three_tries(self):
+        s = self.src([], netfetch.FetchFailed("503"))
+        f = lambda: roads([ll((0, 0), (300, 0))])
+        self.assertFalse(hpms.apply(s, f(), {}))
+        self.assertFalse(hpms.apply(s, f(), {}))
+        for _ in range(3):
+            self.assertTrue(hpms.apply(s, f(), {}))             # (down: the map alone, and kept)
+        self.assertEqual(len(s.fetcher.urls), 3)
+        s._down_until = 0.0
+        s.fetcher.err, s.fetcher.rows = None, [row(ll((-50, 0), (350, 0)), 4)]
+        g = f()
+        self.assertTrue(hpms.apply(s, g, {}))
+        self.assertEqual(g.attrs["osm_lanes"].tolist(), [4.0])
+
+    def test_a_slow_answer_is_not_waited_for(self):
+        go, s = threading.Event(), self.src([row(ll((-50, 0), (350, 0)), 4)])
+        get = s.fetcher.get
+        s.fetcher.get = lambda url, **k: (go.wait(10), get(url))[1]
+        f = roads([ll((0, 0), (300, 0))])
+        with mock.patch.object(hpms.Source.tiles, "__defaults__", ("demand", 0.05)):
+            self.assertFalse(hpms.apply(s, f, {}))              # (as the map has it, and not kept)
+        self.assertNotIn("osm_lanes", f.attrs)
+        go.set()
+        s._pool.shutdown()
+        s._pool = None
+        self.assertTrue(hpms.apply(s, f, {}))
+        self.assertEqual(f.attrs["osm_lanes"].tolist(), [4.0])
+        self.assertEqual(len(s.fetcher.urls), 1)
+
+    def test_offline_is_no_fault(self):
+        s = self.src([], netfetch.Offline("offline"))
+        for _ in range(5):
+            self.assertTrue(hpms.apply(s, roads([ll((0, 0), (300, 0))]), {}))
+
+    def test_an_error_answer_is_not_kept(self):
+        s = self.src([])
+        s.fetcher.get = lambda url, **k: types.SimpleNamespace(body=b'{"error": {"code": 500}}')
+        key = mapcells.cell_of(LAT, LON, hpms.ZOOM)
+        with self.assertRaises(ValueError):
+            s.tile(key)
+        self.assertFalse(os.path.exists(s.path(key)))
+
+    def test_the_lane_tags_joined_later_win(self):
+        f = roads([ll((0, 0), (300, 0)), ll((0, 400), (300, 400))])
+        self.assertTrue(hpms.apply(self.src([row(ll((-50, y), (350, y)), 4) for y in (0, 400)]), f, {}))
+        f.attrs["osm_lanes_forward"] = mg.text_column(["2", ""])
+        hpms.yield_to(f, f.__dict__["_hpms_lanes"])
+        self.assertTrue(np.isnan(f.attrs["osm_lanes"][0]))
+        self.assertEqual(f.attrs["osm_lanes"][1], 4.0)
+
+    def test_a_short_piece_between_junctions(self):
+        rows = [row(ll((-50, 0), (350, 0)), 4), row(ll((5, -200), (5, 200)), 2)]
+        f = roads([ll((0, 0), (10, 0))])
+        self.assertTrue(hpms.apply(self.src(rows), f, {}))
+        self.assertEqual(f.attrs["osm_lanes"].tolist(), [4.0])
+
+    def test_off(self):
+        s = self.src([row(ll((-50, 0), (350, 0)), 4)])
+        with mock.patch.object(hpms, "ON", False):
+            self.assertTrue(hpms.apply(s, roads([ll((0, 0), (300, 0))]), {}))
+        self.assertEqual(s.fetcher.urls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

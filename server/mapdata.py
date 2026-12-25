@@ -692,6 +692,8 @@ class MapData:
         roadsys.set_water_fn(lambda key: self.cell(key, layers=("water",), kind="demand").layers.get("water"))
         import germanroads              # (Germany's surveyed road widths, lanes and surfaces, fetched on demand)
         germanroads.configure(cache_dir, self.fetcher)
+        import hpms                     # (US lane counts and limits where the map has none, joined with the OSM tags)
+        self.hpms = hpms.Source(self.raw_dir, self.fetcher) if hpms.ON and self.fetcher is not None else None
         import roadz                    # (real road / deck / tunnel heights where a source has them: BNE_ROADZ)
         roadz.install(cache_dir, self.fetcher, self)
         self.lane_tags = railtags.LaneTags(cache_dir, self.fetcher) if railtags.LANES_ON else None   # (markings.py)
@@ -822,6 +824,7 @@ class MapData:
         stamp = self._dec_stamp(layer, str(key))
         if stamp is None:
             return None, {}
+        import hpms
         import lanesections
         import railtags
         ids, sub = arrays.get("ids"), arrays.get("attr.subtype")
@@ -836,7 +839,7 @@ class MapData:
         # (the OSM road tags' build the decode joins: every roads layer, an empty file's too, gets the join's columns)
         vers["osm_tags"] = self.osm_tags_build()
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
-                    roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON]
+                    roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON, hpms.ON]
         try:
             return roadlayercache.key(revisit.code_key(), stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
                                       switches, vers["osm_tags"]), vers
@@ -1130,6 +1133,9 @@ class MapData:
             v["street_edges"] = europewalks.VERSION
         if levelways.ON:
             v["levelways"] = levelways.VERSION
+        import hpms
+        if not hpms.ON:                         # (the US lane counts: keyed only while off)
+            v["hpms"] = False
         if not osmml.ON:                        # (every machine-learned outline kept: keyed only while off)
             v["osm_over_ml"] = False
         v["dem"] = dem_identity()               # (the elevation the plans, facts and tiles are made on: pinned per release)
@@ -1401,6 +1407,8 @@ class MapData:
             # not waited for: the file is Overture's alone, the tags are joined at its decode (_osm_join), which reads
             # the tile this started (or asks for it again)
             osm = self._osm_pool().submit(self._osm_warm, key, kind) if layer == "roads" else None
+            if layer == "roads" and getattr(self, "hpms", None) is not None:
+                self._osm_pool().submit(self._hpms_warm, key, kind)
             feats = fell = None
             if self._pmt(layer) and getattr(self, "bnwt", None) is not None and layer in bnwt.LAYERS:
                 feats, sources = self._bnwt_query(layer, key, kind, bnwt.PMT)
@@ -1588,6 +1596,8 @@ class MapData:
         the run reads no shards."""
         import osmtagshards
         key = _key(key)
+        if getattr(self, "hpms", None) is not None and key.z == mapcells.ZOOM:
+            self._hpms_warm(key, "predownload")         # (its US lane counts with them; without: the map's alone)
         sh = self._osm_shards()
         if sh is None or key.z != mapcells.ZOOM:
             return
@@ -1608,6 +1618,16 @@ class MapData:
             self._osm_tile(key, kind)
         except Exception as e:
             log.debug("osmtags warm %s: %s: %s", key, type(e).__name__, e)
+
+    def _hpms_warm(self, key, kind):
+        """Pool thread (_build): the US lane counts round cell key (hpms.py) read while Overture's cell is fetched, as
+        the tags."""
+        import hpms
+        try:
+            la, lo = _key(key).center()
+            self.hpms.tile(mapcells.cell_of(la, lo, hpms.ZOOM), kind)
+        except Exception as e:
+            log.debug("hpms warm %s: %s: %s", key, type(e).__name__, e)
 
     def osm_tags_build(self, network=True):
         """The OSM road tags' build this run joins into the roads (versions()' "osmtags", so in every key made of the
@@ -1677,6 +1697,8 @@ class MapData:
             if picked:
                 f = mg.concat(f, build(picked))
         osmtags.join(f, tags, geometry)
+        import hpms
+        hpms_ok = hpms.apply(getattr(self, "hpms", None), f, tags, kind)      # (US: lanes and limits OSM leaves out)
         orig = f.lonlat
         if len(f) == n0 and orig is not None:
             # (oneway_joins moves ends in place: a copy of the caller's lonlat, never its arrays, which a mirror's
@@ -1696,7 +1718,7 @@ class MapData:
         f.attrs = {k: f.attrs[k] for k in sorted(f.attrs)}     # (from_arrays' order: a stored file's decode)
         f.rules = {k: f.rules[k] for k in sorted(f.rules)}
         f.__dict__["_osm_built"] = src
-        return f, src == ident, moved
+        return f, src == ident and hpms_ok, moved
 
     def _osm_reach(self, key, kind, f, tags, src):
         """The tags of the ways cell key's roads name (their src_record, the "src_ways" rule's) that its own read left
@@ -2163,6 +2185,7 @@ class MapData:
                         if joinwit.ON:
                             wc = joinwit.begin(key, full=True)
                         f, osm_ok, moved = self._osm_join(key, f, kind, vers.get("osm_tags", _ASK))
+                        hpms_lanes = f.__dict__.pop("_hpms_lanes", None)
                         # (tq557 D3-3: the OSM build joined, in the evidence lanesections' KEPT carries to a split
                         # layer, which loses _osm_built; read by the decision archive's lookup only)
                         import railtags
@@ -2176,6 +2199,9 @@ class MapData:
                     # (the versions the key was made with, where it asked: each asked once a decode, as before)
                     self._rails(key, layer, f, **({"built": vers["rail_tags"]} if "rail_tags" in vers else {}))
                     self._lanes(key, layer, f, **({"built": vers["lane_tags"]} if "lane_tags" in vers else {}))
+                    if layer == "roads" and hpms_lanes:     # (the map's own lane tags win over the US inventory's)
+                        import hpms
+                        hpms.yield_to(f, hpms_lanes)
                 if made and layer == "roads":
                     f = levelways.promote(f, frame)         # (a street mapped as a footway over a level crossing: a road)
                     # (a merged highway's own lane sections as their own pieces, before the bends are rounded:
