@@ -39,6 +39,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - The game's AI Control app keeps what you set there while Autodrive drives: Risk, Route Speed and its Mode, In Lane and Awareness. Every few hundred metres, whenever the car was given its route again, they went back to risk 0.3 and the legal speed. A speed typed without a mode now counts as a top speed. The car still brakes for the destination.
 - Autodrive says so when it cannot start because the car faces against the traffic, and "driving to" has a name again for a plain point on the map. What Autodrive tells you is also written to the game's log now.
 - A car you left parked no longer falls through the ground when you (or, in BeamMP, the player you are watching) drive about 500 m away from it.
+- Reflecting pools and named ornamental lakes hold water: the lake and pools by the Burj Khalifa and the Lincoln Memorial's pool were dry ground.
 - Landmarks shown as a 3D model from 3dmr.eu keep their own colours in BeamMP and after an update. The Burj Khalifa was drawn bright orange.
 - US: main roads get their real number of lanes, and their speed limit, from the government's road inventory where the map does not say. Many four-lane streets were drawn with two.
 - Schools, libraries, hospitals and other public buildings with one or two storeys and a flat roof are no longer drawn as windowless stores with adverts.

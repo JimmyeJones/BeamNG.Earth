@@ -598,6 +598,52 @@ class LakeTest(unittest.TestCase):
             self.assertAlmostEqual(t.z, float(f.geodetic_to_enu(la, lo, 50.0)[2]), places=5)
 
 
+class PoolMapData(FakeMapData):
+    """One 600 m area over ground sloping 20 m along it (LakeDem's third), or a share of that slope."""
+
+    def __init__(self, cls, name, tags, sub="canal"):
+        super().__init__()
+        self.row = cls, name, tags, sub
+
+    def cell(self, key, layers=None, kind="demand"):
+        self.calls += 1
+        la, lo = LAKE_LAT + 2 * D, LAKE_LON
+        cls, name, tags, sub = self.row
+        w = LakeWater([(sub, [(lo, la), (lo + D, la), (lo + D, la + D), (lo, la + D), (lo, la)])], ["b"])
+        w.attrs.update({"class": np.array([cls], object), "name": np.array([name], object),
+                        "tags": np.array([tags], object)})
+        return Cell(w)
+
+
+class RoughDem(LakeDem):
+    def sample(self, lat, lon, zoom, progress=None):        # (8 m of slope: a tower smeared into 30 m data)
+        return 50.0 + (super().sample(lat, lon, zoom) - 50.0) * 0.4
+
+
+class PoolTest(unittest.TestCase):
+    """The Burj Khalifa's lake (named, natural=water, water=drain) and the reflecting pools stood dry (2026-12-23)."""
+
+    def level(self, *row, **kw):
+        sc = seacarve.SeaCarver(PoolMapData(*row, **kw), None, dem=RoughDem())
+        q = np.array([LAKE_LAT + 2.05 * D, LAKE_LAT + 2.5 * D, LAKE_LAT + 2.95 * D])
+        return sc.lake_at(q, np.full(3, LAKE_LON + D / 2))
+
+    def test_a_named_drain_area_and_a_pool_are_level_water(self):
+        for row in (("drain", "Burj Lake", '{"natural": "water", "water": "drain"}'),
+                    ("basin", "Reflecting Pool", '{"natural":"water","water":"basin"}'),
+                    ("reflecting_pool", "", '{"natural":"water","water":"reflecting_pool"}')):
+            lv = self.level(*row)
+            self.assertTrue(np.isfinite(lv).all(), row)     # (its high end too: no dry bank in it)
+            self.assertEqual(len(set(lv.tolist())), 1, row)
+
+    def test_ditches_storm_basins_and_rivers_are_not(self):
+        for row in (("drain", "", '{"natural":"water","water":"drain"}'),
+                    ("drain", "Mill Drain", '{"waterway":"drain"}'),
+                    ("basin", "Basin 4", '{"natural":"water","basin":"detention"}'),
+                    ("water", "Long Water", '{"natural":"water"}', "water")):
+            self.assertTrue(np.isnan(self.level(*row)).all(), row)
+
+
 CAN_LAT, CAN_LON = 39.36, -76.62          # a 40 m wide town canal the DEM does not see (flat 2 m all round),
 CW, CL = 40 / 111320.0, 0.006               # and a polder's lake 2 m under the sea in ground 1.5 m under it
 

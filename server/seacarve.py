@@ -40,7 +40,7 @@ import staging
 
 log = logging.getLogger("earthd.seacarve")
 
-VERSION = 24                # (24: a lake with no level of its own takes no arms; 23: a raised lake's arms (the untagged lakes and the rivers joined to it in its drawdown) at its level, _arms; 20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
+VERSION = 25                # (25: reflecting pools, named drain and basin areas are lakes; 24: a lake with no level of its own takes no arms; 23: a raised lake's arms (the untagged lakes and the rivers joined to it in its drawdown) at its level, _arms; 20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
                             # a v20 raster can hold a neighbour's failed water read as complete (its pool thread's
                             # fault was lost before _waters): every raster built again; 22: a lake at its mapped normal
                             # level, LAKE_ELE, and the water under its covered slips. Only the folder's name reads
@@ -109,6 +109,18 @@ RIVER_FLAT_M = 0.25         # a river whose samples stand more than this above i
 WATER_BANK_M = 1.0          # m: a lake / river pixel whose DEM is higher than its level by more is dry
                             # (outlines that include banks, islands, a floodplain)
 LAKE_SKIP_CLASSES = ("fountain", "swimming_pool", "wastewater", "basin", "drain", "fish_pass")
+# The Burj Khalifa stood by dry sand (the playtest of 2026-12-23, 25.1955, 55.2728): its lake, 600 m across, is mapped
+# natural=water + water=drain with a name (Overture: canal / drain), its gardens' pools water=reflecting_pool
+# (human_made); the Lincoln Memorial's pool, a basin. One of these areas with a name is a lake, one without stays a
+# ditch or a storm basin.
+LAKE_NAMED_CLASSES = ("drain", "basin")
+BASIN_DRY = ("detention", "infiltration")     # (basin=...: dry but after rain)
+LAKE_POOL_CLASSES = ("reflecting_pool",)
+# Built to hold still water, so level whatever the DEM says (30 m data smears the towers beside them into it: -4 to
+# +4 m over the Burj Khalifa's lake): neither LAKE_FLAT_M's test for a river (up to STILL_ROUGH_M) nor the dry banks'
+# (_lake_dry) is theirs, and a pool is one from STILL_MIN_PX.
+STILL_ROUGH_M = 12.0
+STILL_MIN_PX = 20
 LAKE_DEPTH_CAP = 4.0        # m: lakes and ponds (no bathymetry); the slope is DEPTH_SLOPE
 LAKE_MIN_PX = 100           # a lake smaller than this in the 3 x 3 cells' raster (~350 m^2) is left out
 LAKE_FLAT_M = 1.5           # a "lake" whose DEM inside spans more (p10..p90) is not flat (a river): out
@@ -779,7 +791,7 @@ class SeaCarver:
         sea = np.zeros((n, n), bool)
         river = np.zeros((n, n), bool)
         lake = np.full((n, n), -1, np.int32)
-        lake_ids = []
+        lake_ids, still = [], set()     # (still: those built to hold still water)
         lake_tags = {}
         tagged_px = np.zeros((n, n), bool)     # (the lakes with an ele tag: an untagged outline over them is theirs)
         lake_cxy = {}                   # (gid -> its bbox centre: _canon_p50's cell)
@@ -807,6 +819,8 @@ class SeaCarver:
                         gid = str(f.ids[i])
                         if gid not in lake_ids:
                             lake_ids.append(gid)
+                            if str(f.attrs["class"][i]) in LAKE_POOL_CLASSES + LAKE_NAMED_CLASSES:
+                                still.add(gid)
                             tg = f.attrs.get("tags")
                             lake_tags[gid] = str(tg[i]) if tg is not None else ""
                             cxa, cya = f.attrs.get("cx"), f.attrs.get("cy")
@@ -852,7 +866,8 @@ class SeaCarver:
                     river |= m
                     continue
             else:
-                lv = self._lake_level(m, ox, oy, px, wet=sea | river | (lake >= 0), info=info)
+                lv = self._lake_level(m, ox, oy, px, wet=sea | river | (lake >= 0), info=info,
+                                      still=lake_ids[k] in still)
             if lv is None:
                 continue
             if SEA_LO <= lv <= SEA_HI and _touches(m, sea, JOIN_SEA_PX):
@@ -860,7 +875,8 @@ class SeaCarver:
                 continue
             if abs(lv - SEA_E) < 0.01:  # a lake at sea level away from the sea (the Netherlands'): not the sea's
                 lv = SEA_E + LAKE_NOT_SEA_M     # tiles (sea_at), which flooded every town round it (GitHub #8)
-            m &= ~self._lake_dry(m, lv, ox, oy)
+            if lake_ids[k] not in still:
+                m &= ~self._lake_dry(m, lv, ox, oy)
             other = sea | river | ((lake >= 0) & (lake != k))
             if up is None and LAKE_ELE_ON:
                 up = self._ele_level(lake_tags.get(lake_ids[k]), self._p50_for(lake_ids[k], lake_tags, lake_cxy, info))
@@ -1970,15 +1986,24 @@ class SeaCarver:
         inter = f.attrs.get("is_intermittent", np.zeros(len(sub), bool))
         name = f.attrs.get("name", np.full(len(sub), "", object))
         fountain = np.array(["fountain" in str(v).lower() for v in name], bool)
-        ok = np.isin(sub, LAKE_SUBTYPES) & ~np.isin(cls, LAKE_SKIP_CLASSES) & (f.kind == 3) & ~fountain
+        ok = np.isin(sub, LAKE_SUBTYPES) & ~np.isin(cls, LAKE_SKIP_CLASSES)
+        ok |= np.isin(cls, LAKE_POOL_CLASSES)
+        drain = np.flatnonzero(np.isin(cls, LAKE_NAMED_CLASSES))
+        tags = f.attrs.get("tags")
+        if len(drain) and tags is not None:
+            ok[drain] = [bool(str(name[i] or "").strip()) and '"natural":"water"' in t
+                         and not any(f'"basin":"{v}"' in t for v in BASIN_DRY)
+                         for i, t in ((i, str(tags[i]).replace(" ", "")) for i in drain.tolist())]
+        ok &= (f.kind == 3) & ~fountain
         return np.flatnonzero(ok & ~np.asarray(inter, bool))
 
-    def _lake_level(self, m, ox, oy, px, wet=None, info=None):
+    def _lake_level(self, m, ox, oy, px, wet=None, info=None, still=False):
         """The water level of a lake (its pixels m): the median DEM height inside, away from the banks,
         quantised to LEVEL_Q, no higher than the ground round its shore
-        (_shore_ground, away from the other water wet); None if it is too small or not flat (a river, bad data)."""
+        (_shore_ground, away from the other water wet); None if it is too small or not flat (a river, bad data);
+        still: built to hold still water (STILL_ROUGH_M)."""
         cnt = int(m.sum())
-        if cnt < LAKE_MIN_PX:
+        if cnt < (STILL_MIN_PX if still else LAKE_MIN_PX):
             return None
         inner = shore_steps(m, 3) >= 3
         jj, ii = np.nonzero(inner if inner.sum() >= 20 else m)
@@ -1992,7 +2017,7 @@ class SeaCarver:
             log.debug("lake level: %s", ex)
             return None
         p10, p50, p90 = np.percentile(e, [10, 50, 90])
-        if p90 - p10 > LAKE_FLAT_M:
+        if p90 - p10 > (STILL_ROUGH_M if still else LAKE_FLAT_M):
             return None
         if info is not None:
             info["p50"] = float(p50)        # (LAKE_ELE's DEM level: the median, not held under the shore)
