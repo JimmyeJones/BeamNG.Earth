@@ -6,7 +6,6 @@ us distinguish an artificial segment-end transition from a real hill or turn.
 import os
 import tempfile
 import unittest
-import unittest.mock
 
 import numpy as np
 
@@ -130,27 +129,6 @@ class MotorwaySeamTest(unittest.TestCase):
         plans = grading.plan_roads(FRAME, parts, self.raw, ext=ext, cuts=False)
         self.assertAlmostEqual(plans[0].bank[-1], -grading.BANK_E_MAX, delta=1e-5)
         self.assertAlmostEqual(plans[1].bank[0], -grading.BANK_E_MAX, delta=1e-5)
-
-    def test_a_chain_reads_past_a_short_piece(self):
-        # VA 40 near 37.0112,-79.8703: a 16 m piece between two junctions cut its neighbours' smoothing short
-        from test_roads import features, LAT, LON
-        from test_grading import FakeMD
-        import mapcells
-        ranges = ((128., 256.), (256., 272.), (272., 512.))
-        f = features([self.xy(np.arange(a, b + 1, 2.)) for a, b in ranges], ["primary"] * 3)
-        f.lonlat = np.concatenate([self.ll(np.arange(a, b + 1, 2.)) for a, b in ranges])
-        specs = roads.road_specs(f)
-        parts = [(roads.ground_parts(f, i)[0], specs[i]) for i in range(3)]
-        reach = 3.0 * grading.profile_sigma(specs[0]) + grading.PROFILE_STEP
-
-        def length(hops):
-            g = grading._Planner(FRAME, FakeMD(f), self.raw)
-            g._chain_cands(mapcells.cell_of(LAT, LON), f, specs)
-            with unittest.mock.patch.object(grading, "CHAIN_HOPS", hops):
-                line = g._extensions(parts, [str(fid) for fid in f.ids])[0][1]
-            return float(np.hypot(*np.diff(line, axis=0).T).sum())
-        self.assertAlmostEqual(length(1), 16.0, delta=0.5)
-        self.assertAlmostEqual(length(12), reach, delta=0.5)
 
     def test_terrain_follow_overlap_keeps_collision_heights(self):
         parts, _ = self.plans()

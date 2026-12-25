@@ -547,23 +547,6 @@ class AbutmentTest(unittest.TestCase):
         up = np.where(d < 40.0, 276.0 + 0.32 * d, 288.8 + 0.2 * (d - 40.0))     # no gentle road at the top: a hillside
         self.assertLess(grading.fill_abutment(up, False)[0], 284.1)
 
-    def test_a_carriageway_beginning_beside_its_road_gives_way_to_it(self):
-        def plan(x, y, z, rank, width):
-            p = grading.Plan(np.c_[x, y].astype(float), np.asarray(z, float), width / 2 + 1.0, road_half=width / 2)
-            p.rank = rank
-            return p
-        x = np.arange(0.0, 81.0, 2.0)
-        main = roads.Spec(15.2, "paved", False, "primary")
-        way = roads.Spec(8.3, "paved", False, "motorway")
-        a = plan(-x[::-1], 0 * x, 0.05 * -x[::-1], 114, 15.2)       # the two-way road, ending at the node
-        b = plan(x, 0 * x + 3.3, 0.05 * x, 118, 8.3)                # the one-way road from beside it, higher ranked
-        got = grading.beside_feet([("a", a), ("b", b)], [main, way])
-        self.assertEqual(got, {1: (118, {0: 113})})
-        far = plan(x, 0 * x + 9.0, 0.05 * x, 118, 8.3)              # past the road's own carriageway
-        self.assertEqual(grading.beside_feet([("a", a), ("b", far)], [main, way]), {})
-        over = plan(x, 0 * x + 3.3, 2.0 + 0.05 * x, 118, 8.3)       # at another level
-        self.assertEqual(grading.beside_feet([("a", a), ("b", over)], [main, way]), {})
-
     def test_fill_sees_past_a_junction_by_the_bridge(self):
         # Kurna - Tuhala over Tallinna ringtee (59.3364 N 24.8239 E, GitHub #684): the map splits the road onto the
         # bridge at a junction 16 m before it. That piece alone had too few samples for the embankment's grade, its

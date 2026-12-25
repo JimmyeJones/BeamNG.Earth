@@ -42,8 +42,6 @@ What changed in each release of BeamNG.Earth, newest first.
 - Reflecting pools and named ornamental lakes hold water: the lake and pools by the Burj Khalifa and the Lincoln Memorial's pool were dry ground.
 - Landmarks shown as a 3D model from 3dmr.eu keep their own colours in BeamMP and after an update. The Burj Khalifa was drawn bright orange.
 - Bridges the map draws shorter than their river: the road no longer dives down the bank to a deck metres too low (VA 122: 15-18 % and a fold at the deck, now under 5 %).
-- Main roads cut into short pieces at junctions are smoothed as one road, and a one-way carriageway leaving a two-way road no longer
-  dents it (VA 40 by Rocky Mount: a hump at the start of the divided road).
 - Very fast aircraft: the map's origin follows them again.
 - US: main roads get their real number of lanes, and their speed limit, from the government's road inventory where the map does not say. Many four-lane streets were drawn with two.
 - Schools, libraries, hospitals and other public buildings with one or two storeys and a flat roof are no longer drawn as windowless stores with adverts.

@@ -1628,8 +1628,9 @@ class WindowsListeningTest(unittest.TestCase):
 
     def test_not_windows_asks_by_connecting(self):
         self.assertIsNone(bmplaunch.windows_listening(4444) if not bmplaunch.IS_WIN else None)
-        with mock.patch.object(bmplaunch.socket, "create_connection", side_effect=OSError):
-            self.assertFalse(bmplaunch.listening(4444))
+        with mock.patch.object(bmplaunch, "IS_WIN", False), \
+                mock.patch.object(bmplaunch.socket, "create_connection", side_effect=OSError):
+            self.assertFalse(bmplaunch.listening(4444))     # (whatever listens on this machine: a real BeamMP-Launcher)
 
 
 class StartOrderTest(unittest.TestCase):
