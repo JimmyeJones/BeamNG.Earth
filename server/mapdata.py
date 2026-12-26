@@ -87,6 +87,7 @@ import rangeread
 import revisit
 import revisitpack
 import levelways
+import roadjogs
 import roadsmooth
 import staging
 import xproc
@@ -840,7 +841,7 @@ class MapData:
         # (the OSM road tags' build the decode joins: every roads layer, an empty file's too, gets the join's columns)
         vers["osm_tags"] = self.osm_tags_build()
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
-                    roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON, hpms.ON]
+                    roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON, hpms.ON, roadjogs.ON]
         try:
             return roadlayercache.key(revisit.code_key(), stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
                                       switches, vers["osm_tags"]), vers
@@ -1139,6 +1140,8 @@ class MapData:
             v["hpms"] = False
         if lotfill.KEEP:                        # (the filler roads across parking lots kept: keyed only then)
             v["lot_fill"] = True
+        if not roadjogs.ON:                     # (the jogs at driveways kept: the same)
+            v["road_jogs"] = False
         if not osmml.ON:                        # (every machine-learned outline kept: keyed only while off)
             v["osm_over_ml"] = False
         v["dem"] = dem_identity()               # (the elevation the plans, facts and tiles are made on: pinned per release)
@@ -2212,6 +2215,7 @@ class MapData:
                     ctx, bad = [], []
                     f = self._lane_sections(key, layer, kind, frame, f, ctx, bad)
                     osm_ok = osm_ok and not bad
+                    f = roadjogs.apply(f, frame, _key(key).bounds())    # (no jogs at driveways: roadjogs.py)
                     f = roadsmooth.smooth(f, frame)         # (bends as arcs, not corners: roadsmooth.py)
                     f.__dict__["_bnge_ctx"] = tuple(ctx)    # (tq557 D3 S4: the lane-section context read, for the archive)
                     if v0 is not None and _joins(self.versions()) != _joins(v0):

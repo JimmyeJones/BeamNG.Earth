@@ -4798,7 +4798,8 @@ def _road_specs(feats, urban_fn, left_hand, towns=None, divided=True):
     out = franceroads.adjust_specs(feats, de)
     if european:
         out = _eu_street_pass(feats, out, d["frontage"], surveyed, urban_fn)
-    return out
+    import evenrings            # (a roundabout's pieces as one ring)
+    return evenrings.adjust_specs(feats, out)
 
 
 # A named service way is a street (Middle School Road in Rocky Mount, VA: OSM highway=service with a name, a TIGER
