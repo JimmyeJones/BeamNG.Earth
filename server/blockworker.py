@@ -1697,7 +1697,18 @@ class _NavBand:
 def navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph, rules):
     """earthd.Server.build_navgraph here (a road-tile process): the AI road graph around (x, y) written to out_dir;
     returns (vfs path, nodes, edges), in a road process (in the server's interpreter it cost 13 s of its CPU in a
-    4-minute drive, 2026-10-20). Past NAV_GRADED_M the ground is graded only under cells planned already."""
+    4-minute drive, 2026-10-20). Past NAV_GRADED_M the ground is graded only under cells planned already.
+    In a build scope of its own, as a road tile's: a cell's specs made short of something (the lidar not in yet, the
+    lane counts' service down) are handed on only inside a build (roads._build_get). With none open every road of the
+    graph made its cell's specs again: 20-25 s a graph instead of 0.3-2 s, the same graph; on US 220 at 130 mph the AI
+    ran out of road and stood for 2 min 38 s (2026-12-26). The graph itself is kept nowhere."""
+    import revisit
+    return revisit.scoped_call(_navgraph, aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph,
+                               rules)[0]
+
+
+def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph, rules):
+    """navgraph's making."""
     import navgraph as navgraphmod
     _pin_zoom(zoom)
     import mapcells

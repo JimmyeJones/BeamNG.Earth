@@ -2,13 +2,18 @@
 #1407: with BNE_TERRAIN_BUMPS on, the band planned every cell of the graph's 2.2 km window)."""
 import os
 import sys
+import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import blockworker  # noqa: E402
+import earthd  # noqa: E402
 import geodesy  # noqa: E402
+import revisit  # noqa: E402
+import roads  # noqa: E402
 
 
 class FakeGrader:
@@ -36,6 +41,68 @@ class NavBandTest(unittest.TestCase):
         g = FakeGrader()
         blockworker._NavBand(g, frame, 0.0, 0.0).road_band(la, lo, 12.0)
         self.assertEqual(g.calls, [(2, False)])
+
+
+class NavScopeTest(unittest.TestCase):
+    """The AI graph is made in a build scope: what a cell's roads made short is handed on inside it. Without one every
+    road made its cell's specs again, 20-25 s a graph, and Autodrive stood for want of road (US 220, 2026-12-26)."""
+
+    def test_short_specs_are_not_made_for_every_road(self):
+        made, seen = [], []
+        layer = {}
+
+        def specs():
+            made.append(1)
+            revisit.fault(here=True)        # (what they need is not there: they are never kept)
+            return ["spec"]
+
+        def graph(*a):
+            f0 = revisit.thread_faults()
+            for _ in range(50):
+                got, whole = roads._build_made(layer, "_road_specs", specs)
+                self.assertEqual((got, whole), (["spec"], False))
+            seen.append((revisit.outermost(), revisit.thread_faults() - f0))
+            return "path", 1, 1
+        with mock.patch.object(blockworker, "_navgraph", graph):
+            self.assertEqual(blockworker.navgraph(*range(12)), ("path", 1, 1))
+        self.assertLessEqual(len(made), 2)
+        self.assertIsNotNone(seen[0][0])
+        self.assertGreaterEqual(seen[0][1], 50, "each read says its fault again")
+        self.assertIsNone(revisit.outermost(), "the scope ends with the graph")
+        blockworker_made = len(made)
+        roads._build_made(layer, "_road_specs", specs)
+        self.assertEqual(len(made), blockworker_made + 1, "not kept past the build")
+
+
+class NavFirstTest(unittest.TestCase):
+    """Connection.nav_first: the next graph goes before the waiting road tiles only when the car is about to run out."""
+
+    def first(self, x, v, centre=(0.0, 0.0), aid=1):
+        c = types.SimpleNamespace(focus=(x, 0.0), vel=(v, 0.0), nav=types.SimpleNamespace(aid=aid, centre=centre))
+        return earthd.Connection.nav_first(c, 1)
+
+    def test_when(self):
+        self.assertFalse(self.first(-100.0, 25.0), "ordinary driving: its turn")
+        self.assertTrue(self.first(-100.0, 58.0), "130 mph: 21 s of road left")
+        self.assertTrue(self.first(950.0, 0.0), "standing at the end of the graph")
+        self.assertTrue(self.first(3000.0, 0.0), "out of it")
+        self.assertFalse(self.first(0.0, 58.0, centre=None), "no graph yet: the road tiles first")
+        self.assertFalse(self.first(0.0, 58.0, aid=2), "a new anchor's first graph")
+
+    def test_submitted_first(self):
+        calls = []
+        pool = types.SimpleNamespace(submit=lambda *a: calls.append("submit") or fut,
+                                     submit_first=lambda *a: calls.append("first") or fut)
+        fut = types.SimpleNamespace(result=lambda: ("/x/navgraph_1_1.json", 1, 1))
+        anchor = types.SimpleNamespace(lat=37.0, lon=-79.9, zooms=[16], frame=geodesy.EnuFrame(37.0, -79.9))
+        s = types.SimpleNamespace(anchors={1: anchor}, mapdata=object(), road_pool=pool, airports_db=None, dej_on=False,
+                                  out_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-such-folder"),
+                                  vfs_dir="/x", left_hand=lambda a: False, mph=lambda a: True)
+        with mock.patch.object(earthd.navgraphmod, "country_at", lambda *a: "US"), \
+                mock.patch.object(earthd, "_borders", lambda s_: False):
+            earthd.Server.build_navgraph(s, 1, 0.0, 0.0, 1)
+            earthd.Server.build_navgraph(s, 1, 0.0, 0.0, 2, first=True)
+        self.assertEqual(calls, ["submit", "first"])
 
 
 if __name__ == "__main__":

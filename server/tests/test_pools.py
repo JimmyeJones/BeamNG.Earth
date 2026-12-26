@@ -2627,6 +2627,24 @@ class LocalSlotsTest(unittest.TestCase):
         finally:
             p.shutdown()
 
+    def test_first_goes_before_the_waiting(self):
+        """submit_first: before every job waiting, not only the low ones; the classed pools keep their lanes' order."""
+        import smallorder
+        for make, want in ((pools.SlotPool, ["first", "a", "b"]), (smallorder.ClassedSlotPool, ["a", "b", "first"])):
+            p = make(None, "test", 1, mp_context=SPAWN)
+            try:
+                got = []
+                with p._queue_cv:
+                    futs = []
+                    for name, submit in (("a", p.submit), ("b", p.submit), ("first", p.submit_first)):
+                        f = submit(abs, -1)
+                        f.add_done_callback(lambda _f, n=name: got.append(n))
+                        futs.append(f)
+                self.assertEqual([f.result(timeout=60) for f in futs], [1, 1, 1])
+                self.assertEqual(got, want)
+            finally:
+                p.shutdown()
+
     def test_one_slot_replaced_alone(self):
         """The memory watchdog replaces one slot: a job given to it before still finishes there, its next job runs in a
         new process, and the other slot keeps its own."""
