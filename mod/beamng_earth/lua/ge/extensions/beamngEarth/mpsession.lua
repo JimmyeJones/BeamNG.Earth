@@ -6,7 +6,8 @@
 --     heading (others(): the world map's arrows); the cars of a
 --     player whose anchor is not known (no BeamNG.Earth, or not heard yet) are deactivated here: they would stand in
 --     the wrong place;
---   - bngeGoTo { lat, lon }: on joining, a teleport to where the others are.
+--   - bngeGoTo { lat, lon }: on joining, a teleport to where the others are; later the host's, as often as it likes;
+--   - bngeTogether: the players' own trips to each other and together (mptogether.lua).
 -- Damage: BeamMP sends parts that break off (break groups) but not dents; its own full-damage message (nodesVE.getNodes:
 -- every node and beam, applied on the other players' copies by its nodesGE) is never sent. This sends our own cars'
 -- damage on BeamMP's full-damage path (nodesGE.sendNodes), as only the beams broken or bent (DAMAGE_VE: tens of KB for
@@ -23,6 +24,7 @@
 -- BeamMP's files are not changed: its client events, its own functions, and mpanchor's wrap of positionGE.handle.
 local M = {}
 local i18n = require('beamngEarth/i18n')
+local together = require('beamngEarth/mptogether')
 
 M.PROTO = 2                 -- as the plugin's G.PROTO
 -- (shared world building, commented out 2026-10-27 (off since 2026-10-23; the user: not coming back for a while))
@@ -46,7 +48,6 @@ M.GROUND_WAIT_S = 20
 -- its own. Off the block when FLOAT_OUT_M from its edge or beyond, on it again FLOAT_IN_M inside (gravity back).
 M.FLOAT_OUT_M = 32
 M.FLOAT_IN_M = 96
-M.GOTO_OFFSET_M = 12        -- a joining player lands this far from the one it goes to (not on top of it)
 M.DAMAGE_STEP = 50          -- (the game's damage figure, map.objects[id].damage)
 M.DAMAGE_SETTLE_S = 2
 M.DAMAGE_NEAR_M = 2000      -- a player this near sees our cars' damage (sendDamage)
@@ -66,7 +67,8 @@ local waitGround = {}       -- game vehicle id -> { x, y, since }: to come back 
 local floating = {}         -- game vehicle id -> true: floating here (off our block, gravity off)
 local poseIn, hideIn = 0, 0
 local joined = false        -- BeamMP joined and no pose sent yet: the first pose asks for the meeting place
-local wentTo = false        -- the session's one bngeGoTo done
+local wentTo = false        -- a bngeGoTo came this session: the join's, if right after the first pose (joinedAt)
+local joinedAt = nil        -- clock of the first pose
 local camPlaced = false     -- the free camera put on the ground once (BeamMP joins without a car)
 local lastPlayers = -1      -- (the log: the player count as last logged)
 local stats = { anchors = 0, go = 0, poses = 0, converged = 0, peers = 0 }
@@ -518,6 +520,7 @@ local function onConfig(data)
   local ok, d = pcall(jsonDecode, data)
   if not ok or type(d) ~= 'table' then return end
   M.applyServerSky(d)
+  together.onConfig(d)
 end
 
 -- The server's time and weather (its plugin's G.TIME / G.WEATHER, in bngeConfig): { time = { hours, speed, epoch } or
@@ -585,15 +588,14 @@ local function onGoTo(data)
   local c = core()
   stats.go = stats.go + 1
   if test.late and testClock < M.TEST_LATE_S then lateGoTo = data; return end
-  if wentTo or not ok or type(d) ~= 'table' or not c then return end
+  if not ok or type(d) ~= 'table' or not c then return end
   local lat, lon = require('beamngEarth/mpanchor').coordinates(d.lat, d.lon)
   if not lat then return end
+  -- (the plugin sends a join's once; it goes at once, over the level start's own teleport. Any other is the host's: it
+  -- waits for what is under way)
+  local fresh = not wentTo and joinedAt ~= nil and clock - joinedAt < together.JOIN_S
   wentTo = true
-  -- beside the other player, not on it (12 m east)
-  lon = lon + M.GOTO_OFFSET_M / (111320 * math.max(0.01, math.cos(math.rad(lat))))
-  lon = (lon + 180) % 360 - 180
-  log('I', 'beamngEarth', string.format('BeamMP: to the other players at %.5f, %.5f', lat, lon))
-  c.teleport(lat, lon, nil, { record = false })
+  together.fromServer(lat, lon, fresh)
 end
 
 onGoToRef = onGoTo
@@ -634,6 +636,7 @@ end
 -- come here.
 function M.onTeleport()
   camPlaced = true
+  together.onTeleport()
 end
 M.placeCamera = placeCamera     -- (tests)
 
@@ -643,7 +646,7 @@ M.SUPPORT = 'BeamNG.Earth on BeamMP: for help join the TGForever Discord, https:
   .. 'not like a normal BeamNG mod: if something is not working, it is almost certainly a BeamNG.Earth problem, not a '
   .. 'BeamMP one, so please do not contact the BeamMP team or open BeamMP support tickets about it.'
 function M.onPostJoin()
-  joined, wentTo, camPlaced = true, false, false
+  joined, wentTo, joinedAt, camPlaced = true, false, nil, false
   anchors = {}
   log('I', 'beamngEarth', M.SUPPORT)
 end
@@ -988,6 +991,7 @@ function M.update(dt, anchor, player)
     -- AddEventHandler('bngePeers', onPeers, 'beamngEarth')     -- (shared world building, commented out)
     AddEventHandler('bngeConfig', onConfig, 'beamngEarth')
     AddEventHandler('bngeWeather', onWeather, 'beamngEarth')
+    AddEventHandler('bngeTogether', together.onEvent, 'beamngEarth')
     handlers = true
   end
   local mpanchor = require('beamngEarth/mpanchor')
@@ -998,6 +1002,7 @@ function M.update(dt, anchor, player)
   stepMorphs()
   t = mk('mp:nodes', t)
   clock = clock + (dt or 0)
+  together.update(dt)
   statusIn = statusIn - (dt or 0)
   if statusIn <= 0 then
     statusIn = M.STATUS_S
@@ -1117,9 +1122,10 @@ function M.update(dt, anchor, player)
     TriggerServerEvent('bngePose', jsonEncode({ v = M.PROTO, aLat = anchor.lat, aLon = anchor.lon, lat = lat,
       lon = lon, joined = joined, h = h and math.floor(h * 10 + 0.5) / 10 or nil,
       sc = shareInfo and shareInfo.code or nil, sw = shareInfo and shareInfo.weight or nil,
-      rel = M.ownRelease() }))     -- (our map data's release: the others are told on another)
+      rel = M.ownRelease(),        -- (our map data's release: the others are told on another)
+      tg = 1 }))                   -- (this mod can be asked to come along: mptogether.lua)
     stats.poses = stats.poses + 1
-    if joined then log('I', 'beamngEarth', string.format('BeamMP: first pose sent (%.5f, %.5f)', lat, lon)) end
+    if joined then log('I', 'beamngEarth', string.format('BeamMP: first pose sent (%.5f, %.5f)', lat, lon)) joinedAt = clock end
     joined = false
   end
   t = mk('mp:pose', t)
@@ -1277,6 +1283,8 @@ end
 
 -- The session's end (BeamMP left, the level's end): the deactivated cars back on, everything forgotten.
 function M.reset()
+  together.reset()
+  joinedAt = nil
   shareInfo = nil             -- (asked again in the next session)
   M._releasesNoted = nil
   for gid in pairs(deactivated) do
@@ -1314,6 +1322,19 @@ function M.others()
   end
   table.sort(out, function(x, y) if x.name ~= y.name then return x.name < y.name end return x.pid < y.pid end)
   return out
+end
+
+-- Our own player id as in others() (mptogether.lua); nil unknown.
+M.me = myPid
+
+-- Is another player's car within m of (x, y) of our frame? (carplace.lua: a trip's spot on the road)
+function M.carNear(x, y, m)
+  for gid in pairs(remoteOwners()) do
+    local veh = not deactivated[gid] and vehicle(gid)
+    local p = veh and veh:getPosition()
+    if p and (p.x - x) ^ 2 + (p.y - y) ^ 2 < m * m then return true end
+  end
+  return false
 end
 
 -- (tests, the dev tools)

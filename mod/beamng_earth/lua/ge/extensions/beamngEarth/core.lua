@@ -2552,6 +2552,15 @@ end
 -- The player's car set in the lane beside it when it was put, or picked, where it cannot drive off from (carplace.lua).
 -- Every frame of the world; nothing without a car waiting to be judged.
 M._carplace = require('beamngEarth/carplace')
+-- carplace.decide's group: the players who came here together (st.group), in this frame; nil: alone.
+function M._groupHere()
+  local g = st.group
+  if not g or not st.anchor then return nil end
+  local x, y = st.anchor:geodeticToEnu(g.lat, g.lon, 0)
+  return { x = x, y = y, k = g.k, n = g.n, taken = function(px, py)
+    return mpsession.carNear(px, py, M._carplace.TAKEN_M)
+  end }
+end
 function M._vehId(veh) return veh and veh.getId and veh:getId() or nil end
 function M._carPlace(dt)
   local cp = M._carplace
@@ -2573,7 +2582,9 @@ function M._carPlace(dt)
     return navgraph.appliedFor(st.anchorId) and roads.settledFor(st.anchorId, x, y)
       and roads.readyAround(st.anchorId, x, y, cp.TILES_M)
   end }, function()
-    return { gps = gps, nodes = map.getMap().nodes, rightHandDrive = (navgraph.rules or {}).rightHandDrive, wetAt = gps.wetAt,
+    local group = M._groupHere()
+    st.group = nil           -- (this placement's only)
+    return { group = group, gps = gps, nodes = map.getMap().nodes, rightHandDrive = (navgraph.rules or {}).rightHandDrive, wetAt = gps.wetAt,
       ray = function(x, y, z, dx, dy, dz, len) return castRayStatic(vec3(x, y, z), vec3(dx, dy, dz), len) end }
   end, function(s, half)
     spawn.safeTeleport(veh, vec3(s.x, s.y, s.z + math.abs(half.z) + 0.3), quatFromDir(vec3(s.dx, s.dy, 0), vec3(0, 0, 1)),
@@ -2613,7 +2624,7 @@ function M._deckPlace(dt)
       ray = function(x, y, z, len) return ray(x, y, z, 0, 0, -1, len) end,
       lane = function(x, y, z)
         if not veh then return nil end
-        return (cp.decide(x, y, z, hx, hy, math.abs(half.x), math.abs(half.y), true, { gps = gps, nodes = nodes, ray = ray,
+        return (cp.decide(x, y, z, hx, hy, math.abs(half.x), math.abs(half.y), true, { gps = gps, nodes = nodes, ray = ray, group = M._groupHere(),
           rightHandDrive = (navgraph.rules or {}).rightHandDrive }))
       end }
   end, function(s)
@@ -4373,7 +4384,8 @@ end
 
 -- kind: 'teleport' (M.teleport) or 'start' (the level start's), for the recent places list; 'tool'
 -- (M.teleport with opts.record == false: test tools like tools/benchmark.lua) is not recorded
-teleportTo = function(lat, lon, name, kind, heading)
+-- group (mptogether.lua): one of several players going to (group.lat, group.lon) together, on spot group.k (n players)
+teleportTo = function(lat, lon, name, kind, heading, group)
   pcall(M._psum.mod.teleport)
   st.startHeading, st.headingFor = nil, nil   -- (only "Where you left off" sets the car's heading: the start's, below)
   lat, lon = tonumber(lat), tonumber(lon)
@@ -4403,6 +4415,7 @@ teleportTo = function(lat, lon, name, kind, heading)
   st.placeSnapped = place ~= nil and not (okA and adLat)
   st.teleportRetry, st.teleportLost = nil, nil       -- (a new teleport replaces a failed one's retry)
   st.placeByTool = kind == 'tool'      -- (test tools: the car stays on the exact spot, M._carPlace)
+  st.group = group
   if requestAnchor(aLat, aLon, 'teleport', cx, cy, place) then
     -- (degrees clockwise from true north) for this request only: taken when its anchor commits (commitTeleport), so a
     -- placement before that (the level start's flat ground) or another request never uses it (Codex on 2ffc2fcc)
@@ -4452,11 +4465,14 @@ function M.rebaseTo(lat, lon, purpose)
 end
 
 -- name (optional): the place's name for the recent places (places.lua; the settings page's Go);
--- opts (optional): { record = false } keeps it out of the recent places (test tools)
+-- opts (optional): { record = false } keeps it out of the recent places (test tools); heading, group: teleportTo's
 -- (tests: the level start's own teleport, with the heading "Where you left off" saved)
 function M._teleportTo(...) return teleportTo(...) end
 function M.teleport(lat, lon, name, opts)
   local kind = (type(opts) == 'table' and opts.record == false) and 'tool' or 'teleport'
+  if type(opts) == 'table' and (opts.heading or opts.group) then
+    return teleportTo(lat, lon, name, kind, opts.heading, opts.group)
+  end
   return teleportTo(lat, lon, name, kind)
 end
 

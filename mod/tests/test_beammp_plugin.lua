@@ -208,4 +208,41 @@ G.players, G.hostWeather = {}, nil
 T.check(G.weatherHost(G.players) == nil, 'no one on: no host')
 G.TIME, G.TIME_SPEED, G.WEATHER = 'real', 0, 'real'
 
+-- the plugin inside BeamMP (its events stubbed): players travelling together, from the chat line to the question and the
+-- answer; the line is hidden from the others (return 1), other chat is not (test_mptogether.lua has the rest)
+do
+  local out, events, said, wire = {}, {}, {}, {}
+  local realPrint = print
+  print = function() end
+  MP = { RegisterEvent = function(e, f) events[e] = f end, CreateEventTimer = function() end, GetPlayerName = function(p) return 'P' .. p end,
+    TriggerClientEvent = function(p, e, d) out[#out + 1] = { p, e, d } end, SendChatMessage = function(p, m) said[#said + 1] = { p, m } end,
+    Set = function() end, Settings = { Private = 1 } }
+  Util = { JsonEncode = function(t) wire[#wire + 1] = t return tostring(#wire) end, JsonDecode = function(s) return wire[tonumber(s)] or error('bad') end }
+  FS = { ListFiles = function() return {} end, ListDirectories = function() return {} end, CreateDirectory = function() end }
+  local P = dofile(dir .. '/../../beammp/Server/BeamNGEarth/main.lua')
+  P.fs.write = function() return true end
+  print = realPrint
+  local function client(pid, t) _G[events.bngeTogether](pid, Util.JsonEncode(t)) end
+  local function got(pid, t)
+    for i = #out, 1, -1 do
+      local d = out[i][2] == 'bngeTogether' and out[i][1] == pid and wire[tonumber(out[i][3])]
+      if d and d.t == t then return d end
+    end
+  end
+  for pid = 0, 1 do
+    _G[events.bngePose](pid, Util.JsonEncode({ v = P.PROTO, aLat = 40 + pid, aLon = 10, lat = 40 + pid, lon = 10, tg = 1 }))
+  end
+  T.check(_G[events.onChatMessage](0, 'P0', 'hello /bring') == nil, 'chat: an ordinary line passes')
+  T.check(_G[events.onChatMessage](0, 'P0', ' /bring Burj Khalifa') == 1, 'chat: ours is hidden')
+  T.check(got(0, 'find') and got(0, 'find').q == 'Burj Khalifa' and got(0, 'find').bring == true, 'chat: looked up by the player\'s game')
+  client(0, { t = 'bring', lat = 25.2, lon = 55.27, name = 'Burj Khalifa' })
+  T.check(got(1, 'ask') and got(1, 'ask').who == 'P0' and got(0, 'asked').n == 1 and not got(0, 'ask'), 'the other player is asked')
+  T.check(_G[events.onChatMessage](1, 'P1', '/yes') == 1 and got(1, 'go').lat == 25.2 and got(0, 'said').yes == true, 'a yes: go')
+  T.check(_G[events.onChatMessage](1, 'P1', '/goto') == 1 and #said == 1 and said[1][1] == 1, 'chat: how to use it, to the one who asks')
+  _G[events.bngeTogether](0, ('x'):rep(5000))
+  _G[events.bngeTogether](0, 'not json')
+  BNGE_tick()
+  MP, Util, FS = nil, nil, nil
+end
+
 T.done('test_beammp_plugin')

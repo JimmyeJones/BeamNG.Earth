@@ -250,6 +250,8 @@
             <span class="panel-sub">{{ t('map.otherPlayers') }}</span>
             <button class="map-btn small" :disabled="!otherList.length" @click="showAllPlayers"
                     :title="t('map.zoomOutToShowEveryone')">{{ t('map.showAll') }}</button>
+            <button v-if="state.canBring" class="map-btn small" :disabled="!otherList.length || !!state.cannotGo" @click="bringToMe"
+                    :title="t('map.bringHelp')">{{ t('map.bringToMe') }}</button>
           </div>
           <div v-for="p in playerRows" :key="p.pid" class="panel-item">
             <div class="item-text" @click="followPlayer(p)" :title="t('map.followOnTheMap')">
@@ -259,6 +261,7 @@
             <div class="item-btns">
               <button class="map-btn small" :class="{ on: follow === p.pid }" @click="followPlayer(p)"
                       :title="follow === p.pid ? t('map.stopFollowing') : t('map.followHelp')">{{ follow === p.pid ? t('map.followActive') : t('map.followAction') }}</button>
+              <button class="map-btn small" :disabled="!!state.cannotGo" @click="goToPlayer(p)" :title="t('map.goToPlayerHelp')">{{ t('map.go') }}</button>
               <button class="map-btn small" @click="gpsToPlayer(p)" :title="t('map.routeToPlayerTooltip')">{{ t('map.routeToPlayer') }}</button>
             </div>
           </div>
@@ -334,6 +337,7 @@
     <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <div class="ctx-where">{{ fmtLatLon(ctx.lat, ctx.lon) }}</div>
       <div class="ctx-item" :class="{ disabled: !!state.cannotGo }" @click="ctxTeleport">{{ t('map.teleportHere') }}</div>
+      <div v-if="state.canBring && otherList.length" class="ctx-item" :class="{ disabled: !!state.cannotGo }" @click="ctxBring" :title="t('map.bringHelp')">{{ t('map.bringHere') }}</div>
       <div class="ctx-item" @click="ctxGps">{{ t('map.setGPSDestination') }}</div>
       <div v-if="state.gps" class="ctx-item" @click="ctxStop">{{ t('map.stops.addHere') }}</div>
       <div class="ctx-item" @click="ctxNearest">{{ t('map.nearestStationFromHere') }}</div>
@@ -1084,6 +1088,16 @@ function followPlayer(o) {
   glide = null
   view.value = { lat: o.lat, lon: o.lon, z: Math.max(view.value.z, 12) }
 }
+// Go to a player (teleport beside them), everyone asked to come to us or to a point (Lua: mptogether.lua; each player
+// decides): the game says what comes of it, a failure shows here
+function together(script) {
+  engineLua(`beamngEarth_settings and beamngEarth_settings.${script} or nil`, r => {
+    if (r && r.ok) { closePlayers(); if (!embedded) close() }
+    else showToast((r && r.error) || translatedNotice("map.teleportUnavailable"))
+  })
+}
+function goToPlayer(o) { if (!state.value.cannotGo) together(`uiGoToPlayer(${luaStr(o.pid)})`) }
+function bringToMe() { if (!state.value.cannotGo) together("uiBring()") }
 // Their positions come every 2 s (mpsession.POSE_S, the plugin's TICK_MS): the view glides to each, at an even speed
 // over that time, so a moving player (drawn at the centre: otherMarkers) moves on smoothly rather than in jumps; a jump
 // farther than the view (a teleport) is shown at once. Each glide frame is a pan's work, only while following a player
@@ -2025,7 +2039,7 @@ function onContext(ev) {
   const p = localXY(ev)
   const v = view.value
   const ll = mm.fromScreen(p.x, p.y, v.lat, v.lon, v.z, w.value, h.value)
-  ctx.value = { x: Math.min(p.x, w.value - 210), y: Math.min(p.y, h.value - 250), lat: ll.lat, lon: ll.lon }
+  ctx.value = { x: Math.min(p.x, w.value - 210), y: Math.min(p.y, h.value - 280), lat: ll.lat, lon: ll.lon }
 }
 function closeCtx() { ctx.value = null }
 // picked from the right-click menu: straight away (a second "Teleport here?" with the same choices was one click too
@@ -2039,6 +2053,12 @@ function ctxTeleport() {
   const c = ctx.value
   closeCtx()
   teleportNow(c.lat, c.lon, "")
+}
+function ctxBring() {
+  if (!ctx.value || state.value.cannotGo) return
+  const c = ctx.value
+  closeCtx()
+  together(`uiBring(${luaNum(c.lat)}, ${luaNum(c.lon)})`)
 }
 function ctxSave() {
   if (!ctx.value) return
