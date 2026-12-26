@@ -1910,7 +1910,8 @@ class DoorTest(unittest.TestCase):
         a, d = np.array([0.0, 20.0]), np.array([1.0, 0.0])         # a 12 m house front 20 m from a road at y = 0
         rows = bld._front_fence(type("S", (), {"seed": 0.3})(), a, d, 12.0, 0.5, np.array([-100.0, 0.0]),
                                 np.array([300.0, 0.0]), 300.0 ** 2, 4.0, 1.5, False)
-        self.assertTrue(rows)
+        self.assertEqual(len(rows), 2)
+        self.assertAlmostEqual(rows[1][1] - rows[0][1], bld.FENCE_SEG_M + 2 * bld.FENCE_GATE_M, places=1, msg="from the gate on")
         for g, x, y, z, yaw, sc, h, r in rows:
             self.assertEqual(g, bld.G_FENCE)
             self.assertAlmostEqual(y, 4.0 + bld.FENCE_BACK_M, places=2)
@@ -1919,6 +1920,34 @@ class DoorTest(unittest.TestCase):
         self.assertEqual(bld._front_fence(type("S", (), {"seed": 0.3})(), np.array([0.0, 8.0]), d, 12.0, 0.5,
                                           np.array([-100.0, 0.0]), np.array([300.0, 0.0]), 300.0 ** 2, 4.0, 1.5,
                                           False), [], "no fence without a front yard")
+
+    def test_fence_panels_follow_the_ground(self):
+        def fence(*xs, yard=0.5):
+            return [[bld.G_FENCE, x, 0.0, 9.0, 0.0, 1.0, 1.3, yard] for x in xs]
+        def slope(xy):
+            return 0.1 * xy[:, 0]
+        s = bld.FENCE_SEG_M
+        props = [["door", 0, 0, 0, 0, 1, 2.2, 0]] + fence(s / 2, 1.5 * s, 2.5 * s)
+        from guardrails import GROUPS
+        piece, post = GROUPS.index("fence"), GROUPS.index("fence_post")
+        got = bld.fence_panels(props, slope)
+        self.assertEqual([r[0] for r in props], ["door"])
+        pieces, posts = [r for r in got if r[0] == piece], [r for r in got if r[0] == post]
+        self.assertEqual([len(r) for r in got], [17] * 4)
+        for r, x in zip(pieces, (0.0, s, 2 * s)):
+            self.assertAlmostEqual(r[1], x, places=1)          # (the model's origin: its first post)
+            self.assertAlmostEqual(r[3], 0.1 * x, places=2)
+            m = np.array(r[8:]).reshape(3, 3)
+            np.testing.assert_allclose(m @ m.T, np.eye(3), atol=1e-4)
+            self.assertAlmostEqual(np.linalg.det(m), 1.0, places=3)
+            self.assertAlmostEqual(m[0][2] / m[0][0], 0.1, places=3)
+        self.assertEqual(len(posts), 1)                         # one open end without a post of its own
+        self.assertAlmostEqual(posts[0][1], 3 * s, places=1)
+        self.assertEqual(len([r for r in bld.fence_panels(fence(0.0, 20.0), slope) if r[0] == post]), 2)
+        self.assertEqual(bld.fence_panels(fence(0.0), slope), [], "no piece alone in a yard")
+        self.assertEqual(bld.fence_panels(fence(0.0, 20.0), lambda xy: 0.5 * xy[:, 0]), [], "none on a bank")
+        drive = {"n": [[0.0, -9.0, 0.0], [0.0, 9.0, 0.0]], "w": 3.2}
+        self.assertEqual(sum(r[0] == piece for r in bld.fence_panels(fence(0.0, s, 2 * s), slope, [drive])), 2)
 
     def test_front_fence_keeps_off_other_roads(self):
         """A corner house: its fence along the front road stops short of the side street (GitHub #105)."""

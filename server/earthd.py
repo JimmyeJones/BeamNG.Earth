@@ -4287,6 +4287,9 @@ class Server:
             self.country(anchor), tx, ty, wide)
         for finish in roadside_jobs:
             finish(guardrail_rows, [(np.asarray(ch['n']), ch['w'] / 2) for ch in drives if 'n' in ch and 'w' in ch])
+        if props:       # (the yard fences, laid on the drawn ground)
+            guardrail_rows = guardrail_rows + buildingsmod.fence_panels(
+                props, lambda xy: roadmeshmod.drawn_ground(anchor.frame, drawn, xy, self.anchor_q(anchor)), drives)
         import roadsys
         mesh = roadmeshmod.build(anchor.frame, chunks, elev, (x0, y0, 0.0),
                                  DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,

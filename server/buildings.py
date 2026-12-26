@@ -7041,19 +7041,27 @@ def _wall_sign(spec, a, d, Le, out, gmax):
              round(h, 2), 0.0]]
 
 
-G_FENCE = "fence"           # trees.lua: East Coast USA's low wooden fence (eca_bld_wood_fence_c, 5.4 m, along x)
-FENCE_SEG_M = 5.4
+G_FENCE = "fence"           # trees.lua: East Coast USA's low wooden fence (eca_bld_wood_fence_c, along x from its origin)
+G_FENCE_POST = "fence_post"  # ... and the post its last piece lacks (eca_bld_wood_fence_b_end)
+FENCE_SEG_M = 4.9           # m from piece to piece: its posts at 0 and 2.45 m, its rails on to 5.2 m (the next piece's post)
 FENCE_SHARE = 0.3           # detached houses with a fence along the front of their yard (hashed)
 FENCE_BACK_M = 3.2          # m from the road's edge (the back of the sidewalk)
 FENCE_MIN_YARD_M = 2.5      # the front yard at least this deep between the fence and the house
 FENCE_CLEAR_M = 2.0         # m every piece keeps from any road's edge (a house on a bend or a corner: its fence ran
                             # along one road out across another, GitHub #105 Falcon Drive, Coquitlam)
+FENCE_WIDER_M = 4.0         # m the fence is wider than the house, about (whole pieces)
+FENCE_GATE_M = 1.2          # m either side of the path to the door left open
+FENCE_DRIVE_M = 0.6         # m beside a driveway left open
+FENCE_SINK_M = 0.15         # the ground may lie this far under a piece's posts (they go 0.2 m down)
+FENCE_BEND_M = 0.6          # a piece whose middle would be this far under or over the ground is left out
+FENCE_STEEP = 0.35          # ... and one on a slope steeper than this
 
 
 def _front_fence(spec, a, d, Le, f, A, D, L2, half, z, driveway, roads=None):
-    """Prop rows of a fence along the front of a house's yard, parallel to the road at the back of the sidewalk,
-    a little wider than the house, with gaps for the path to the door and the driveway. roads: (starts (n, 2), ends
-    (n, 2), half widths (n,)) of the roads near: no piece within FENCE_CLEAR_M of their edges."""
+    """Prop rows (a piece's middle, its yard's number last) of a fence along the front of a house's yard, parallel to the
+    road at the back of the sidewalk, a little wider than the house, its pieces starting at the gaps for the path to the
+    door and the driveway. roads: (starts (n, 2), ends (n, 2), half widths (n,)) of the roads near: no piece within
+    FENCE_CLEAR_M of their edges. fence_panels lays them on the ground."""
     mid = a + d * (Le / 2)
     t = float(np.clip(((mid - A) * D).sum() / L2, 0, 1))
     q = A + t * D
@@ -7065,25 +7073,92 @@ def _front_fence(spec, a, d, Le, f, A, D, L2, half, z, driveway, roads=None):
     dr = D / math.sqrt(L2)
     centre = q + nv * (half + FENCE_BACK_M)
     yaw = round(math.degrees(dmath.atan2(dr[1], dr[0])) % 360.0, 1)
-    gaps = [float(dnp.matmul(a + d * (Le * f) - centre, dr))]                          # the path to the door
+    gaps = [(float(dnp.matmul(a + d * (Le * f) - centre, dr)), FENCE_GATE_M)]                   # the path to the door
     if driveway:
-        gaps.append(float(dnp.matmul(a + d * (Le * (0.82 if f <= 0.5 else 0.18)) - centre, dr)))
-    n = max(1, int(math.ceil((Le + 3.0) / FENCE_SEG_M)))
+        gaps.append((float(dnp.matmul(a + d * (Le * (0.82 if f <= 0.5 else 0.18)) - centre, dr)),
+                     DRIVEWAY_W / 2 + FENCE_DRIVE_M))
+    w = (Le + FENCE_WIDER_M) / 2
+    at, spans = -w, []                  # the stretches between the gaps: (from, to, laid from its far end)
+    for g, r in sorted(gaps):
+        spans.append((at, g - r, True))
+        at = max(at, g + r)
+    spans.append((at, w, False))
     rows = []
-    for k in range(n):
-        sk = (k - (n - 1) / 2) * FENCE_SEG_M
-        if any(abs(sk - g) < FENCE_SEG_M / 2 + 0.6 for g in gaps):
+    yard = round(_hash01(spec.seed, "fr"), 3)
+    for lo, hi, back in spans:
+        # (an outer stretch to the nearest whole piece, one between two gaps never into them)
+        n = int((hi - lo) / FENCE_SEG_M + (0.5 if lo == -w or hi == w else 0.0))
+        for k in range(n):
+            sk = hi - (k + 0.5) * FENCE_SEG_M if back else lo + (k + 0.5) * FENCE_SEG_M
+            p = centre + dr * sk
+            if roads is not None and len(roads[0]):
+                ends = np.array([p - dr * (FENCE_SEG_M / 2), p, p + dr * (FENCE_SEG_M / 2)])
+                fast.require(0, "points_near_segments")
+                if np.asarray(fast._ef.points_near_segments(ends, np.ascontiguousarray(roads[0], np.float64),
+                                                            np.ascontiguousarray(roads[1], np.float64),
+                                                            np.asarray(roads[2], np.float64) + FENCE_CLEAR_M)).any():
+                    continue
+            rows.append([G_FENCE, round(float(p[0]), 2), round(float(p[1]), 2), round(float(z), 2), yaw, 1.0, 1.3, yard])
+    return rows
+
+
+def _over_drive(p0, p1, drives):
+    """Does the piece p0-p1 stand on a driveway or beside it (FENCE_DRIVE_M)? drives: chunks with nodes n and width w."""
+    pts = p0 + (p1 - p0) * np.linspace(0.0, 1.0, 11)[:, None]
+    for ch in drives:
+        n = np.asarray(ch["n"], np.float64)[:, :2] if ch.get("n") is not None and "w" in ch else ()
+        reach = ch["w"] / 2 + FENCE_DRIVE_M - 0.05 if len(n) >= 2 else 0.0
+        if len(n) < 2 or (n.max(0) < pts.min(0) - reach).any() or (n.min(0) > pts.max(0) + reach).any():
             continue
-        p = centre + dr * sk
-        if roads is not None and len(roads[0]):
-            ends = np.array([p - dr * (FENCE_SEG_M / 2), p, p + dr * (FENCE_SEG_M / 2)])
-            fast.require(0, "points_near_segments")
-            if np.asarray(fast._ef.points_near_segments(ends, np.ascontiguousarray(roads[0], np.float64),
-                                                        np.ascontiguousarray(roads[1], np.float64),
-                                                        np.asarray(roads[2], np.float64) + FENCE_CLEAR_M)).any():
-                continue
-        rows.append([G_FENCE, round(float(p[0]), 2), round(float(p[1]), 2), round(float(z), 2), yaw, 1.0, 1.3,
-                     round(_hash01(spec.seed, "fr", k), 3)])
+        for q0, q1 in zip(n[:-1], n[1:]):
+            e = q1 - q0
+            t = np.clip(((pts - q0) * e).sum(1) / max(float((e * e).sum()), 1e-9), 0.0, 1.0)
+            if (dnp.hypot(*(pts - q0 - t[:, None] * e).T) < reach).any():
+                return True
+    return False
+
+
+def fence_panels(props, ground, drives=()):
+    """The yard fences' rows taken out of props (_front_fence's, in place) and returned as Forest rows with a basis
+    (guardrails' layout): every piece from its first post along the ground under its two ends, so a row follows the
+    slope and its pieces meet, with a post at each open end (three reports of a floating fence, 2026-12-23: every
+    piece stood at the house's one height, 2.5 m along from its place, and a row's last rails ended in the air). A piece
+    on a driveway, over a hollow or on a bank is left out, and so is a yard's only piece. ground((n, 2)) -> (n,) m."""
+    fence = [r for r in props if r[0] == G_FENCE]
+    if not fence:
+        return []
+    from guardrails import GROUPS               # (those rows name their group by its number)
+    piece, post = GROUPS.index(G_FENCE), GROUPS.index(G_FENCE_POST)
+    props[:] = [r for r in props if r[0] != G_FENCE]
+    c = np.array([[r[1], r[2]] for r in fence], np.float64)
+    u = np.array([[dmath.cos(math.radians(r[4])), dmath.sin(math.radians(r[4]))] for r in fence], np.float64)
+    p0, p1 = c - u * (FENCE_SEG_M / 2), c + u * (FENCE_SEG_M / 2)
+    z0, zm, z1 = np.asarray(ground(np.concatenate([p0, c, p1])), np.float64).reshape(3, -1)
+    with np.errstate(invalid="ignore"):
+        ok = (np.abs((z0 + z1) / 2 - zm) <= FENCE_BEND_M) & (np.abs(z1 - z0) <= FENCE_STEEP * FENCE_SEG_M)
+    keep = [i for i in np.flatnonzero(ok).tolist() if not _over_drive(p0[i], p1[i], drives)]
+    yards = {}
+    for i in keep:
+        yards.setdefault((fence[i][7], fence[i][4]), []).append(i)
+    rows = []
+    for idx in yards.values():
+        if len(idx) < 2:
+            continue
+        for i in idx:
+            low = max(0.0, (z0[i] + z1[i]) / 2 - zm[i] - FENCE_SINK_M)      # (its middle post down to the ground)
+            rise = float(z1[i] - z0[i])
+            run = float(math.sqrt(FENCE_SEG_M * FENCE_SEG_M + rise * rise))
+            h, v = FENCE_SEG_M / run, rise / run
+            ux, uy = float(u[i][0]), float(u[i][1])
+            rows.append([piece, round(float(p0[i][0]), 2), round(float(p0[i][1]), 2), round(float(z0[i] - low), 2),
+                         fence[i][4], 1.0, 1.3, fence[i][7],
+                         *(round(x, 5) for x in (ux * h, uy * h, v, -uy, ux, 0.0, -ux * v, -uy * v, h))])
+        # a post where no piece goes on: at the far end always (the model has none there); the near end's is its own
+        for i in idx:
+            if not any(float(dnp.hypot(*(p0[j] - p1[i]))) < 0.2 for j in idx if j != i):
+                rows.append([post, round(float(p1[i][0]), 2), round(float(p1[i][1]), 2),
+                             round(float(z1[i]) - 0.1, 2), fence[i][4], 1.0, 1.4, fence[i][7],
+                             *(round(float(x), 5) for x in (u[i][0], u[i][1], 0.0, -u[i][1], u[i][0], 0.0, 0.0, 0.0, 1.0))])
     return rows
 
 

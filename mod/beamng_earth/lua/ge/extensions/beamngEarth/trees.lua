@@ -44,7 +44,7 @@ M.FAR_ONLY = { conifer_clump = true, deciduous_clump = true, oak_west_clump = tr
 M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, desert_shrub = 250, rock = 400, desert_rock = 400, slope_rock = 400, cliff = 1500, pylon = 1500, hvpole = 1000, gantry = 800, sub_breaker = 400, sub_mast = 1000, sub_support = 300,
   sub_transformer = 500, sub_fence = 200, lamplens = 800, high_mast_light = 800, fr_lantern_light = 800, fr_wood_pole = 800, eu_wood_pole = 800, fr_lantern = 500, fr_j1 = 300, fr_j3 = 300, fr_j6 = 300, fr_j4_l = 400, fr_j4_r = 400, fr_signpost = 500, lampglow = 6000, rrcross = 300, rrcross_eu = 300, rrflash = 400,
   rrflash_eu = 400, rrgate = 400, rrgate_l = 400, rrgate_eu = 400, rrgate_eu_l = 400, rrbuffer = 400, rrwalk = 250, catmast = 700, catmast_eu = 700, catpost = 700, catpost_eu = 700, door = 120, hydrant = 200, bin = 200, bench = 200, bench_metal = 200, polelamp = 400,
-  stop = 300, giveway = 300, signal = 500, signal_left = 500, fence = 150, wallsign_logistics = 800, wallsign_rentabox = 800, wallsign_lemon = 800, wallsign_turboburger = 500,
+  stop = 300, giveway = 300, signal = 500, signal_left = 500, fence = 150, fence_post = 150, wallsign_logistics = 800, wallsign_rentabox = 800, wallsign_lemon = 800, wallsign_turboburger = 500,
   speed30 = 300, speed40 = 300, speed50 = 300, speed60 = 300, speed70 = 300, guardrail = 4000, guardrail_start = 4000, guardrail_end = 4000,
   guardrail_back = 4000, guardrail_back_start = 4000, guardrail_back_end = 4000 }
 -- The caps the readers use (the row pass, addTile's quick-reject radius, the band list, keepupMissing): the setting
@@ -327,8 +327,9 @@ M.CATALOG = {
   signal_left = { { '/temp/beamngEarth/shapes/s_trafficlight_boom_left_v1', 9.4 } },
   stop = { { '/levels/east_coast_usa/art/shapes/signs_usa/sign_stop', 3.0 } },
   giveway = { { '/art/shapes/garage_and_dealership/Clutter/italy_traf_sign_give_way', 3.0 } },
-  -- a low wooden yard fence, 5.4 m along its x (server buildings._front_fence)
+  -- a low wooden yard fence, along its x from its origin, a piece each 4.9 m, and its end post (server buildings.fence_panels)
   fence = { { ECA .. 'buildings/eca_bld_wood_fence_c', 1.3 } },
+  fence_post = { { ECA .. 'buildings/eca_bld_wood_fence_b_end', 0.9 } },
   -- company signs on big boxes, warehouses and restaurants (server buildings._wall_sign; West Coast USA's firms)
   wallsign_logistics = { { WCA .. 'objects/sign_logistics', 5.8 } }, wallsign_rentabox = { { WCA .. 'objects/sign_rentabox', 5.7 } },
   wallsign_lemon = { { WCA .. 'objects/sign_lemon', 3.6 } }, wallsign_turboburger = { { WCA .. 'objects/sign_turboburger', 2.4 } },
@@ -783,7 +784,7 @@ M.PROP_CLASS = {
   shrub = 'shrub', desert_shrub = 'shrub', creosote = 'shrub', fr_hedge = 'shrub', fr_fence_hedge = 'shrub',
   nz_shrub_north = 'shrub', nz_shrub_south = 'shrub',      -- (capped from their first tile on: M.NZ_CAPS)
   door = 'door',
-  fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
+  fence = 'furniture', fence_post = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
   hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
   recyclebin = 'furniture', picnictable = 'furniture', picnicgrill = 'furniture', busshelter = 'furniture',
   busshelter_it = 'furniture', busshelter_jri = 'furniture', busshelter_wcu = 'furniture',

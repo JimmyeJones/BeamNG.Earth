@@ -2589,6 +2589,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     mark("medians")
     for finish in roadside_jobs:
         finish(guardrail_rows, [(np.asarray(ch['n']), ch['w'] / 2) for ch in drives if 'n' in ch and 'w' in ch])
+    if props:           # (the yard fences, laid on the drawn ground)
+        guardrail_rows = guardrail_rows + buildingsmod.fence_panels(
+            props, lambda xy: roadmeshmod.drawn_ground(frame, drawn, xy, q), drives)
     mark("roadside_signs")
     _piers, _beams = bridges.piers_in(box), bridges.beams_in(box)
     if _bridge_fps:
