@@ -37,6 +37,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- In deserts, the ground on top of underpass portals and behind retaining walls is sand, no longer a strip of green grass.
 - While the US lane-count service is down, new places load faster: every ten minutes all of the server's processes asked it again and the roads waited for them, 20 seconds or more. Now one asks in the background, and the roads go on without it until it answers.
 - Autodrive and the GPS no longer stop working for up to 40 seconds after a teleport to a far place: they looked up the last place's roads in the emptied road map, an error every second until the new roads came.
 - Autodrive should no longer stop in the middle of a road it is driving for the first time, waiting for the road network ahead. While height or lane data was still missing, preparing that network took 20-25 s for each stretch, and on US 220 in Virginia at 130 mph the car stood for over two and a half minutes. It now takes about 0.3-2 s for most stretches in tests outside the game (about 8 s for the first one in a new place), and near the end of the known roads it goes ahead of other road work. The GPS arrows and the minimap use the same network. Not yet tested in the game.

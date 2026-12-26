@@ -189,6 +189,33 @@
     "groundType": "GRASS",
     "translucent": false
   },
+  "bne_tunnel_sand": {
+    "name": "bne_tunnel_sand",
+    "mapTo": "bne_tunnel_sand",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "e426f7d4-38cc-5cbc-93d3-f453b74f2384",
+    "Stages": [
+      {
+        "baseColorMap": "/assets/materials/terrain/sand/t_sand/t_sand_b.png",
+        "normalMap": "/assets/materials/terrain/sand/t_sand/t_sand_nm.png",
+        "roughnessMap": "/assets/materials/terrain/sand/t_sand/t_sand_r.png",
+        "ambientOcclusionMap": "/assets/materials/terrain/sand/t_sand/t_sand_ao.png",
+        "metallicFactor": 0,
+        "baseColorFactor": [
+          1.87,
+          1.56,
+          1.16,
+          1
+        ]
+      },
+      {},
+      {},
+      {}
+    ],
+    "groundType": "SAND",
+    "translucent": false
+  },
   "bne_highway_concrete": {
     "name": "bne_highway_concrete",
     "mapTo": "bne_highway_concrete",

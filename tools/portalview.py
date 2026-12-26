@@ -21,7 +21,7 @@ SQUARE = 1.0
 MAT_RGB = {         # the materials' flat colours here
     "terrain": (96, 112, 70), "rock": (118, 112, 104), "road": (62, 62, 66), "hole": (0, 0, 0),
     "bne_tunnel_inner": (70, 70, 72), "bne_tunnel_light": (255, 244, 200), "bne_tunnel_stone": (128, 122, 112),
-    "bne_tunnel_stone_in": (84, 80, 74), "bne_tunnel_soil": (88, 108, 62), "bne_wall_scree": (120, 114, 104),
+    "bne_tunnel_stone_in": (84, 80, 74), "bne_tunnel_soil": (88, 108, 62), "bne_tunnel_sand": (196, 178, 148), "bne_wall_scree": (120, 114, 104),
     "bne_portal_rock": (104, 98, 92), "bne_portal_rail": (60, 64, 70),
 }
 CONCRETE = (170, 168, 162)

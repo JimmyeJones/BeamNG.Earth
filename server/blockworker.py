@@ -2615,7 +2615,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         rwalls = rwalls + fences.stone_walls(frame, infra_fn, box, elev, roads=near_roads)
     except Exception as ex:
         log.warning("stone walls: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
-    P.tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls)
+    _la, _lo, _ = frame.enu_to_geodetic(x0, y0, 0.0)
+    P.tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls, sandy=roadmeshmod.sandy_at(_la, _lo))
     mark("tunnel_mesh")
     from cliffsettings import SETTINGS as cliff_settings
     P.cliff = None

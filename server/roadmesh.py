@@ -3964,6 +3964,7 @@ PORTAL_COLLAR = "bne_portal_collar"   # a portal's collar round the opening: fai
 TUNNEL_SOIL = "bne_tunnel_soil"     # grass on the ground over the masonry: a retaining wall's top behind its coping,
                                     # a low arch's top (stone slabs on the grass, the user 2026-10-17: "blend the
                                     # stone and terrain better")
+TUNNEL_SAND = "bne_tunnel_sand"     # ... in a desert (sandy_at): the grass lay as a green carpet in Dubai's sand
 WALL_SCREE = "bne_wall_scree"       # ... a mountain pass road's: rocky ground (the terrain's bngEarthGroundRock detail)
 SCREE_UV_M = 2.0           # m per repeat of the scree (bngEarthGroundRock's detail size)
 SOIL_UV_M = 1.0            # m per repeat of the grass (the terrain's detail texture: bngEarthGroundGrass, size 1)
@@ -4116,7 +4117,13 @@ def _retaining_walls(walls, origin, P, T, UV, M, nv):
     return nv
 
 
-def tunnel(chunks, origin, walls=()):
+def sandy_at(lat, lon):
+    """Is the open ground at (lat, lon) a desert's: a hot or cold desert climate (Koppen BWh, BWk)?"""
+    import climate
+    return climate.koppen_at(float(lat), float(lon)) in (4, 5)
+
+
+def tunnel(chunks, origin, walls=(), sandy=False):
     """The tunnels of a tile as one colliding mesh: around every "tunnel" chunk (its road surface: a deck, deck()
     makes its slab) a tube of concrete (TUNNEL_SIDE) faced inwards: shoulders, walls and a vault TUNNEL_H over the
     floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. (positions,
@@ -4292,7 +4299,7 @@ def tunnel(chunks, origin, walls=()):
                                LOW_CAP_M if cap_m is None else min(LOW_CAP_M, float(cap_m)), 2 if stone else 0)
         if c.get("joins"):
             nv = _join_tubes(c, P, T, UV, M, t0, p0, nv0, floors, mid, u, z, sec, scale, th, mat, origin)
-    allm = [TUNNEL_SIDE, TUNNEL_LIGHT, TUNNEL_STONE, TUNNEL_STONE_IN, TUNNEL_SOIL, TUNNEL_INNER, WALL_SCREE,
+    allm = [TUNNEL_SIDE, TUNNEL_LIGHT, TUNNEL_STONE, TUNNEL_STONE_IN, TUNNEL_SAND if sandy else TUNNEL_SOIL, TUNNEL_INNER, WALL_SCREE,
             PORTAL_COLLAR]
     Tall = np.concatenate(T)
     Mall = np.concatenate([np.full(len(t), m, np.int64) for t, m in zip(T, M)]) if M else np.zeros(len(Tall), np.int64)
