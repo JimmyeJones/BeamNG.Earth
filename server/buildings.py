@@ -28,6 +28,7 @@ import osmml
 import nycmassing
 import osmcolours
 import osmyears
+import radiodishes
 import ships
 import staging
 import francehouses
@@ -2605,6 +2606,32 @@ def power_ring(x, y, d, n=16):
                      y + d / 2 * np.array([dmath.sin(float(t)) for t in a])], 1)
 
 
+DISH_CORNERS = 12           # corners of a radio telescope's round base (its Spec's ring)
+
+
+def _dish_items(frame, x0, y0, x1, y1, elev, tile, own=None, min_size=None):
+    """[(Spec, gmin, gmax)] of the radio telescopes (radiodishes.in_tile) whose middle is the tile's, on the ground
+    under their base; not one on a building's roof. min_size: tile_buildings'."""
+    out = []
+    for t in tile.dishes:
+        mine = own.owns(t.x, t.y) if own is not None else (x0 <= t.x < x1 and y0 <= t.y < y1)
+        if t.roof or not bool(np.all(mine)):
+            continue
+        if min_size is not None and t.h < min_size[0] and math.pi / 4.0 * t.d * t.d < min_size[1]:
+            continue
+        ring = power_ring(t.x - x0, t.y - y0, 2.0 * radiodishes.base_radius(t.d), DISH_CORNERS)[:-1]
+        up = _ground_up(frame, x0, y0, elev, [ring])[0]
+        if not np.isfinite(up).all():
+            continue
+        spec = Spec(ring=ring, floors=1, floor_h=t.h, height=t.h, roof="flat", roof_mat=POWER_LOOK, facade=POWER_LOOK,
+                    band=None, shop=False, plain=True, seed=f"dish:{t.osm}", min_h=0.0, wall=None, windows=False,
+                    steeple=False, porch=False, cls=radiodishes.CLS, deck=False, pitch=None,
+                    pp=radiodishes.shape(t.d, t.h, t.lat) + (t.x - x0, t.y - y0))
+        spec.gring = up
+        out.append((spec, float(up.min()), float(up.max())))
+    return out
+
+
 def drawn_ring(spec):
     """The footprint its walls are drawn on: a pitched roof's house is its oriented box (build); its door, steps and
     porch go on these walls (on the map's outline they stood off a box wall at an angle, or inside it, only the
@@ -3858,6 +3885,9 @@ def build(specs_and_ground, lite=False):
         if spec.cls in POWER_CLASSES:
             _power_shell(m, spec, gmin, mat_idx, lite)
             continue
+        if spec.cls == radiodishes.CLS:
+            radiodishes.build(m, spec, gmin, gmax, MATERIALS.index(MARBLE), SKY_UV, lite)
+            continue
         if spec.cls in CANOPY_CLASSES and not spec.deck and (spec.min_h or 0.0) <= 0.5:
             _canopy(m, spec, gmin, gmax, mat_idx[spec.roof_mat], mat_idx[spec.facade], lite)
             continue
@@ -3961,6 +3991,9 @@ def collision_mesh(specs_and_ground):
             continue
         if spec.cls == landmarks.LANDMARK:      # (its legs and decks: walked and driven under)
             landmarks.collision(m, spec, gmin, tok)
+            continue
+        if spec.cls == radiodishes.CLS:         # (its base, legs and dish: driven between the legs)
+            radiodishes.build(m, spec, gmin, gmax, tok[0], zero, lite=True)
             continue
         if spec.cls in CANOPY_CLASSES and not spec.deck and (spec.min_h or 0.0) <= 0.5:   # (driven under)
             _canopy(m, spec, gmin, gmax, tok, tok)
@@ -5168,7 +5201,7 @@ ROAD_CLEAR_SKIP_SUB = ("driveway", "parking_aisle", "drive-through")    # (a gar
 # of 282 and 679 m2, 4.0 and 4.9 m from the track's centre line, stood on its asphalt). Only the clearance: a raceway
 # is still not a road that lifts a building over it (THROUGH_CLASSES).
 ROAD_CLEAR_CLASSES = THROUGH_CLASSES | {"service", "raceway"}
-ROAD_CLEAR_SKIP_CLS = CANOPY_CLASSES | BRIDGE_CLASSES | {"ship", "toll_booth", landmarks.LANDMARK}
+ROAD_CLEAR_SKIP_CLS = CANOPY_CLASSES | BRIDGE_CLASSES | {"ship", "toll_booth", landmarks.LANDMARK, radiodishes.CLS}
 
 
 def carriageway_segments(frame, road_layers, x0, y0, size=256.0, margin=60.0, urban_fn=None, widths=None,
@@ -5944,7 +5977,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, aprons=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None, structures=None, lidar=None, pois=None, open_floors=None):
+                   colours=None, structures=None, lidar=None, pois=None, open_floors=None, dishes=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -5964,7 +5997,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     years by way (a building's _year, its parts' too: era, tower_era). colours: osmcolours.Fetch, OSM's colours by way
     or relation, a building's or a part's facade_color / roof_color where Overture's is empty. lidar: bldlidar.Lazy,
     the height of a footprint the map gives neither height nor floors (lidar_wants), from the US lidar where it has one.
-    pois: bldpois.tile_classes' {building id: (class, places)}: an unclassed footprint takes its places' class."""
+    pois: bldpois.tile_classes' {building id: (class, places)}: an unclassed footprint takes its places' class.
+    dishes: the radio telescopes reaching the tile (radiodishes.Tile; None: the index's)."""
     year_idx = years.years() if years is not None else None
     col_idx = osmcolours.Index(colours.colours()) if colours is not None else None
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
@@ -5981,6 +6015,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         tunnels_xy = RoadLines(tunnels_xy)          # (a plain list of lines: no widths, ROAD_PASSAGE_W)
     # (the mapped chimneys: those OSM maps as buildings by their way, the others drawn after the loop)
     pp_records, pp_free = _power_structures(frame, x0, y0, x1, y1, structures)
+    # (the radio telescopes, never drawn as the buildings some are mapped as: after the loop)
+    if dishes is None:
+        dishes = radiodishes.in_tile(frame, x0, y0, x1, y1)
     rings, attrs, looks, mins = [], [], [], []
     nb_pools = []                       # (neighbour_tops' pool: nb_pool's of each layer)
     for f in layers:
@@ -6053,6 +6090,12 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 turbines = turbine_points(frame, x0, y0, x1, y1)
             if turbines and turbine_base(e, n, turbines):
                 continue                # (a turbine's base: TURBINE_BASE_M2)
+            if dishes.records and a.get("src_record") is not None \
+                    and str(a["src_record"][i]).split("@", 1)[0] in dishes.records:
+                continue                # (a radio telescope mapped as a building: _dish_items)
+            if dishes.dishes and dishes.covers(np.stack([e, n], 1), "src_dataset" in a
+                                               and str(a["src_dataset"][i]) != "OpenStreetMap"):
+                continue                # (the outline of its base, or the one a photo's model gave it)
             at = {k: (a[k][i] if k in a else None) for k in
                   ("class", "subtype", "height", "num_floors", "min_height", "roof_shape", "roof_height", "name",
                    "facade_material", "facade_color", "roof_material", "roof_color", "roof_orientation",
@@ -6322,7 +6365,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 looks.append(None)
                 mins.append(mh)
     if not rings:
-        return []
+        return _dish_items(frame, x0, y0, x1, y1, elev, dishes, own, min_size)
     # a quay structure alongside a moored ship: a low deck (its scanned height is the ship's flank). The ship may be
     # the next tile's: those are looked for only when this tile has water and a long thin candidate
     piers = [k_ for k_, (r, at) in enumerate(zip(rings, attrs)) if not at.get("ship") and not at.get("ml")
@@ -6345,7 +6388,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 rings, attrs = [rings[k_] for k_ in keep], [attrs[k_] for k_ in keep]
                 looks, mins = [looks[k_] for k_ in keep], [mins[k_] for k_ in keep]
                 if not rings:
-                    return []
+                    return _dish_items(frame, x0, y0, x1, y1, elev, dishes, own, min_size)
     if len(rings) > 1:                  # the same building mapped twice: one of them (footprint_twins)
         rings, attrs, looks, mins = _drop_twins(rings, attrs, looks, mins)
     if bridges_xy or decks:             # a road bridge through a building: a passage (Tower Bridge's towers and gate)
@@ -6519,6 +6562,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         out += _tank_items(frame, x0, y0, x1, y1, elev, tanks, tank_used, own)
     if pp_free:
         out += _chimney_items(frame, x0, y0, x1, y1, elev, pp_free, own, rings)
+    out += _dish_items(frame, x0, y0, x1, y1, elev, dishes, own, min_size)
     lines = roads_xy if roads_xy else ml_roads_xy
     if lines and out:
         isl = _toll_islands(frame, layers, parts_of, lines, x0, y0)
@@ -6651,7 +6695,8 @@ def collider_boxes(items, x0, y0):
     for spec, gmin, gmax in items:
         if deck_plan(spec, gmin, gmax) is not None:     # an open parking deck: driven into on purpose
             continue
-        if spec.cls in BRIDGE_CLASSES or spec.cls == landmarks.LANDMARK:   # a frame: driven through between its legs
+        if spec.cls in BRIDGE_CLASSES or spec.cls in (landmarks.LANDMARK, radiodishes.CLS):   # a frame: driven through
+                                                                                              # between its legs
             continue
         r = spec.ring
         out.append([round(float(r[:, 0].min() + x0), 2), round(float(r[:, 1].min() + y0), 2),
@@ -8506,6 +8551,9 @@ def _sky_mesh(items, day=False):
                          mats=[(mi, _sky_colour(POWER_LOOK, f)), (mi, _sky_colour(POWER_BAND if spec.cls == "chimney"
                                                                                   else POWER_RIM, f)),
                                (mi, _sky_colour(POWER_INSIDE, f))])
+            continue
+        if spec.cls == radiodishes.CLS:
+            radiodishes.build(m, spec, gmin, gmax, mi, uv, lite=True)
             continue
         ring = np.asarray(spec.ring, np.float64)[:, :2]
         if len(ring) < 3:

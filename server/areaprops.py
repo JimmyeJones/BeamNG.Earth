@@ -1034,7 +1034,7 @@ def warning_rows(items, x0, y0):
     tall = []
     for spec, gmin, gmax in items or ():
         top = float(getattr(spec, "min_h", 0.0) or 0.0) + float(getattr(spec, "height", 0.0) or 0.0)
-        if not (top >= WARN_MIN_H):
+        if not (top >= WARN_MIN_H) or getattr(spec, "cls", None) == "radio_dish":   # (no roof to stand on)
             continue
         ring = np.ascontiguousarray(np.asarray(spec.ring, np.float64)[:, :2])
         if len(ring) >= 3:

@@ -58,6 +58,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Schools, libraries, hospitals and other public buildings with one or two storeys and a flat roof are no longer drawn as windowless stores with adverts.
 - A shopping strip or office block where a congregation rents a unit is no longer drawn as a church with a steeple.
 - A house next to a cell tower is no longer drawn as a tall windowless block (US: its height was measured on the tower).
+- Radio telescopes are drawn as dishes of their mapped size, all over the world, single ones and arrays such as the Very Large Array. The Green Bank Telescope was a round glass office tower.
 - About every 15 km the world moves its origin to you. Coarse far ground kept through that move no longer hangs over roads that lie in a cut.
 - In BeamMP, a car stopped because the ground ahead was not there yet drives on at the speed it had once the ground comes, as in single player, unless you are braking. It used to start again from 0 mph: a wait of 0.3 seconds could cost all of 149 mph. The stop also comes later, so ground that is only a moment late no longer causes one.
 - Roads that were first built before their detailed height data arrived are now completed in the same session where the ground under them stays the same; the others are completed after you have been away. The world server no longer builds such roads again and again. Not tested in the game yet.

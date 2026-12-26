@@ -517,7 +517,7 @@ def source_closure(here):
 
 # Bundled data a road tile is built from that may come or change without its code (a world extract made by a tool of its
 # own): part of the fingerprint, so tiles made without the file are not served once it is there.
-KEYED_DATA = ("data/towers.npz",)
+KEYED_DATA = ("data/towers.npz", "data/radiodishes.npz")
 
 
 def source_id(here):

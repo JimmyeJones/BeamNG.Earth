@@ -52,6 +52,7 @@ MAX_DECODED = 64 << 20
 MAX_ROWS = 2_000_000
 MAX_TEXT = 1024
 DEM_ZOOM = 12               # the DEM zoom of the buildings' feet at most (~30 m: their skirts reach 10 m under)
+DISH_MIN_H = 60.0           # m: a radio telescope's height from here (build_tall_index.py's buildings')
 MIN_SIZE = (0.0, 0.0)       # (every indexed building: the index holds only tall ones; a part-tall one's outline is low)
 
 _lock = threading.Lock()
@@ -352,6 +353,7 @@ def squares(tile, ground, md=None):
     now (asked again later)."""
     import buildings as B
     import geotiles
+    import radiodishes
     src = source(md)
     if src is None:
         return {}
@@ -368,8 +370,12 @@ def squares(tile, ground, md=None):
     frame = tile.frame
     x0, y0, x1, y1 = tile.box
     # (every building of the tile's blob: the index put each in one tile, by its bbox centre)
+    # (the radio telescopes as tall as the index's buildings; _AllOwned takes every one given: the tile's own only)
+    dishes = radiodishes.in_tile(frame, x0, y0, x1, y1)
+    dishes.dishes = [t for t in dishes.dishes if t.h >= DISH_MIN_H
+                     and geotiles.tile_of(t.lat, t.lon, Z) == (tile.gx, tile.gy)]
     items = B.tile_buildings(frame, x0, y0, x1, y1, [bf], ground, min_size=MIN_SIZE, own=_AllOwned(tile.box),
-                             part_layers=[pf] if len(pf) else (), parts_min_top=B.SKY_PARTS_MIN_M)
+                             part_layers=[pf] if len(pf) else (), parts_min_top=B.SKY_PARTS_MIN_M, dishes=dishes)
     if not items:
         return {}
     # (each building in the skyline square of its outline's centre: the square whose skyline tile shows it)
