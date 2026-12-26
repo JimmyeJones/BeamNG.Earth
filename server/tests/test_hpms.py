@@ -128,11 +128,65 @@ class HpmsTest(unittest.TestCase):
         self.assertIsNone(b.until)                              # (no road that needs it: kept for good)
         self.assertEqual(other.fetcher.urls, [])
         os.remove(os.path.join(s.root, hpms.DOWN_FILE))
-        s._down_until = 0.0
+        s._looked = -1e9
         s.fetcher.err, s.fetcher.rows = None, [row(ll((-50, 0), (350, 0)), 4)]
         g = f()
         self.assertTrue(hpms.apply(s, g, {}))
         self.assertEqual(g.attrs["osm_lanes"].tolist(), [4.0])
+
+    def test_one_asks_after_an_outage(self):
+        line = ll((-50, 0), (350, 0))
+        go, err = threading.Event(), netfetch.FetchFailed("503")
+        key = mapcells.cell_of(LAT, LON, hpms.ZOOM)
+        several = [self.src([row(line, 4)], err) for _ in range(3)]     # (the server's processes)
+        path = os.path.join(several[0].root, hpms.DOWN_FILE)
+
+        def later(age):                                                 # (the file as old as that; all look again)
+            t = time.time() - age
+            os.utime(path, (t, t))
+            for s in several:
+                s._looked = -1e9
+
+        def asked():
+            for th in threading.enumerate():
+                if th.name == "hpms-probe":
+                    th.join(10)
+            return sum(len(s.fetcher.urls) for s in several)
+        several[0]._say_down()
+        later(hpms.DOWN_S - 60)
+        self.assertEqual([s.tile(key) for s in several], [None] * 3)
+        self.assertEqual(asked(), 0, "left alone")
+        later(hpms.DOWN_S + 1)
+        self.assertEqual([s.tile(key) for s in several], [None] * 3, "nobody waits for the probe")
+        self.assertEqual(asked(), 1, "one of them asks")
+        for s in several:
+            s._looked = -1e9
+        self.assertTrue(all(s.down() for s in several))
+        self.assertEqual([s.tile(key) for s in several] + [asked()], [None] * 3 + [1], "no answer: DOWN_S anew")
+        for s in several:                                               # (it is back, slowly)
+            s.fetcher.err = None
+            get = s.fetcher.get
+            s.fetcher.get = lambda url, get=get, **k: (go.wait(10), get(url))[1]
+        later(hpms.DOWN_S + 1)
+        t0 = time.monotonic()
+        self.assertEqual([s.tile(key) for s in several], [None] * 3)
+        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertTrue(all(s.down() for s in several), "not back before it answered")
+        go.set()
+        self.assertEqual(asked(), 2)
+        self.assertFalse(os.path.exists(path))
+        for s in several:
+            s._looked = -1e9
+            self.assertFalse(s.down(), "back for all of them")
+            self.assertEqual(len(s.tile(key).seg), 1)
+        self.assertEqual(asked(), 2, "the probe's block is kept")
+
+    def test_an_old_outage_is_forgotten(self):
+        s = self.src([])
+        s._say_down()
+        t = time.time() - hpms.DOWN_OLD_S - 1
+        os.utime(os.path.join(s.root, hpms.DOWN_FILE), (t, t))
+        self.assertFalse(s.down())
 
     def test_a_slow_answer_is_not_waited_for(self):
         go, s = threading.Event(), self.src([row(ll((-50, 0), (350, 0)), 4)])

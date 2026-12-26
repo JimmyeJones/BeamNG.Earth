@@ -19,7 +19,9 @@ the extra lane is not in the data: half of them are mapped with two) is not take
 Fail safe: a block's rows that cannot be read make the roads as before, in a build that is not kept (the fetcher's
 revisit.fault); after DOWN_AFTER failures in a row none of the server's processes asks for DOWN_S (DOWN_FILE) and the roads are as
 before, kept only that long (revisit.expires: an afternoon's outage of the service on 2026-12-26 had left Pell Avenue
-with two lanes for good).
+with two lanes for good). Then one of them asks for one block, beside the builds (_probe), and the service stays left
+alone until that has an answer: all of them asked again every DOWN_S, 23 requests of 10 s in the same outage, each
+layer waiting its WAIT_S, and a teleport's road plans took 22-27 s longer.
 BNE_HPMS=off: none.
 """
 import collections
@@ -64,6 +66,7 @@ MPH = (15, 85)
 DOWN_AFTER = 3
 DOWN_S = 600.0
 DOWN_FILE = "down.txt"          # (beside the blocks: its time is when a process found the service down)
+DOWN_OLD_S = 3600.0             # s: an outage this old (the server was not running, or not in the US) is forgotten
 LOOK_S = 5.0
 MEM_BLOCKS = 64
 WAIT_S = 4.0                    # s a roads layer waits for its blocks at most (read on; the layer is a stand-in then)
@@ -206,7 +209,7 @@ class Source:
         self._lock = threading.Lock()
         self._locks = [threading.Lock() for _ in range(32)]
         self._pool = None
-        self._fails, self._down_until, self._looked = 0, 0.0, -1e9
+        self._fails, self._down_until, self._looked, self._due = 0, 0.0, -1e9, False
         self.stats = {"fetched": 0, "bytes": 0, "failed": 0}
 
     def tiles(self, keys, kind="demand", wait=WAIT_S):
@@ -241,17 +244,54 @@ class Source:
 
     def down(self):
         """Is the service left alone for now (it failed DOWN_AFTER times in a row, here or in another of the server's
-        processes: the file DOWN_FILE's time, looked at every LOOK_S)?"""
+        processes: the file DOWN_FILE's time, looked at every LOOK_S)? After DOWN_S still, until a _probe answers
+        (_due: one may be sent)."""
         now = time.monotonic()
-        if now >= self._down_until and now - self._looked >= LOOK_S:
+        if now - self._looked >= LOOK_S:
             self._looked = now
             try:
-                left = os.path.getmtime(os.path.join(self.root, DOWN_FILE)) + DOWN_S - time.time()
+                age = time.time() - os.path.getmtime(os.path.join(self.root, DOWN_FILE))
             except OSError:
-                left = 0.0
-            if 0.0 < left <= DOWN_S:
-                self._down_until = now + left
+                age = None
+            self._due = age is not None and DOWN_S <= age < DOWN_OLD_S
+            if age is None or age < 0.0 or age >= DOWN_OLD_S:
+                self._down_until = 0.0              # (it answered: the file is gone)
+            else:
+                self._down_until = now + max(DOWN_S - age, 2.0 * LOOK_S)
         return now < self._down_until
+
+    def _probe(self, key, sts, kind):
+        """After an outage's DOWN_S: block key asked for in a thread of its own, by one of the server's processes (the
+        one that moves DOWN_FILE away); an answer ends the outage for all of them, a failure starts DOWN_S anew."""
+        with self._lock:
+            if not self._due:
+                return
+            self._due = False
+        path = os.path.join(self.root, DOWN_FILE)
+        mine = f"{path}.{os.getpid()}"
+        try:
+            os.replace(path, mine)
+        except OSError:
+            return                                  # (another process's)
+        self._say_down()
+        try:
+            os.remove(mine)
+        except OSError:
+            pass
+
+        def run():
+            try:
+                self._fetch(key, sts, kind)
+            except Exception as e:
+                log.debug("hpms: still no answer: %s: %s", type(e).__name__, e)
+                return
+            log.info("hpms: %s answers again", HOST)
+            try:
+                os.remove(path)
+            except OSError as e:
+                log.debug("hpms: %s", e)
+            self._looked = -1e9
+        threading.Thread(target=run, name="hpms-probe", daemon=True).start()
 
     def _say_down(self):
         try:
@@ -285,7 +325,10 @@ class Source:
             sts = self.states_of(key)
             rows = self._read(key) if sts else None
             if sts and rows is None:
-                if self.fetcher is None or self.down():
+                if self.fetcher is None:
+                    return None
+                if self.down():
+                    self._probe(key, sts, kind)
                     return None
                 rows = self._fetch(key, sts, kind)
             with self._lock:
@@ -330,7 +373,7 @@ class Source:
             with self._lock:
                 self._fails += 1
                 if self._fails >= DOWN_AFTER:
-                    self._fails, self._down_until = 0, time.monotonic() + DOWN_S
+                    self._fails, self._down_until, self._looked = 0, time.monotonic() + DOWN_S, time.monotonic()
                     log.warning("hpms: %s does not answer (%s): US lane counts from the map alone for %d min", HOST,
                                 type(err).__name__, DOWN_S // 60)
                     self._say_down()
