@@ -60,5 +60,44 @@ class GroundLinesNearTest(unittest.TestCase):
                 np.testing.assert_array_equal(a, b)
 
 
+class StreetsOverTest(unittest.TestCase):
+    """roads._streets_over: a junction of the streets over a tunnel beside its line is no slip road joining it."""
+    HALF = [[50.0, 0.8], [90.0, 30.0]]          # a street split 0.8 m off the tunnel's line ...
+    OTHER = [[10.0, -30.0], [50.0, 0.8]]        # ... its other half
+
+    def ends(self, ground):
+        """The ends still within CHAIN_END_M of the tunnel's line."""
+        got = roads._streets_over(XY, roads._ground_lines_near(XY, ground), ground)
+        return sorted(tuple(p) for ln in got for p in (ln[0], ln[-1]) if 0 <= p[0] <= 100 and abs(p[1]) < M)
+
+    def test_a_junction_beside_the_line_is_the_streets_own(self):
+        self.assertEqual(self.ends({("a", "g"): [self.HALF], ("b", "g"): [self.OTHER]}), [])
+        self.assertEqual(self.ends({("a", "g"): [self.HALF, self.OTHER]}), [])       # (one road's two parts)
+
+    def test_a_side_street_meeting_a_through_street_there(self):
+        self.assertEqual(self.ends({("a", "g"): [self.HALF], ("b", "g"): [[[10.0, -31.2], [90.0, 32.8]]]}), [])
+
+    def test_a_slip_road_on_the_line_still_joins(self):
+        on = [[50.0, 0.0], [90.0, 30.0]]
+        self.assertEqual(self.ends({("a", "g"): [on], ("b", "g"): [[[50.0, 0.0], [20.0, 40.0]]]}), [(50.0, 0.0)] * 2)
+
+    def test_a_lone_end_beside_the_line_still_joins(self):
+        self.assertEqual(self.ends({("a", "g"): [self.HALF]}), [(50.0, 0.8)])
+
+    def test_the_other_end_is_kept_as_it_is(self):
+        ln = [[50.0, 0.8], [60.0, 20.0], [80.0, 0.0]]       # (over the tunnel at one end, joining it at the other)
+        self.assertEqual(self.ends({("a", "g"): [ln], ("b", "g"): [self.OTHER]}), [(80.0, 0.0)])
+
+    def test_the_tunnel_is_buried_under_such_a_junction(self):
+        xy = np.c_[np.arange(0.0, 601.0, 5.0), np.zeros(121)]
+        s, g = xy[:, 0].copy(), np.full(121, 5.0)
+        spec = type("Spec", (), {"cls": "secondary", "width": 7.0})()
+        half = [[300.0, 0.8], [420.0, 8.0], [500.0, 60.0]]
+        def held(ground):
+            return int(np.isinf(roads.tunnel_side_ground(xy, s, g, spec, lambda p: np.full(len(p), 5.0), ground)[0]).sum())
+        self.assertGreater(held({("a", "g"): [half]}), 20)
+        self.assertEqual(held({("a", "g"): [half], ("b", "g"): [[[200.0, -40.0], [300.0, 0.8]]]}), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

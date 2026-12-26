@@ -574,7 +574,7 @@ class Guards(Base):
     def test_golden_facts_key(self):
         """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 50, the switches), the
         same as dev's whatever the code key; the code key's closure holds admit.py."""
-        self.assertEqual(roads.FACTS_FORMAT, 50)
+        self.assertEqual(roads.FACTS_FORMAT, 51)
         old_sw, old_code = list(revisit._switches), list(revisit._code)
         try:
             revisit._switches[:] = ["s", "s"]

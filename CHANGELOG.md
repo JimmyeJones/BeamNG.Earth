@@ -53,6 +53,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Autodrive: at high speed the car no longer stops for up to a minute before the end of the loaded road while the next
   piece of ground is ready.
 - US: a state data service that is down no longer leaves roads with too few lanes for good.
+- A tunnel under a street junction stays under it. Its road came up to street level through the junction where the streets above happened to meet right over the tunnel (next to the Burj Khalifa in Dubai).
 - US: main roads get their real number of lanes, and their speed limit, from the government's road inventory where the map does not say. Many four-lane streets were drawn with two.
 - Schools, libraries, hospitals and other public buildings with one or two storeys and a flat roof are no longer drawn as windowless stores with adverts.
 - A shopping strip or office block where a congregation rents a unit is no longer drawn as a church with a steeple.
