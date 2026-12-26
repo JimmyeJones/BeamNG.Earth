@@ -138,7 +138,8 @@ STONE_RUBBLE = "bne_bld_stone_rubble"
 CINDER = "bne_bld_cinder"
 # the textures' own repeats (m): the roofs' UVs are made at ROOF_UV_M and the walls' at SIDING_UV_M, Mesh.arrays
 # scales these materials' vertices
-OWN_UV_M = {ROOF_TILES: (ROOF_TILES_UV_M, ROOF_UV_M), ROOF_SLATE_ROUND: (1.2, ROOF_UV_M),
+# (the square slates' sheet is 8 courses of 5: at the roofs' 6 m each slate was 0.75 x 1.2 m, 37.0781,-79.8223, 2026-12-23)
+OWN_UV_M = {ROOF_SLATE: (1.8, ROOF_UV_M), ROOF_TILES: (ROOF_TILES_UV_M, ROOF_UV_M), ROOF_SLATE_ROUND: (1.2, ROOF_UV_M),
             ROOF_SLATE_DARK: (1.6, ROOF_UV_M), ROOF_WOOD: (0.9, ROOF_UV_M), STONE_RUBBLE: (2.4, SIDING_UV_M),
             CINDER: (2.8, SIDING_UV_M), ROOF_CORRUGATED: (ROOF_CORRUGATED_UV_M, ROOF_UV_M)}
 LOBBY_BAND = (0.004, 0.496, 6.8)      # its rows (v, Collada: the sheet's lower half) and m per repeat (three bays)

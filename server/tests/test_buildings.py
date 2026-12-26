@@ -3514,7 +3514,7 @@ class RealTagsTest(unittest.TestCase):
         looks = bld._Looks(0.5)
         quad = ((0, 0, 0), (6, 0, 0), (6, 6, 0), (0, 6, 0)), ((0, 0), (1, 0), (1, 1), (0, 1))
         m.quad(*quad[0], *quad[1], looks[f"{bld.ROOF_TILES}|0"])
-        m.quad(*quad[0], *quad[1], looks[f"{bld.ROOF_SLATE}|0"])
+        m.quad(*quad[0], *quad[1], looks[f"{bld.ROOF_SHINGLE}|0"])
         _P, UV, _T, M, _C = m.arrays()
         self.assertAlmostEqual(float(UV[:4].max()), bld.ROOF_UV_M / bld.ROOF_TILES_UV_M)
         self.assertAlmostEqual(float(UV[4:].max()), 1.0)

@@ -79,6 +79,7 @@ import maprasters
 import bnwt
 import cip
 import netfetch
+import lotfill
 import osmml
 import overture
 import pmtiles
@@ -1136,6 +1137,8 @@ class MapData:
         import hpms
         if not hpms.ON:                         # (the US lane counts: keyed only while off)
             v["hpms"] = False
+        if lotfill.KEEP:                        # (the filler roads across parking lots kept: keyed only then)
+            v["lot_fill"] = True
         if not osmml.ON:                        # (every machine-learned outline kept: keyed only while off)
             v["osm_over_ml"] = False
         v["dem"] = dem_identity()               # (the elevation the plans, facts and tiles are made on: pinned per release)
@@ -2218,6 +2221,7 @@ class MapData:
                         self._dec_store(key, layer, dec, f, ctx, vers)
                 if layer == "roads":
                     self._drive(key, layer, f)             # (after the decode is kept: drivefeat's way tags)
+                    f = lotfill.apply(f)                   # (no filler roads across a lot's stalls: lotfill.py)
                 v = self.versions()
                 if v0 is not None and _joins(v) != _joins(v0):
                     # (a join build changed since its reader's snapshot: stamped with the generation it was made for,
