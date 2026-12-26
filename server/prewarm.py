@@ -66,7 +66,7 @@ def materials():
         for name, v in vars(mod).items():
             if name.isupper():
                 _marks(v, out)
-    for name in ("DECK_SIDE", "TRUSS_STEEL", "TUNNEL_INNER", "TUNNEL_STONE", "TUNNEL_STONE_IN", "TUNNEL_SOIL", "WALL_SCREE",
+    for name in ("DECK_SIDE", "TRUSS_STEEL", "TUNNEL_INNER", "TUNNEL_STONE", "TUNNEL_STONE_IN", "TUNNEL_SOIL", "TUNNEL_SAND", "WALL_SCREE",
                  "TUNNEL_LIGHT"):
         out.add(getattr(roadmesh, name))
     out |= set(roads.DIRT_MATERIALS)            # (the dirt and gravel strips: roads.DIRT_LOOK, one variation per road)

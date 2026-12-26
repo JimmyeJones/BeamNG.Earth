@@ -108,6 +108,18 @@ class StoneWallTest(unittest.TestCase):
         self.assertEqual([e for e, n in edge_counts(P, T).items() if n != 2], [], "open edges")
         self.assertEqual(set(np.asarray(mesh[4]).tolist()), {2}, "all stone")
 
+    def test_the_ground_behind_a_wall_is_sand_in_a_desert(self):
+        self.assertTrue(roadmesh.sandy_at(25.19929, 55.27278), "Dubai")
+        for la, lo in ((36.9973, -79.8875), (52.37, 4.9), (25.03, 121.56)):
+            self.assertFalse(roadmesh.sandy_at(la, lo))
+        got = self.walls(self.line({"barrier": "wall", "wall": "dry_stone"}, [[10.0, 50.0], [90.0, 50.0]]))
+        for w in got:                       # (a retaining wall's: ground behind its coping)
+            w["thick"] = np.full(len(w["base"]), 2.0)
+        grass, sand = (roadmesh.tunnel([], (0.0, 0.0, 0.0), walls=got, sandy=s) for s in (False, True))
+        self.assertIn("bne_tunnel_soil", grass[3])
+        self.assertEqual([m.replace("bne_tunnel_soil", "bne_tunnel_sand") for m in grass[3]], sand[3])
+        self.assertTrue(np.array_equal(grass[0], sand[0]) and np.array_equal(grass[4], sand[4]))
+
 
 if __name__ == "__main__":
     unittest.main()

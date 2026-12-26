@@ -4320,7 +4320,8 @@ class Server:
             rwalls = rwalls + fences.stone_walls(anchor.frame, infra_fn, box, elev, roads=near_roads)
         except Exception as ex:
             log.warning("stone walls: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
-        tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls)
+        _la, _lo, _ = anchor.frame.enu_to_geodetic(x0, y0, 0.0)
+        tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls, sandy=roadmeshmod.sandy_at(_la, _lo))
         import railways
         rail_props = []                 # (buffer stops and the walk signs at footway crossings: railways.tile_mesh's furniture)
         if rail_early is not None:      # (made above, before the decks: BNE_RAIL_ROAD_FIT)
