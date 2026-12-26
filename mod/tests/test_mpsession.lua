@@ -163,6 +163,38 @@ asked.go = nil
 handlers.bngeGoTo('t')
 T.check(asked.go == nil, 'go-to once a session')
 
+-- a later one is the host's: again and again, but not into a teleport under way, and dropped for the player's own
+decoded.host = { lat = 25.2, lon = 55.27 }
+ms.update(10, anchor, { x = 100, y = 0, z = 0 })
+handlers.bngeGoTo('host')
+T.check(asked.go and asked.go[1] == 25.2, 'the host\'s go-to after the join\'s')
+asked.go = nil
+beamngEarth_core.groundReady = function() return false end
+ms.update(10, anchor, { x = 100, y = 0, z = 0 })
+handlers.bngeGoTo('host')
+ms.update(0.1, anchor, { x = 100, y = 0, z = 0 })
+T.check(asked.go == nil, 'the ground still loading: it waits')
+beamngEarth_core.groundReady = nil
+ms.update(0.1, anchor, { x = 100, y = 0, z = 0 })
+T.check(asked.go and asked.go[1] == 25.2, '... then goes')
+T.check(handlers.bngeTogether and sent[1].data:find('"tg":1', 1, true), 'the players\' own trips: handled, and said in the pose')
+-- (a join's own replaces the level start's teleport still under way)
+beamngEarth_core.groundReady = function() return false end
+ms.onPostJoin()
+ms.update(ms.POSE_S, anchor, { x = 100, y = 0, z = 0 })
+decoded.join = { lat = 40, lon = 10 }
+asked.go = nil
+handlers.bngeGoTo('join')
+T.check(asked.go and asked.go[1] == 40, 'a join\'s go-to: at once')
+asked.go = nil
+handlers.bngeGoTo('t')
+T.check(asked.go == nil, 'only the first after a join is the join\'s')
+beamngEarth_core.groundReady = nil
+ms.update(0.1, anchor, { x = 100, y = 0, z = 0 })
+handlers.bngeAnchors('g6')
+ms.update(ms.HIDE_S, anchor, { x = 100, y = 0, z = 0 })
+T.check(ms.carNear(other.pos and other.pos.x or 0, other.pos and other.pos.y or 0, 5) and not ms.carNear(9e5, 9e5, 5), 'carNear: another player\'s car')
+
 -- other players' cars off our block float (gravity off, left out of the collision foci), on it land again
 local blockBox = nil
 tp.block = function() return blockBox end

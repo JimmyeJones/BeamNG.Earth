@@ -537,6 +537,22 @@ do
   frames(20)
 end
 
+-- several players to one place (mptogether.lua): the group goes with that teleport alone, its middle in our frame
+do
+  T.check(core._groupHere() == nil, 'alone: no group')
+  T.check(core.teleport(44.0001, -109.0, 'a place', { group = { lat = 44, lon = -109, k = 1, n = 2 } }), 'together: sent')
+  answer(1300)
+  frames(20)
+  local g, pl = core._groupHere(), st.player
+  T.check(g and g.k == 1 and g.n == 2 and pl and math.abs(math.sqrt((g.x - pl.x) ^ 2 + (g.y - pl.y) ^ 2) - 11.1) < 1,
+    'together: the middle of the group, 11 m from us')
+  T.check(g and g.taken(0, 0) == false, 'together: no other car there')
+  core.teleport(44.2, -109.0)
+  answer(1300)
+  frames(20)
+  T.check(core._groupHere() == nil, 'the next teleport: alone')
+end
+
 -- 8. the level start's terrain fails to import (commitTeleport: no terrain in the answer): nothing is on its way and
 -- there is no ground, so Go must not stay greyed (another place may be asked)
 core.onExtensionUnloaded()

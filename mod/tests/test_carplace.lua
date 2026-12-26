@@ -93,6 +93,39 @@ s = decide(D, world(slope, { { ox - k, oy - k, ox + k, oy + k, -10, 10 } }), ox 
 T.check(s and s.dx > 0.7 and s.dy > 0.7, 'a sloping diagonal road: along it')
 T.check(s and (s.x - s.y) / math.sqrt(2) > 0.5 and math.abs(s.z - slope(s.x, s.y)) < 1e-6, '... in its right lane, on its ground')
 
+-- players who came together (mptogether.lua): each on a spot 12 m from the next, all beside or on one road; set in the
+-- lane, each has a place of its own there too, whichever way each faces
+do
+  local tg = require('beamngEarth/mptogether')
+  for _, across in ipairs({ true, false }) do
+    local got, n = {}, 5
+    for k = 0, n - 1 do
+      local along = tg.step(k) * tg.SLOT_M
+      local x, y = across and along or 1.8, across and 0 or along
+      local a = math.rad(k * 77)
+      local q = C.decide(x, y, 0, math.sin(a), math.cos(a), HW, HL, true, { gps = gps, nodes = NS, ray = world(flat),
+        group = { x = across and 0 or 1.8, y = 0, k = k, n = n } })
+      q = q or { x = x, y = y }
+      for _, o in ipairs(got) do T.check((q.x - o.x) ^ 2 + (q.y - o.y) ^ 2 > 8 ^ 2, 'together: apart, spot ' .. k) end
+      got[#got + 1] = q
+    end
+  end
+  local function at(taken, far)
+    return (C.decide(-3.7, 0, 0, 0, 1, HW, HL, true, { gps = gps, nodes = NS, ray = world(flat, rail),
+      group = { x = far or 0, y = 0, k = 1, n = 3, taken = taken } }))
+  end
+  local first = at()
+  T.check(first and math.abs(first.y + 12) < 0.1, 'together: spot 1 is one place back along the road')
+  local nextOne = at(function(x, y) return (x - first.x) ^ 2 + (y - first.y) ^ 2 < C.TAKEN_M ^ 2 end)
+  T.check(nextOne and math.abs(nextOne.y - 12) < 0.1, 'together: another player\'s car there: the next that is nobody else\'s')
+  local gone = at(nil, 5000)
+  T.check(gone and math.abs(gone.y) < 0.1, 'gone on elsewhere since: as alone')
+  -- (in the line behind another, not fresh: only a blocked one moves, first to the lane where it stands)
+  s = C.decide(-3.7, -24, 0, 0, 1, HW, HL, false, { gps = gps, nodes = NS, ray = world(flat, rail),
+    group = { x = 1.8, y = 0, k = 2, n = 3 } })
+  T.check(s and math.abs(s.y + 24) < 0.1, 'in line behind another, blocked: into the lane there')
+end
+
 ------------------------------------------------------------------------------------------
 -- when: once, after the world is in; not once driven; not another car
 local function car(x, y)

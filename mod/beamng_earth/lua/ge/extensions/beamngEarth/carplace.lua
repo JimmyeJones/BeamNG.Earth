@@ -31,6 +31,8 @@ M.UNEVEN_M = 0.15       -- m a corner's ground may lie off the plane of the othe
 M.STEEP = 0.45          -- rise over run under the car
 M.STEPS_M = { 0, 6, -6, 12, -12, 18, -18, 26, -26, 34, -34 }   -- along the road: a free place looked for
 M.ALONG = 0.9           -- cos of the angle to the lane: still along it
+M.GROUP_M = 200         -- m from where the others went: still one of them (o.group)
+M.TAKEN_M = 6           -- another player's car this near a place on the road: taken (o.group)
 
 -- The ground under (x, y) looked for from `from` down, REACH m; nil: none.
 local REACH = 9
@@ -110,8 +112,18 @@ local function lane(p, dx, dy)
   return p
 end
 
+-- Pure: the places along the road looked at (m) for a car on spot k of n that came together: its own first, then
+-- those n spots on, never another's (mptogether.step). own: counted from its own spot, not from the middle.
+function M.groupSteps(k, n, own)
+  local tg, out = require('beamngEarth/mptogether'), {}
+  for i = 0, 3 do out[#out + 1] = (tg.step(k + i * n) - (own and tg.step(k) or 0)) * tg.SLOT_M end
+  return out
+end
+
 -- Pure: what to do with a car at (x, y), its lowest point at z, facing (dx, dy). fresh: just put there (a teleport, a
--- car picked where there was none). o: { gps, nodes, ray, rightHandDrive, wetAt }. Returns nil (stay) or
+-- car picked where there was none). o: { gps, nodes, ray, rightHandDrive, wetAt, group }, group: { x, y, k, n, taken(x, y) }
+-- for players who came to (x, y) together, each on a spot k of their own (mptogether.lua): in the lane each has their
+-- own place too, counted from the road beside (x, y). Returns nil (stay) or
 -- { x, y, z (the ground), dx, dy, why }, and what the spot was, for the log.
 function M.decide(x, y, z, dx, dy, hw, hl, fresh, o)
   local gps, nodes = o.gps, o.nodes
@@ -127,20 +139,28 @@ function M.decide(x, y, z, dx, dy, hw, hl, fresh, o)
   local d, _, p = gps.nearestEdge3(segs, x, y, z, nil, nil, level)
   if not p then return nil, ok and 'free, no road near' or why .. ', no road near' end
   lane(p, dx, dy)
+  local group = o.group
+  if group and (group.x - x) ^ 2 + (group.y - y) ^ 2 > M.GROUP_M ^ 2 then group = nil end   -- (gone on elsewhere since)
   local rel, gap = M.relation(p, d, M.radiusAt(gps, nodes, p), dx, dy, hw, hl)
   if ok then
     if not fresh then return nil, 'free' end
     if rel == 'off' and gap > M.VERGE_M then return nil, 'free, off the road' end
     if rel == 'on' then
       local L = math.sqrt(p.dx * p.dx + p.dy * p.dy)
-      if L == 0 or (p.dx * dx + p.dy * dy) / L >= M.ALONG then return nil, 'on the road' end
-      why = 'across the road'
+      if not group and (L == 0 or (p.dx * dx + p.dy * dy) / L >= M.ALONG) then return nil, 'on the road' end
+      why = group and 'on the road with others' or 'across the road'
     else why = rel == 'edge' and "on the road's edge" or 'beside the road' end
+  end
+  if group and fresh then
+    -- (one point and one way along for all of them, whatever each faces)
+    local _, _, b = gps.nearestEdge3(segs, group.x, group.y, z, nil, nil, level)
+    if b then p = lane(b, 1e-3, 1) end
   end
   local L = math.sqrt(p.dx * p.dx + p.dy * p.dy)
   if L < 1e-6 then return nil, why end
   local ux, uy = p.dx / L, p.dy / L
-  for _, s in ipairs(M.STEPS_M) do
+  -- (a car in the line behind another, not fresh, has its own spot under it already)
+  for _, s in ipairs(group and M.groupSteps(group.k, group.n, not fresh) or M.STEPS_M) do
     local qx, qy = p.x + s * ux, p.y + s * uy
     local _, _, q = gps.nearestEdge3(segs, qx, qy, p.z, nil, nil, function(pt, dsq)
       return dsq <= 36 and math.abs(pt.z - p.z) <= 1 + math.abs(s) * 0.15 end)
@@ -152,7 +172,7 @@ function M.decide(x, y, z, dx, dy, hw, hl, fresh, o)
         local fx, fy = q.dx / QL, q.dy / QL
         local cx, cy = q.x + fy * off, q.y - fx * off
         local okQ, g = M.free(o.ray, cx, cy, q.z + 3.5, fx, fy, hw, hl)
-        if okQ and not wet(cx, cy, g) then return { x = cx, y = cy, z = g, dx = fx, dy = fy, why = why }, why end
+        if okQ and not wet(cx, cy, g) and not (group and group.taken and group.taken(cx, cy)) then return { x = cx, y = cy, z = g, dx = fx, dy = fy, why = why }, why end
       end
     end
   end

@@ -111,6 +111,13 @@ Build it yourself from the source's root: `docker build -f docker/Dockerfile -t 
   the world can't load without it.
 - A player who joins is sent to where the others are, and each player's car shows in the right place in everyone's
   world, with its dents. Other players show on the world map (M) as arrows.
+- **Travelling together** (chat, or the world map's Players list and right-click menu), as often as you like:
+  - `/goto Anna` goes to a player, `/goto Burj Khalifa` or `/goto 25.1972, 55.2744` to a place;
+  - `/bring Burj Khalifa` asks everyone else to come along to a place and goes there, `/bring` asks them to come to you.
+    Each player gets a question and stays where they are unless they say yes within 30 seconds (`/yes` and `/no` in
+    the chat work too). Who said no isn't asked by the same player again for 5 minutes.
+  - Everyone lands on a spot of their own, a car's length or more apart. `G.TOGETHER = false` near the top of
+    `Resources/Server/BeamNGEarth/main.lua` turns all of it off.
 - Each player's app builds the world around them on their own computer, and this server shares the slowest part of
   it (in testing): the road levelling plans of each map area that a player builds come to the server, which keeps
   them in `Resources/Server/BeamNGEarth/store` and sends them to every player who comes there later, this session or

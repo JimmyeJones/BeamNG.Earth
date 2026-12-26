@@ -1387,6 +1387,7 @@ function M.uiMapState()
     mapPort = net.isConnected() and st and st.mapPort or nil,
     player = (pl and pl.lat) and { lat = pl.lat, lon = pl.lon, heading = playerHeading(), speed = pl.speed } or nil,
     others = otherPlayers(),
+    canBring = require('beamngEarth/mptogether').canBring() or nil,     -- (this BeamMP server can ask them to come)
     places = ps.places, recent = ps.recent, cannotGo = ps.cannotGo,
     attribution = core and core.attribution and core.attribution() or '',
     creditsByArea = core and core.creditsByArea and core.creditsByArea() or nil,
@@ -1409,6 +1410,21 @@ end
 function M.uiMapTeleport(lat, lon, name)
   local ok, why = places.goTo(lat, lon, name)
   return { ok = ok and true or false, error = (not ok) and why or nil }
+end
+
+-- The map's Players list: Go to a player; everyone else asked to come to (lat, lon), or without them to us
+-- (mptogether.lua: each is asked).
+function M.uiGoToPlayer(pid)
+  local why = places.cannotGo()
+  local ok = false
+  if not why then ok, why = require('beamngEarth/mptogether').goToPlayer(pid) end
+  return { ok = ok == true, error = (not ok) and why or nil }
+end
+function M.uiBring(lat, lon, name)
+  local why = places.cannotGo()
+  local ok = false
+  if not why then ok, why = require('beamngEarth/mptogether').bring(lat, lon, name) end
+  return { ok = ok == true, error = (not ok) and why or nil }
 end
 
 -- The maps' ONE GPS write (tq250/tq257, GitHub #935 / #886): set the destination, the stops, or Clear. points

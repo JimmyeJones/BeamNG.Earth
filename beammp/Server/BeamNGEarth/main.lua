@@ -12,6 +12,8 @@
 --     again to the weather host when it changes);
 --   - bngeWeather { a weather message }: with G.WEATHER = 'real-host', the weather host's real weather (from its
 --     client's bngeWeather, checked and reduced to the weather's own fields), to every other player.
+--   - bngeTogether: players travelling together (below): a player asks the others to come to a place or to them, each
+--     is asked and says yes or no; from the chat (/goto, /bring, /yes, /no) or the map;
 --   - bngeShare: shared world generation v2 (below): this server keeps and serves its players' world building.
 -- (v1 shared world building, its bngeConfig sharePort and bngePeers, is commented out below: off since 2026-10-23.)
 -- Positions stay latitude / longitude here: no coordinates are converted on the server. Nothing of BeamMP itself is
@@ -39,6 +41,10 @@ G.TIME_SPEED = 0
 -- live weather where the longest-joined player is); or one of the presets 'clear', 'fewclouds', 'cloudy', 'overcast',
 -- 'drizzle', 'rain', 'heavyrain', 'storm', 'fog', 'lightsnow', 'snow', 'blizzard', 'sleet', 'freezingrain', 'hail'.
 G.WEATHER = 'real'
+-- Players may travel together: /goto <player or place> in the chat goes there, /bring <place> asks everyone else to come
+-- along, /bring asks them to come to you (also on the map: Players, right click). Each player is asked and stays where
+-- they are unless they say yes. false: none of this.
+G.TOGETHER = true
 -- ===================================================================================================================
 
 G.LIST_URL = 'https://earth.tgforever.net/announce'   -- (the list service, native/serverlist)
@@ -148,6 +154,7 @@ function G.onPose(pid, d, name)
   p.h = (h and h >= 0 and h <= 360) and h or nil
   -- its world server's map data release (an Overture release id; passed on in bngeAnchors: players of another one are
   -- told, mpsession.noteReleases; their world building is never mixed, the plans' codes differ)
+  p.tg = tonumber(d.tg) == 1      -- (its mod knows bngeTogether)
   p.rel = (type(d.rel) == 'string' and d.rel:match('^%d%d%d%d%-%d%d%-%d%d%.%d%d?$')) and d.rel or nil
   -- (shared world building, commented out 2026-10-27 (off since 2026-10-23; the user: not coming back for a while))
   -- local sp = tonumber(d.sp)
@@ -162,7 +169,11 @@ function G.onPose(pid, d, name)
   return nil, moved
 end
 
-function G.onLeave(pid) G.players[pid] = nil end
+function G.onLeave(pid)
+  G.players[pid] = nil
+  G.tg.asks[pid] = nil
+  for other, a in pairs(G.tg.asks) do if a.from == pid then G.tg.asks[other] = nil end end
+end
 
 -- (shared world building, commented out 2026-10-27 (off since 2026-10-23; the user: not coming back for a while))
 -- -- Pure: each sharing player's group { pid -> { me, members } }: the players with the same anchor that share (a
@@ -514,6 +525,147 @@ function G.spool()
   return G.json.encode({ players = players, clock = G.clock }), G.json.encode({ misses = misses, clock = G.clock })
 end
 
+-- ===== Players travelling together ================================================================================
+-- (the user, 2026-12-23: "teleport us to the burj khalifa"; the mod's side: mptogether.lua). bngeTogether, JSON:
+--   from a client: { t = 'bring', lat, lon, name } or { t = 'bring', here = true }; { t = 'yes' / 'no', id };
+--   to a client: { t = 'ask', id, who, lat, lon, name, here, s }; { t = 'go', lat, lon, name, who, at } to one who said
+--     yes; to the one who asked { t = 'asked', n, old, lat, lon, name, here }, 'nobody', { t = 'wait', s } and
+--     { t = 'said', who, yes }; 'late'; { t = 'find', q, bring }: typed in the chat, looked up by the player's own game.
+-- What a client sends is data, never trusted: sizes, types and ranges are checked, "here" is the place this server has
+-- of the player, and names are BeamMP's own. Every function returns what to send, { { pid, message } }.
+G.ASK_S = 30                -- a question stands this long; no answer is a no
+G.ASK_GRACE_S = 4           -- (an answer on its way)
+G.BRING_S = 30              -- a player asks the others this often at most
+G.REFUSED_S = 300           -- one who said no is not asked by the same player again for this long
+G.FIND_S = 2                -- a player's /goto and /bring this often at most
+G.ASK_NEAR_M = 50           -- one this near is there already: not asked
+G.MAX_LAT = 85              -- (no map beyond)
+G.TOGETHER_MAX_BYTES = 1024
+G.tg = { seq = 0, asks = {}, bring = {}, find = {}, refused = {} }   -- (asks by player id, the rest by name: a rejoin
+                                                                     -- does not clear it)
+
+-- Pure: a client's text as one line of at most max bytes, whole UTF-8 characters only; nil when nothing is left. (The
+-- mod's mptogether.cleanText is the same.)
+function G.cleanText(s, max)
+  if type(s) ~= 'string' then return nil end
+  local out, n = {}, 0
+  for ch in s:sub(1, 4 * max):gsub('%c', ' '):gmatch('[\1-\127\194-\244][\128-\191]*') do
+    local b = ch:byte()
+    local len = b < 128 and 1 or b < 224 and 2 or b < 240 and 3 or 4
+    ch = ch:sub(1, len)
+    if #ch == len and not ch:match('^\226\128[\139-\143\168-\174]$') and not ch:match('^\226\129[\160-\175]$') then
+      if n + len > max then break end
+      out[#out + 1], n = ch, n + len
+    end
+  end
+  local text = table.concat(out):gsub('%s+', ' '):match('^%s*(.-)%s*$')
+  return text ~= '' and text or nil
+end
+
+local function pair(from, to) return tostring(from) .. '\n' .. tostring(to) end
+local function since(t) return t and G.clock - t or math.huge end
+
+-- Player pid asks everyone to a place (d.lat, d.lon, d.name) or to them (d.here).
+function G.bring(pid, d)
+  local live = G.live()
+  local p = live[pid]
+  if not p or not p.tg then return {} end
+  local here = d.here == true
+  local lat, lon = tonumber(d.lat), tonumber(d.lon)
+  if here then lat, lon = p.lat, p.lon end
+  if not (lat and lon and math.abs(lat) <= G.MAX_LAT and math.abs(lon) <= 180) then return {} end
+  local ago = since(G.tg.bring[p.name])
+  if ago < G.BRING_S then return { { pid, { t = 'wait', s = math.ceil(G.BRING_S - ago) } } } end
+  local name = not here and G.cleanText(d.name, 80) or nil
+  local out, old, n = {}, {}, 0
+  local ids = {}
+  for other in pairs(live) do ids[#ids + 1] = other end
+  table.sort(ids)
+  for _, other in ipairs(ids) do
+    local o = live[other]
+    if other == pid or G.dist(o.lat, o.lon, lat, lon) <= G.ASK_NEAR_M then     -- (not asked)
+    elseif not o.tg then old[#old + 1] = tostring(o.name)
+    elseif not G.tg.asks[other] and since(G.tg.refused[pair(p.name, o.name)]) >= G.REFUSED_S then
+      G.tg.seq = G.tg.seq + 1
+      G.tg.asks[other] = { id = G.tg.seq, from = pid, who = p.name, lat = lat, lon = lon, name = name, here = here, t = G.clock }
+      out[#out + 1] = { other, { t = 'ask', id = G.tg.seq, who = p.name, lat = lat, lon = lon, name = name, here = here,
+        s = G.ASK_S } }
+      n = n + 1
+    end
+  end
+  old = #old > 0 and G.cleanText(table.concat(old, ', '), 200) or nil
+  if n == 0 then return { { pid, { t = 'nobody', old = old } } } end
+  G.tg.bring[p.name] = G.clock
+  table.insert(out, 1, { pid, { t = 'asked', n = n, old = old, lat = lat, lon = lon, name = name, here = here } })
+  return out
+end
+
+local function refuse(pid, a)
+  G.tg.asks[pid] = nil
+  local p = G.players[pid]
+  if p then G.tg.refused[pair(a.who, p.name)] = G.clock end
+  return { { a.from, { t = 'said', who = p and p.name, yes = false } } }
+end
+
+-- Player pid's answer to question id (nil: the open one, from the chat).
+function G.answer(pid, id, yes)
+  local a = G.tg.asks[pid]
+  if not a or (id and a.id ~= id) or G.clock - a.t > G.ASK_S + G.ASK_GRACE_S then return { { pid, { t = 'late' } } } end
+  if not yes then return refuse(pid, a) end
+  G.tg.asks[pid] = nil
+  local lat, lon = a.lat, a.lon
+  if a.here then
+    local from = G.live()[a.from]
+    if not from then return { { pid, { t = 'late' } } } end
+    lat, lon = from.lat, from.lon              -- (where they are by now)
+  end
+  local p = G.players[pid]
+  return { { pid, { t = 'go', lat = lat, lon = lon, name = a.name, who = a.who, at = a.here and a.from or nil } },
+    { a.from, { t = 'said', who = p and p.name, yes = true } } }
+end
+
+-- A client's bngeTogether, decoded.
+function G.onTogether(pid, d)
+  if G.TOGETHER == false or type(d) ~= 'table' or not G.players[pid] then return {} end
+  if d.t == 'bring' then return G.bring(pid, d) end
+  local id = tonumber(d.id)
+  if (d.t == 'yes' or d.t == 'no') and id then return G.answer(pid, id, d.t == 'yes') end
+  return {}
+end
+
+-- A chat line. -> is it one of ours (then nobody else sees it), what to send, an answer in the chat (English: the
+-- server has no translations).
+function G.onChat(pid, text)
+  local p = G.players[pid]
+  if G.TOGETHER == false or not p or type(text) ~= 'string' then return false, {} end
+  local cmd, rest = text:match('^%s*/(%a+)%s*(.-)%s*$')
+  cmd = cmd and cmd:lower()
+  if cmd ~= 'goto' and cmd ~= 'bring' and cmd ~= 'yes' and cmd ~= 'no' then return false, {} end
+  if not p.tg then return true, {}, 'Your BeamNG.Earth is too old for /' .. cmd .. ': update it, then join again.' end
+  if cmd == 'yes' or cmd == 'no' then return true, G.answer(pid, nil, cmd == 'yes') end
+  local q = G.cleanText(rest, 100)
+  if cmd == 'goto' and not q then
+    return true, {}, '/goto <player or place>: go there. /bring <place>: ask everyone to come along. /bring: ask them to come to you.'
+  end
+  if since(G.tg.find[p.name]) < G.FIND_S then return true, { { pid, { t = 'wait', s = G.FIND_S } } } end
+  G.tg.find[p.name] = G.clock
+  return true, { { pid, { t = 'find', q = q or '', bring = cmd == 'bring' } } }
+end
+
+-- Every TICK_MS: the questions nobody answered are a no; what is too old to matter is forgotten.
+function G.togetherTick()
+  local out = {}
+  for pid, a in pairs(G.tg.asks) do
+    if G.clock - a.t > G.ASK_S + G.ASK_GRACE_S then
+      for _, e in ipairs(refuse(pid, a)) do out[#out + 1] = e end
+    end
+  end
+  for _, list in ipairs({ G.tg.bring, G.tg.find, G.tg.refused }) do
+    for k, t in pairs(list) do if since(t) > G.REFUSED_S then list[k] = nil end end
+  end
+  return out
+end
+
 -- Every TICK_MS: the anchors message for the clients.
 function G.tick(dt)
   G.clock = G.clock + (dt or 0)
@@ -533,7 +685,8 @@ end
 -- out: off since 2026-10-23.)
 function G.config(pid)
   local w = tostring(G.WEATHER or 'real'):lower()
-  local cfg = { time = G.timeConfig(G.TIME, G.TIME_SPEED, G.started), weather = G.WEATHERS[w] and w or nil }
+  local cfg = { time = G.timeConfig(G.TIME, G.TIME_SPEED, G.started), weather = G.WEATHERS[w] and w or nil,
+    together = G.TOGETHER ~= false }
   if cfg.weather == 'real-host' then cfg.weatherHost = pid ~= nil and pid == G.weatherHost(G.players) end
   return cfg
 end
@@ -713,6 +866,23 @@ if MP and MP.RegisterEvent then
     end
   end
 
+  -- players travelling together: the messages out, a client's own, the chat (return 1: BeamMP shows the line to nobody)
+  local function tell(list)
+    for _, e in ipairs(list) do MP.TriggerClientEvent(e[1], 'bngeTogether', encode(e[2])) end
+  end
+  function BNGE_together(pid, data)
+    if type(data) ~= 'string' or #data > G.TOGETHER_MAX_BYTES then return end
+    local ok, d = pcall(Util.JsonDecode, data)
+    if ok then tell(G.onTogether(pid, d)) end
+  end
+  function BNGE_chat(pid, name, message)
+    local ours, list, reply = G.onChat(pid, message)
+    if not ours then return end
+    tell(list)
+    if reply then MP.SendChatMessage(pid, reply) end
+    return 1
+  end
+
   function BNGE_onLeave(pid) G.onLeave(pid); G.shareLeave(pid) end
 
   -- 'real-host': the weather host's real weather to the others (a message at most WEATHER_MAX_BYTES, from the host only)
@@ -805,6 +975,7 @@ if MP and MP.RegisterEvent then
   function BNGE_tick()
     MP.TriggerClientEvent(-1, 'bngeAnchors', encode(G.tick(G.TICK_MS / 1000)))
     checkHost()
+    tell(G.togetherTick())
     if next(G.sh.seen) then          -- (the helper's inbox, while anyone shares)
       local players, misses = G.spool()
       G.fs.write(G.SHARE_DIR .. '/spool/players.json', players)
@@ -895,6 +1066,8 @@ if MP and MP.RegisterEvent then
   MP.CreateEventTimer('BNGE_tick', G.TICK_MS)
   MP.RegisterEvent('bngeShare', 'BNGE_share')
   MP.RegisterEvent('bngeWeather', 'BNGE_weather')
+  MP.RegisterEvent('bngeTogether', 'BNGE_together')
+  MP.RegisterEvent('onChatMessage', 'BNGE_chat')
   MP.RegisterEvent('BNGE_shareDrain', 'BNGE_shareDrain')
   MP.CreateEventTimer('BNGE_shareDrain', G.SHARE_DRAIN_MS)
   local cfg = G.config()
