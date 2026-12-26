@@ -1634,6 +1634,7 @@ end
 -- goes at once, an empty map until the new place's graph comes. Its nodes stood anywhere in the new frame (a stale
 -- graph's node in Baltimore's harbour, 330 m from any node of Baltimore's own: the autodrive tool's route snap set a
 -- test car on it and it sank, 2026-12-20), and the AI and the GPS planned on them.
+local clears = 0          -- how many times (M.changes)
 local function clearStale(aid)
   local okG, gps = pcall(require, 'beamngEarth/gps')
   local mOld = map.getMap and map.getMap()
@@ -1642,6 +1643,7 @@ local function clearStale(aid)
   local ok, err = pcall(map.reset, {})
   ours = false
   applied, snap, cuts, pendingSignals = nil, nil, {}, nil
+  clears = clears + 1
   if not ok then
     log('E', 'beamngEarth', 'navgraph: map.reset (stale graph): ' .. tostring(err))
     return
@@ -1766,6 +1768,11 @@ end
 
 -- How many times a graph went into the game's map (gps.lua: the map's node table stays the same table across them).
 function M.applies() return stats.applies end
+
+-- How many times the game's map changed by our hand: a graph put in, or the last place's taken out (clearStale). What is
+-- kept from the map (gps.lua's edges) holds only while this stays: after a teleport the edges of the last place were
+-- looked up in the emptied map, an error every second until the new graph came, up to 40 s, with Autodrive standing.
+function M.changes() return stats.applies + clears end
 
 -- Is the game's map the graph of anchor aid now (its nodes in that frame)?
 function M.appliedFor(aid) return applied ~= nil and applied.anchor == aid end

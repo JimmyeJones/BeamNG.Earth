@@ -796,7 +796,9 @@ do
   T.check(N.onMessage({ anchorId = 1, path = 'x', serial = 1 }, 1), 'stale: a graph for anchor 1')
   N.update(1, box)
   T.check(world.nodes and world.nodes.a ~= nil, 'stale: applied in the game\'s map')
+  local changes, applies = N.changes(), N.applies()
   N.update(2, box)                  -- teleported: anchor 2, its graph not here yet
+  T.check(N.changes() == changes + 1 and N.applies() == applies, 'the clearing counts as a change of the map, not as an apply')
   T.check(world.nodes ~= nil and next(world.nodes) == nil, 'stale: the old frame\'s graph cleared from the map at once')
   local r = resets
   N.update(2, box)

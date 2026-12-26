@@ -481,10 +481,11 @@ end
 
 -- The arrows' target follows connected projections of the planned route within LOOKAHEAD_M and ON_GRAPH_M.
 -- Also reports when the route is already loaded on a different road, so an unreachable join can retain recovery.
--- the graph's applies count: the game's node table stays the same table when a new graph goes in
+-- the graph's changes count: the game's node table stays the same table when a new graph goes in or the old one out
 local function graphSerial()
   local ok, ng = pcall(require, 'beamngEarth/navgraph')
-  return ok and ng.applies and ng.applies() or 0
+  local count = ok and (ng.changes or ng.applies)
+  return count and count() or 0
 end
 
 local segCache = { nodes = nil, serial = nil, segs = {} }
@@ -532,6 +533,7 @@ function M.loadedContinuation(from, to, nodes)
   local function ends(point)
     local s = point.segment
     local a, b = nodes[s.a], nodes[s.b]
+    if not (a and b) then return end          -- (the map was changed since: another mod's reset)
     if (s[3] - s[1]) * point.dx + (s[4] - s[2]) * point.dy < 0 then a, b = b, a end
     local dx, dy, dz = b.pos.x - a.pos.x, b.pos.y - a.pos.y, b.pos.z - a.pos.z
     local length = math.sqrt(dx * dx + dy * dy + dz * dz)

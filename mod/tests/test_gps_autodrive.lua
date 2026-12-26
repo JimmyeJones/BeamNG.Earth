@@ -94,6 +94,28 @@ local function fixture(path, y, radius, configure)
   return f
 end
 
+-- A teleport empties the game's map (navgraph.lua clearStale; the same node table): the last place's edges are not looked
+-- up in it. The error stopped every GPS update until the new graph came (US 220, 2026-12-26: 40 s).
+do
+  local f = fixture(nil, 2, 6)
+  local kept = {}
+  for id, n in pairs(f.nodes) do kept[id] = n; f.nodes[id] = nil end
+  local ok, err = pcall(f.step, f)
+  T.check(ok, 'an emptied map with the same count is survived: ' .. tostring(err))
+  f.serial = f.serial + 1       -- (navgraph.lua's changes: the clearing counts)
+  f:step()
+  T.check(f.gps.autodrive() and f.gps.waitsForRoad(), 'the car waits for the new graph')
+  for id, n in pairs(kept) do f.nodes[id] = n end
+  f.serial = f.serial + 1
+  f:mapArrives()
+  local drives = #f.drives
+  f:step(); f:step()
+  T.check(#f.drives > drives and not f.gps.waitsForRoad(), 'the new graph is driven at once')
+  local seg = { 0, 0, 100, 0, 0, 0, a = 'gone', b = 'away' }
+  T.check(f.gps.loadedContinuation({ segment = seg, dx = 1, dy = 0 }, { segment = seg, dx = 1, dy = 0 }, {}) == false,
+    'an edge whose nodes are gone goes on nowhere')
+end
+
 -- A shortest local route can bypass a sharp bend between the regular 250 m pins.
 do
   local f = fixture({ 'a', 'out', 'end' }, 2, 6, function(f)
