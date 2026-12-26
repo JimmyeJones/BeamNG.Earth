@@ -2103,6 +2103,11 @@ class SlotPool:
     def submit(self, fn, *args, **kwargs):
         return self._submit(fn, args, kwargs, None, False)
 
+    def submit_first(self, fn, *args, **kwargs):
+        """submit, before every job waiting (the AI's road graph a fast car is about to run out of, earthd
+        Connection.nav_first); with the v2 scheduler as submit: its classes decide."""
+        return self._submit(fn, args, kwargs, None, False, first=True)
+
     def submit_low(self, fn, *args, **kwargs):
         return self._submit(fn, args, kwargs, None, True)
 
@@ -2110,7 +2115,7 @@ class SlotPool:
         """submit_low with fn's arguments made when it starts (make_args() -> (args, kwargs))."""
         return self._submit(fn, (), {}, make_args, True)
 
-    def _submit(self, fn, args, kwargs, make_args, low):
+    def _submit(self, fn, args, kwargs, make_args, low, first=False):
         if self.sched is None:
             fut = concurrent.futures.Future()
             where = []
@@ -2122,7 +2127,8 @@ class SlotPool:
                 with _L:
                     self.inflight += 1
                 fut.add_done_callback(self._done)
-                self._queue[1 if low else 0].append((fut, fn, args, kwargs, make_args, where))
+                q = self._queue[1 if low else 0]
+                (q.appendleft if first else q.append)((fut, fn, args, kwargs, make_args, where))
                 if jobtrace.ON:
                     jobtrace.emit("queue", pool=self.name, kind=jobtrace.kind_of(fn), key=jobtrace.key(args), low=low)
                 self._queue_cv.notify()

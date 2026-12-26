@@ -683,6 +683,8 @@ FIN_WORKER = os.environ.get("BNGE_FIN_WORKER", "1") != "0"     # (A/B: 0 renders
 # the cells' paint lists are kept (paintlist.py); 0: painted here (the same paint lists, the same pixels)
 PAINT_WORKER = os.environ.get("BNGE_PAINT_WORKER", "1") != "0"
 NAV_LEAD_S, NAV_LEAD_MAX_M = 12.0, 500.0     # the nav graph's centre ahead of a moving car (navgraph.WINDOW_M 1100)
+NAV_FIRST_S = 30.0          # s: a car that reaches the end of its graph sooner gets the next one before the road tiles
+NAV_FIRST_M = 200.0         # waiting for a process (they waited 5-25 s at 130 mph, 2026-12-26), one this near it always
 LAG_STALL_S = 2.0                     # s: a stall this long is logged without -v (its stack, then its length)
 LAG_DUMP_S = 300.0                    # s: at most one every-thread stack dump per this long (a stall's)
 # The event loop's thread a step above the server's other threads (budget.raise_thread, Windows): a block built 17 s
@@ -3025,9 +3027,10 @@ class Server:
             anchor._mph = v
         return v
 
-    def build_navgraph(self, aid, x, y, serial):
+    def build_navgraph(self, aid, x, y, serial, first=False):
         """navgraph.py: the AI road graph around (x, y) of anchor aid, written to the session folder (the
-        anchor's earlier graphs deleted): (vfs path, nodes, edges) or None. Worker threads."""
+        anchor's earlier graphs deleted): (vfs path, nodes, edges) or None. first: before the road tiles waiting for a
+        process (Connection.nav_first). Worker threads."""
         anchor = self.anchors.get(aid)
         if anchor is None or self.mapdata is None:
             return None
@@ -3036,7 +3039,8 @@ class Server:
             cla, clo, _ = anchor.frame.enu_to_geodetic(x, y, 0.0)
             rules = navgraphmod.road_rules(navgraphmod.country_at(self.airports_db, float(cla), float(clo), _borders(self)))
             rules["de_junctions"] = designsmod.enabled(self.dej_on)
-            path, n_nodes, n_edges = self.road_pool.submit(
+            submit = getattr(self.road_pool, "submit_first", self.road_pool.submit) if first else self.road_pool.submit
+            path, n_nodes, n_edges = submit(
                 blockworker.navgraph, aid, anchor.lat, anchor.lon, anchor.zooms[0], x, y, self.out_dir,
                 self.vfs_dir, serial, self.left_hand(anchor), self.mph(anchor), rules).result()
             log.debug("navgraph %d of anchor %d: %d nodes in %.2f s (queue + build)", serial, aid, n_nodes,
@@ -3049,6 +3053,11 @@ class Server:
                     except OSError:
                         pass
             return path, n_nodes, n_edges
+        # (in a build scope of its own, as blockworker.navgraph)
+        return revisitmod.scoped_call(Server._build_navgraph_here, self, anchor, aid, x, y, serial)[0]
+
+    def _build_navgraph_here(self, anchor, aid, x, y, serial):
+        """build_navgraph in this process (no road processes)."""
         t0 = time.perf_counter()
         w = navgraphmod.WINDOW_M + 200.0
         la, lo, _ = anchor.frame.enu_to_geodetic(np.array([x - w, x + w]), np.array([y - w, y + w]), 0.0)
@@ -13313,7 +13322,19 @@ class Connection:
             lead = min(NAV_LEAD_S * math.hypot(vx, vy), NAV_LEAD_MAX_M)
             sp = max(math.hypot(vx, vy), 1e-6)
             cx, cy = self.focus[0] + vx / sp * lead, self.focus[1] + vy / sp * lead
-            self.nav.on_pose(self, aid, cx, cy, asyncio.get_running_loop(), self.s.build_navgraph)
+            build = self.s.build_navgraph
+            if self.nav_first(aid):
+                build = functools.partial(build, first=True)
+            self.nav.on_pose(self, aid, cx, cy, asyncio.get_running_loop(), build)
+
+    def nav_first(self, aid):
+        """Is the car about to run out of its AI graph (within NAV_FIRST_S at this speed or NAV_FIRST_M, or outside it)?
+        Never an anchor's first graph: the road tiles under the car go before it (nav_may_start)."""
+        c = self.nav.centre
+        if c is None or self.nav.aid != aid:
+            return False
+        left = navgraphmod.WINDOW_M - max(abs(self.focus[0] - c[0]), abs(self.focus[1] - c[1]))
+        return left <= max(NAV_FIRST_M, NAV_FIRST_S * math.hypot(*getattr(self, "vel", (0.0, 0.0))))
 
     def reach_tree(self, aid):
         """The car's time-to-reach tree for this pose (reach.Tree), or None: the switch off (REACH_ON), no map data or

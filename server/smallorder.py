@@ -295,6 +295,8 @@ class ClassedSlotPool(poolsmod.SlotPool):
     def submit(self, fn, *args, **kwargs):
         return self._put(fn, args, kwargs, None, NORMAL)
 
+    submit_first = submit       # (pools.SlotPool.submit_first: the lanes' own order here)
+
     def submit_low(self, fn, *args, **kwargs):
         return self._put(fn, args, kwargs, None, LOW)
 
