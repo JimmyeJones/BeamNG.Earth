@@ -32,6 +32,18 @@ class ConstantDevelopment:
 
 
 class SignalSpotTest(unittest.TestCase):
+
+    def test_poles_of_a_road_without_sidewalks_stand_on_the_ground(self):
+        # a straight road's line: two points 500 m apart, a 6 m dip between them (37.1344,-79.5902, 2026-12-23)
+        r = road("dip", "tertiary", False, x1=500.)
+
+        def dip(x, y):
+            return 100.0 - 6.0 * np.sin(np.pi * np.asarray(x) / 500.0) + 0.01 * np.asarray(y)
+        rows = [q for q in furniture.place([r], [], (0, 0, 512, 256), ground=dip) if q[0] == furniture.G_POLE]
+        self.assertGreater(len(rows), 5)
+        for q in rows:
+            self.assertAlmostEqual(q[3], float(dip(q[1], q[2])), places=1)
+
     def test_off_a_deck(self):
         """A ramp's deck coming down beside the approach (Fallsway, Baltimore): the signal moves off it."""
         u, right = np.array([0.0, 1.0]), np.array([1.0, 0.0])

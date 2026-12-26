@@ -91,7 +91,7 @@ class GuardrailStockAssetTest(unittest.TestCase):
         # the median barriers' and mapped jersey / cable barriers' groups (guardrails.GROUPS)
         for g in guardrails.GROUPS:
             if not g.startswith("se_"):     # (a table's, test_sesigns)
-                self.assertIn("M.CATALOG." + g + " = ", source)
+                self.assertRegex(source, r"(?m)^(M\.CATALOG\.|  )" + g + " = {")      # (its own line, or the table's)
         self.assertIn("/art/shapes/objects/jerseybarrier_3m", source)
         self.assertTrue(os.path.isfile(os.path.join(root, "mod", "beamng_earth", "levels", "beamng_earth", "art", "shapes",
                                                     "beamngEarth", "bne_cable_barrier.dae")))

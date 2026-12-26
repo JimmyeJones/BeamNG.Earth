@@ -1478,10 +1478,16 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
         if not len(s):
             continue
         P, D = _at(line, s)
+        off = spec.width / 2 + (POLE_OFF_M if poles else LAMP_EDGE_M)
+        if ground is not None:          # each on its own ground: the line's points are up to 100s of m apart, a dip or
+            # an embankment between them left the poles up to 5.9 m in the air (37.1344,-79.5902, 2026-12-23)
+            P = np.array(P, np.float64)
+            z = np.asarray(ground(P[:, 0] - D[:, 1] * side * off, P[:, 1] + D[:, 0] * side * off), np.float64)
+            P[:, 2] = np.where(np.isfinite(z), z, P[:, 2])
         run = []
         for k, (p, d) in enumerate(zip(P, D)):
             n = np.array([-d[1], d[0]]) * side
-            q = p[:2] + n * (spec.width / 2 + (POLE_OFF_M if poles else LAMP_EDGE_M))
+            q = p[:2] + n * off
             inside = _owns(box, q[0], q[1])
             if on_bed(q):
                 if len(run) > 1 and wires is not None:

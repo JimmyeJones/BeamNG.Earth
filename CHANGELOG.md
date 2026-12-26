@@ -44,6 +44,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Bridges the map draws shorter than their river: the road no longer dives down the bank to a deck metres too low (VA 122: 15-18 % and a fold at the deck, now under 5 %).
 - Very fast aircraft: the map's origin follows them again.
 - Yard fences stand on the ground and follow its slope, have a post at each end and leave no stray single piece.
+- Power poles and street lamps along roads without sidewalks stand on the ground (they floated up to 6 m over dips).
 - US: main roads get their real number of lanes, and their speed limit, from the government's road inventory where the map does not say. Many four-lane streets were drawn with two.
 - Schools, libraries, hospitals and other public buildings with one or two storeys and a flat roof are no longer drawn as windowless stores with adverts.
 - A shopping strip or office block where a congregation rents a unit is no longer drawn as a church with a steeple.
