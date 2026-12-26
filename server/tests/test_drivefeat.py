@@ -324,8 +324,34 @@ class TileShapesTest(unittest.TestCase):
         import grading
         p = grading.Plan(np.asarray(roads[0][2])[:, :2], np.full(9, 5.0), 3.5)
         got = roadends.grade(pads, [("r1", p)])
-        self.assertEqual(len(got), 1)
-        self.assertTrue(np.allclose(got[0][1].z, 5.0))
+        self.assertEqual(len(got), roadends.STRIPS)
+        self.assertTrue(all(np.allclose(q.z, 5.0) for _f, q in got))
+
+    def test_turning_circle_lies_on_its_roads_slope_and_driveways_meet_it(self):
+        # a road coming down 8 % into its circle, a driveway leaving the circle's middle 1.5 m below the road's end
+        import grading
+        import roadends
+        x = np.arange(0.0, 81.0, 4.0)
+        road = grading.Plan(np.c_[x, 0 * x], 10.0 - 0.08 * x, 4.0)
+        road.rank = 106
+        y = np.arange(0.0, 61.0, 4.0)
+        drive = grading.Plan(np.c_[80.0 + 0 * y, y], np.full(len(y), 2.1), 2.0)
+        drive.rank = 102
+        t = np.linspace(0, 2 * np.pi, roadends.SEGS, endpoint=False)
+        pad = {"fills": [np.c_[80 + 13 * np.cos(t), 13 * np.sin(t), 0 * t]], "drive_pad": 1, "fid": "r",
+               "centre": np.array([80.0, 0.0])}
+        before = road.z.copy()
+        got = roadends.grade([pad], [("r", road), ("d", drive)])
+        self.assertTrue(np.array_equal(road.z, before))             # (the road keeps its profile)
+        P = np.vstack([q.xy for _f, q in got])
+        z = np.concatenate([q.z for _f, q in got])
+        up = P[:, 0] <= 80.0
+        self.assertTrue(np.allclose(z[up], 10.0 - 0.08 * P[up, 0], atol=1e-6))      # (the road's height, level across)
+        self.assertTrue(np.allclose(z[~up], 3.6 - roadends.FAR_SLOPE * (P[~up, 0] - 80.0), atol=1e-6))
+        inside = y <= 13.0
+        self.assertTrue(np.allclose(drive.z[inside], 3.6, atol=1e-6))               # (no ridge across the circle)
+        self.assertAlmostEqual(float(drive.z[-1]), 2.1, places=6)                   # (its own height further on)
+        self.assertLess(float(np.max(np.abs(np.diff(drive.z)))) / 4.0, 0.12)
 
 
 if __name__ == "__main__":

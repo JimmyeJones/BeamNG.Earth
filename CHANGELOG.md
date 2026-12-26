@@ -45,6 +45,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Very fast aircraft: the map's origin follows them again.
 - Yard fences stand on the ground and follow its slope, have a post at each end and leave no stray single piece.
 - Power poles and street lamps along roads without sidewalks stand on the ground (they floated up to 6 m over dips).
+- Cul-de-sacs follow their road's slope and driveways meet them at the edge (they were a level disc the road sloped down into, with ridges across).
 - US: main roads get their real number of lanes, and their speed limit, from the government's road inventory where the map does not say. Many four-lane streets were drawn with two.
 - Schools, libraries, hospitals and other public buildings with one or two storeys and a flat roof are no longer drawn as windowless stores with adverts.
 - A shopping strip or office block where a congregation rents a unit is no longer drawn as a church with a steeple.

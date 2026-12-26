@@ -113,10 +113,108 @@ def corner_pads(rows, frame):
     return out
 
 
+STRIPS = 5                  # a turning circle's ground: strips along its road's direction
+FAR_SLOPE = 0.05            # the steepest its far side goes on past the road's end
+MEET_SLOPE = 0.08           # the most a driveway's grade changes to meet the circle at its rim
+MEET_M = 15.0               # m a driveway takes at least to come back to its own heights
+
+
+def _surface(p, c, r):
+    """(u, height(xy)) of a turning circle of radius r round c at the end of road Plan p: the road's own profile along
+    its last r metres (u: the unit vector back along it), level across, going on past the end at the road's slope
+    (FAR_SLOPE at most). None: p does not end there."""
+    xy, z = np.asarray(p.xy, np.float64)[:, :2], np.asarray(p.z, np.float64)
+    d0, d1 = float(dnp.hypot(*(xy[0] - c))), float(dnp.hypot(*(xy[-1] - c)))
+    if min(d0, d1) > REACH_M + 1.0 or len(xy) < 2:
+        return None
+    if d1 < d0:
+        xy, z = xy[::-1], z[::-1]
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    if s[-1] < 1.0:
+        return None
+    far = min(r, float(s[-1]))
+    u = np.array([dnp.interp(far, s, xy[:, 0]), dnp.interp(far, s, xy[:, 1])]) - xy[0]
+    n = float(dnp.hypot(*u))
+    if n < 0.5:
+        return None
+    u = u / n
+    half = min(r / 2, float(s[-1]))
+    g = float(np.clip((float(dnp.interp(half, s, z)) - z[0]) / half, -FAR_SLOPE, FAR_SLOPE))
+    o = xy[0]
+
+    def height(q):
+        d = np.asarray(q, np.float64)[:, :2] - o
+        t = d[:, 0] * u[0] + d[:, 1] * u[1]
+        return np.where(t >= 0.0, dnp.interp(np.maximum(t, 0.0), s, z), z[0] + g * t)
+    return u, height
+
+
+def _meet(p, c, r, height):
+    """The lower road's Plan p (a driveway) put on the circle's surface inside it, and eased back to its own heights
+    outside (in place)."""
+    xy, z = np.asarray(p.xy, np.float64)[:, :2], np.asarray(p.z, np.float64)
+    inside = dnp.hypot(*(xy - c).T) <= r
+    if not inside.any() or any(p.abut):
+        return
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    want = height(xy) - z
+    k = np.flatnonzero(inside)
+    out = np.where(inside, want, 0.0)
+    for i, way in ((int(k[0]), -1), (int(k[-1]), 1)):
+        room = float(s[i] if way < 0 else s[-1] - s[i])
+        if room <= 0.0:
+            continue
+        run = min(max(MEET_M, abs(float(want[i])) / MEET_SLOPE), room)
+        w = np.clip(1.0 - (s - s[i]) * way / run, 0.0, 1.0)
+        side = (s < s[i]) if way < 0 else (s > s[i])
+        out = np.where(side & ~inside, want[i] * w, out)
+    mid = (np.arange(len(s)) > k[0]) & (np.arange(len(s)) < k[-1])
+    p.z = z + np.where(mid, want, out)
+
+
+def _bulb(pd, plans, fid, r):
+    """[(fid, Plan)] of a turning circle's ground: strips on its road's surface (_surface), the lower roads meeting it at
+    the rim (_meet); [] when no road ends there."""
+    import grading
+    c = pd["centre"]
+    near = []
+    for f, p in plans:
+        xy = np.asarray(p.xy, np.float64)[:, :2]
+        d = dnp.hypot(*(xy - c).T)
+        if float(d.min()) <= r:
+            near.append((min(float(d[0]), float(d[-1])), f, p))
+    ends = [q for q in near if q[0] <= REACH_M + 1.0]
+    if not ends:
+        return []
+    main = min(ends, key=lambda q: (-q[2].rank, q[1] != pd["fid"], q[0], q[1]))[2]
+    got = _surface(main, c, r)
+    if got is None:
+        return []
+    u, height = got
+    for d, _f, p in near:
+        if p is not main and (p.rank < main.rank or (p.rank == main.rank and d <= REACH_M + 1.0)):
+            _meet(p, c, r, height)
+    v = np.array([-u[1], u[0]])
+    out = []
+    h = r / STRIPS
+    for k in range(STRIPS):
+        off = -r + h * (2 * k + 1)
+        near_ = max(abs(off) - h, 0.0)              # (the strip's side nearest the middle: the whole circle covered)
+        reach = float(np.sqrt(r * r - near_ * near_))
+        n = max(3, int(np.ceil(2 * reach / 2.0)) + 1)
+        line = c + v * off + np.linspace(-reach, reach, n)[:, None] * u
+        q = grading.Plan(line, height(line), h + 0.3, road_half=0.0)
+        q.rid = grading.road_id(fid)
+        out.append((fid, q))
+    return out
+
+
 def grade(pads, plans, frame=None):
     """[(fid, Plan)] holding the ground under each pad at its road's planned height (plans [(fid, Plan)] of the cell):
-    a disc as one closed ring Plan of half its radius round its centre (the ring's core reaches the centre and the
-    rim); a lay-by as a Plan along its middle. The height: the nearest planned point of its road."""
+    a disc on its road's own slope, the driveways meeting it at the rim (_bulb: one level disc at the road's end height
+    was a bowl under a road coming down into it, ridges where driveways crossed it, 37.1425,-79.7121, 2026-12-23), else
+    (its road ends short of it) as one closed ring Plan of half its radius round its centre, level; a lay-by as a Plan
+    along its middle. The level ones' height: the nearest planned point of their road."""
     import grading
     out = []
     by = {}
@@ -127,6 +225,13 @@ def grade(pads, plans, frame=None):
         if not ps:
             continue
         c = pd["centre"]
+        fid = "drivepad:" + repr((pd["fid"], tuple(np.round(c, 1).tolist())))
+        if pd["drive_pad"] == 1:
+            r = float(np.max(dnp.hypot(*(np.asarray(pd["fills"][0], np.float64)[:, :2] - c).T)))
+            got = _bulb(pd, plans, fid, r)
+            if got:
+                out.extend(got)
+                continue
         best = None
         for p in ps:
             xy = np.asarray(p.xy, np.float64)[:, :2]
@@ -147,7 +252,6 @@ def grade(pads, plans, frame=None):
             h = 0.5 * 15.0 + 3.0
             line = np.array([c - u * h, c + u * h], np.float64)
             q = grading.Plan(line, np.full(2, z), 0.5 * PASS_W + 0.3, road_half=0.0)
-        fid = "drivepad:" + repr((pd["fid"], tuple(np.round(c, 1).tolist())))
         q.rid = grading.road_id(fid)
         out.append((fid, q))
     return out
