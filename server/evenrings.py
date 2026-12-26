@@ -135,4 +135,8 @@ def discs(f):
         return []
     import countrybounds
     cb = countrybounds.bundled()
+    if isinstance(cb, countrybounds.Absent):    # (the border data not there yet: these trees are not kept)
+        import revisit
+        revisit.fault(here=True)
+        return []
     return [(m, r) for m, r in small if str(cb.at(m[1], m[0]) or "").upper() in TREE_FREE]

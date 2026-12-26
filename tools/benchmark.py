@@ -246,6 +246,8 @@ def resolve_view(place, view):
         h = math.radians(heading)
         cfg["e"] = round(float(view.get("e", 0.0)) - back * math.sin(h), 3)
         cfg["n"] = round(float(view.get("n", 0.0)) - back * math.cos(h), 3)
+        if "lat" in place:
+            cfg["placeLat"], cfg["placeLon"] = float(place["lat"]), float(place["lon"])
     if "alt" in view:
         cfg["alt"] = float(view["alt"])
     else:

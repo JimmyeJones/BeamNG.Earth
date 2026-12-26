@@ -1257,6 +1257,9 @@ function M.setAutodrive(on, brake, quiet)
   return auto
 end
 function M.autodrive() return auto end
+-- Autodrive holds the car because the road ahead is not loaded (it comes with the next ground block: core.lua's commit
+-- gate does not wait for the far scenery then).
+function M.waitsForRoad() return auto and autoBlocked and not wrongWay end
 
 local function tell(key, params, text)
   if log then log('I', 'beamngEarth', 'gps: ' .. text) end     -- (what the player was told, for their bug reports)

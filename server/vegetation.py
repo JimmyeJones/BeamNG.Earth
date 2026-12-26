@@ -2201,16 +2201,33 @@ def _mask_roads(f, mask, chm, push=None, clear=ROAD_CLEAR_M, specs=None, walks=F
     pixel, the move that takes it just out of its nearest road's corridor (street trees: vegetation._build). With the
     class widths alone a city street's trees stood in its parking lanes: 136 of 536 trunks in Baltimore, 215 of 1358 in
     Seattle on a drawn carriageway (the user, 2026-10-28: "make sure no trees spawn on the road")."""
-    got = _road_segs(f, mask.shape, chm, clear, specs, walks, discs=push is None)
+    got = _road_segs(f, mask.shape, chm, clear, specs, walks)
     if got is not None:
         fast._ef.road_corridors(mask, push, np.ascontiguousarray(got[0]), np.ascontiguousarray(got[1]))
+    _mask_rings(f, mask, chm)
 
 
-def _road_segs(f, shape, chm, clear=ROAD_CLEAR_M, specs=None, walks=False, margins=None, discs=True):
+def _mask_rings(f, mask, chm):
+    """Mark the insides of the small roundabouts (evenrings.discs) on the mask: in both of _build's, or a tree inside,
+    off every road's corridor and so with no push, was "moved" by nothing and stayed. Each is a point's corridor as wide
+    as the ring (a segment 1e-7 degrees long)."""
+    import evenrings
+    inside = evenrings.discs(f) if f is not None else []
+    if not inside:
+        return
+    one = np.arange(len(inside) + 1, dtype=np.int64)
+    ll = np.array([(m[0] + d, m[1]) for m, _r in inside for d in (0.0, 1e-7)], np.float64)
+    segs, hws = fast._ef.road_segments(ll, 2 * one, one, one, one[:-1], np.array([r for _m, r in inside], np.float64),
+                                       float(chm.x0), float(chm.y0), float(chm.dx), float(chm.dy), *mask.shape)
+    if len(hws):
+        fast._ef.road_corridors(mask, None, np.ascontiguousarray(segs), np.ascontiguousarray(hws))
+
+
+def _road_segs(f, shape, chm, clear=ROAD_CLEAR_M, specs=None, walks=False, margins=None):
     """(segs (m, 4) c0 r0 c1 r1, hws (m,) px) of road Features f's carriageways (footpaths left out) on the CHM grid
     (shape: its rows, cols), each its half width (the drawn one, specs(f): roads.road_specs; walks: with its sidewalks;
     or its class's, the wider) + clear, or + margins[class] (margins: a dict, clear the default); None when it has
-    none. discs: the insides of the small roundabouts too (evenrings.discs)."""
+    none."""
     if f is None:
         return None
     n_r, n_c = shape
@@ -2241,15 +2258,6 @@ def _road_segs(f, shape, chm, clear=ROAD_CLEAR_M, specs=None, walks=False, margi
                                        np.ascontiguousarray(f.ring_off, np.int64),
                                        np.ascontiguousarray(f.part_off, np.int64), np.asarray(sel, np.int64), hw_m,
                                        float(chm.x0), float(chm.y0), float(chm.dx), float(chm.dy), n_r, n_c)
-    import evenrings
-    inside = evenrings.discs(f) if discs else []
-    if inside:                  # (each a point's corridor as wide as the ring: a segment 1e-7 degrees long)
-        k = len(inside)
-        ll = np.array([(m[0] + d, m[1]) for m, _r in inside for d in (0.0, 1e-7)], np.float64)
-        one = np.arange(k + 1, dtype=np.int64)
-        a, b = fast._ef.road_segments(ll, 2 * one, one, one, one[:-1], np.array([r for _m, r in inside], np.float64),
-                                      float(chm.x0), float(chm.y0), float(chm.dx), float(chm.dy), n_r, n_c)
-        segs, hws = np.vstack([segs, a]), np.concatenate([hws, b])
     return (segs, hws) if len(hws) else None
 
 

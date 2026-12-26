@@ -71,6 +71,9 @@ class EvenRingsTest(unittest.TestCase):
         country = SimpleNamespace(at=lambda la, lo: "US" if lo < 0 else "CZ")
         with mock.patch("countrybounds.bundled", lambda: country):
             self.assertEqual(middle(layer()), (True, False))
+            push = np.zeros((3, 200, 200), np.float32)      # (the mask a moved street tree may not land on)
+            push[2] = np.inf
+            self.assertEqual(middle(layer(), push=push, clear=vegetation.TREE_PIT_M), (True, False))
             self.assertEqual(middle(layer(r=40.0))[0], False)               # (a big one keeps its trees)
             self.assertEqual(evenrings.discs(layer(at=(16.169, 50.4173))), [])      # (Nachod's)
 

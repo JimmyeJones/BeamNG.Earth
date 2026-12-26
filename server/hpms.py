@@ -17,7 +17,9 @@ two-way streets it gives four lanes, OSM says three or more for 85 %. An odd cou
 the extra lane is not in the data: half of them are mapped with two) is not taken.
 
 Fail safe: a block's rows that cannot be read make the roads as before, in a build that is not kept (the fetcher's
-revisit.fault); after DOWN_AFTER failures in a row nothing is asked for DOWN_S and the roads are as before, kept.
+revisit.fault); after DOWN_AFTER failures in a row none of the server's processes asks for DOWN_S (DOWN_FILE) and the roads are as
+before, kept only that long (revisit.expires: an afternoon's outage of the service on 2026-12-26 had left Pell Avenue
+with two lanes for good).
 BNE_HPMS=off: none.
 """
 import collections
@@ -39,6 +41,7 @@ log = logging.getLogger("earthd.hpms")
 
 ON = os.environ.get("BNE_HPMS", "on").lower() not in ("off", "0", "false")
 YEAR = 2025
+VERSION = 2                     # 2: an outage's answers no longer kept for good
 HOST = "geo.dot.gov"
 URL = "https://geo.dot.gov/server/rest/services/Hosted/HPMS_FULL_{st}_{year}/FeatureServer/0/query?"
 FIELDS = "through_lanes,facility_type,speed_limit"
@@ -60,6 +63,8 @@ TWO_WAY = (2, 4, 6)
 MPH = (15, 85)
 DOWN_AFTER = 3
 DOWN_S = 600.0
+DOWN_FILE = "down.txt"          # (beside the blocks: its time is when a process found the service down)
+LOOK_S = 5.0
 MEM_BLOCKS = 64
 WAIT_S = 4.0                    # s a roads layer waits for its blocks at most (read on; the layer is a stand-in then)
 THREADS = 4
@@ -201,7 +206,7 @@ class Source:
         self._lock = threading.Lock()
         self._locks = [threading.Lock() for _ in range(32)]
         self._pool = None
-        self._fails, self._down_until = 0, 0.0
+        self._fails, self._down_until, self._looked = 0, 0.0, -1e9
         self.stats = {"fetched": 0, "bytes": 0, "failed": 0}
 
     def tiles(self, keys, kind="demand", wait=WAIT_S):
@@ -226,13 +231,35 @@ class Source:
             except Exception as e:
                 log.debug("hpms %s: %s: %s", k, type(e).__name__, e)
                 ok = ok and self.down()
+        if self.down() and any(r is None and self.states_of(k) for k, r in out.items()):
+            import revisit          # (these roads as the map has them: kept only until the service is asked again)
+            revisit.expires(time.time() + DOWN_S)
         return out, ok
 
     def path(self, key):
         return os.path.join(self.root, f"{key.z}_{key.x}_{key.y}.bin")
 
     def down(self):
-        return time.monotonic() < self._down_until
+        """Is the service left alone for now (it failed DOWN_AFTER times in a row, here or in another of the server's
+        processes: the file DOWN_FILE's time, looked at every LOOK_S)?"""
+        now = time.monotonic()
+        if now >= self._down_until and now - self._looked >= LOOK_S:
+            self._looked = now
+            try:
+                left = os.path.getmtime(os.path.join(self.root, DOWN_FILE)) + DOWN_S - time.time()
+            except OSError:
+                left = 0.0
+            if 0.0 < left <= DOWN_S:
+                self._down_until = now + left
+        return now < self._down_until
+
+    def _say_down(self):
+        try:
+            os.makedirs(self.root, exist_ok=True)
+            with open(os.path.join(self.root, DOWN_FILE), "w") as f:
+                f.write("the service did not answer; not asked again for a while after this file's time\n")
+        except OSError as e:
+            log.debug("hpms: %s", e)
 
     @staticmethod
     def states_of(key):
@@ -306,6 +333,7 @@ class Source:
                     self._fails, self._down_until = 0, time.monotonic() + DOWN_S
                     log.warning("hpms: %s does not answer (%s): US lane counts from the map alone for %d min", HOST,
                                 type(err).__name__, DOWN_S // 60)
+                    self._say_down()
             raise
         with self._lock:
             self._fails = 0

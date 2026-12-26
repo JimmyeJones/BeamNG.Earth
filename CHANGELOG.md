@@ -50,6 +50,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Slate roofs have slates of a real size (each was 0.75 x 1.2 m).
 - Roundabouts mapped in pieces are one even ring (parts of a single-lane one were 10 m wide, others 5.7 m), and small US ones have no trees inside.
 - A main road no longer jogs sideways where the map has a driveway's end a little beside its line (VA 40 in Rocky Mount).
+- Autodrive: at high speed the car no longer stops for up to a minute before the end of the loaded road while the next
+  piece of ground is ready.
+- US: a state data service that is down no longer leaves roads with too few lanes for good.
 - US: main roads get their real number of lanes, and their speed limit, from the government's road inventory where the map does not say. Many four-lane streets were drawn with two.
 - Schools, libraries, hospitals and other public buildings with one or two storeys and a flat roof are no longer drawn as windowless stores with adverts.
 - A shopping strip or office block where a congregation rents a unit is no longer drawn as a church with a steeple.

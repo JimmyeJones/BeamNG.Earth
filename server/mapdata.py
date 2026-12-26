@@ -841,7 +841,7 @@ class MapData:
         # (the OSM road tags' build the decode joins: every roads layer, an empty file's too, gets the join's columns)
         vers["osm_tags"] = self.osm_tags_build()
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
-                    roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON, hpms.ON, roadjogs.ON]
+                    roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON, hpms.ON and hpms.VERSION, roadjogs.ON]
         try:
             return roadlayercache.key(revisit.code_key(), stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
                                       switches, vers["osm_tags"]), vers
@@ -1136,8 +1136,7 @@ class MapData:
         if levelways.ON:
             v["levelways"] = levelways.VERSION
         import hpms
-        if not hpms.ON:                         # (the US lane counts: keyed only while off)
-            v["hpms"] = False
+        v["hpms"] = hpms.ON and hpms.VERSION    # (the US lane counts)
         if lotfill.KEEP:                        # (the filler roads across parking lots kept: keyed only then)
             v["lot_fill"] = True
         if not roadjogs.ON:                     # (the jogs at driveways kept: the same)

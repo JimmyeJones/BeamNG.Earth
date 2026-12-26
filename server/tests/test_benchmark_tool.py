@@ -288,6 +288,8 @@ class PlanTest(unittest.TestCase):
         (ph,) = b["views"]
         self.assertEqual((ph["e"], ph["n"], ph["alt"], ph["fov"]), (0.0, -12.0, 4416.5, 65.0))
         self.assertNotIn("agl", ph)
+        v = bm.resolve_view({"heading": 0, "lat": 37.0, "lon": -79.0}, {"name": "x", "back": 8, "agl": 2})
+        self.assertEqual((v["n"], v["placeLat"], v["placeLon"]), (-8.0, 37.0, -79.0))    # (not of the anchor)
         v = bm.resolve_view({"heading": 0}, {"name": "x", "lat": 1.5, "lon": 2.5, "alt": 100})
         self.assertEqual((v["lat"], v["lon"], v["alt"]), (1.5, 2.5, 100.0))
         self.assertNotIn("e", v)

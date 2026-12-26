@@ -323,9 +323,11 @@ end
 -- held while the world is late: said once; the player can still take over; it goes on by itself
 do
   local w, c = driving()
+  T.check(not w.gps.waitsForRoad(), 'driving: the next ground block may wait for the far scenery')
   w.ready = false
   w.run(8)
   T.check(w.gps.autodrive() and c.env.ai.mode == 'stop', 'held: brakes')
+  T.check(w.gps.waitsForRoad(), 'held: the next ground block does not wait (core.lua gate)')
   local n = 0
   for _, m in ipairs(w.msgs) do if m:find('Autodrive waits', 1, true) then n = n + 1 end end
   T.check(n == 1, 'the wait is said once: ' .. n)

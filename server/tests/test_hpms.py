@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -15,6 +16,7 @@ import hpms  # noqa: E402
 import mapcells  # noqa: E402
 import mapgeom as mg  # noqa: E402
 import netfetch  # noqa: E402
+import revisit  # noqa: E402
 
 LAT, LON = 37.0, -79.88         # Rocky Mount VA
 K = np.array([111320.0 * np.cos(np.radians(LAT)), 111320.0])
@@ -115,8 +117,17 @@ class HpmsTest(unittest.TestCase):
         self.assertFalse(hpms.apply(s, f(), {}))
         self.assertFalse(hpms.apply(s, f(), {}))
         for _ in range(3):
-            self.assertTrue(hpms.apply(s, f(), {}))             # (down: the map alone, and kept)
+            with revisit.scope() as b:
+                self.assertTrue(hpms.apply(s, f(), {}))         # (down: the map alone, kept for DOWN_S)
+            self.assertAlmostEqual(b.until, time.time() + hpms.DOWN_S, delta=30)
         self.assertEqual(len(s.fetcher.urls), 3)
+        other = self.src([])                                    # (another process: does not ask)
+        self.assertTrue(other.down())
+        with revisit.scope() as b:
+            hpms.apply(other, roads([ll((0, 0), (300, 0))], ["service"]), {})
+        self.assertIsNone(b.until)                              # (no road that needs it: kept for good)
+        self.assertEqual(other.fetcher.urls, [])
+        os.remove(os.path.join(s.root, hpms.DOWN_FILE))
         s._down_until = 0.0
         s.fetcher.err, s.fetcher.rows = None, [row(ll((-50, 0), (350, 0)), 4)]
         g = f()

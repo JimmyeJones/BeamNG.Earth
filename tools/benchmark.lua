@@ -319,13 +319,17 @@ local function showPlayer()
   hiddenVeh = nil
 end
 
--- cfg: { e, n } (m east / north of the anchor = the place) or { lat, lon }; { alt } (m: world z with
+-- cfg: { e, n } (m east / north of the place: placeLat, placeLon) or { lat, lon }; { alt } (m: world z with
 -- e / n, the height above the ellipsoid with lat / lon) or { agl } (m above the ground there, else above the player's ground); dir { x, y, z }; fov.
 function B.view(cfg)
   cfg = decode(cfg)
   local st = coreState()
   if not st or not st.anchor then return toJson({ ok = false, error = 'no anchor' }) end
   local x, y, zGeo = cfg.e or 0, cfg.n or 0, nil
+  if cfg.placeLat and cfg.placeLon then -- (the anchor is a rounded point up to ~0.7 km from the place)
+    local px, py = st.anchor:geodeticToEnu(cfg.placeLat, cfg.placeLon, 0)
+    x, y = px + x, py + y
+  end
   if cfg.lat and cfg.lon then
     x, y, zGeo = st.anchor:geodeticToEnu(cfg.lat, cfg.lon, cfg.alt or 0)
   end

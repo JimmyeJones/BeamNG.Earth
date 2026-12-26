@@ -2811,7 +2811,9 @@ local function updateWorld(dt)
   -- detail mode: and a block that came without its photo is not taken while the one in use shows one (M.photoGateOpen)
   local gate = b and function(ncx, ncy)
     local tp = st.terrainPending
-    return farfield.uncoverReady(b.cx, b.cy, ncx, ncy) and M.photoGateOpen(tp and tp.msg, not st.photoMissing and terrain.base() or nil, nearVisual)
+    -- (Autodrive stands before the end of the loaded road, short of the hard commit distance: the road comes with this
+    -- block, and the car waited 47 s for the far tiles behind it, US 220 at 130 mph, 2026-12-26)
+    return (gps.waitsForRoad() or farfield.uncoverReady(b.cx, b.cy, ncx, ncy)) and M.photoGateOpen(tp and tp.msg, not st.photoMissing and terrain.base() or nil, nearVisual)
   end
   local photo = b and function()
     local tp = st.terrainPending
