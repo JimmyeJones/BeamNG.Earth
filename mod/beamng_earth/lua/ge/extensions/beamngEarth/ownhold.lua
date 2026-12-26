@@ -7,6 +7,7 @@
 -- an own car nobody sits in, over no ground (terrainpatch.groundReady), stands still with its gravity off until the
 -- ground is there, and is then let go, lifted if that ground came in a little above its lowest point.
 local M = {}
+local simhold = require('beamngEarth/simhold')
 
 M.RESEND_TICKS = 15     -- the weather and a reset give a car its gravity back: sent off again this often (simhold.lua)
 M.LIFT_MAX = 1.5        -- m: the most a car is lifted when let go
@@ -60,7 +61,7 @@ function M.update(foci, activeId, ready, own)
             n = 0
           end
           held[id] = n + 1
-          veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), 0, 0, 0, 0)
+          simhold.keepStill(veh, true)
         end
       end
     end

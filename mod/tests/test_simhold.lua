@@ -134,4 +134,15 @@ T.check(H.own(other), 'a car no player is known to own yet (just spawned): ours'
 MPVehicleGE = nil
 T.check(H.own(other), 'single player: ours')
 MPCoreNetwork = nil
+-- kept still without bending it: at rest left alone, a weightless one's slow drift damped, anything faster stopped
+do
+  local calls, sp = {}, 0
+  local c = { getRefNodeId = function() return 0 end, getVelocity = function() return { x = 0, y = 0, z = sp } end,
+    applyClusterVelocityScaleAdd = function(_, _, k) calls[#calls + 1] = k end }
+  local function at(v, weightless) calls, sp = {}, v; H.keepStill(c, weightless); return calls[1] end
+  T.check(at(0, true) == nil and at(0, false) == nil and at(0.04, false) == nil, 'at rest: its springs are left alone')
+  T.check(at(0.1, true) == H.DRIFT_KEEP and at(-0.1, false) == 0, 'a slow drift: damped weightless, stopped with its weight')
+  T.check(at(-3, true) == 0 and at(3, false) == 0, 'moving: stopped')
+end
+
 T.done('test_simhold')

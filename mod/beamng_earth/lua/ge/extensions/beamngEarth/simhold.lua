@@ -99,6 +99,23 @@ local function still(veh)
   end
 end
 
+-- A held car kept still, every frame, without bending it: its speed zeroed 60 times a second stops its springs too,
+-- and they pressed into the frame (a pickup, 16 s, 2026-12-26: damage 3093 standing on the road, 1693 in the air; an own
+-- parked car waiting for its ground 1308). So one at rest is left alone, a slow drift is damped (weightless: its springs
+-- rise it a little), anything faster is stopped. weightless: held with its gravity off.
+M.REST_MPS = 0.02
+M.REST_HEAVY_MPS = 0.05
+M.DRIFT_MPS = 0.25
+M.DRIFT_KEEP = 0.8
+function M.keepStill(veh, weightless)
+  local v = veh.getVelocity and veh:getVelocity()
+  local s = v and v.x and math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+  if s and s <= (weightless and M.REST_MPS or M.REST_HEAVY_MPS) then return end
+  if s and weightless and s < M.DRIFT_MPS then
+    veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), M.DRIFT_KEEP, 0, 0, 0)
+  else still(veh) end
+end
+
 -- The car asked whether its player brakes; it answers with giveBack(id).
 local function askBack(t)
   local veh = byId(t.id)
@@ -189,7 +206,7 @@ end
 -- Our own car held (BeamMP), rather than the game paused?
 function M.carHeld() prune(); return held ~= nil end
 
--- Every frame while held (core.lua): the car is kept still (its velocity zeroed: the player's throttle cannot drive it
+-- Every frame while held (core.lua): the car is kept still (M.keepStill: the player's throttle cannot drive it
 -- off the edge meanwhile). One held with its gravity off has that sent again a few times a second: the weather's
 -- gravity (core_environment.setGravity goes to every car) or a reset gave it back, and the car fell out of the hold.
 function M.tick()
@@ -202,7 +219,7 @@ function M.tick()
     local veh = byId(id)
     if veh then
       if again and veh.queueLuaCommand then veh:queueLuaCommand('obj:setGravity(0)') end
-      still(veh)
+      M.keepStill(veh, not heldGravity)
     end
   end
 end
