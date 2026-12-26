@@ -43,7 +43,7 @@ MODULES = (
     # railways
     "test_railways", "test_railprofile", "test_railtags", "test_rail_embankment",
     # buildings and what stands beside the road
-    "test_buildings", "test_batter", "test_town_layouts", "test_worldprops", "test_towersource",
+    "test_buildings", "test_batter", "test_town_layouts", "test_worldprops", "test_towersource", "test_radiodishes",
     # water's edge, car parks, airfields, ground
     "test_seacarve", "test_seaislands", "test_docks", "test_gravity", "test_aprons", "test_lotlevel",
     "test_lots_refresh", "test_areas", "test_parking", "test_airfield", "test_surface",
