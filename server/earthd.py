@@ -924,6 +924,8 @@ WARM_STEPS_S = (0.0, 10.0, 20.0, 30.0)   # s ahead on the player's straight path
 WARM_STEPS_MIN_M = (0.0, 400.0, 800.0, 1200.0)
 WARM_AROUND = 2000.0        # m: and every cell this close to the player (any heading), nearest first, behind later
 WARM_BEHIND_K = 2.0         # a cell behind the car counts this many times as far (warm_roads)
+ETA_MIN_SPEED = 8.0         # m/s: a standing or slow player's assumed speed for a job's ETA (eta_seconds / Server.job_eta;
+                            # no infinity, no divide by zero: the queue B of 163 orders by when the car reaches a cell)
 PREFETCH_START = 200.0      # m (Chebyshev) from the block centre before prefetching
 # A fast player (FAST_BASE_V) gets the chain of its next PREFETCH_CHAIN blocks prefetched, PREFETCH_PARALLEL at once: at
 # 500 mph the next block was asked for ~1.3 s before it was needed and took 0.5-3 s, so the game held its car for its
@@ -1292,6 +1294,28 @@ def warm_cell_key(frame, key, x, y, vx, vy):
     if v > 1.0 and dx * vx + dy * vy < 0:
         d *= WARM_BEHIND_K
     return d
+
+
+def eta_seconds(cla, clo, players):
+    """Seconds until the nearest of players reaches (cla, clo), or None if there is none. players: an iterable of
+    (frame, (fx, fy), (vx, vy)) in each player's own anchor frame. The time is along the heading at the player's
+    speed; a standing or slow player (at most ETA_MIN_SPEED) is given ETA_MIN_SPEED (never infinity, never a divide by
+    zero); a cell behind the car is the straight distance at that floor, so it orders after what lies ahead. The
+    smallest over the players (two at two places are each served). Read when a slot frees, never frozen: the car turns."""
+    best = None
+    for frame, (fx, fy), (vx, vy) in players:
+        try:
+            cx, cy, _ = frame.geodetic_to_enu(cla, clo, 0.0)
+        except Exception:
+            continue
+        dx, dy = float(cx) - float(fx), float(cy) - float(fy)
+        d = math.hypot(dx, dy)
+        v = math.hypot(vx, vy)
+        along = dx * vx + dy * vy
+        eta = along / (v * v) if (v > ETA_MIN_SPEED and along >= 0.0) else d / ETA_MIN_SPEED
+        if best is None or eta < best:
+            best = eta
+    return best
 
 
 def warm_first(keys, n_own, first):
@@ -1793,6 +1817,13 @@ class Server:
         # hundreds of them queued ahead of the road tiles under the car, which drove on bare ground for minutes
         # (Sinaia 2026-10-15); falls back to the road pool
         self.far_bld_pool = far_bld_pool or road_pool
+        # (BNGE_JOBTRACE / BNGE_ETA_ORDER, B of 163: the pools read a job's ETA and centre through this. job_eta is
+        # only ever called once anchors and connections hold a player, long after here.)
+        for _p in {id(p): p for p in ([bp[0] for bp in self.block_pools]
+                                      + [self.road_pool, self.far_pool, self.far_bld_pool])
+                   if p is not None}.values():
+            if hasattr(_p, "eta_hook"):
+                _p.eta_hook = self.job_eta
         self.warm_cv = threading.Condition()
         self.warm_thread = None
         self.tile_workers = tile_workers
@@ -5211,6 +5242,44 @@ class Server:
                 self.warm_thread = threading.Thread(target=self._warm_loop, name="roads-ahead", daemon=True)
                 self.warm_thread.start()
             self.warm_cv.notify()
+
+    def _job_centre(self, fn, args):
+        """(lat, lon) of a job's cell or block from its arguments, by kind, else None. For a plan it is the cell's
+        centre; for a terrain patch the middle of its box (the anchor's ENU); for anything else the anchor origin
+        (coarse: refined per kind when a kind needs it). Read only (job_eta), never changes a plan."""
+        try:
+            kind = jobtrace.kind_of(fn)
+            if kind in ("plan_cell", "plan_first"):
+                la, lo = args[3].center()
+                return (float(la), float(lo))
+            anchor = self.anchors.get(args[0])
+            if anchor is None:
+                return None
+            if kind == "terrain_patch":         # (aid, lat, lon, zoom, box, path): box in the anchor's ENU
+                x0, y0, x1, y1 = args[4]
+                la, lo, _ = anchor.frame.enu_to_geodetic((x0 + x1) / 2.0, (y0 + y1) / 2.0, 0.0)
+                return (float(la), float(lo))
+            return (float(args[1]), float(args[2]))     # the anchor origin
+        except Exception:
+            return None
+
+    def job_eta(self, fn, args):
+        """(seconds until the nearest player reaches this job's cell/block, (lat, lon) of it), or None. jobtrace's
+        queue record reads it (BNGE_JOBTRACE), and the waiting queue's order will (BNGE_ETA_ORDER, B of 163).
+        Recomputed at each look, never frozen: the car turns. A standing player: eta_seconds' floor, not infinity."""
+        try:
+            c = self._job_centre(fn, args)
+            if c is None:
+                return None
+            players = []
+            for conn in list(self.connections):
+                aid = getattr(conn, "active", None)
+                anchor = self.anchors.get(aid) if aid is not None else None
+                if anchor is not None:
+                    players.append((anchor.frame, conn.focus, conn.vel))
+            return (eta_seconds(c[0], c[1], players), c)
+        except Exception:
+            return None
 
     def decisions_prefetch(self, lat, lon):
         """The shared decision archives' blocks round a new place (decisions.py: road plans and cell facts built and

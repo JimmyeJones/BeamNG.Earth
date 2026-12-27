@@ -2083,6 +2083,10 @@ class SlotPool:
         self.preempts = 0
         self._where = weakref.WeakKeyDictionary()      # outer future -> [slot index] while it runs
         self.cpu = self.slots[0].cpu
+        # (earthd.Server.job_eta: (fn, args) -> (seconds until the nearest player reaches this job's cell/block,
+        # (lat, lon) of it), or None. Set by the server; BNGE_JOBTRACE records it on the queue event, and
+        # BNGE_ETA_ORDER will order the waiting queue by it. None here: nothing read, order unchanged.)
+        self.eta_hook = None
 
     def prestart(self):
         """Every slot's process started now (RespawningPool.prestart)."""
@@ -2130,7 +2134,18 @@ class SlotPool:
                 q = self._queue[1 if low else 0]
                 (q.appendleft if first else q.append)((fut, fn, args, kwargs, make_args, where))
                 if jobtrace.ON:
-                    jobtrace.emit("queue", pool=self.name, kind=jobtrace.kind_of(fn), key=jobtrace.key(args), low=low)
+                    _eta = _clat = _clon = None     # (records only: the job's ETA and cell/block centre, job_eta)
+                    if self.eta_hook is not None:
+                        try:
+                            _ec = self.eta_hook(fn, args)
+                            if _ec is not None:
+                                _eta, _c = _ec
+                                if _c is not None:
+                                    _clat, _clon = _c
+                        except Exception:
+                            pass
+                    jobtrace.emit("queue", pool=self.name, kind=jobtrace.kind_of(fn), key=jobtrace.key(args),
+                                  low=low, eta=_eta, clat=_clat, clon=_clon)
                 self._queue_cv.notify()
             return fut
         import fast
