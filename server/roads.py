@@ -21620,6 +21620,8 @@ def fail_retry_s(fails, e):
 # does not depend on it.
 SHORT_RETRY_S = 3
 SHORT_RETRY_MAX_S = 120
+MEET_STEP_M = 0.08      # m a tile's decks may end from a shown neighbour's when it is first shown (GeoTracker._meets_late)
+MEET_TRIES = 3
 SEAM_STEP_M = 0.25      # m two shown neighbours' decks lie apart at their common border: mended (GeoTracker._mends) ...
 SEAM_FAR_M = 350.0      # ... with every car this far from the tile's middle at least (a tile is ~240 m wide) ...
 SEAM_WAKES = 4          # ... each tile woken this often at most
@@ -22351,6 +22353,24 @@ class GeoTracker:
         log.info("road geotile %s: whole now, but the ground or the decks beside it are %.2f m from its own: it stays "
                  "as it is until the next block", key, off)
 
+    def _meets_late(self, s, key, res):
+        """Is tile key, not in the game yet, built again before it is shown: a tile beside it came first and its decks end
+        at other heights (both were in work at once, deckmeet took up nothing)? MEET_TRIES times at most."""
+        if (key in self.info or self.swap is not None or res.get("content") is None or not res.get("deck_meets")
+                or not hasattr(s, "meets_beside")):
+            return False
+        import blockworker
+        step = blockworker.ll_step(res["deck_meets"], s.meets_beside(key))
+        tries = self.__dict__.setdefault("meet_tries", {})
+        if step <= MEET_STEP_M or tries.get(key, 0) >= MEET_TRIES:
+            tries.pop(key, None)
+            return False
+        tries[key] = tries.get(key, 0) + 1
+        self.retry.pop(key, None)
+        log.info("road geotile %s: its decks end %.2f m from those of the tile beside it, shown meanwhile: built again "
+                 "to meet them", key, step)
+        return True
+
     def _mends(self, conn, s, aid, key, res):
         """Does tile key's whole build go to the game though its ground or decks are not those it was shown with
         (_keep_ground)? Where the decks shown do not meet its neighbours' as it is (SEAM_STEP_M: two short tiles built
@@ -22506,6 +22526,9 @@ class GeoTracker:
         self.__dict__.setdefault("shorts", {}).pop(k, None)
         self.__dict__.get("ident", {}).pop(k, None)
         self.__dict__.get("seam_wakes", {}).pop(k, None)
+        self.__dict__.get("meet_tries", {}).pop(k, None)
+        if hasattr(getattr(conn, "s", None), "meets_shown"):
+            conn.s.meets_shown(k, None)
         # (and its short wait: a revisit before the deadline builds it at once, Codex tq205b r1 #2; a failure's
         # cooldown, set over the short deadline, stays)
         due = self.__dict__.setdefault("short_due", {}).pop(k, None)
@@ -22578,6 +22601,8 @@ class GeoTracker:
             self.retry[key] = time.monotonic() + TILE_RETRY_S
             return
         self.fails.pop(key, None)
+        if self._meets_late(s, key, res):
+            return
         mends = self._mends(conn, s, aid, key, res)
         if mends:
             s.seam_mended(aid, key)
@@ -22590,6 +22615,8 @@ class GeoTracker:
             if hasattr(s, "tile_ground"):       # (the block may have changed while this one was built)
                 self.ground_changed(aid, functools.partial(s.tile_ground, aid))
             return
+        if res.get("deck_meets") is not None and hasattr(s, "meets_shown"):
+            s.meets_shown(key, res["deck_meets"])
         if "deck_edges" in res and aid == self.aid and hasattr(s, "decks_shown"):
             s.decks_shown(aid, key, res["deck_edges"])
             self._wake_seams(s, aid, key)

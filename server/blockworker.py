@@ -2303,12 +2303,13 @@ def _dem_warm(frame, box, zoom):
 @profile_step('Road tile assembly')
 def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                 q, rkey, centre, skin_margin=0.0, walks_raw=None, cache_dir=None, out_dir=None, vfs_dir=None, pole_profile=None,
-                de_junctions=False, towns_on=False, wear=None, seat=None):
+                de_junctions=False, towns_on=False, wear=None, seat=None, meet=None):
     """A road tile's parts in frame: tile (tx, ty) of an anchor, or a geotiles.GeoBox (its own frame, no anchor in
     it). g: the frame's grading.Grader view (None: no grading); q: the height quantum the sidewalks' curbs are put on
     (None: the ground as it is: a geotile's content); rkey: the railways' ground cache key; centre (lat, lon): the
     place's (the brick pavement's region). skin_margin, walks_raw: roads.build_tile's (a geotile's skin pieces).
-    out_dir, vfs_dir: where the town signs' faces are written (town_signs; None: no town signs)."""
+    out_dir, vfs_dir: where the town signs' faces are written (town_signs; None: no town signs). meet: a geotile's
+    shown neighbours' decks at its border [(lat, lon, h)], its own taken up there (deckmeet; P.edges, P.met)."""
     import parking as parkingmod
     import rails as railsmod
     import roadmesh as roadmeshmod
@@ -2365,6 +2366,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     elev.content_bands = bands
     P.elev = elev
     bridges = _bridges(None, frame, elev)
+    if hasattr(tile, "box"):
+        bridges, P.edges, P.met = _met_bridges(bridges, tile, cells, meet)
     tunnels = tunnel_profiles(None, frame, elev, g)
     P.bridges, P.tunnels = bridges, tunnels
     mark("profiles")
@@ -3304,9 +3307,51 @@ def ground_off(aid, lat, lon, zoom, gx, gy, q, blocks, out_dir):
         return math.inf
 
 
-def deck_edges(aid, lat, lon, zoom, gx, gy):
+def _met_bridges(bridges, tile, cells, meet):
+    """deckmeet.view_of for geotile tile (its own frame), meet: [(lat, lon, h)]. The decks as they are where it fails."""
+    import deckmeet
+    import geotiles
+    try:
+        at = []
+        if meet:
+            m = np.asarray(meet, np.float64)
+            at = np.stack(tile.frame.geodetic_to_enu(m[:, 0], m[:, 1], m[:, 2]), 1).tolist()
+        gx, gy = geotiles.parse(tile.key)[1:]
+        return deckmeet.view_of(bridges, geotiles.quad(tile.frame, gx, gy), cells, at)
+    except pools.Abandoned:
+        raise
+    except Exception as e:
+        log.warning("road geotile %s: its decks do not go on from the shown ones: %s: %s", tile.key, type(e).__name__, e)
+        import revisit
+        revisit.fault()
+        return bridges, None, False
+
+
+def _edges_ll(gx, gy, edges):
+    """Edges [(x, y, z)] of geotile (gx, gy)'s own frame as [(lat, lon, h)]."""
+    import geotiles
+    if not edges:
+        return []
+    e = np.asarray(edges, np.float64)
+    return np.stack(geotiles.frame(gx, gy).enu_to_geodetic(e[:, 0], e[:, 1], e[:, 2]), 1).tolist()
+
+
+def ll_step(a, b):
+    """m two tiles' decks [(lat, lon, h)] lie apart where one goes on in the other (seam_step): 0.0 where nowhere."""
+    if not a or not b:
+        return 0.0
+    f = geodesy.EnuFrame(float(a[0][0]), float(a[0][1]))
+    def xyh(e):
+        e = np.asarray(e, np.float64)
+        x, y, _ = f.geodetic_to_enu(e[:, 0], e[:, 1], np.zeros(len(e)))
+        return np.c_[x, y, e[:, 2]].tolist()
+    return seam_step(xyh(a), xyh(b))
+
+
+def deck_edges(aid, lat, lon, zoom, gx, gy, shown=None):
     """[(x, y, z)] where the bridges' and tunnels' lines, as planned here now, cross geotile (gx, gy)'s border (the
-    anchor's frame): what the neighbour's pieces of the same decks go on from. None when it cannot be told."""
+    anchor's frame): what the neighbour's pieces of the same decks go on from. None when it cannot be told. shown
+    [(lat, lon, h)]: the bridges' as this tile has just drawn them (deckmeet), taken instead."""
     import geotiles
     import mapcells
     try:
@@ -3316,13 +3361,17 @@ def deck_edges(aid, lat, lon, zoom, gx, gy):
         la, lo, _ = frame.enu_to_geodetic(np.array(box)[[0, 2, 0, 2]], np.array(box)[[1, 1, 3, 3]], 0.0)
         cells = [cell_fn(k) for k in mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()),
                                                              float(lo.max()))]
-        lines = [p[2:4] for p in _bridges(None, frame, pre.elev).parts(cells, box)]
+        lines = [] if shown is not None else [p[2:4] for p in _bridges(None, frame, pre.elev).parts(cells, box)]
         lines += [p[2:4] for p in tunnels.parts(cells, box)] + [p[2:4] for p in tunnels.open_parts(cells, box)]
     except Exception as e:
         log.info("road geotile %d_%d: its decks' heights at its border cannot be told (%s: %s)", gx, gy,
                  type(e).__name__, e)
         return None
     out = []
+    if shown:
+        e = np.asarray(shown, np.float64)
+        out = np.stack(frame.geodetic_to_enu(e[:, 0], e[:, 1], e[:, 2]), 1).tolist()
+        out = [tuple(v) for v in out]
     for xy, z in lines:
         p, z = np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)
         d = np.diff(p, axis=0)
@@ -3415,9 +3464,11 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
 
 @profile_step('Road geometry')
 def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                 country, pole_profile=None, de_junctions=False, towns_on=False, wear=None):
+                 country, pole_profile=None, de_junctions=False, towns_on=False, wear=None, meet=None):
     """Geotile (gx, gy)'s content (_write_geo_content), from the revisit cache (kind "roadsg": its key, settings and
-    code; no anchor, no height quantum, no lift) or built in its own frame. (vfs path, chunks, info, fuel pads)."""
+    code; no anchor, no height quantum, no lift) or built in its own frame. (vfs path, chunks, info, fuel pads). meet:
+    the shown neighbours' decks at its border [(lat, lon, h)]: where the kept one's lie off them it is built again,
+    its decks taken up there (deckmeet), and not kept (info's "met")."""
     import geotiles
     import revisit
     tile = geotiles.geobox(gx, gy)
@@ -3425,8 +3476,13 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
     k = _geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                          pole_profile=pole_profile, models_dir=os.path.dirname(out_dir), de_junctions=de_junctions, towns_on=towns_on, wear=wear)
     got = revisit.load(_s.cache_dir, "roadsg", k)
+    if got is not None and meet:
+        import deckmeet
+        if ll_step(_edges_ll(gx, gy, (got[1].get("info") or {}).get("edges")), meet) > deckmeet.TOL_M:
+            got = None
     if got is not None:
         blobs, extra = got
+        _say_met(out_dir, names, False)
         for name in sorted(blobs, key=lambda name: (name == names["json"], name)):
             data = blobs[name]
             if name.endswith(".json"):
@@ -3445,7 +3501,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             P = _tile_parts(mark, tile.frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
                             country, None, ("g", tile.key), geotiles.centre(gx, gy), GEO_SKIN_MARGIN_M, walks_raw,
                             pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
-                            vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear)
+                            vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear, meet=meet)
             P.walks_raw = walks_raw
             # (a fault of its picnic tables alone, tq532, leaves the skin whole: it reads no props)
             P.surface_short = getattr(P, "surface_short", False) or bool((f0.n - getattr(P, "picnic_faults", 0))
@@ -3453,9 +3509,13 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             P.surface_until = f0.until
             path, n, info = _write_geo_content(private, vfs_dir, tile, P)
         info = dict(info or {}, fuel_tried=[list(t) for t in getattr(P, "fuel_tried", ())])     # (the station finder)
+        info["edges"] = [[round(float(v), 4) for v in e] for e in getattr(P, "edges", None) or ()]
         mark("write")
         _geo_stats["content_built"] += 1
         keep, until = f0.kept_until()      # (keep: nothing it read failed or was missing; until: an answer it read expires)
+        met = bool(getattr(P, "met", False))
+        if met:                            # (made for the tiles beside it as they are shown now: never kept)
+            info["met"], keep = True, False
         if revisit.ON and not keep and revisit.SITES:
             log.info("revisit: road geotile %s not kept: %s", tile.key, f0.why_not())
         # Every file here belongs to this invocation, including referenced models and town faces.
@@ -3488,6 +3548,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                                         for sid, rs in P.fuel_pads]}, where=wh, until=until)
             except Exception as ex:          # (not kept rather than no tile)
                 log.debug("revisit: geotile %s not kept: %s: %s", tile.key, type(ex).__name__, ex)
+        _say_met(out_dir, names, met)
         for name, data in blobs.items():
             if name != names["json"]:
                 _write_bytes(os.path.join(out_dir, name), data)
@@ -3500,6 +3561,19 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         elif P.surface_short or f0.n or f0.lidar:
             info["complete"] = False
     return path, n, info, P.fuel_pads
+
+
+def _say_met(out_dir, names, met):
+    """Notes beside a geotile's session files whether its decks were taken up at its neighbours' (deckmeet): its skins
+    made later, from the same inputs, are not kept nor taken from the cache either (roads_geo)."""
+    p = os.path.join(out_dir, names["inputs"] + ".met")
+    try:
+        if met:
+            _write_bytes(p, b"1")
+        elif os.path.exists(p):
+            os.remove(p)
+    except OSError as e:
+        log.debug("%s: %s", p, e)
 
 
 def _file_sig(path):
@@ -4401,14 +4475,15 @@ def _publish_skin(private, out_dir, vfs_dir, names, info, follow):
 
 def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
               gas_stations, buried=0.0, lamp_region=None, country=None, content=True, skin=True, exact=None, pole_profile=None,
-              de_junctions=False, towns_on=False, wear=None, deck_follow=None, fit=None, edges=False):
+              de_junctions=False, towns_on=False, wear=None, deck_follow=None, fit=None, edges=False, meet=None):
     """earthd.Server.build_roads_geo here (road-tile pool): geotile (gx, gy)'s content (content: built in its own
     frame, or from the revisit cache; gzoom its DEM zoom, the rules its own place's), anchor aid's skin (skin) and its
     parts' exact variants for that anchor (exact: {what: {pivot}}, or "auto": those of the content built here that its
     rigid placement would leave off, roads.geo_exact_auto). Returns {"content": (vfs path, chunks, info,
     fuel pads) or None, "skin": (vfs path, info) or None, "exact": {what: vfs path}, "stages": {...}}. fit: the
     blocks the game has, for a tile it has built short: "ground_off" (ground_off), and "deck_edges" with it, with
-    every short tile and where edges is on (a tile beside a short one)."""
+    every short tile and where edges is on (a tile beside a short one). meet: _geo_content's; "deck_meets": the content's
+    decks at its border [(lat, lon, h)]."""
     watch = _stack_watch(f"road geotile {gx}_{gy}")
     chk = _abandon_check(out_dir, aid)      # (given up once a teleport leaves aid: pools.Abandoned)
     chk.__enter__()
@@ -4427,9 +4502,11 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
             with buildingsmod.urgent_photos(near):      # (the tiles round the car: their roof photos first)
                 return _geo_content(gx, gy, gzoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried,
                                     lamp_region, country, pole_profile, de_junctions=de_junctions, towns_on=towns_on,
-                                    wear=wear)
+                                    wear=wear, meet=meet)
         if content:
             out["content"] = build_content()
+            if (out["content"][2] or {}).get("edges") is not None:
+                out["deck_meets"] = _edges_ll(gx, gy, out["content"][2]["edges"])
             out["stages"]["content"] = last_tile_stages()
             import roadsys
             if roadsys.SHADOW:      # (BNE_ROADSYS=shadow: the new road product built again in the background)
@@ -4444,6 +4521,8 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
                                     models_dir=os.path.dirname(out_dir), de_junctions=de_junctions, towns_on=towns_on,
                                     wear=wear)
             import revisit
+            if os.path.exists(os.path.join(out_dir, geo_names(geotiles.geobox(gx, gy).key)["inputs"] + ".met")):
+                ckey = None             # (its decks are its neighbours' at its border: _say_met)
             skin_wear = wear
             if isolated and "display_snow" in wear:
                 # An intermediate presentation never enters the persistent cache.
@@ -4509,7 +4588,7 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
         c3 = time.process_time()
         if fit or edges or out.get("exact_short") or any((out[w][i] or {}).get("complete") is False
                                                 for w, i in (("content", 2), ("skin", 1)) if out[w] is not None):
-            out["deck_edges"] = deck_edges(aid, lat, lon, zoom, gx, gy)     # (where a neighbour goes on from it)
+            out["deck_edges"] = deck_edges(aid, lat, lon, zoom, gx, gy, out.get("deck_meets"))     # (where a neighbour goes on from it)
         if fit:                         # (short again or whole: its plans may be whole before its skin is)
             out["ground_off"] = ground_off(aid, lat, lon, zoom, gx, gy, q, fit, os.path.abspath(out_dir))
         out["time"]["fit_cpu"] = time.process_time() - c3

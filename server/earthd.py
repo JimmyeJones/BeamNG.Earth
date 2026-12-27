@@ -3695,6 +3695,9 @@ class Server:
         elif not st and any(k in (getattr(anchor, "short_geo", None) or ())
                             for k in ((gx + 1, gy), (gx - 1, gy), (gx, gy + 1), (gx, gy - 1))):
             job = functools.partial(job, edges=True)    # (beside a short tile: do their decks meet? GeoTracker._mends)
+        meet = Server.meets_beside(self, (gx, gy)) if content and not st else None
+        if meet:
+            job = functools.partial(job, meet=meet)
         lh, mph, buried, lamps, country, gzoom = self.geo_rules(gx, gy)
         pending = getattr(anchor, "short_geo", None)
         if pending is None:
@@ -3899,6 +3902,26 @@ class Server:
         anchor = self.anchors.get(aid)
         if anchor is not None:
             anchor.__dict__.setdefault("deck_edges", {})[key] = edges
+
+    def meets_shown(self, key, meets):
+        """Road tile key goes to a game with its decks at its border at meets [(lat, lon, h)] (None: it was dropped)."""
+        known = self.__dict__.setdefault("deck_meets", {})
+        if meets is None:
+            known.pop(key, None)
+        else:
+            known[key] = meets
+
+    def meets_beside(self, key):
+        """[(lat, lon, h)] of the decks at the borders of the tiles beside key that a game has now: what key's own go on
+        from (deckmeet). A tile a game no longer has says nothing."""
+        known = getattr(self, "deck_meets", None)
+        out = []
+        if known:
+            trackers = [t for t in (getattr(c, "roads", None) for c in list(getattr(self, "connections", ()))) if t]
+            for k in ((key[0] + 1, key[1]), (key[0] - 1, key[1]), (key[0], key[1] + 1), (key[0], key[1] - 1)):
+                if known.get(k) and any(k in getattr(t, "info", ()) for t in trackers):
+                    out += known[k]
+        return out
 
     def seam_steps(self, aid, key, shown, edges=...):
         """{neighbour (gx, gy): m its decks lie from tile key's at their common border (blockworker.seam_step)} of the
