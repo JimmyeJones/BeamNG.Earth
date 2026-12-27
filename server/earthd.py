@@ -15632,6 +15632,9 @@ async def main_async(args, restart=None):
         blockworker._memattr_loop(float(os.environ["BNGE_MEMATTR_S"]),
                                   lambda: [(f"server.{k}", v) for k, v in list(vars(server).items())],
                                   exclude=(server,))
+    if os.environ.get("BNGE_SHED_PROBE"):       # debug: per-structure bytes + a 2nd gc/trim, right after each shed
+        blockworker.install_shed_probe(lambda: [(f"server.{k}", v) for k, v in list(vars(server).items())],
+                                       exclude=(server,))
 
     async def sessions():
         while True:

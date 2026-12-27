@@ -432,35 +432,142 @@ def _mallinfo():
         return ""
 
 
+def _mem_roots(extra_roots=None):
+    """[(name, object)] roots for held_memory: this worker's State (_s) attributes one level deep (so "_s.dem._lru",
+    not all of _s.dem), the server modules' non-empty dict/list/set globals, and any extra_roots() (the main server
+    passes its own Server's attributes; _s is None there)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    roots = [(f"_s.{k}", v) for k, v in list(vars(_s).items())] if _s is not None else []
+    if extra_roots is not None:
+        roots += extra_roots()
+    deep = []
+    for name, v in roots:
+        d = getattr(v, "__dict__", None)
+        if isinstance(d, dict) and not isinstance(v, type) and type(v).__name__ != "module":
+            deep += [(f"{name}.{k}", x) for k, x in list(d.items())]
+        else:
+            deep.append((name, v))
+    roots = deep
+    for mname, mod in list(sys.modules.items()):
+        if (getattr(mod, "__file__", "") or "").startswith(here):
+            roots += [(f"{mname}.{k}", v) for k, v in list(vars(mod).items())
+                      if isinstance(v, (dict, list, set, collections.OrderedDict)) and v]
+    return roots
+
+
+def _heap_census(roots=None, exclude=()):
+    """(Counter{type name: bytes}, total bytes) of every object reachable from roots (default: all gc-tracked objects),
+    each id counted once. gc.get_objects() returns NO numpy array, str, bytes or number -- none is a gc-tracked
+    container -- and a tuple or dict of only-immutables is untracked too, so a plain pass over it would read 0 MB of
+    arrays (tested, bug 144). This follows gc.get_referents through tracked AND untracked containers to reach them:
+    a numpy array as its base's nbytes (views add nothing), bytes/bytearray as len, everything else sys.getsizeof.
+    type and module objects are not counted or walked (they reach the whole program, not its data); str/bytes/numbers
+    are counted but not walked into (they are leaves). exclude: object ids never counted or walked."""
+    import gc
+    import sys
+    import numpy as np
+    seen = {id(o) for o in exclude}
+    by = collections.Counter()
+    total = 0
+    stack = list(gc.get_objects() if roots is None else roots)
+    while stack:
+        o = stack.pop()
+        if id(o) in seen:
+            continue
+        seen.add(id(o))
+        if isinstance(o, type) or type(o).__name__ == "module":
+            continue
+        if isinstance(o, np.ndarray):
+            if o.base is None:
+                by["ndarray"] += o.nbytes
+                total += o.nbytes
+            else:
+                stack.append(o.base)        # the view's data is in its base; count the base when it is popped (seen-deduped)
+            continue
+        if isinstance(o, (bytes, bytearray)):
+            n = len(o)
+        else:
+            try:
+                n = sys.getsizeof(o)
+            except Exception:
+                n = 0
+        by[type(o).__name__] += n
+        total += n
+        if not isinstance(o, (str, bytes, bytearray, int, float, bool, type(None))):
+            stack.extend(gc.get_referents(o))
+    return by, total
+
+
+_shed_probe_last = {}       # structure name -> MB at this process's previous shed (BNGE_SHED_PROBE: growth shed-to-shed)
+
+
+def _shed_probe(mb, after, why, extra_roots=None, exclude=()):
+    """BNGE_SHED_PROBE: run right after each shed (budget._shed). Logs this process's RSS and what makes it up, so the
+    shed's 30-%-freed / rest-climbs split is attributable:
+      - arrays/bytes by named structure (held_memory over _mem_roots; registered in a shed or not), biggest first;
+      - the whole heap's Python-visible memory by type (_heap_census: arrays, bytes, dicts, tuples, str, floats, ...);
+      - "not Python-visible" = RSS minus the census total -- genuinely native: the Rust module, DuckDB, the C
+        libraries and the allocator's free lists. The census already reaches str/bytes/numbers, so they are NOT in
+        this remainder.
+    Then a second gc.collect + heap compact: what it still frees is free-but-not-returned, told apart from
+    still-referenced. Logs each named structure's growth since this process's last shed, and how long the probe took
+    (it runs in-process and slows the drive). exclude: objects never counted or walked (the main server passes its own
+    Server, whose methods reach all of it). On the main server _shed runs on budget.tree_publisher's "mem-table"
+    thread, not the event loop, but the gc.collect and the walks hold the GIL, so they still pause the loop for
+    'probe' seconds -- noted in the results."""
+    import gc
+    import time
+    import budget
+    log = logging.getLogger("earthd.worker")
+    t0 = time.perf_counter()
+    try:
+        got = held_memory(_mem_roots(extra_roots), min_mb=0.5, exclude=exclude)      # [(MB, name)] arrays+bytes, biggest
+        by, total = _heap_census(exclude=exclude)                                    # whole heap, every type, by bytes
+        visible_mb = total / 2 ** 20
+        rss = budget.memory_mb() or (after or 0.0)
+        not_visible = max(0.0, rss - visible_mb)
+        gc.collect()
+        budget.trim()
+        rss2 = budget.memory_mb()
+        freed2 = rss - rss2 if rss2 is not None else 0.0
+        grow, cur = [], {}
+        for mb_, name in got:
+            cur[name] = mb_
+            prev = _shed_probe_last.get(name)
+            if prev is not None and mb_ - prev >= 0.5:
+                grow.append(f"{name} +{mb_ - prev:.0f}")
+        _shed_probe_last.clear()
+        _shed_probe_last.update(cur)
+        log.info("shedprobe pid %d shed#%d (%s): rss %.0f MB; arrays/bytes by struct [%s]; python-visible %.0f MB by "
+                 "type [%s]; not Python-visible %.0f MB (native: Rust/DuckDB/C libs + allocator free lists); "
+                 "2nd gc+trim freed %.0f MB (now %.0f MB); %s; grew since last shed: %s; probe %.2f s",
+                 os.getpid(), budget.shed_count, why, rss,
+                 "; ".join(f"{name} {mb_:.0f}" for mb_, name in got[:12]) or "-", visible_mb,
+                 "; ".join(f"{n} {sz / 2 ** 20:.0f}" for n, sz in by.most_common(8)) or "-", not_visible,
+                 freed2, rss2 if rss2 is not None else 0.0, _mallinfo() or "no mallinfo",
+                 "; ".join(grow) or "-", time.perf_counter() - t0)
+    except Exception as e:
+        log.info("shedprobe: %s: %s (%.2f s)", type(e).__name__, e, time.perf_counter() - t0)
+
+
+def install_shed_probe(extra_roots=None, exclude=()):
+    """Register _shed_probe with budget so it runs after each shed in this process (BNGE_SHED_PROBE)."""
+    import budget
+    budget.register_shed_probe(lambda mb, after, why: _shed_probe(mb, after, why, extra_roots, exclude))
+
+
 def _memattr_loop(every_s, extra_roots=None, exclude=()):
     """BNGE_MEMATTR_S=s (debug, no tracemalloc: cheap enough for a drive): every s this worker's memory and which of
     its state's attributes and its modules' dicts hold the most array memory (held_memory). extra_roots: () -> [(name,
     object)] more roots (the server's own process: its Server's attributes, earthd main_async)."""
     def loop():
         log = logging.getLogger("earthd.worker")
-        here = os.path.dirname(os.path.abspath(__file__))
         while True:
             time.sleep(every_s)
             try:
                 import budget
-                roots = [(f"_s.{k}", v) for k, v in list(vars(_s).items())] if _s is not None else []
-                if extra_roots is not None:
-                    roots += extra_roots()
-                # (objects one level down: "server.dem._lru", not all of server.dem)
-                deep = []
-                for name, v in roots:
-                    d = getattr(v, "__dict__", None)
-                    if isinstance(d, dict) and not isinstance(v, type) and type(v).__name__ != "module":
-                        deep += [(f"{name}.{k}", x) for k, x in list(d.items())]
-                    else:
-                        deep.append((name, v))
-                roots = deep
-                for mname, mod in list(sys.modules.items()):
-                    if (getattr(mod, "__file__", "") or "").startswith(here):
-                        roots += [(f"{mname}.{k}", v) for k, v in list(vars(mod).items())
-                                  if isinstance(v, (dict, list, set, collections.OrderedDict)) and v]
                 t0 = time.perf_counter()
-                got = held_memory(roots, exclude=exclude)
+                got = held_memory(_mem_roots(extra_roots), exclude=exclude)
                 log.info("memory pid %d: %.0f MB (%.0f private, %s); held arrays: %s (%.1f s)", os.getpid(),
                          budget.memory_mb() or 0, budget.memory_mb(private=True) or 0, _mallinfo(),
                          "; ".join(f"{n} {mb:.0f}" for mb, n in got[:12]), time.perf_counter() - t0)
@@ -495,6 +602,8 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
         _trace_memory()
     if os.environ.get("BNGE_MEMATTR_S"):        # debug: which caches hold this worker's arrays
         _memattr_loop(float(os.environ["BNGE_MEMATTR_S"]))
+    if os.environ.get("BNGE_SHED_PROBE"):       # debug: per-structure bytes + a 2nd gc/trim, right after each shed
+        install_shed_probe()
     import sampler
     sampler.maybe_start(f".{os.getpid()}")      # BNGE_SAMPLE: this worker's own sampling profile (debugging)
     xproc.PRIORITY = nice

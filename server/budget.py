@@ -528,6 +528,17 @@ def register_shed(fn):
     _shedders.append(fn)
 
 
+_shed_probe = None
+
+
+def register_shed_probe(fn):
+    """fn(mb, after, why): run at the very end of each shed, after the caches are dropped and the memory given back
+    (BNGE_SHED_PROBE; blockworker.install_shed_probe registers it). Only one; a later call replaces it. budget imports
+    nothing of the server's, so the probe body (which sizes the server's own structures) lives in blockworker."""
+    global _shed_probe
+    _shed_probe = fn
+
+
 SWAP_WEIGHT_S = 10.0         # s a swap weight read is used again (swap_weight)
 _swap_w = [None, -1e9]
 
@@ -768,6 +779,11 @@ def _shed(mb, why, collect=True):
     after = memory_mb()
     logging.getLogger("earthd.worker").info("memory: pid %d at %.0f MB (%s): caches dropped, now %.0f MB",
                                             os.getpid(), mb or 0, why, after or 0)
+    if _shed_probe is not None:         # (BNGE_SHED_PROBE: per-structure bytes + a second gc/trim, right after a shed)
+        try:
+            _shed_probe(mb, after, why)
+        except Exception:
+            pass
 
 
 # A worker that has run no job for IDLE_SHED_S drops its caches once (every profile): the far-tile workers the 3D map
