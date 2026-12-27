@@ -63,7 +63,7 @@ VERSION = 36          #(the cached cells hold their groups: 14 for the regional 
                       # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
-                      # _leaf_typed; 36: no canopy bushes on mapped lots, #114)
+                      # _leaf_typed; 36: no canopy bushes on mapped lots, #114, nothing round a helipad, #68)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -909,7 +909,7 @@ class Vegetation:
         paved = np.zeros(h.shape, bool)
         orchard = np.zeros(h.shape, bool)
         vines = np.zeros(h.shape, bool)
-        lu = None
+        lu = inf = None
         try:
             cl = self.md.cell((mapcells.ZOOM, x, y), layers=("land_use", "infrastructure"))
             lu, inf = cl.layers.get("land_use"), cl.layers.get("infrastructure")
@@ -969,7 +969,8 @@ class Vegetation:
                 _sourced(part, S.S_DERIVED, S.S_DERIVED, S.S_DEFAULT)
             _sourced(bales, S.S_PRIOR)
             extra = [p if p.source is not None else _sourced(p, S.S_MAPPED) for p in extra]
-        return _concat_all([tree, scatter, edge, planted, hedges, rows, bales] + extra)
+        out = _concat_all([tree, scatter, edge, planted, hedges, rows, bales] + extra)
+        return _off_helipads(out, inf, (lat0 + lat1) / 2, (lon0 + lon1) / 2)    # (a pad's clear zone, #68)
 
     # --- the mapped natural features (natural.py) ---------------------------------------------------------------
     def _land(self, key):
@@ -1389,6 +1390,23 @@ def _keep_off_mask(items, mask, chm):
     drop = np.zeros(len(items), bool)
     drop[inside] = mask[r[inside], c[inside]]
     return ~drop
+
+
+def _off_helipads(items, inf, lat, lon):
+    """items without those in a helipad's clear zone (parking.helipad_zones of the infrastructure layer inf: no tree,
+    bush or rock round a pad, #68)."""
+    if items is None or len(items) == 0 or inf is None or len(inf) == 0 or inf.attrs.get("class") is None:
+        return items
+    import geodesy
+    import parking
+    from polygon import Path
+    frame = geodesy.EnuFrame(lat, lon, 0.0)
+    zones = parking.helipad_zones(frame, [inf])
+    if not zones:
+        return items
+    e, n, _ = frame.geodetic_to_enu(np.asarray(items.lat, np.float64), np.asarray(items.lon, np.float64), 0.0)
+    hit = parking._hits([Path(z) for z in zones], np.stack([e, n], 1))
+    return items.take(~hit) if hit.any() else items
 
 
 def clump_cell(lat):

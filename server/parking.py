@@ -343,7 +343,15 @@ def tile_lot_spots(frame, tx, ty, md, elev, items=None, existing=None, separate_
             rings = [r for r, f in zip(rings, flags) if not f]      # (an aisle-led lot keeps its aisle stalls)
     except Exception:
         rings = []
+    try:
+        zones = helipad_zones(frame, [c.layers.get("infrastructure") for c in cells])
+    except Exception:
+        zones = []
+    if zones and existing:          # (a pad's clear zone: no parked car of any kind, curbside or in a lot)
+        pts = np.array([r[:2] for r in existing], np.float64)
+        existing = [r for r, h in zip(existing, _hits([Path(z) for z in zones], pts)) if not h]
     blockers.extend(bays or [])
+    blockers.extend(zones)
     paths = [Path(np.asarray(b, np.float64)) for b in blockers + rings if len(b) >= 3]
     if paths and existing:
         pts = np.array([r[:2] for r in existing], np.float64)
@@ -757,6 +765,40 @@ def helipad_rings(frame, feats_list):
     return out
 
 
+HELIPAD_CLEAR_M = 8.0           # kept clear round a pad's oriented box: no stalls, parked cars, trees (#68, a hospital's
+                                # pad, Rocky Mount: bays, cars, lamps and trees up to its edge)
+HELIPAD_POINT_HALF_M = 6.0      # a pad mapped as a point: this half size
+
+
+def helipad_zones(frame, feats_list):
+    """The clear zones of the helipads of Overture infrastructure Features (polygons and points), rectangles (4, 2)
+    in frame: a pad's oriented box (at least HELIPAD_POINT_HALF_M each way) grown by HELIPAD_CLEAR_M."""
+    import buildings
+    out, seen = [], set()
+    for f in feats_list:
+        if f is None or len(f) == 0 or f.attrs.get("class") is None:
+            continue
+        for i in np.flatnonzero(np.isin(f.attrs["class"].astype(str), list(HELIPAD_CLASSES))):
+            if f.ids[i] in seen:
+                continue
+            seen.add(f.ids[i])
+            for part in f.parts(i):
+                if not part or not len(part[0]):
+                    continue
+                ll = np.asarray(part[0], np.float64)
+                e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+                xy = np.stack([np.atleast_1d(e), np.atleast_1d(n)], 1)
+                if len(xy) >= 3:
+                    c, u, hl, hw = buildings.oriented_box(xy)
+                else:
+                    c, u, hl, hw = xy.mean(0), np.array([1.0, 0.0]), 0.0, 0.0
+                v = np.array([-u[1], u[0]])
+                a = max(hl, HELIPAD_POINT_HALF_M) + HELIPAD_CLEAR_M
+                b = max(hw, HELIPAD_POINT_HALF_M) + HELIPAD_CLEAR_M
+                out.append(np.array([c + sa * a * u + sb * b * v for sa, sb in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
+    return out
+
+
 def helipad_markings(rings, box, z_at):
     """line_white chunks of each helipad's marking (the user's BeamMP test 2026-12-21: "no helipad" at a hospital): an H
     across the pad's long axis in its middle and an outline just inside its oriented box. Clipped to the tile box,
@@ -822,9 +864,11 @@ def finish_markings(frame, tx, ty, md, elev, items=None, marks=(), separate_bays
         unpaved = [r for r in lot_rings(frame, feats)
                    if not any(r is q or np.array_equal(r, q) for q in rings + led)]
         pads = helipad_rings(frame, feats)
+        zones = helipad_zones(frame, feats)
     except Exception:
-        rings, unpaved, pads = [], [], []
+        rings, unpaved, pads, zones = [], [], [], []
     blockers.extend(bays or [])
+    blockers.extend(zones)          # (a pad's clear zone: no stall lines, #68)
 
     def z_at(x, y):
         la, lo, _ = frame.enu_to_geodetic(np.asarray(x, np.float64), np.asarray(y, np.float64), 0.0)

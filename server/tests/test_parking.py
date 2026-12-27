@@ -416,5 +416,39 @@ class AisleRowsOverlap(unittest.TestCase):
             self.assertLess(np.hypot(*(pts - np.array(s[:2])).T).min(), 3.1, s)
 
 
+class HelipadZones(unittest.TestCase):
+    """#68 (a hospital's pad between two aisles, Rocky Mount: cars parked on it): a clear zone round every pad."""
+    LAT0, LON0 = 36.99, -79.89
+
+    def infra(self, geoms):
+        import mapgeom
+        kx = 111320.0 * math.cos(math.radians(self.LAT0))
+        ll = lambda xy: np.column_stack((self.LON0 + np.asarray(xy, float)[:, 0] / kx,
+                                         self.LAT0 + np.asarray(xy, float)[:, 1] / 110574.0))
+        f = mapgeom.build("infrastructure", mapgeom.text_column([f"p{i}" for i in range(len(geoms))]),
+                          [(k, [[ll(xy)]]) for k, xy in geoms])
+        f.attrs = {"class": mapgeom.text_column(["helipad"] * len(geoms))}
+        return f
+
+    def test_zones_of_a_pad_and_a_point(self):
+        import geodesy
+        import mapgeom
+        frame = geodesy.EnuFrame(self.LAT0, self.LON0)
+        pad = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)]
+        zones = parking.helipad_zones(frame, [self.infra([(mapgeom.POLYGON, pad), (mapgeom.POINT, [(100, 100)])])])
+        self.assertEqual(len(zones), 2)
+        lo, hi = zones[0].min(0), zones[0].max(0)
+        self.assertTrue(np.allclose(lo, -parking.HELIPAD_CLEAR_M, atol=0.3) and np.allclose(hi, 20 + parking.HELIPAD_CLEAR_M, atol=0.3))
+        side = 2 * (parking.HELIPAD_POINT_HALF_M + parking.HELIPAD_CLEAR_M)
+        self.assertTrue(np.allclose(zones[1].max(0) - zones[1].min(0), side, atol=0.3))
+
+    def test_no_aisle_stall_in_a_zone(self):
+        zone = np.array([(10.0, 30.0), (30.0, 30.0), (30.0, 50.0), (10.0, 50.0)])
+        rs = [aisle("a", [(0.0, 0.0), (0.0, 120.0)]), aisle("b", [(40.0, 0.0), (40.0, 120.0)])]
+        spots = parking.aisle_spots(rs, {"a", "b"}, (-50.0, -50.0, 150.0, 150.0), blockers=[zone])
+        self.assertGreater(len(spots), 40)
+        self.assertFalse(parking._hits([parking.Path(zone)], np.array([s[:2] for s in spots])).any())
+
+
 if __name__ == "__main__":
     unittest.main()
