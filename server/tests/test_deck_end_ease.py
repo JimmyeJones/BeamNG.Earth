@@ -49,6 +49,23 @@ class DeckEndEaseTest(unittest.TestCase):
         self.assertLessEqual(np.abs(np.diff(got) / 4.0).max(), 0.057 + roads.DECK_END_EASE_TAIL_MAX + 1e-9)
         self.assertAlmostEqual(float(got[-1]), float(self.deck()[0][-1]), places=9)   # (the far end's height kept)
 
+    @staticmethod
+    def ramp_ground(xy):
+        # (#173: the approach climbs 2.07 m over 60 m on a cosine ramp, level where it meets the abutment at x = 0;
+        # its last 12 m rise 1.65 % on average, the grade it arrives with is 0)
+        xy = np.asarray(xy, np.float64).reshape(-1, 2)
+        x = np.clip(xy[:, 0], -60.0, 0.0)
+        west = 7.8 - 2.07 * (1.0 - np.cos(np.pi * x / 60.0)) / 2.0
+        return np.where(xy[:, 0] <= 0.0, west, np.where(xy[:, 0] >= 300.0, 7.8 + 0.057 * xy[:, 0], 0.0))
+
+    def test_the_deck_leaves_at_the_grade_of_the_ramp_where_it_meets_it(self):
+        got = roads.deck_end_ease([self.LINE], self.deck(), self.ramp_ground, speeds=[110.0])[0]
+        self.assertAlmostEqual(float(got[0]), 7.8, places=9)
+        self.assertLess(abs(grade_at(self.LINE, got, 0.0, 4.0)), 0.008)    # (the 12 m chord's 1.65 %: a break at the joint)
+        with mock.patch.object(roads, "_DECK_END_TANGENT_W", np.zeros((3, 7))):   # (a fit that strays: the chord)
+            chord = roads.deck_end_ease([self.LINE], self.deck(), self.ramp_ground, speeds=[110.0])[0]
+        self.assertGreater(grade_at(self.LINE, chord, 0.0, 4.0), 0.014)
+
     def test_off_switch_slow_road_and_small_change_keep_the_deck(self):
         with mock.patch.object(roads, "DECK_END_EASE_ON", False):
             self.assertTrue(np.array_equal(roads.deck_end_ease([self.LINE], self.deck(), self.ground,

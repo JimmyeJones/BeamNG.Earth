@@ -8332,18 +8332,54 @@ def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pin
     return deck_end_kept(lines, zs, out, widths, levels, level_clear, clear)
 
 
+def _quad_weights(s):
+    """(3, n) W with W @ h the least-squares quadratic's coefficients (c, a, b) of h = c + a s + b s^2 through
+    (s_i, h_i) (exact: Fraction arithmetic, the same on every machine). Pure."""
+    from fractions import Fraction as F
+    xs = [F(x).limit_denominator(1000) for x in s]
+    pw = [[F(1), x, x * x, x * x * x, x * x * x * x] for x in xs]       # (x^0 .. x^4)
+    m = [[sum((p[i + j] for p in pw), F(0)) for j in range(3)] for i in range(3)]   # (normal equations)
+
+    def det(a):
+        return (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+    dm = det(m)
+    out = [[], [], []]
+    for p in pw:            # (each coefficient, Cramer's rule, for a unit h at x)
+        for c in range(3):
+            a = [[p[i] if j == c else m[i][j] for j in range(3)] for i in range(3)]
+            out[c].append(float(det(a) / dm))
+    return np.array(out, np.float64)
+
+
+_DECK_END_TANGENT_S = tuple(DECK_END_EASE_LOOK_M * k / 6.0 for k in range(7))    # m out from the joint (0..LOOK)
+_DECK_END_TANGENT_W = _quad_weights(_DECK_END_TANGENT_S)
+DECK_END_TANGENT_FIT_M = 0.05   # m: ground further than this off its fitted curve (not one road's ramp): the chord
+
+
 def _deck_end_d(P, zz, t, ground_fn):
-    """The grade to add at an abutment (P, zz, t from it, P[0] the end): the road's arriving grade (ground
-    DECK_END_EASE_LOOK_M out, at most APPROACH_GRADE) less the deck's over its first DECK_END_EASE_DECK_M; None when
-    within DECK_END_EASE_MIN or not to be told."""
+    """The grade to add at an abutment (P, zz, t from it, P[0] the end): the road's arriving grade (the slope at the
+    joint of the quadratic fitted to the ground DECK_END_EASE_LOOK_M out; where the ground strays over
+    DECK_END_TANGENT_FIT_M off it, the chord from the deck's end to the ground that far out; at most APPROACH_GRADE) less
+    the deck's over its first DECK_END_EASE_DECK_M; None when within DECK_END_EASE_MIN or not to be told."""
     u = P[0] - P[1]
     n = float(dnp.hypot(*u))
     if n < 1e-9 or t[-1] < 2.0 * DECK_END_EASE_DECK_M:
         return None
-    g_out = float(np.asarray(ground_fn((P[0] + u / n * DECK_END_EASE_LOOK_M)[None]), np.float64).ravel()[0])
-    if not np.isfinite(g_out):
+    s = np.asarray(_DECK_END_TANGENT_S, np.float64)
+    g = np.asarray(ground_fn(P[0][None, :2] + s[:, None] * (u / n)[None, :]), np.float64).reshape(len(s))
+    if not np.isfinite(g).all():
         return None
-    g_in = float(np.clip((zz[0] - g_out) / DECK_END_EASE_LOOK_M, -APPROACH_GRADE, APPROACH_GRADE))
+    # (the ground road's grade at the joint itself, not over its last DECK_END_EASE_LOOK_M: an approach ramp levels
+    # off onto its abutment, and the chord read it 1.7 % where it arrived at 0.5 %, a 2.4 % break left at the joint:
+    # I-695's Key Bridge approach westbound at 62 mph, #173)
+    cab = _DECK_END_TANGENT_W @ g
+    fit = cab[0] + s * (cab[1] + s * cab[2])
+    if float(np.abs(g - fit).max()) <= DECK_END_TANGENT_FIT_M:
+        g_in = -float(cab[1])
+    else:               # (the ground there not one smooth road: water under a deck end, another road's edge)
+        g_in = (float(zz[0]) - float(g[-1])) / DECK_END_EASE_LOOK_M
+    g_in = float(np.clip(g_in, -APPROACH_GRADE, APPROACH_GRADE))
     g_deck = (float(dnp.interp(DECK_END_EASE_DECK_M, t, zz)) - float(zz[0])) / DECK_END_EASE_DECK_M
     d = g_in - g_deck
     return None if abs(d) <= DECK_END_EASE_MIN else d
