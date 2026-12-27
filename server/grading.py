@@ -603,6 +603,19 @@ CHAIN_ON = os.environ.get("BNE_GRADE_CHAIN", "on") != "off"
 CHAIN_JOIN_M = 1.0          # m: two parts' ends this close are one node
 CHAIN_TURN_DEG = 35.0       # the part that goes on turns at most this at the node
 CHAIN_LOOK_M = 10.0         # m along each part its direction at the node is taken over
+# A one-way road whose lanes are placed beside the map's node (a ramp or a divided road's carriageway going on from the end
+# of a two-way road) is still on that road: within PIN_BESIDE_M of its end and in its own carriageway, turning at most
+# PIN_BESIDE_DEG, it starts at that road's planned height (_pins) and its end narrows to a point along that road
+# (beside_tips). It started at the raw ground and pulled the main road's junction down to it, and its end, a level half
+# disc of the ramp's core (8 m), lay over the main road, the lower in rank: 5 %, 9 m flat, 8 % (VA 40 near
+# 37.0112,-79.8703, 160 mph, 2026-12-23). BNE_PIN_BESIDE=off: as before.
+PIN_BESIDE_M = 8.0 if os.environ.get("BNE_PIN_BESIDE", "on").strip().lower() not in ("0", "off", "false", "no") else 0.0
+PIN_BESIDE_DEG = 20.0
+PIN_BESIDE_DZ_M = 0.3       # (beside_tips: their ends this near one height)
+TIP_HALVES = 3.0            # the tip's length, in half widths of the ramp's core ...
+TIP_CLEAR_M = 4.0           # ... ending this far before that road's other end (on its node it moved the next part there)
+TIP_MIN_M = 2.0             # (a shorter one is not made)
+TIP_HALF_M = 0.3            # half its width at the point
 # Underpasses (GitHub #138, #142, #126's rule: "the road under gives way"): a ground road crossing under a short
 # overpass that is never raised (APPROACH_SKIP classes and links: a motorway's bridge over a local road) dips to the
 # deck's height (its abutments' ground, interpolated) minus UNDER_CLEAR_M, falling back at UNDER_GRADE. Lidar terrain
@@ -2287,6 +2300,91 @@ def _foot_clear(plans, j, e, g, slip):
             if d <= reach and (slip[k] or (q.rank > g + 1 and abs(float(p.z[v]) - zq) > RAMP_FOOT_DZ_M)):
                 return False
     return True
+
+
+def beside_tips(plans, specs):
+    """A carriageway beginning beside the end of the two-way road it goes on from (within PIN_BESIDE_M)
+    runs on up that road's own line at that road's heights, narrowing to a point (Plan.widen), so that its end leaves no
+    pad there: an end is a level half disc, and a one-way road ranked over a primary on a 5 % grade pressed 9 m of it
+    flat, then 6-8 % (VA 40 near 37.0112,-79.8703, 2026-12-23). Its rank stays (its foot ranked under that road instead, the ramps at
+    Bologna, Prague and Kingsport got steps of 0.15-0.22 m). plans [(fid, Plan)] changed in place, specs: theirs;
+    returns how many ends."""
+    if PIN_BESIDE_M <= 0 or len(plans) < 2:
+        return 0
+    own, ends, dirs = [], [], []
+    for i in range(min(len(plans), len(specs))):
+        p = plans[i][1]
+        if len(p.xy) < 2:
+            continue
+        for e in (0, -1):
+            line = np.asarray(p.xy if e == 0 else p.xy[::-1], np.float64)[:, :2]
+            d = line[0] - _point_along(line, CHAIN_LOOK_M)
+            own.append((i, e))
+            ends.append(line[0])
+            dirs.append(d / max(float(dnp.hypot(*d)), 1e-9))
+    if len(own) < 2:
+        return 0
+    ends, dirs = np.asarray(ends, np.float64), np.asarray(dirs, np.float64)
+    turn = -dmath.cos(math.radians(CHAIN_TURN_DEG))
+    todo = []
+    for k, (i, e) in enumerate(own):
+        p, spec = plans[i][1], specs[i]
+        if p.abut[e] or p.mouth[e] or p.rank < GRADE_RANK_BUILT:
+            continue
+        off = dnp.hypot(ends[:, 0] - ends[k, 0], ends[:, 1] - ends[k, 1])
+        if int((off <= CHAIN_JOIN_M).sum()) > 1:
+            continue                    # (a road meets it at its own end: one node)
+        best = None
+        for m in np.flatnonzero((off <= PIN_BESIDE_M) & ((dirs * dirs[k]).sum(axis=1) <= turn)):
+            a, ae = own[m]
+            q = plans[a][1]
+            if (a == i or not spec.dir or specs[a].dir or is_slip_road(specs[a]) or off[m] > specs[a].width / 2 or not GRADE_RANK_BUILT <= q.rank < p.rank
+                    or abs(float(q.z[ae]) - float(p.z[e])) > PIN_BESIDE_DZ_M):
+                continue
+            if best is None or off[m] < best[0]:
+                best = (float(off[m]), a, ae)
+        if best is not None:
+            todo.append((i, e, best[1], best[2]))
+    made = []
+    for i, e, a, ae in todo:            # (every tip from the plans as they were)
+        p, q = plans[i][1], plans[a][1]
+        line, z = np.asarray(q.xy, np.float64)[:, :2], np.asarray(q.z, np.float64)
+        if ae == -1:
+            line, z = line[::-1], z[::-1]
+        s = np.concatenate([[0.0], np.cumsum(dnp.hypot(np.diff(line[:, 0]), np.diff(line[:, 1])))])
+        end = np.asarray(p.xy, np.float64)[e][:2]
+        t = np.arange(0.0, s[-1], 0.5)
+        at = np.stack([np.interp(t, s, line[:, 0]), np.interp(t, s, line[:, 1])], 1)
+        k0 = int(np.argmin(dnp.hypot(at[:, 0] - end[0], at[:, 1] - end[1])))
+        run = min(TIP_HALVES * float(p.half), float(s[-1] - t[k0]) - TIP_CLEAR_M)
+        if run < TIP_MIN_M:
+            continue
+        u = np.linspace(0.0, 1.0, max(2, int(run / PROFILE_STEP) + 1) + 1)[1:]
+        su = t[k0] + run * u
+        side = (end - at[k0])[None, :] * (1.0 - u)[:, None]
+        xy = np.stack([np.interp(su, s, line[:, 0]), np.interp(su, s, line[:, 1])], 1) + side
+        zt = np.interp(su, s, z) + (float(p.z[e]) - float(np.interp(t[k0], s, z))) * (1.0 - u)
+        made.append((i, e, xy, zt, u))
+    for i, e, xy, zt, u in made:
+        p = plans[i][1]
+        w = np.zeros(len(p.xy)) if p.widen is None else np.asarray(p.widen, np.float64)
+        bk = p.bank
+        narrow = w[e] * (1.0 - u) - (float(p.half) - TIP_HALF_M) * u
+        parts = [(np.asarray(p.xy, np.float64)[:, :2], xy), (np.asarray(p.z, np.float64), zt), (w, narrow)]
+        if bk is not None:
+            parts.append((np.asarray(bk, np.float64), float(np.asarray(bk)[e]) * (1.0 - u)))
+        got = [np.concatenate([v[::-1], o] if e == 0 else [o, v]) for o, v in parts]
+        cut = p.cut
+        if cut is not None:             # (no cutting along the tip)
+            none = np.full((len(xy), cut.shape[1]), np.nan)
+            cut = np.concatenate([none, cut] if e == 0 else [cut, none])
+        q = Plan(got[0], got[1], p.half, p.abut, cut, p.road_half)
+        for name in ("rid", "rank", "max_wall", "steep", "open_tunnel", "surface_width", "mouth"):
+            setattr(q, name, getattr(p, name))
+        q.bank = got[3] if bk is not None else None
+        set_widen(q, got[2])
+        plans[i] = (plans[i][0], q)
+    return len(made)
 
 
 def ramp_feet(plans, specs):
@@ -4335,6 +4433,12 @@ class _Planner:
             # than LONG_PART_M by all of it (TunnelProfiles.ends grades them by the roads' plans alone)
             if feet:            # (the ramps that end on streets under them from here: ramp_feet)
                 ramp_feet_rank(plans, pspecs, feet, pclip)
+            if PIN_BESIDE_M > 0:
+                try:            # (and the carriageways that begin beside the road they go on from: beside_tips)
+                    beside_tips(plans, pspecs)
+                except Exception as e:      # their level ends rather than no grading
+                    _caught(e)
+                    log.warning("grading: ends beside of %s: %s: %s", key, type(e).__name__, e)
             if own is not None:
                 # (by the cell's quad in this frame, not its box: a cell at a planning region's edge stands turned
                 # ~0.16 deg in it, and boxes left slivers planned twice or not at all between neighbouring cells)
@@ -4531,7 +4635,7 @@ class _Planner:
         import fast
         fast.require(70, "road pins")
         f64 = np.float64
-        q_node, q_cell, q_who = [], [], []
+        q_node, q_cell, q_who, q_in = [], [], [], []
         for j, ((lonlat, spec), fid) in enumerate(zip(parts, ids)):
             for end in (0, 1):
                 if ext is not None and ext[j][end] is not None:
@@ -4539,7 +4643,13 @@ class _Planner:
                 ll = lonlat[-1] if end else lonlat[0]
                 q_node.append((float(ll[1]), float(ll[0])))         # (lat, lon: converted below, all at once)
                 q_who.append((j, end, profile_sigma(spec), road_id(fid)))
+                q_in.append(np.asarray(lonlat, f64)[::-1] if end else np.asarray(lonlat, f64))
+        q_out = []
         if q_node:
+            for ll in q_in:             # (the way each road leaves its end, outward)
+                e_, n_, _ = self.frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+                en_ = np.stack([np.asarray(e_, f64), np.asarray(n_, f64)], 1)
+                q_out.append(en_[0] - _point_along(en_, CHAIN_LOOK_M))
             qa = np.asarray(q_node, f64)
             q_cell = mapcells.cells_of(qa[:, 0], qa[:, 1])
             qe, qn, _ = self.frame.geodetic_to_enu(qa[:, 0], qa[:, 1], 0.0)
@@ -4558,6 +4668,7 @@ class _Planner:
             coff = np.r_[0, np.cumsum([len(c[0]) for c in strong])].astype(np.int64)
             hits, off = fast._ef.node_parts(np.ascontiguousarray(cxy, f64), coff,
                                             np.ascontiguousarray([q_node[i] for i in qs], f64), float(CHAIN_JOIN_M))
+            near = None
             for k, i in enumerate(qs):
                 j, end, sg, rid = q_who[i]
                 best = None
@@ -4565,6 +4676,22 @@ class _Planner:
                     c = strong[int(h) // 2]
                     if c[1] >= sg and c[2] != rid and (best is None or c[1] > best[0][1]):
                         best = (c, bool(int(h) % 2))
+                if best is None and PIN_BESIDE_M > 0:
+                    if near is None:
+                        near = fast._ef.node_parts(np.ascontiguousarray(cxy, f64), coff,
+                                                   np.ascontiguousarray([q_node[q] for q in qs], f64), PIN_BESIDE_M)
+                    for h in near[0][near[1][k]:near[1][k + 1]]:
+                        c = strong[int(h) // 2]
+                        if (c[1] < sg or c[2] == rid or c[4] is None or not parts[j][1].dir or c[4].dir or is_slip_road(c[4])):
+                            continue
+                        there = c[0] if int(h) % 2 == 0 else c[0][::-1]         # (from that end inward)
+                        a_, b_ = there[0] - _point_along(there, CHAIN_LOOK_M), q_out[i]
+                        if float(a_[0] * b_[0] + a_[1] * b_[1]) > -dmath.cos(math.radians(PIN_BESIDE_DEG)) * max(
+                                float(dnp.hypot(*a_)) * float(dnp.hypot(*b_)), 1e-9):
+                            continue                # (not the road it goes on from)
+                        off_m = float(dnp.hypot(*(c[0][-1 if int(h) % 2 else 0] - np.asarray(q_node[i], f64))))
+                        if off_m <= c[4].width / 2 and (best is None or (c[1], -off_m) > (best[0][1], -best[2])):
+                            best = (c, bool(int(h) % 2), off_m)
                 if best is not None:
                     todo.append((j, end, best[0], best[1]))
         for (j, end, _c, _l), z in zip(todo, self._stronger_zs([(c, last) for _j, _e, c, last in todo], cell)):

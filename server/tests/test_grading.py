@@ -518,6 +518,54 @@ class GradePointsTest(unittest.TestCase):
         self.assertGreater(float(out.min()), 200.0, "no pit")
 
 
+class BesideTipTest(unittest.TestCase):
+    """A one-way road beginning beside the end of the two-way road it goes on from (grading.beside_tips)."""
+
+    @staticmethod
+    def plan(x, y, z, rank, width):
+        p = grading.Plan(np.c_[x, y].astype(float), np.asarray(z, float), width / 2 + 1.0, road_half=width / 2)
+        p.rank = rank
+        return p
+
+    def pair(self, side=3.3, up=0.0, oneway=True):
+        x = np.arange(0.0, 81.0, 2.0)
+        main, way = roads.Spec(15.2, "paved", False, "primary"), roads.Spec(8.3, "paved", True, "motorway")
+        way = way._replace(dir=1 if oneway else 0)
+        a = self.plan(-x[::-1], 0 * x, 0.05 * -x[::-1], 114, 15.2)      # the two-way road, ending at the node
+        b = self.plan(x, 0 * x + side, up + 0.05 * x, 118, 8.3)         # the one-way road from beside it, higher ranked
+        return [("a", a), ("b", b)], [main, way]
+
+    def test_it_runs_on_up_the_road_to_a_point(self):
+        plans, specs = self.pair()
+        was = plans[1][1]
+        self.assertEqual(grading.beside_tips(plans, specs), 1)
+        q = plans[1][1]
+        n = len(q.xy) - len(was.xy)
+        self.assertGreater(n, 2)
+        self.assertTrue(np.array_equal(q.xy[n:], was.xy) and np.array_equal(q.z[n:], was.z))
+        np.testing.assert_allclose(q.z, 0.05 * q.xy[:, 0], atol=1e-6)               # on the road's grade, no level end
+        self.assertAlmostEqual(q.half + q.widen[0], grading.TIP_HALF_M, places=6)   # a point there
+        self.assertTrue((np.diff(q.widen) >= -1e-9).all() and not q.widen[n:].any())
+        self.assertAlmostEqual(float(q.xy[0, 1]), 0.0, places=6)                    # on the road's own line
+        self.assertEqual((q.rank, q.half, q.road_half), (was.rank, was.half, was.road_half))
+
+    def test_its_cuttings_and_bank_go_with_it(self):
+        plans, specs = self.pair()
+        p = plans[1][1]
+        p.cut, p.bank = np.ones((len(p.xy) - 1, 6)), np.full(len(p.xy), 0.04)
+        grading.beside_tips(plans, specs)
+        q = plans[1][1]
+        n = len(q.xy) - len(p.xy)
+        self.assertEqual(q.cut.shape, (len(q.xy) - 1, 6))
+        self.assertTrue(np.isnan(q.cut[:n]).all() and (q.cut[n:] == 1).all())
+        self.assertAlmostEqual(float(q.bank[0]), 0.0)
+
+    def test_only_where_it_goes_on_from_that_road(self):
+        for kw in ({"side": 9.0}, {"up": 2.0}, {"oneway": False}):      # past its carriageway; another level; two-way
+            plans, specs = self.pair(**kw)
+            self.assertEqual(grading.beside_tips(plans, specs), 0, kw)
+
+
 class AbutmentTest(unittest.TestCase):
     """GitHub #38 (the D1 near Presov): a motorway onto a bridge over a road in a cutting 8 m under it."""
 
