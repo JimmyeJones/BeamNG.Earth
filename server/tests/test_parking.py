@@ -341,5 +341,27 @@ class HelipadTest(unittest.TestCase):
                                                   lambda x, y: np.zeros(np.shape(x))), [])
 
 
+class AisleLedLots(unittest.TestCase):
+    """#114 (Kroger, Westlake): a mapped lot with its aisles mapped inside it is marked along those aisles, not with
+    its own box pattern across them."""
+    lot = np.array([(0.0, 0.0), (80.0, 0.0), (80.0, 60.0), (0.0, 60.0)])
+
+    def test_lot_with_aisles_inside(self):
+        aisles = [np.array([(x, 5.0), (x + 3.0, 55.0)]) for x in (15.0, 40.0, 65.0)]
+        self.assertEqual(parking.aisle_led([self.lot], aisles), [True])
+
+    def test_lot_without_aisles_or_a_stub(self):
+        far = [np.array([(200.0, 0.0), (200.0, 50.0)])]
+        stub = [np.array([(78.0, 30.0), (90.0, 30.0)])]        # 2 m of it inside: below AISLE_LED_MIN_M
+        self.assertEqual(parking.aisle_led([self.lot], far), [False])
+        self.assertEqual(parking.aisle_led([self.lot], stub), [False])
+        self.assertEqual(parking.aisle_led([self.lot], []), [False])
+
+    def test_each_lot_on_its_own(self):
+        other = self.lot + np.array([100.0, 0.0])
+        aisles = [np.array([(20.0, 5.0), (20.0, 55.0)])]
+        self.assertEqual(parking.aisle_led([self.lot, other], aisles), [True, False])
+
+
 if __name__ == "__main__":
     unittest.main()

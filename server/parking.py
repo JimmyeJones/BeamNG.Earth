@@ -247,6 +247,78 @@ def lot_rings(frame, feats_list, paved_only=False, bay_rings=None):
     return out
 
 
+AISLE_LED_MIN_M = 15.0      # this much mapped parking aisle inside a lot: its stalls follow the aisles (aisle_spots,
+                            # aisle_markings), not the lot's own box pattern (#114, the Kroger at Westlake: three lots
+                            # of one car park, each its own rows across the mapped aisles, the lines crossing at angles)
+AISLE_SAMPLE_M = 1.0
+
+
+def aisle_lines(frame, road_layers):
+    """The parking aisles (road subclass or OSM service parking_aisle) of road Features, (k, 2) polylines in
+    the anchor frame, each feature once."""
+    import mapgeom
+    out, seen = [], set()
+    for f in road_layers:
+        if f is None or len(f) == 0:
+            continue
+        pick = np.zeros(len(f.kind), bool)
+        for col in ("subclass", "osm_service"):
+            a = f.attrs.get(col)
+            if a is not None:
+                pick |= a.astype(str) == "parking_aisle"
+        pick &= np.asarray(f.kind) == mapgeom.LINE
+        for i in np.flatnonzero(pick):
+            if f.ids[i] in seen:
+                continue
+            seen.add(f.ids[i])
+            for part in f.parts(i):
+                for ln in part:
+                    if len(ln) >= 2:
+                        ll = np.asarray(ln, np.float64)
+                        e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+                        out.append(np.stack([e, n], 1))
+    return out
+
+
+def _densify(line, step):
+    line = np.asarray(line, np.float64)[:, :2]
+    seg = dnp.hypot(line[1:, 0] - line[:-1, 0], line[1:, 1] - line[:-1, 1])
+    pts = [line[:1]]
+    for a, b, L in zip(line[:-1], line[1:], seg):
+        k = max(1, int(math.ceil(float(L) / step)))
+        t = (np.arange(1, k + 1) / k)[:, None]
+        pts.append(a[None] + t * (b - a)[None])
+    return np.concatenate(pts), float(seg.sum())
+
+
+def aisle_led(rings, aisles):
+    """Per lot ring: has it at least AISLE_LED_MIN_M of mapped parking aisle inside it (aisles: aisle_lines)?
+    Those lots are marked and parked along their aisles. Only the map's geometry decides, so every tile a lot
+    crosses agrees."""
+    out = [False] * len(rings)
+    if not aisles or not rings:
+        return out
+    samples = []
+    for ln in aisles:
+        pts, L = _densify(ln, AISLE_SAMPLE_M)
+        if len(pts) >= 2:
+            samples.append((pts, L / (len(pts) - 1)))
+    for k, ring in enumerate(rings):
+        ring = np.asarray(ring, np.float64)
+        if len(ring) < 3:
+            continue
+        lo, hi = ring.min(0), ring.max(0)
+        path, inside = Path(ring), 0.0
+        for pts, w in samples:
+            if pts[:, 0].max() < lo[0] or pts[:, 0].min() > hi[0] or pts[:, 1].max() < lo[1] or pts[:, 1].min() > hi[1]:
+                continue
+            inside += float(path.contains_points(pts).sum()) * w
+            if inside >= AISLE_LED_MIN_M:
+                out[k] = True
+                break
+    return out
+
+
 def tile_lot_spots(frame, tx, ty, md, elev, items=None, existing=None, separate_bays=False):
     """existing (the tile's other spots) with its lot stalls (aisle_spots' rows, kind 1) inside a building or a
     mapped lot dropped, plus lot_spots of road tile (tx, ty): the lots of the map cells under it (md:
@@ -267,6 +339,8 @@ def tile_lot_spots(frame, tx, ty, md, elev, items=None, existing=None, separate_
             roads_xy = [ln + np.array(box[:2]) for ln in
                         buildings.road_lines(frame, [c.layers.get("roads") for c in cells], box[0], box[1],
                                                 size=max(box[2] - box[0], box[3] - box[1]))]
+            flags = aisle_led(rings, aisle_lines(frame, [c.layers.get("roads") for c in cells]))
+            rings = [r for r, f in zip(rings, flags) if not f]      # (an aisle-led lot keeps its aisle stalls)
     except Exception:
         rings = []
     blockers.extend(bays or [])
@@ -698,11 +772,19 @@ def finish_markings(frame, tx, ty, md, elev, items=None, marks=(), separate_bays
     blockers = [spec.ring + np.array(box[:2]) for spec, *_ in (items or ()) if getattr(spec, "ring", None) is not None]
     bays = [] if separate_bays else None
     try:
-        feats = [md.cell(k, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
+        cells = [md.cell(k, layers=("infrastructure", "roads"), kind="demand")
                  for k in roads.cells_of_tile(frame, tx, ty, margin=0.0)]
+        feats = [c.layers.get("infrastructure") for c in cells]
         rings = lot_rings(frame, feats, paved_only=True, bay_rings=bays)
+        if rings:                       # (an aisle-led lot: its aisle lines stay, no box pattern over them)
+            flags = aisle_led(rings, aisle_lines(frame, [c.layers.get("roads") for c in cells]))
+            led = [r for r, f in zip(rings, flags) if f]
+            rings = [r for r, f in zip(rings, flags) if not f]
+        else:
+            led = []
         # (a gravel or grass lot's aisles: no stall lines either, the BeamMP test 2026-12-21's "stall lines on dirt")
-        unpaved = [r for r in lot_rings(frame, feats) if not any(r is q or np.array_equal(r, q) for q in rings)]
+        unpaved = [r for r in lot_rings(frame, feats)
+                   if not any(r is q or np.array_equal(r, q) for q in rings + led)]
         pads = helipad_rings(frame, feats)
     except Exception:
         rings, unpaved, pads = [], [], []
