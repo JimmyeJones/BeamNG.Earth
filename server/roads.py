@@ -7981,6 +7981,7 @@ def _path_curve(lines, order, ground_fn, crossings, spans, clear, lift, max_grad
     shore = [(to_s(cr[0], cr[1]), float(cr[2]), float(cr[3])) for cr in crossings
              if cr[0] in info and len(cr) > 3 and isinstance(cr[3], ShoreClear)]
     if shore:       # (these rows held at their rounded heights here, the others below)
+        shore = _shore_level(shore)
         for (sc, zc, cl), rel in zip(shore, _shore_round(shore, z0, zL, L, max_grade)):
             m = np.abs(s - sc) <= DECK_ROAD_HALF + 1e-8
             req[m] = np.maximum(req[m], zc + cl + 0.06 - rel)
@@ -8023,6 +8024,26 @@ DECK_SHORE_R = DECK_CURVE_K     # m, the vertical curve's radius (0.65 m/s2 at 7
 DECK_SHORE_MIN_M = 8.0      # m: lower clearances as they are
 DECK_SHORE_SHARE = 0.2      # of the clearance given up at most ...
 DECK_SHORE_CLIMB = 0.5      # ... and of the climb to it from that end
+DECK_SHORE_GAP_M = 250.0    # m: land in the water up to this long (an island, a pier's rocks) is no shore: the deck goes on
+                            # level over it (it dipped 0.3 m over a ~60 m one under I-695, 3.9 m over 200 m)
+
+
+def _shore_level(rows):
+    """The rows of _shore_round in order, with rows every WATER_STEP_M over each stretch without water of at most
+    DECK_SHORE_GAP_M between two of them, at the height between theirs. Pure."""
+    rows = sorted(rows)
+    out = rows[:1]
+    for a, b in zip(rows, rows[1:]):
+        gap = b[0] - a[0]
+        if WATER_STEP_M * 1.01 < gap <= DECK_SHORE_GAP_M:
+            n = int(math.ceil(gap / WATER_STEP_M))
+            for i in range(1, n):
+                u = i / n
+                h = (a[1] + a[2]) * (1.0 - u) + (b[1] + b[2]) * u
+                cl = a[2] * (1.0 - u) + b[2] * u
+                out.append((a[0] + gap * u, h - cl, cl))
+        out.append(b)
+    return out
 
 
 def _shore_round(rows, z0, zL, L, max_grade=None):

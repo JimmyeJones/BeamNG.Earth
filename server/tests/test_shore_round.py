@@ -69,6 +69,21 @@ class ShoreRoundTest(unittest.TestCase):
         shuffled = one[20:] + one[:20]                      # (the second part's rows first)
         self.assertEqual(sorted(got), sorted(roads._shore_round(shuffled, 6.0, 6.0, 1000.0)))
 
+    def test_a_small_island_is_no_shore(self):
+        length, z0, z1, a, b, top = KEY_BRIDGE
+        x = np.arange(0.0, length + 1e-6, 4.0)
+        line = np.c_[x, np.zeros(len(x))]
+
+        def ground(xy):
+            q = np.asarray(xy, np.float64)[:, 0]
+            return np.maximum(0.0, np.maximum(z0 * (1 - np.maximum(q, 0) / 60), z1 * (1 - np.maximum(length - q, 0) / 60)))
+        for gap in (30.0, 60.0, 140.0, 200.0):
+            with self.subTest(gap):
+                st = np.r_[np.arange(a, 440.1, 16.0), np.arange(440.0 + gap, b, 16.0)]
+                z = np.asarray(roads.deck_profile([line], ground, [(0, float(s), 0.0, roads.ShoreClear(top))
+                                                                   for s in st], clear=6.5)[0])
+                self.assertGreater(float(z[(x > 400) & (x < 700)].min()), top - 0.1)
+
     def test_no_climb_gives_nothing_up(self):
         rows = [(s, 0.0, 17.0) for s in np.arange(100.0, 301.0, 16.0)]
         self.assertEqual(float(roads._shore_round(rows, 20.0, 20.0, 400.0).max()), 0.0)
