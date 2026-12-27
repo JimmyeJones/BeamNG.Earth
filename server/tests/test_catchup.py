@@ -299,7 +299,7 @@ class PoseBoostTest(unittest.TestCase):
                           intent=types.SimpleNamespace(feed=lambda *a: None), intent_aid=1, focus=(0.0, 0.0),
                           teleport_pending=False, focus_hint=None, _pose_ground=stop)
         c.s.__dict__.update(claim_sessions=lambda *a: None, anchors={1: None}, mapdata=None, horizon=False)
-        for name in ("hold_boost", "catch_up"):
+        for name in ("hold_boost", "catch_up", "_vel_sane"):   # _vel_sane: bug 149, on_pose calls it before the kernel
             setattr(c, name, types.MethodType(getattr(earthd.Connection, name), c))
         msg = {"type": "pose", "anchorId": 1, "x": 0.0, "y": 0.0, "z": 0.0, "vx": 0.0, "vy": 0.0, "guardHold": held}
         with self.assertRaises(self.Stop):
