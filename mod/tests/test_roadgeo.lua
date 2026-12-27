@@ -647,6 +647,37 @@ do
   send('other', '/s/l_new.cdae')                 -- (not a short one made whole: a setting changed, as ever)
   run(1, A)
   T.check(#objsWith('l_new') == 1, 'later: any other change is shown at once')
+
+  -- bug 168: at such a change the old deck stays solid until the new one is, and goes with the rebuild that makes it so
+  begin()
+  place(-(128 + 100), 35)
+  send('other', '/s/l_new.cdae')
+  local none, try, frames = false, gov.try, 0
+  function gov:try(kind) return kind == 'roadDelete' or frames > 200 end      -- (a full queue: deletes go first)
+  local noUrgent = roads.urgentWalk
+  roads.urgentWalk = function() return nil, false end
+  for _ = 1, 900 do
+    frames = frames + 1
+    step(1, A)
+    none = none or not (solid('l_old') or solid('l_new'))
+    if frames > 200 and #objsWith('l_old') == 0 then break end
+  end
+  gov.try, roads.urgentWalk = try, noUrgent
+  T.check(not none, 'handover: a car driving up: one of the two decks is there in every frame')
+  T.check(#objsWith('l_old') == 0 and solid('l_new') and next(roads._kept) == nil, 'handover: then only the new one')
+
+  begin()
+  place(-(128 + 100), 35)
+  send('other', '/s/l_new.cdae')
+  T.check(solid('l_old'), 'handover: the old deck is kept at the swap')
+  roads.onDrop({ anchorId = 1, key = key })
+  for _ = 1, 30 do step(1, A) end
+  T.check(#objsWith('l_old') == 0 and next(roads._kept) == nil, 'handover: the tile dropped: its old deck goes too')
+
+  begin()
+  place(9000)
+  send('other', '/s/l_new.cdae')
+  T.check(next(roads._kept) == nil, 'handover: no car near: nothing is kept')
   roads.clear(); roads.reset(); roads.setFoci({})
   getPlayerVehicle = oldVehicle
 end

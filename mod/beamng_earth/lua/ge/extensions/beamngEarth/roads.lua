@@ -1397,7 +1397,10 @@ function M.onGeoTile(msg, currentAnchor, a)
       and type(data.deck.pos) == 'table' then
     installed, old.deck = old.deck, nil
   end
-  if old then dropTile(key) end
+  if old then
+    M.keepDecks(key, old)
+    dropTile(key)
+  end
   local t = { anchor = currentAnchor, geo = true, gkey = msg.key, frame = frame, h = h, objs = {}, queued = 0,
     colliders = {}, slots = {}, at = now(), colWant = {}, parts = {}, exactShape = {}, exactOf = {} }
   -- (its buildings and their footprint share, server blockworker: the scene complexity, M.scene)
@@ -1942,6 +1945,7 @@ function M.replace(a, aid)
   if not a then return 0 end
   speedtraps.resetMotion()
   anchorObj = a
+  for key in pairs(M._kept) do M.releaseDecks(key) end      -- (they stand in the old anchor's world)
   local n = 0
   for key, t in pairs(tiles) do
     if t.geo then
@@ -3458,6 +3462,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     swapQuiet.frames = swapQuiet.frames - 1
     if swapQuiet.frames <= 0 and swapQuiet.since() >= M.SWAP_QUIET_MS then swapQuiet = nil end
   end
+  if next(M._kept) then M.handOver(false) end
   local urgent = collisionDirty and (holdActive or M.extDue(extGap(), lastSpeed, sinceReload()) or M.urgentColliders()
       or (#extBoxes > 0 and M.focusDue(extGap)) or M.lateUrgent()) and sinceReload() > M.URGENT_GAP_S * 1000
   local due = not swapQuiet and ((collisionDirty and sinceReload() > M.RELOAD_EVERY_S * 1000) or urgent
@@ -3498,6 +3503,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     end
     local madeColliders = #newColliders > 0
     noteNewColliders()
+    M.handOver(true)
     be:reloadCollision()
     if madeColliders then M._contentNote('collision', cbox) end
     require('beamngEarth/perfsummary').note('collision')
@@ -4052,6 +4058,73 @@ function M.hardReach(v)
   return math.max(M.NEED_HARD_MIN_M, v * M.NEED_HARD_S) + M.NEED_PAD_M
 end
 
+-- A road tile built again (its ground or its lidar changed) replaces the one there while a car drives up to its bridge:
+-- the old deck was deleted at once and the new one solid 4-14 s later, and the car fell through a deck it could see
+-- (I-64 at Hampton Roads, 2026-12-27, bug 168). So near a car the old tile's solid decks and tubes stay until the new
+-- ones are made, and go right before the collision rebuild that makes those solid (M.handOver): never none, never both.
+M.HANDOVER_MAX_S = 30       -- s they stay at most (a new deck took 4-14 s)
+M._kept = {}                -- tile key -> { ids = { what = object id }, at }
+
+local function eachDeck(f)
+  f('deck')
+  f('tunnel')
+  for _, w in ipairs(M.DECK_PIECES) do f(w) end
+end
+
+-- Tile t (key) is about to be replaced: its solid decks are taken out of it, kept while a car is near.
+function M.keepDecks(key, t)
+  if M._kept[key] or not t.geo or t.ghost or not M.carNear(t) then return end
+  local ids, n = {}, 0
+  eachDeck(function(w)
+    if t[w] then
+      ids[w] = t[w]
+      if t.colWant and t.colWant[w] then n = n + 1 end
+    end
+  end)
+  if n == 0 then return end                 -- (none that collides is made: nothing to hand over)
+  for w in pairs(ids) do t[w] = nil end
+  M._kept[key] = { ids = ids, at = now() }
+end
+
+function M.releaseDecks(key)
+  local e = M._kept[key]
+  if not e then return end
+  M._kept[key] = nil
+  for _, id in pairs(e.ids) do deleteQ[#deleteQ + 1] = id end
+end
+
+-- The kept decks whose successors are made go: now (rebuild: a collision rebuild follows in this call), or by the queue
+-- where a rebuild not ours made those solid, their tile is gone or has none, no car is near any more, or it took too long.
+function M.handOver(rebuild)
+  for key, e in pairs(M._kept) do
+    local t = tiles[key]
+    local want, made, solid = 0, true, true
+    if t then
+      eachDeck(function(w)
+        if t.colWant and t.colWant[w] then
+          want = want + 1
+          if not t[w] then made, solid = false, false
+          elseif ((t.colAt and t.colAt[w]) or math.huge) >= lastReloadAt then solid = false end
+        end
+      end)
+    end
+    if want > 0 and made and rebuild then
+      M._kept[key] = nil
+      for _, id in pairs(e.ids) do
+        local o = scenetree.findObjectById(id)
+        if o then o:delete() end
+        slotObjGone(id)
+      end
+    elseif want == 0 or solid or now() - e.at > M.HANDOVER_MAX_S * 1000 or not M.carNear(t) then
+      M.releaseDecks(key)
+    elseif t.deck and e.ids.deck and not (t.colWant and t.colWant.deck) then
+      for w in pairs(e.ids) do            -- (the old one drawn only, its pieces collide: not drawn beside the new one)
+        if M.DECK_PIECE_SET[w] then deleteQ[#deleteQ + 1] = e.ids.deck; e.ids.deck = nil; break end
+      end
+    end
+  end
+end
+
 -- How far (m, horizontally) the player's car is from collider entry c { id, walkQ entry, world box }: its pieces' boxes
 -- (t.colliders: sidewalks, decks) where the tile lists them, else the object's world box, else the tile's square
 -- (centre less the half-diagonal). 0 without a car or a tile. Beyond `cutoff` (m) the answer may be any distance over
@@ -4381,6 +4454,7 @@ end
 function M.clear()
   M.swapCancel()            -- (a generation swap's tiles and parts go with everything else)
   for key in pairs(M._later) do M.forgetLater(key) end
+  for key in pairs(M._kept) do M.releaseDecks(key) end
   for key in pairs(tiles) do dropTile(key) end
   M._dropRetiring()         -- (everything goes now: no hand-over)
   speedtraps.clear()
@@ -4426,6 +4500,7 @@ function M.reset()
   for n, d in pairs(slotDropped) do slotsGone[#slotsGone + 1] = { n, d[1], d[2] } end
   objSlot, slotLive, slotDropped = {}, {}, {}
   M._dropRetiring()         -- (their objects went with the level: the delete queue is emptied below)
+  M._kept = {}
   M._dirsigns.unrefAll()
   tiles, createQ, deleteQ, walkQ, anchorId, loadedMaterials = {}, {}, {}, {}, nil, false
   anchorObj = nil           -- (a geotile coming before the next level's anchor was placed into this one's)
