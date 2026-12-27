@@ -2354,7 +2354,7 @@ def beside_tips(plans, specs):
         s = np.concatenate([[0.0], np.cumsum(dnp.hypot(np.diff(line[:, 0]), np.diff(line[:, 1])))])
         end = np.asarray(p.xy, np.float64)[e][:2]
         t = np.arange(0.0, s[-1], 0.5)
-        at = np.stack([np.interp(t, s, line[:, 0]), np.interp(t, s, line[:, 1])], 1)
+        at = np.stack([dnp.interp(t, s, line[:, 0]), dnp.interp(t, s, line[:, 1])], 1)
         k0 = int(np.argmin(dnp.hypot(at[:, 0] - end[0], at[:, 1] - end[1])))
         run = min(TIP_HALVES * float(p.half), float(s[-1] - t[k0]) - TIP_CLEAR_M)
         if run < TIP_MIN_M:
@@ -2362,8 +2362,8 @@ def beside_tips(plans, specs):
         u = np.linspace(0.0, 1.0, max(2, int(run / PROFILE_STEP) + 1) + 1)[1:]
         su = t[k0] + run * u
         side = (end - at[k0])[None, :] * (1.0 - u)[:, None]
-        xy = np.stack([np.interp(su, s, line[:, 0]), np.interp(su, s, line[:, 1])], 1) + side
-        zt = np.interp(su, s, z) + (float(p.z[e]) - float(np.interp(t[k0], s, z))) * (1.0 - u)
+        xy = np.stack([dnp.interp(su, s, line[:, 0]), dnp.interp(su, s, line[:, 1])], 1) + side
+        zt = dnp.interp(su, s, z) + (float(p.z[e]) - float(dnp.interp(t[k0], s, z))) * (1.0 - u)
         made.append((i, e, xy, zt, u))
     for i, e, xy, zt, u in made:
         p = plans[i][1]
