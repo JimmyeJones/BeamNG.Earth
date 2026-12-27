@@ -247,6 +247,78 @@ def lot_rings(frame, feats_list, paved_only=False, bay_rings=None):
     return out
 
 
+AISLE_LED_MIN_M = 15.0      # this much mapped parking aisle inside a lot: its stalls follow the aisles (aisle_spots,
+                            # aisle_markings), not the lot's own box pattern (#114, the Kroger at Westlake: three lots
+                            # of one car park, each its own rows across the mapped aisles, the lines crossing at angles)
+AISLE_SAMPLE_M = 1.0
+
+
+def aisle_lines(frame, road_layers):
+    """The parking aisles (road subclass or OSM service parking_aisle) of road Features, (k, 2) polylines in
+    the anchor frame, each feature once."""
+    import mapgeom
+    out, seen = [], set()
+    for f in road_layers:
+        if f is None or len(f) == 0:
+            continue
+        pick = np.zeros(len(f.kind), bool)
+        for col in ("subclass", "osm_service"):
+            a = f.attrs.get(col)
+            if a is not None:
+                pick |= a.astype(str) == "parking_aisle"
+        pick &= np.asarray(f.kind) == mapgeom.LINE
+        for i in np.flatnonzero(pick):
+            if f.ids[i] in seen:
+                continue
+            seen.add(f.ids[i])
+            for part in f.parts(i):
+                for ln in part:
+                    if len(ln) >= 2:
+                        ll = np.asarray(ln, np.float64)
+                        e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+                        out.append(np.stack([e, n], 1))
+    return out
+
+
+def _densify(line, step):
+    line = np.asarray(line, np.float64)[:, :2]
+    seg = dnp.hypot(line[1:, 0] - line[:-1, 0], line[1:, 1] - line[:-1, 1])
+    pts = [line[:1]]
+    for a, b, L in zip(line[:-1], line[1:], seg):
+        k = max(1, int(math.ceil(float(L) / step)))
+        t = (np.arange(1, k + 1) / k)[:, None]
+        pts.append(a[None] + t * (b - a)[None])
+    return np.concatenate(pts), float(seg.sum())
+
+
+def aisle_led(rings, aisles):
+    """Per lot ring: has it at least AISLE_LED_MIN_M of mapped parking aisle inside it (aisles: aisle_lines)?
+    Those lots are marked and parked along their aisles. Only the map's geometry decides, so every tile a lot
+    crosses agrees."""
+    out = [False] * len(rings)
+    if not aisles or not rings:
+        return out
+    samples = []
+    for ln in aisles:
+        pts, L = _densify(ln, AISLE_SAMPLE_M)
+        if len(pts) >= 2:
+            samples.append((pts, L / (len(pts) - 1)))
+    for k, ring in enumerate(rings):
+        ring = np.asarray(ring, np.float64)
+        if len(ring) < 3:
+            continue
+        lo, hi = ring.min(0), ring.max(0)
+        path, inside = Path(ring), 0.0
+        for pts, w in samples:
+            if pts[:, 0].max() < lo[0] or pts[:, 0].min() > hi[0] or pts[:, 1].max() < lo[1] or pts[:, 1].min() > hi[1]:
+                continue
+            inside += float(path.contains_points(pts).sum()) * w
+            if inside >= AISLE_LED_MIN_M:
+                out[k] = True
+                break
+    return out
+
+
 def tile_lot_spots(frame, tx, ty, md, elev, items=None, existing=None, separate_bays=False):
     """existing (the tile's other spots) with its lot stalls (aisle_spots' rows, kind 1) inside a building or a
     mapped lot dropped, plus lot_spots of road tile (tx, ty): the lots of the map cells under it (md:
@@ -267,9 +339,19 @@ def tile_lot_spots(frame, tx, ty, md, elev, items=None, existing=None, separate_
             roads_xy = [ln + np.array(box[:2]) for ln in
                         buildings.road_lines(frame, [c.layers.get("roads") for c in cells], box[0], box[1],
                                                 size=max(box[2] - box[0], box[3] - box[1]))]
+            flags = aisle_led(rings, aisle_lines(frame, [c.layers.get("roads") for c in cells]))
+            rings = [r for r, f in zip(rings, flags) if not f]      # (an aisle-led lot keeps its aisle stalls)
     except Exception:
         rings = []
+    try:
+        zones = helipad_zones(frame, [c.layers.get("infrastructure") for c in cells])
+    except Exception:
+        zones = []
+    if zones and existing:          # (a pad's clear zone: no parked car of any kind, curbside or in a lot)
+        pts = np.array([r[:2] for r in existing], np.float64)
+        existing = [r for r, h in zip(existing, _hits([Path(z) for z in zones], pts)) if not h]
     blockers.extend(bays or [])
+    blockers.extend(zones)
     paths = [Path(np.asarray(b, np.float64)) for b in blockers + rings if len(b) >= 3]
     if paths and existing:
         pts = np.array([r[:2] for r in existing], np.float64)
@@ -290,19 +372,38 @@ def tile_lot_spots(frame, tx, ty, md, elev, items=None, existing=None, separate_
 AISLE_END_M = 6.0           # stalls kept this far from an aisle's ends (its junctions)
 
 
-def aisle_spots(roads, aisles, box, blockers=(), lots=()):
-    """Rows [x, y, z, heading, 1] of 90-degree stalls along both sides of the parking aisles (aisles: their
-    fids; Overture maps many lots by their aisles alone), LOT_SPOT_W_M apart at stations of the aisle, clear
-    of its ends, of other roads, of buildings (blockers) and of mapped lots (lots: lot_spots covers those);
-    nose in, away from the aisle."""
-    x0, y0, x1, y1 = box
+STALL_SLACK_M = 0.1         # a stall's footprint this much inside its nominal size: neighbours in a row only touch
+AISLE_STALL_CLEAR_M = LOT_SPOT_D_M / 2 - 0.3    # a stall's centre at least this beyond another aisle's edge: not on
+                                                # its lanes (a T-junction's through row across the joining aisle)
+STALL_BEND_COS = 0.94       # a stall's two sides more than ~20 degrees apart (on an aisle's bend): left out
+_GRID_M = 6.5              # > a stall's diagonal (6.1 m): two overlapping stalls are in neighbouring grid cells
+
+
+def _overlap(c1, u1, c2, u2):
+    """Do two stall footprints overlap (centres c, unit row directions u; separating axes)?"""
+    a, b = LOT_SPOT_W_M / 2 - STALL_SLACK_M, LOT_SPOT_D_M / 2 - STALL_SLACK_M
+    dx, dy = c2[0] - c1[0], c2[1] - c1[1]
+    for ax, ay in ((u1[0], u1[1]), (-u1[1], u1[0]), (u2[0], u2[1]), (-u2[1], u2[0])):
+        r1 = a * abs(u1[0] * ax + u1[1] * ay) + b * abs(-u1[1] * ax + u1[0] * ay)
+        r2 = a * abs(u2[0] * ax + u2[1] * ay) + b * abs(-u2[1] * ax + u2[0] * ay)
+        if abs(dx * ax + dy * ay) >= r1 + r2:
+            return False
+    return True
+
+
+def aisle_rows(roads, aisles, blockers=(), lots=()):
+    """The 90-degree stall rows along both sides of the parking aisles (aisles: their fids), before any tile box:
+    a list of (fid, line, spec, st, P, side, Q, keep) per aisle side, st the stations (LOT_SPOT_W_M apart, clear of
+    the aisle's ends), P/D the aisle there, Q the stall centres, keep the stalls that stand: clear of other roads,
+    of other aisles' lanes, of buildings (blockers) and of mapped lots (lots), and overlapping no stall kept before
+    them (#67, #107: rows of close aisles, a bend's inside and a junction's rows drawn over each other). The order is
+    the aisles' fids, then side and station, so every tile that sees the same aisles keeps the same stalls."""
     import fast
     others = fast.Others([(fid, spec.width / 2, pts) for fid, spec, pts, _ in roads if fid not in aisles])
-    paths = [Path(np.asarray(b, np.float64)) for b in list(blockers) + list(lots) if len(b) >= 3]
-    out = []
-    for fid, spec, line, _ in roads:
-        if fid not in aisles or len(line) < 2:
-            continue
+    lanes = fast.Others([(fid, spec.width / 2, pts) for fid, spec, pts, _ in roads if fid in aisles])
+    paths = [Path(np.asarray(b, np.float64)) for b in list(blockers) + list(lots) if len(np.asarray(b)) >= 3]
+    rows, grid = [], {}
+    for fid, spec, line, _ in sorted((r for r in roads if r[0] in aisles and len(r[2]) >= 2), key=lambda r: str(r[0])):
         L = furniture._arclen(line)[-1]
         if L < 2 * AISLE_END_M + LOT_SPOT_W_M:
             continue
@@ -311,19 +412,70 @@ def aisle_spots(roads, aisles, box, blockers=(), lots=()):
         if not len(st):
             continue
         P, D = furniture._at(line, st)
+        _, Da = furniture._at(line, np.clip(st - LOT_SPOT_W_M / 2, 0.0, L))
+        _, Db = furniture._at(line, np.clip(st + LOT_SPOT_W_M / 2, 0.0, L))
+        straight = (Da[:, 0] * Db[:, 0] + Da[:, 1] * Db[:, 1]) >= STALL_BEND_COS   # (a stall on a bend: its lines fan)
         for side in (1.0, -1.0):
             n = np.stack([-D[:, 1], D[:, 0]], 1) * side
             Q = P[:, :2] + n * (spec.width / 2 + LOT_SPOT_D_M / 2)
-            hit = _hits(paths, Q)
-            for q, nn, p, h in zip(Q, n, P, hit):
-                if not (_owns(box, q[0], q[1])):
+            keep = ~_hits(paths, Q) & straight
+            for i, (q, p) in enumerate(zip(Q, P)):
+                if not keep[i]:
                     continue
-                if not furniture._clear(np.array([q[0], q[1], p[2]]), others, fid):
+                pt = np.array([q[0], q[1], p[2]])
+                if not furniture._clear(pt, others, fid) or not lanes.clear(pt, fid, AISLE_STALL_CLEAR_M):
+                    keep[i] = False
                     continue
-                if h:
+                u = (float(D[i, 0]), float(D[i, 1]))
+                c = (float(q[0]), float(q[1]))
+                gx, gy = int(math.floor(c[0] / _GRID_M)), int(math.floor(c[1] / _GRID_M))
+                if any(_overlap(c, u, c2, u2) for kx in (gx - 1, gx, gx + 1) for ky in (gy - 1, gy, gy + 1)
+                       for c2, u2 in grid.get((kx, ky), ())):
+                    keep[i] = False
                     continue
-                out.append([round(float(q[0]), 2), round(float(q[1]), 2), round(float(p[2]), 2),
-                            round(math.degrees(dmath.atan2(nn[1], nn[0])) % 360.0, 1), 1])
+                grid.setdefault((gx, gy), []).append((c, u))
+            rows.append((fid, line, spec, st, P, side, Q, keep))
+    return rows
+
+
+CAP_HALF_M = 128.0          # the stalls counted against LOT_MAX_PER_TILE: those in a road tile's square (roads.TILE)
+                            # round the box's centre, the same for the spots' box and the lines' (a skin margin wider)
+
+
+def capped_rows(roads, aisles, box, blockers=(), lots=()):
+    """aisle_rows, and when more than LOT_MAX_PER_TILE of their stalls stand in the tile's square (CAP_HALF_M round the
+    box's centre), each row's stalls there shortened alike from both ends (Kroger, Westlake: 779; the last aisles had
+    lost all their lines, #114). The spots and the lines use the same rows: no car past the last painted stall."""
+    rows = aisle_rows(roads, aisles, blockers, lots)
+    cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+    ins = [(np.abs(r[6][:, 0] - cx) <= CAP_HALF_M) & (np.abs(r[6][:, 1] - cy) <= CAP_HALF_M) for r in rows]
+    total = sum(int((r[7] & i).sum()) for r, i in zip(rows, ins))
+    if total <= LOT_MAX_PER_TILE:
+        return rows
+    out = []
+    for r, i in zip(rows, ins):
+        keep = r[7].copy()
+        idx = np.flatnonzero(keep & i)
+        cut = len(idx) - len(idx) * LOT_MAX_PER_TILE // total
+        if cut:
+            keep[idx[:cut // 2]] = False
+            keep[idx[len(idx) - (cut - cut // 2):]] = False
+        out.append(r[:7] + (keep,))
+    return out
+
+
+def aisle_spots(roads, aisles, box, blockers=(), lots=()):
+    """Rows [x, y, z, heading, 1] of the stalls of capped_rows whose centres are in the tile box (Overture maps many
+    lots by their aisles alone); nose in, away from the aisle."""
+    out = []
+    for fid, line, spec, st, P, side, Q, keep in capped_rows(roads, aisles, box, blockers, lots):
+        for i in np.flatnonzero(keep):
+            q = Q[i]
+            if not _owns(box, q[0], q[1]):
+                continue
+            nn = Q[i] - P[i, :2]
+            out.append([round(float(q[0]), 2), round(float(q[1]), 2), round(float(P[i, 2]), 2),
+                        round(math.degrees(dmath.atan2(nn[1], nn[0])) % 360.0, 1), 1])
     return out
 
 
@@ -556,47 +708,13 @@ def aisle_markings(roads, aisles, box, blockers=(), lots=()):
     the rows aisle_spots parks in: clear of the aisle's ends, of other roads, of buildings and of mapped
     lots. Nose away from the aisle. Clipped to the tile box. Deterministic."""
     x0, y0, x1, y1 = box
-    import fast
-    others = fast.Others([(fid, spec.width / 2, pts) for fid, spec, pts, _ in roads if fid not in aisles])
-    paths = [Path(np.asarray(b, np.float64)) for b in list(blockers) + list(lots) if len(np.asarray(b)) >= 3]
     pad = LOT_SPOT_D_M
     ex0, ey0, ex1, ey1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
-    segs, n_stalls = [], 0
-    for fid, spec, line, _ in roads:
-        if n_stalls >= LOT_MAX_PER_TILE or fid not in aisles or len(line) < 2:
-            continue
-        L = furniture._arclen(line)[-1]
-        if L < 2 * AISLE_END_M + LOT_SPOT_W_M:
-            continue
-        phase = furniture._h01(fid, "aisle") * LOT_SPOT_W_M
-        st = np.arange(AISLE_END_M + phase, L - AISLE_END_M, LOT_SPOT_W_M)
-        if not len(st):
-            continue
-        P, D = furniture._at(line, st)
-        for side in (1.0, -1.0):
-            if n_stalls >= LOT_MAX_PER_TILE:
-                break
-            n = np.stack([-D[:, 1], D[:, 0]], 1) * side
-            Q = P[:, :2] + n * (spec.width / 2 + LOT_SPOT_D_M / 2)
-            keep = np.ones(len(st), bool)
-            hit = _hits(paths, Q)
-            for i, (q, p) in enumerate(zip(Q, P)):
-                if not (ex0 <= q[0] < ex1 and ey0 <= q[1] < ey1):
-                    keep[i] = False
-                    continue
-                if not furniture._clear(np.array([q[0], q[1], p[2]]), others, fid):
-                    keep[i] = False
-                    continue
-                if hit[i]:
-                    keep[i] = False
-            room = LOT_MAX_PER_TILE - n_stalls
-            if int(keep.sum()) > room:
-                idx = np.flatnonzero(keep)
-                keep[:] = False
-                keep[idx[:room]] = True
-            n_stalls += int(keep.sum())
-            if keep.any():
-                segs.extend(_aisle_side_segs(line, spec, st, keep, side))
+    segs = []
+    for fid, line, spec, st, P, side, Q, keep in capped_rows(roads, aisles, box, blockers, lots):
+        keep = keep & (Q[:, 0] >= ex0) & (Q[:, 0] < ex1) & (Q[:, 1] >= ey0) & (Q[:, 1] < ey1)
+        if keep.any():
+            segs.extend(_aisle_side_segs(line, spec, st, keep, side))
     return _boxed_chunks(segs, box)
 
 
@@ -644,6 +762,40 @@ def helipad_rings(frame, feats_list):
                     ll = np.asarray(part[0], np.float64)
                     e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
                     out.append(np.stack([e, n], 1))
+    return out
+
+
+HELIPAD_CLEAR_M = 8.0           # kept clear round a pad's oriented box: no stalls, parked cars, trees (#68, a hospital's
+                                # pad, Rocky Mount: bays, cars, lamps and trees up to its edge)
+HELIPAD_POINT_HALF_M = 6.0      # a pad mapped as a point: this half size
+
+
+def helipad_zones(frame, feats_list):
+    """The clear zones of the helipads of Overture infrastructure Features (polygons and points), rectangles (4, 2)
+    in frame: a pad's oriented box (at least HELIPAD_POINT_HALF_M each way) grown by HELIPAD_CLEAR_M."""
+    import buildings
+    out, seen = [], set()
+    for f in feats_list:
+        if f is None or len(f) == 0 or f.attrs.get("class") is None:
+            continue
+        for i in np.flatnonzero(np.isin(f.attrs["class"].astype(str), list(HELIPAD_CLASSES))):
+            if f.ids[i] in seen:
+                continue
+            seen.add(f.ids[i])
+            for part in f.parts(i):
+                if not part or not len(part[0]):
+                    continue
+                ll = np.asarray(part[0], np.float64)
+                e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+                xy = np.stack([np.atleast_1d(e), np.atleast_1d(n)], 1)
+                if len(xy) >= 3:
+                    c, u, hl, hw = buildings.oriented_box(xy)
+                else:
+                    c, u, hl, hw = xy.mean(0), np.array([1.0, 0.0]), 0.0, 0.0
+                v = np.array([-u[1], u[0]])
+                a = max(hl, HELIPAD_POINT_HALF_M) + HELIPAD_CLEAR_M
+                b = max(hw, HELIPAD_POINT_HALF_M) + HELIPAD_CLEAR_M
+                out.append(np.array([c + sa * a * u + sb * b * v for sa, sb in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
     return out
 
 
@@ -698,15 +850,25 @@ def finish_markings(frame, tx, ty, md, elev, items=None, marks=(), separate_bays
     blockers = [spec.ring + np.array(box[:2]) for spec, *_ in (items or ()) if getattr(spec, "ring", None) is not None]
     bays = [] if separate_bays else None
     try:
-        feats = [md.cell(k, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
+        cells = [md.cell(k, layers=("infrastructure", "roads"), kind="demand")
                  for k in roads.cells_of_tile(frame, tx, ty, margin=0.0)]
+        feats = [c.layers.get("infrastructure") for c in cells]
         rings = lot_rings(frame, feats, paved_only=True, bay_rings=bays)
+        if rings:                       # (an aisle-led lot: its aisle lines stay, no box pattern over them)
+            flags = aisle_led(rings, aisle_lines(frame, [c.layers.get("roads") for c in cells]))
+            led = [r for r, f in zip(rings, flags) if f]
+            rings = [r for r, f in zip(rings, flags) if not f]
+        else:
+            led = []
         # (a gravel or grass lot's aisles: no stall lines either, the BeamMP test 2026-12-21's "stall lines on dirt")
-        unpaved = [r for r in lot_rings(frame, feats) if not any(r is q or np.array_equal(r, q) for q in rings)]
+        unpaved = [r for r in lot_rings(frame, feats)
+                   if not any(r is q or np.array_equal(r, q) for q in rings + led)]
         pads = helipad_rings(frame, feats)
+        zones = helipad_zones(frame, feats)
     except Exception:
-        rings, unpaved, pads = [], [], []
+        rings, unpaved, pads, zones = [], [], [], []
     blockers.extend(bays or [])
+    blockers.extend(zones)          # (a pad's clear zone: no stall lines, #68)
 
     def z_at(x, y):
         la, lo, _ = frame.enu_to_geodetic(np.asarray(x, np.float64), np.asarray(y, np.float64), 0.0)
