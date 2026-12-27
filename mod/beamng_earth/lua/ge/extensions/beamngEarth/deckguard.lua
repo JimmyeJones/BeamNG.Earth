@@ -28,6 +28,9 @@
 -- tunnels are spans with sp.tunnel. Their gap is a missing road tile where the block's ground is OPEN (ctx.openAt, a ray;
 -- a short "tunnel" with ground is driven on), looked for within MOUTH_M of the end the car enters, or, for a car already
 -- under the ground, any missing tile ahead. Their depth is not their ends' line: no rescue by height (fallnet.lua's).
+-- The other way round (2026-12-27, Hampton Roads: a car at 68 mph into a wall of ground across its lanes): the tube is in
+-- but the block is a provisional one (ctx.roughAt), its ground over the tunnel not cut open yet. Ground that rises WALL_M
+-- over the road there within MOUTH_M is a gap too, until the graded block comes.
 -- No collision object, no ray but that one, no engine call but the velocity scale while braking. The pure parts (look, brake, fell)
 -- are tested under luajit: mod/tests/test_deckguard.lua.
 local M = {}
@@ -163,11 +166,29 @@ local function nearest(sp, x, y)
 end
 M._nearest = nearest
 
+
+-- The point m metres straight out of span sp's first (or last) end.
+local function outside(sp, first, m)
+  local p, n = sp.pts, sp.n
+  local i, j = first and 1 or n, first and 2 or n - 1
+  local ex, ey = p[2 * i - 1], p[2 * i]
+  local dx, dy = ex - p[2 * j - 1], ey - p[2 * j]
+  local l = sqrt(dx * dx + dy * dy)
+  if l < 1e-6 then return ex, ey end
+  return ex + dx / l * m, ey + dy / l * m
+end
+
+-- The ground's height at an end. A tunnel's: MOUTH_OUT_M before it, where the road is in the open: at the end itself a
+-- provisional block has the top of the hill (Hampton Roads: 3 m, the road at -4), and no car seemed to come in there.
+local function endLevel(sp, first, groundAt)
+  return groundAt(outside(sp, first, sp.tunnel and M.MOUTH_OUT_M or 0))
+end
+
 -- The deck's level (m) at u along the span: its abutments' ground (groundAt, once known), between two of them a straight
 -- line; nil while none is known.
 local function levelAt(sp, u, groundAt)
-  if sp.abut0 and sp.z0 == nil then sp.z0 = groundAt(sp.pts[1], sp.pts[2]) end
-  if sp.abut1 and sp.z1 == nil then sp.z1 = groundAt(sp.pts[2 * sp.n - 1], sp.pts[2 * sp.n]) end
+  if sp.abut0 and sp.z0 == nil then sp.z0 = endLevel(sp, true, groundAt) end
+  if sp.abut1 and sp.z1 == nil then sp.z1 = endLevel(sp, false, groundAt) end
   local a, b = sp.z0, sp.z1
   if a and b then
     local f = sp.len > 1e-6 and min(1, max(0, u / sp.len)) or 0
@@ -229,6 +250,9 @@ entersAt = function(g, sp, k, d, u, x, y, z, groundAt, px, py)
 end
 
 M.MOUTH_M = 80              -- m from a tunnel's end its open ground is looked for
+M.WALL_M = 1.5              -- m a provisional block's ground rises within WALL_RUN steps of SCAN_M on the way into a
+M.WALL_RUN = 5              -- tunnel: shut (a road's own slope stays under it: 15 %)
+M.MOUTH_OUT_M = 10          -- m before a tunnel's end its road's height is looked up
 M.UNDER_M = 3               -- m under the block's ground: the car is in the tunnel
 M.SCAN_M = 2                -- m between the span's points looked at for a drop
 M.PIECE_M = 64              -- m: a span's segments cut into pieces at most this long for the tile grid's walk
@@ -314,6 +338,28 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under)
         return cell(pa + (pb - pa) * t0, pa + (pb - pa) * t1, ix, iy)
       end) then return found end
     end
+  end
+  return nil
+end
+
+-- Where a provisional block's ground stands across the way into tunnel sp entered at along-span m a (dir): its first
+-- point WALL_M over the ground of the WALL_RUN steps before it. As scanSpan's.
+local function shutMouth(sp, dir, a, b, groundAt, roughAt)
+  if dir > 0 then b = min(b, M.MOUTH_M) else b = max(b, sp.len - M.MOUTH_M) end
+  if (b - a) * dir < 0 then return nil end
+  -- (from WALL_RUN steps before its end on, straight out: the ground is often up right at the end)
+  local before = ((dir > 0 and a <= 0) or (dir < 0 and a >= sp.len)) and M.WALL_RUN or 0
+  local last = {}
+  for j = -before, math.ceil(abs(b - a) / M.SCAN_M) do
+    local u, x, y = a + dir * min(abs(b - a), j * M.SCAN_M), nil, nil
+    if j < 0 then x, y = outside(sp, dir > 0, -j * M.SCAN_M) else x, y = pointAt(sp, u) end
+    if not roughAt(x, y) then return nil end
+    local gz = groundAt(x, y)
+    if gz == nil then return nil end
+    local low = gz
+    for i = max(-before, j - M.WALL_RUN), j - 1 do low = min(low, last[i]) end
+    if gz > low + M.WALL_M then return { u = u, x = x, y = y, level = low } end
+    last[j] = gz
   end
   return nil
 end
@@ -425,6 +471,10 @@ function M.look(g, inp)
       local rem = max(0, L - (kin - 1) * step)
       local b = dir > 0 and min(sp.len, uin + rem) or max(0, uin - rem)
       local gap = scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, under and e.kin == 1)
+      if sp.tunnel and inp.roughAt and not (under and e.kin == 1) then
+        local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
+        if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
+      end
       if gap then
         local sd = max(0, (kin - 1) * step + (gap.u - uin) * dir)
         if not best or sd < best.d then
@@ -665,7 +715,8 @@ function M.update(g, ctx)
   if clock >= g.nextLook then
     g.nextLook = clock + M.LOOK_S
     M.look(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = pl.vx or 0, vy = pl.vy or 0, vehId = pl.vehicleId,
-      grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt })
+      grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt,
+      roughAt = ctx.roughAt })
     if M.DIAG then pcall(M._diagLook, g, clock, pl, ctx) end
   end
   -- (nothing ahead and no gap just passed: no engine call at all)

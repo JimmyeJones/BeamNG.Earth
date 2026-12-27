@@ -101,6 +101,42 @@ do
     'a car deep in its tube is not set back')
 end
 
+-- a tunnel whose tube is in, but the block is provisional: the ground over it stands across the lanes (Hampton Roads,
+-- 2026-12-27). The road goes down from 10 to 4 at the mouth (x = 310), the ground over the tunnel at 12
+do
+  local function gnd(x) return x < 310 and 10 - 6 * math.max(0, (x - 200) / 110) or 12 end
+  local function lk(rough, x, z, vx, o)
+    o = o or {}
+    local g = G.new()
+    local z0 = o.z0
+    G.onSpans(g, { anchorId = 1, spans = {}, abut = {}, tunnels = { { 300, 0, 600, 0, 900, 0 } }, tunnelAbut = { 3 } }, 1)
+    return G.look(g, { clock = 0, x = x, y = 0, z = z, vx = vx, vy = 0, deckAt = function() return 'ready' end,
+      groundAt = o.ground or gnd, openAt = function() return false end, roughAt = rough, vehId = 1 }), g
+  end
+  local yes, no = function() return true end, function() return false end
+  local d, g = lk(yes, 200, 10.5, 31)
+  T.check(d and d.x >= 308 and d.x <= 314, 'the ground across the lanes: a gap there: ' .. tostring(d and d.x))
+  T.check(d and G.waitKeys(g) == nil, 'no road tile is waited for')
+  T.check(lk(no, 200, 10.5, 31) == nil, 'the graded block: driven on')
+  T.check(lk(nil, 200, 10.5, 31) == nil, 'a core without roughAt: as before')
+  T.check(lk(yes, 200, 10.5, 31, { ground = function() return 10 end }) == nil, 'flat ground over a short tunnel: driven on')
+  T.check(lk(yes, 200, 10.5, 31, { ground = function(x) return 10 + 0.03 * math.max(0, x - 300) end }) == nil,
+    'a road going up: driven on')
+  d = lk(yes, 200, 10.5, 31, { ground = function(x) return x < 340 and 10 or math.min(14, 10 + 0.3 * (x - 340)) end })
+  T.check(d and d.x >= 342 and d.x <= 350, 'a bank a little way in: a gap at its foot: ' .. tostring(d and d.x))
+  -- (55ff33b1 / da6a3289: from -3.7 / -5.8 m to 3 m within 2-8 m of the tunnel's end)
+  for _, at in ipairs({ 294, 299, 300, 301, 305 }) do
+    d = lk(yes, 200, -2.5, 31, { ground = function(x) return x < at and -3 or 3.5 end })
+    T.check(d and math.abs(d.x - at) <= 3 and math.abs(d.d - (d.x - 200)) <= 4, 'a wall ' .. (at - 300) .. ' m in: a gap: ' .. tostring(d and d.x))
+  end
+  d = lk(yes, 1000, 10.5, -31, { ground = function(x) return x > 899 and 10 or 16 end })
+  T.check(d and d.x >= 896 and d.x <= 901, 'from its other end too: ' .. tostring(d and d.x))
+  T.check(lk(yes, 200, 10.5, -31) == nil, 'driving away from it: none')
+  T.check(lk(yes, 600, 12.5, 31) == nil, 'on the ground over the tunnel: none')
+  T.check(lk(yes, 450, -10, 31) == nil, 'in the tube: none')
+  T.check(lk(function(x) return x < 250 end, 200, 10.5, 31) == nil, 'the mouth in another block: none')
+end
+
 -- nothing to guard
 do
   local w = world({ deckGround = 9 })

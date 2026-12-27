@@ -148,6 +148,52 @@ local function diversionRoads(f)
   f.route = { points = { { 0, 0 }, { 0, 0.1 } }, dist = 1000, dur = 60 }
 end
 
+-- A service road leaves the motorway before a tunnel and crosses over its roof, nearer the route's line there than the
+-- motorway in the tube, whose loaded part ends just past it: not the target (Hampton Roads, 2026-12-27).
+for _, over in ipairs({ 0, -9 }) do
+  local f = fixture({ 'j', 'm' }, -2, 6, function(f)
+    local function n(x, y, z, links) return { pos = { x = x, y = y, z = z }, links = links, radius = 4 } end
+    f.nodes = { w = n(0, -2, 0, { j = {} }), j = n(100, -2, 0, { m = {}, a = {} }), m = n(430, -2, -9, {}),
+      a = n(100, -20, over, { b = {} }), b = n(400, -20, over, { c = {} }), c = n(470, 15, over, {}) }
+    f.map.nodes = f.nodes
+    f.route = { points = { { 0, 0 }, { 0, 0.1 } }, dist = 1000, dur = 60 }
+  end)
+  local target = f.target[#f.target]
+  if over == 0 then
+    T.check(math.abs(target.y + 2) < 0.1, 'the road over the tunnel is not the motorway in it')
+  else T.check(target.x > 435, '... one at the same height is still taken where it is nearer') end
+end
+
+-- On a service road beside the loaded motorway the route follows, making progress: put on the motorway, once, after
+-- BESIDE_S; a short while beside it, or a road the route's own is not loaded beside, is left alone.
+do
+  local recoveries, savedSpawn, savedSim = 0, spawn, package.loaded['beamngEarth/simhold']
+  local savedQuat, savedLog = quatFromDir, rawget(_G, 'log')
+  log = function() end
+  spawn = { safeTeleport = function() recoveries = recoveries + 1 end }
+  quatFromDir = function() return {} end
+  package.loaded['beamngEarth/simhold'] = { own = function() return true end, paused = function() return false end }
+  local function run(loaded, seconds, y)
+    recoveries = 0
+    local f = fixture({ 's2', 's3' }, y or -20, 4, function(f)
+      local function n(x, yy, links) return { pos = { x = x, y = yy, z = 0 }, links = links, radius = 4 } end
+      f.nodes = { s1 = n(0, -20, { s2 = {} }), s2 = n(1000, -20, {}) }
+      f.path = { 's2' }
+      if loaded then f.nodes.m1 = n(-100, 0, { m2 = {} }); f.nodes.m2 = n(1000, 0, {}) end
+      f.map.nodes = f.nodes
+      f.route = { points = { { 0, 0 }, { 0, 0.1 } }, dist = 1000, dur = 60 }
+    end)
+    for _ = 1, seconds do f:step() end
+    return recoveries
+  end
+  T.check(run(true, 4) == 0, 'a few seconds beside the route: left alone')
+  T.check(run(true, 13) == 1, 'driving on beside the route: put on its road')
+  T.check(run(false, 13) == 0, "the route's own road not loaded: nothing to be put on")
+  T.check(run(true, 13, 0) == 0, 'on the route: nothing')
+  spawn, quatFromDir, log = savedSpawn, savedQuat, savedLog
+  package.loaded['beamngEarth/simhold'] = savedSim
+end
+
 -- One projection near a fork can be closer to an exit than to the continuing main road.
 do
   local f = fixture({ 'j', 'main', 'end' }, -2, 6, function(f)

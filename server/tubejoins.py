@@ -88,9 +88,41 @@ def _onto(q, line):
     return tuple(np.concatenate(v) for v in zip(*parts))
 
 
-def _onto_some(q, line):
-    """_onto of a few points: every one against every segment."""
+def _onto_near(q, line, limit, side):
+    """_onto of the points q less than limit m from the line, the same bits; the others' distance is inf. Tile by tile
+    (side m), each against the segments near it only: 5 s of a block beside the Hampton Roads tunnels were every square
+    against 2 km of tube (2026-12-27)."""
+    out = np.full(len(q), np.inf), np.zeros(len(q)), np.zeros(len(q), bool)
+    if not len(q):
+        return out
+    t = np.floor(q / side).astype(np.int64)
+    order = np.lexsort((t[:, 0], t[:, 1]))
+    t = t[order]
+    cuts = np.flatnonzero((np.diff(t, axis=0) != 0).any(1)) + 1
+    starts, stops = np.r_[0, cuts], np.r_[cuts, len(q)]
+    mid = (t[starts] + 0.5) * side
     a, d = line[:-1, :2], np.diff(line[:, :2], axis=0)
+    L2 = np.maximum((d * d).sum(1), 1e-12)
+    reach = limit + 0.71 * side + 0.01          # (a point is at most half a tile's diagonal from its middle)
+    c = max(ONTO_CELLS // max(len(line), 1), 1)
+    for s in range(0, len(mid), c):
+        g = mid[s:s + c, None] - a[None]
+        f = np.clip((g * d[None]).sum(2) / L2, 0.0, 1.0)
+        g = g - f[..., None] * d[None]
+        near = (g * g).sum(2) <= reach * reach
+        for n in np.flatnonzero(near.any(1)):
+            i = order[starts[s + n]:stops[s + n]]
+            for o, v in zip(out, _onto_some(q[i], line, np.flatnonzero(near[n]))):
+                o[i] = v
+    return out
+
+
+def _onto_some(q, line, segs=None):
+    """_onto of a few points: every one against every segment (segs: against these only, ascending)."""
+    a, d = line[:-1, :2], np.diff(line[:, :2], axis=0)
+    last = len(d) - 1
+    if segs is not None:
+        a, d = a[segs], d[segs]
     L2 = np.maximum((d * d).sum(1), 1e-12)
     t = ((q[:, None] - a[None]) * d[None]).sum(2) / L2
     f = np.clip(t, 0.0, 1.0)
@@ -98,8 +130,9 @@ def _onto_some(q, line):
     dist = dnp.hypot(g[..., 0], g[..., 1])
     j = dist.argmin(1)
     i = np.arange(len(q))
-    past = ((j == 0) & (t[i, j] < 0.0)) | ((j == len(d) - 1) & (t[i, j] > 1.0))
-    return dist[i, j], line[j, 2] + f[i, j] * (line[j + 1, 2] - line[j, 2]), ~past
+    at = j if segs is None else segs[j]
+    past = ((at == 0) & (t[i, j] < 0.0)) | ((at == last) & (t[i, j] > 1.0))
+    return dist[i, j], line[at, 2] + f[i, j] * (line[at + 1, 2] - line[at, 2]), ~past
 
 
 def junctions(lines):
@@ -536,11 +569,11 @@ def curtain(u, line, half, tube, reach, x0, y0, square):
     if not len(iy):
         return none
     q = np.c_[x0 + (ix + 0.5) * square, y0 + (iy + 0.5) * square]
-    d, z, beside = _onto(q, line)
+    d, z, beside = _onto_near(q, line, half + OPEN_SIDE_M, side)
     k = np.flatnonzero(beside & (d < half + OPEN_SIDE_M - 0.71 * square))
     if not len(k):
         return none
-    dt, zt, bt = _onto(q[k], tube)
+    dt, zt, bt = _onto_near(q[k], tube, reach + FILL_REACH_M, side)
     k = k[bt & (dt < reach + FILL_REACH_M - 1.5 * square) & (z[k] - zt < OPEN_OVER_M) & (zt - z[k] < OPEN_OVER_M)]
     c = np.stack([u[iy[k] + a, ix[k] + b] for a in (0, 1) for b in (0, 1)])
     k = k[(c.max(0) > z[k] + CURTAIN_M) & (c.min(0) < z[k] + OPEN_H)]

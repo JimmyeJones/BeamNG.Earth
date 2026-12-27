@@ -62,6 +62,10 @@ M.SIGNAL_WAIT_MAX_S = 180   -- s a red-light stop excuses a standstill at most: 
                             -- stale signals table) is then a stall like any other (Codex review of PRs #1280 / #1282)
 M.AUTO_NOPROGRESS_S = 30  -- the route's remaining distance not down by AUTO_PROGRESS_M in this long: the path given again
 M.AUTO_PROGRESS_M = 20    -- (a car circling at 4 mph to reach a waypoint it could not, never standing still: GitHub #180)
+M.BESIDE_M, M.BESIDE_ROAD_M, M.BESIDE_S = 15, 6, 8     -- driving on another road at least this far beside the route, whose
+                          -- own road is loaded within BESIDE_ROAD_M of its line, for this long: put on it (a service road
+                          -- beside I-64, past the Hampton Roads tunnel's entrance and into the sea, 2026-12-27)
+M.OTHER_LEVEL_M = 4       -- m of height between two of the route's samples' roads: another road over or under it
 M.AUTO_RECOVER_M = 150    -- no progress after the path was given again either: the car put on its own carriageway this far
 -- Ferries (Baltimore's Harbor Connector water taxi, 2026-12-20: an autodrive test ended in the harbour): the server
 -- routes round them where it can (routing.plan); a route that has to take one lists it (route.ferries, m along the
@@ -554,6 +558,15 @@ function M.loadedContinuation(from, to, nodes)
     and dx * dx + dy * dy + dz * dz - forward * forward / norm <= width * width
 end
 
+-- Pure: the height of a projection (nearestEdge's point) on its edge, or nil.
+function M.pointZ(point, nodes)
+  local s = point and point.segment
+  local a, b = s and nodes[s.a], s and nodes[s.b]
+  if not (a and b and a.pos.z and b.pos.z) then return nil end
+  return a.pos.z + (point.t or 0) * (b.pos.z - a.pos.z)
+end
+
+local besideSince = nil
 local function routeTarget(e, nodes, i, t)
   local serial = graphSerial()
   if segCache.nodes ~= nodes or segCache.serial ~= serial then
@@ -568,6 +581,7 @@ local function routeTarget(e, nodes, i, t)
   local d0, _, previous = M.nearestEdge(segs, rx, ry, hx, hy)
   if d0 > M.ON_GRAPH_M then previous = nil end
   local differentRoadLoaded = false
+  local beside = false            -- (on another road, the route's own loaded right under its line)
   local continuationLoaded = false
   if auto then
     -- On-road, start on the car's actual edge, including elevation: the route line may be nearer a parallel road.
@@ -581,6 +595,7 @@ local function routeTarget(e, nodes, i, t)
     end
     -- Match the route's heading and elevation too: an offset line near a junction or over a lower road is ambiguous.
     differentRoadLoaded = b and routeB and not ((a == routeA and b == routeB) or (a == routeB and b == routeA))
+    beside = differentRoadLoaded and d0 <= M.BESIDE_ROAD_M
     for _, seg in ipairs(segs) do
       if b and ((seg.a == a and seg.b == b) or (seg.a == b and seg.b == a)) then
         _, _, previous = M.nearestEdge({ seg }, p.x, p.y)
@@ -613,6 +628,10 @@ local function routeTarget(e, nodes, i, t)
       if M.loadedContinuation(previous, bp, nodes) then continuationLoaded = true end
       -- A simplified route can lie nearer an exit for one sample. Do not let that tentative
       -- projection prevent a closer continuation still reachable from the car before the fork.
+      -- Nor may it be a road over or under this one: the service road across the tunnel's roof lay a hand nearer the
+      -- line than the motorway in the tube, and the car left the motorway for it (Hampton Roads, 2026-12-27).
+      local bz, pz = M.pointZ(bp, nodes), M.pointZ(previous, nodes)
+      if bz and pz and math.abs(bz - pz) > M.OTHER_LEVEL_M then return false end
       return distanceSq < previousDistanceSq and start
         and M.routeConnected(segCache.links, start, bp, s - startS + 2 * M.ON_GRAPH_M)
     end
@@ -652,7 +671,7 @@ local function routeTarget(e, nodes, i, t)
     if via[#via] == best then via[#via] = nil end
     best.via = via
   end
-  return best, differentRoadLoaded or continuationLoaded
+  return best, differentRoadLoaded or continuationLoaded, beside
 end
 
 -- Pure: points {x, y} every step along polyline e (x, y, cum) from distance s0 to s1 (both ends included).
@@ -1724,8 +1743,20 @@ local function step(anchor, player)
     if off > M.OFF_ROUTE_M and not pendingId and now - lastRequest > M.REROUTE_S then requestRoute(player) end
     local tg
     if auto then
-      local differentRoadLoaded
-      if nodes then tg, differentRoadLoaded = routeTarget(e, nodes, i, t) end
+      local differentRoadLoaded, beside
+      if nodes then tg, differentRoadLoaded, beside = routeTarget(e, nodes, i, t) end
+      -- Beside the route on a road of its own it makes progress, and no path leads back: noticed here only.
+      if tg and beside and off >= M.BESIDE_M and speed >= 2 and not paused and physicsRunning then
+        besideSince = besideSince or now
+        if now - besideSince >= M.BESIDE_S then
+          besideSince = nil
+          if recoverAhead(e, nodes, i, t) then
+            M.autoRecoveries = (M.autoRecoveries or 0) + 1
+            routedTo, progRemaining, autoForce = nil, nil, true
+            return
+          end
+        end
+      else besideSince = nil end
       if not tg then
         local veh = playerVeh()
         if veh then holdAutodrive(veh) end
