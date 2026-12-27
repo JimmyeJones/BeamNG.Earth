@@ -469,8 +469,8 @@ do
   pl.vx = 0.1
   ctx.dtReal = 1
   local released = false
-  for i = 1, 60 do
-    ctx.clock = 10 + i
+  for i = 1, G.GIVE_UP_S + 5 do
+    ctx.clock = 10 + i * 0.5
     G.update(g, ctx)
     if next(g.released) then released = true; break end
   end
@@ -496,6 +496,76 @@ do
   G.newFrame(g)
   T.check(#g.spans == 0 and g.aid == nil, 'a new frame: no spans until the next message')
 end
+-- a car held in the air is set back on the approach, never let go there (I-695 Baltimore 2026-12-27: hung over a bridge's
+-- end 18 s, let go when the gap was no longer seen ahead, fell 19 m); after a give-up the rescue stays
+do
+  local oldSpawn, oldVec, oldQuat = rawget(_G, 'spawn'), rawget(_G, 'vec3'), rawget(_G, 'quatFromDir')
+  local put
+  rawset(_G, 'vec3', function(x, y, z) return { x = x, y = y, z = z } end)
+  rawset(_G, 'quatFromDir', function(d) return d end)
+  rawset(_G, 'spawn', { safeTeleport = function(_, p) put = p end })
+  local function setup()
+    local w, paused, back = world(), false, nil
+    put = nil
+    local hold = { paused = function() return paused end,
+      pause = function(on, _, giveBack) paused = on; if not on then back = giveBack end end }
+    local pl = { x = 270, y = 0, z = 10.5, vx = 12, vy = 0, vehicleId = 7 }
+    local ctx = { clock = 0, dtSim = 0.25, dtReal = 0.25, pl = pl, anchorId = 1, deckAt = w.deckAt, groundAt = w.groundAt,
+      getVeh = function() return { applyClusterVelocityScaleAdd = function() end } end, hold = hold }
+    local g = guard({ SPAN })
+    G.update(g, ctx)
+    return w, g, ctx, pl, function() return paused, back end
+  end
+  local w, g, ctx, pl, state = setup()
+  T.check(g.ep and g.ep.safe and g.ep.safe[1] == 270, 'the approach known')
+  pl.x, pl.vx, ctx.clock = 330, 40, 0.5
+  g.riding[g.spans[1].id] = true
+  T.check(G.update(g, ctx) == 'hold' and g.heldSafe ~= nil, 'over the gap: held')
+  pl.vx = 0
+  local m
+  for i = 1, 8 do ctx.clock = 0.5 + i * 0.25; m = G.update(g, ctx); if put then break end end
+  T.check(m == 'rescue' and put and put.x == 270 and state() == false, 'nothing under it for AIR_S: set back on the approach')
+  -- the gap no longer seen ahead of a hanging car
+  w, g, ctx, pl, state = setup()
+  pl.x, pl.vx, ctx.clock = 330, 40, 0.5
+  g.riding[g.spans[1].id] = true
+  G.update(g, ctx)
+  g.spans, g.ep = {}, nil
+  pl.vx, ctx.clock = 0, 1
+  T.check(G.update(g, ctx) == 'rescue' and put and put.x == 270, 'the gap lost sight of: set back, not dropped')
+  -- the tile came: let go with its speed
+  w, g, ctx, pl, state = setup()
+  pl.vx, pl.x, ctx.clock = 60, 296, 0.5
+  T.check(G.update(g, ctx) == 'hold', 'held before the gap')
+  w.ready, ctx.clock = true, 1
+  G.update(g, ctx)
+  local paused, back = state()
+  T.check(put == nil and paused == false and back == true, 'the tile came: goes on at the speed it had')
+  -- given up, and driven into the gap a minute later
+  w, g, ctx, pl, state = setup()
+  pl.x, pl.vx = 290, 0.1
+  for i = 1, G.GIVE_UP_S * 4 + 8 do ctx.clock = 1 + i * 0.25; G.update(g, ctx) end
+  T.check(next(g.released) ~= nil, 'given up')
+  pl.x, pl.z, pl.vx, ctx.clock = 325, 3, 10, ctx.clock + 60
+  T.check(G.update(g, ctx) == 'rescue' and put and next(g.released) == nil, '... driven off: set back, and guarded again')
+  rawset(_G, 'spawn', oldSpawn); rawset(_G, 'vec3', oldVec); rawset(_G, 'quatFromDir', oldQuat)
+end
+
+-- a gap found late: braked harder rather than stopped at once
+do
+  local g = G.new()
+  g.danger, g.dNow = { d = 60, id = 'x' }, 60
+  local v, dt, t, peak, held = 38, 1 / 60, 0, 0, false
+  while v > 1 and t < 10 do
+    local s, h = G.brake(g, { v = v, dt = dt })
+    held = held or h
+    peak = math.max(peak, v * (1 - s) / dt)
+    v, t = v * s, t + dt
+  end
+  T.check(not held and g.dNow > 0 and peak <= G.A_HARD + 0.5 and peak > G.A_MAX,
+    string.format('85 mph, 60 m: stops %.0f m short at %.1f m/s2 at most, never held', g.dNow, peak))
+end
+
 -- The diagnostics' whole invariant (tq280 round 3): they never change what the guard does. Two guards walked in lockstep
 -- through the same inputs, one with G.DIAG on and one off, every frame: the same mode, engine calls (velocity scales,
 -- holds, set-backs), terrain queries, guard log lines (main's three: held, let go, set back) and guard state (every field of g but the

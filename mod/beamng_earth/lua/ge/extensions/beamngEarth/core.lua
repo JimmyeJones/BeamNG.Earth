@@ -2372,7 +2372,8 @@ function M.groundReady()
   -- (no ground yet and nothing on its way: the first place's terrain failed to import, commitTeleport; another may be
   -- asked, else Go stayed greyed until the level was loaded again)
   if not st.anchor then return p == nil and st.randomStart == nil end
-  return st.placeFrames == nil and not dropHold.active
+  -- (a car held in the air: a jump elsewhere is its way out, "won't let me teleport", 2026-12-26)
+  return st.placeFrames == nil and (not dropHold.active or st.clock - (dropHold.t0 or st.clock) > drophold.GO_S)
 end
 
 -- The game's own pause (simTimeAuthority, what the pause key does): holding the car by setting its position every frame
@@ -2480,6 +2481,11 @@ local function updateDropHold(dt)
         if d and d < 3000 then gz = from.z - d; break end
       end
     end
+    -- (no ray finds ground though its block is there: it held for good, 2026-12-26)
+    if gz then h.blind = nil else
+      h.blind = h.blind or st.clock
+      if st.clock - h.blind > drophold.BLIND_S then gz = M._deckCtx.groundAt(h.x, h.y) end
+    end
   end
   local serial = st.block and (st.block.cx .. ',' .. st.block.cy .. ',' .. tostring(st.followCount)) or nil
   local building = (st.terrainPending ~= nil or (st.pending ~= nil and not st.pending.ready)) and net.isConnected()
@@ -2487,6 +2493,13 @@ local function updateDropHold(dt)
   -- (the road tiles round the car still coming in, fewer missing: hold on, drophold.NEAR_CAP_S at most)
   local missing = (net.isConnected() and roads.missingAround) and roads.missingAround(st.anchorId, h.x, h.y,
     drophold.NEAR_M) or nil
+  if st.clock - (h.saidAt or h.t0 or st.clock) > 10 then
+    h.saidAt = st.clock
+    log('I', 'beamngEarth', string.format('drop hold: %.0f s, waiting for: %s (block %s, request out %s, road tiles missing %s)',
+      st.clock - h.t0, not (box and drophold.inside(box, h.x, h.y, drophold.EDGE_MARGIN)) and 'the ground block'
+        or not gz and 'solid ground' or not near and 'bridges and buildings' or 'nothing', tostring(serial),
+      tostring(building), tostring(missing)))
+  end
   local act, z = drophold.step(h, st.clock, box, serial, gz, building, near, missing)
   if act == nil then return end
   if act == 'place' then
@@ -2641,6 +2654,31 @@ function M._deckPlace(dt)
   end
 end
 
+-- The car fallen out of the world: back on the last solid place (fallnet.lua). Every frame of the world.
+M._fallnet = require('beamngEarth/fallnet')
+M._fallNetState = M._fallnet.new()
+function M._fallNet()
+  local s, pl = M._fallNetState, st.player
+  if not pl or pl.camera or st.paused or st.placeFrames or st.rebasing or st.viewFrame or dropHold.active or not st.anchor
+    or st.clock < s.nextLook or simhold.paused() or not rawget(_G, 'castRayStatic') then return end
+  local veh = simhold.ownVehicle()
+  if not veh then return end
+  local p, v, dir = veh:getPosition(), veh:getVelocity(), veh:getDirectionVector()
+  local back = M._fallnet.step(s, { t = st.clock, x = p.x, y = p.y, z = p.z, vz = v.z, hx = dir.x, hy = dir.y,
+    anchorId = st.anchorId, vehId = M._vehId(veh), under = function(x, y, z, len)
+      local d = castRayStatic(vec3(x, y, z), vec3(0, 0, -1), len)
+      return d and d < len and z - d or nil
+    end })
+  if not back then return end
+  log('W', 'beamngEarth', string.format('the car fell out of the world at (%.0f, %.0f, %.0f): set back to (%.0f, %.0f)', p.x,
+    p.y, p.z, back.x, back.y))
+  local d = vec3(back.hx, back.hy, 0)
+  if d:length() < 1e-3 then d = vec3(0, 1, 0) end
+  spawn.safeTeleport(veh, vec3(back.x, back.y, back.z + 0.5), quatFromDir(d:normalized(), vec3(0, 0, 1)), nil, nil, nil, nil,
+    false)
+  veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), 0, 0, 0, 0)
+end
+
 local function updateWorld(dt)
   if (st.pending and (st.pending.purpose == 'teleport' or st.pending.importAt)) or st.teleportRetry then
     if M._anchorload.expired(st.pending, st.teleportRetry, st.clock) then
@@ -2651,6 +2689,7 @@ local function updateWorld(dt)
   end
   if st.floorZ and not st.placeFrames then M.floorCheck() end
   if st.placedAt and not st.placeFrames then M.fallGuard() end
+  M._fallNet()
   if st.placeFrames then
     st.placeFrames = st.placeFrames - 1
     if st.placeFrames <= 0 then

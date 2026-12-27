@@ -64,7 +64,11 @@ M.SAFE_GROUND_M = 3         -- m: the block's ground this near under the car hol
                             -- Chesapeake Bay trestles, 2026-12-21: 10 set-backs, the player's reset undone meanwhile)
 M.RESCUE_AGAIN_M = 15       -- m: found fallen again this near the place it was set back to: the set-back did not hold,
                             -- the episode is let go (one set-back to a place, never a loop)
-M.GIVE_UP_S = 45            -- s at rest at the line (or held): let go
+M.GIVE_UP_S = 120           -- s at rest at the line (or held): let go (45 s, 2026-12-26: a bridge's tile took longer on a
+                            -- first visit, and the player drove off its end; the rescue stays armed after it)
+M.A_HARD = 15.0             -- m/s^2: harder than A_MAX when only that stops the car before the gap (a gap found late); it
+                            -- is held, its speed taken at once, only where that is not enough (144 mph to 0 in 0.1 s)
+M.AIR_S = 1.0               -- s held with nothing solid under it: set back on the approach (it hung tilted 18 s)
 M.WAIT_MS = 2.0             -- m/s: slower near the line is waiting (pose.deckWait, guardHold, the give-up clock)
 M.MAX_DT = 0.1
 M.DIAG = true              -- the diagnostic log lines (M._diag*: they never change what the guard does)
@@ -462,12 +466,14 @@ function M.brake(g, inp)
     end
     local cap = sqrt(2 * M.A * max(0, d - M.STOP_M))
     if v > cap then
-      local target = max(cap, v - M.A_MAX * dt)
+      -- (no more than A_MAX unless the gap is too near for it)
+      local need = v * v / (2 * max(0.1, d - M.HOLD_PAD_M))
+      local target = max(cap, v - (need > M.A_MAX and min(need, M.A_HARD) or M.A_MAX) * dt)
       scale = min(scale, target / v)
     end
   end
   local hold = v > M.HOLD_MIN_MS and d - M.HOLD_PAD_M <= v * M.HOLD_LEAD_S
-    and v * v / (2 * M.A_MAX) > d - M.HOLD_PAD_M
+    and v * v / (2 * M.A_HARD) > d - M.HOLD_PAD_M
   return scale, hold
 end
 
@@ -487,7 +493,7 @@ end
 -- at the deck's level (ep.confirmed: a look had it on the span, riding).
 function M.fell(g, inp)
   local ep = g.ep
-  if not ep or not ep.safe or inp.clock > (ep.untilT or -math.huge) or g.released[ep.id] ~= nil then return nil end
+  if not ep or not ep.safe or inp.clock > (ep.untilT or -math.huge) then return nil end
   if ep.vehId ~= inp.vehId then return nil end      -- (another car than the one that drove up to it)
   if not ep.confirmed then return nil end           -- (never on the span at its level: only predicted)
   if inp.clock - (g.lastRescue or -math.huge) < M.RESCUE_GAP_S then return nil end
@@ -506,6 +512,7 @@ function M.fell(g, inp)
     return nil
   end
   ep.back = ep.safe
+  g.released[ep.id] = nil                           -- (let go of it before: guarded again)
   g.lastRescue = inp.clock
   g.stats.rescues = g.stats.rescues + 1
   return ep.safe
@@ -601,6 +608,26 @@ function M._diagLook(g, clock, pl, ctx)
   end
 end
 
+-- The car set back to place p ({ x, y, z, heading }) on the approach, at rest.
+local function setBack(g, ctx, veh, p, why)
+  M.release(g, ctx.hold)
+  log('W', 'beamngEarth', string.format('deck guard: %s: set back to (%.1f, %.1f)', why, p[1], p[2]))
+  local th = p[4] or 0
+  spawn.safeTeleport(veh, vec3(p[1], p[2], p[3] + 1), quatFromDir(vec3(cos(th), sin(th), 0)), nil, nil, nil, nil, false)
+  veh:applyClusterVelocityScaleAdd(-1, 0, 0, 0, 0)
+  g.danger, g.dNow, g.nextLook, g.mode, g.heldSafe, g.airS = nil, nil, ctx.clock + 0.5, 'rescue', nil, 0
+  g.lastRescue = ctx.clock
+  g.stats.setBacks = (g.stats.setBacks or 0) + 1
+  return g.mode
+end
+
+-- Is the held car in the air (nothing solid under it), with a place to set it back to? Never let go there: it hung over
+-- the end of a bridge until the gap was no longer seen ahead of it, and fell 19 m (I-695 Baltimore, 2026-12-27).
+local function hanging(g, ctx, pl)
+  return g.held and g.heldSafe ~= nil
+    and not M.holds(ctx.grid or (ctx.deckAt and M.pointGrid(ctx.deckAt)), ctx.groundAt, pl.x, pl.y, pl.z)
+end
+
 -- With the engine. ctx = { clock, dtSim, dtReal, pl (core st.player: x y z vx vy), anchorId, getVeh() (the player's
 -- vehicle or nil: called only with a gap ahead), force (guard also with the setting off: Autodrive), grid (roads.deckGrid) or deckAt, groundAt, hold (simhold) }. Returns the mode: 'off' | 'clear' | 'slow' | 'wait' | 'hold'.
 function M.update(g, ctx)
@@ -621,8 +648,12 @@ function M.update(g, ctx)
   end
   -- (nothing ahead and no gap just passed: no engine call at all)
   if not g.danger and not (g.ep and g.ep.confirmed and clock <= (g.ep.untilT or -math.huge)) then
+    if hanging(g, ctx, pl) then
+      local veh = ctx.getVeh and ctx.getVeh()
+      if veh then return setBack(g, ctx, veh, g.heldSafe, 'the held car has nothing under it') end
+    end
     if g.held and M.DIAG then pcall(M._diagEnded, g, clock, 'no gap ahead any more: the tile came or the car left') end
-    M.release(g, ctx.hold)
+    M.release(g, ctx.hold, true)
     g.mode = 'clear'
     return g.mode
   end
@@ -635,19 +666,19 @@ function M.update(g, ctx)
   local rescue = M.fell(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = vx, vy = vy, groundAt = ctx.groundAt,
     vehId = pl.vehicleId })
   if rescue then
-    M.release(g, ctx.hold)
-    log('W', 'beamngEarth', string.format('deck guard: the car went into the gap of a bridge not loaded yet: set back '
-      .. 'to (%.1f, %.1f)', rescue[1], rescue[2]))
-    local th = rescue[4] or 0
-    spawn.safeTeleport(veh, vec3(rescue[1], rescue[2], rescue[3] + 1), quatFromDir(vec3(cos(th), sin(th), 0)), nil, nil,
-      nil, nil, false)
-    veh:applyClusterVelocityScaleAdd(-1, 0, 0, 0, 0)
-    g.danger, g.dNow, g.nextLook, g.mode = nil, nil, clock + 0.5, 'rescue'
-    return g.mode
+    return setBack(g, ctx, veh, rescue, 'the car went into the gap of a bridge not loaded yet')
+  end
+  if hanging(g, ctx, pl) then
+    g.airS = (g.airS or 0) + (ctx.dtReal or ctx.dtSim or 0)
+    if g.airS >= M.AIR_S or not g.danger then
+      return setBack(g, ctx, veh, g.heldSafe, 'the held car has nothing under it')
+    end
+  else
+    g.airS = 0
   end
   if not g.danger then
     if g.held and M.DIAG then pcall(M._diagEnded, g, clock, 'no gap ahead any more: the tile came or the car left') end
-    M.release(g, ctx.hold); g.mode = 'clear'; return g.mode
+    M.release(g, ctx.hold, true); g.mode = 'clear'; return g.mode
   end
   local h = ctx.hold
   if g.held then
@@ -664,6 +695,8 @@ function M.update(g, ctx)
     if g.waitS >= M.GIVE_UP_S then
       g.released[g.danger.id] = clock
       g.stats.giveUps = g.stats.giveUps + 1
+      -- (driven on into the gap after all: set back, whenever that is)
+      if g.ep and g.ep.id == g.danger.id then g.ep.confirmed, g.ep.untilT = true, math.huge end
       log('W', 'beamngEarth', string.format('deck guard: the road tile %s of a bridge ahead not loaded after %.0f s: '
         .. 'let go', tostring(g.danger.key), g.waitS))
       M.release(g, h)
@@ -677,6 +710,7 @@ function M.update(g, ctx)
     -- (BeamMP: gravity kept where something is under the car, as edgeguard.lua: without it the car rose off the road)
     h.pause(true, M.holds(ctx.grid or (ctx.deckAt and M.pointGrid(ctx.deckAt)), ctx.groundAt, pl.x, pl.y, pl.z))
     g.held = true
+    g.heldSafe, g.airS = g.ep and g.ep.id == g.danger.id and g.ep.vehId == pl.vehicleId and g.ep.safe or nil, 0
     g.stats.holds = g.stats.holds + 1
     log('I', 'beamngEarth', string.format('deck guard: held %.0f m before a bridge whose road tile %s is not loaded',
       g.dNow or -1, tostring(g.danger.key)))
@@ -706,10 +740,11 @@ function M.switched(g, h, vehId)
   if g.diag then g.diag.fid = nil end        -- (the diagnostics' last look: the old car's)
 end
 
--- Let go of a hold the guard made (the tile came, the guard off, a new frame).
-function M.release(g, h)
-  if g.held and h and h.paused() then h.pause(false) end
-  g.held = nil
+-- Let go of a hold the guard made (the tile came, the guard off, a new frame). giveBack: the tile came, the car goes on
+-- at the speed the hold took (BeamMP; simhold.pause).
+function M.release(g, h, giveBack)
+  if g.held and h and h.paused() then h.pause(false, nil, giveBack) end
+  g.held, g.heldSafe = nil, nil
 end
 
 return M

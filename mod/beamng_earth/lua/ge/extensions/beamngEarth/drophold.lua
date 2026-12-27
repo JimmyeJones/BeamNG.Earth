@@ -41,6 +41,8 @@ M.NEAR_MAX_S = 20
 -- loading stood 30 s on a surface 4.4 m under the street, until the street's tile came and threw it up (damage 1791,
 -- an autodrive test in Manhattan, 2026-12-20).
 M.NEAR_CAP_S = 180
+M.BLIND_S = 5           -- s the block covers the car and no ray finds ground: the block's own height is taken (core.lua)
+M.GO_S = 5              -- s: a hold older than this lets the map jump elsewhere (core.groundReady)
 
 function M.new() return { active = false } end
 
