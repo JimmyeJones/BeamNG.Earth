@@ -435,6 +435,15 @@ STANDIN_WAIT_S = 1.0
 REQUEST_STANDIN_MAX_S = 1.5
 BOUND_STANDIN_V = 15.0          # m/s (34 mph)
 QUICK_SYNC_MAX_V = 150.0        # m/s (335 mph): slower, a block built ahead gets its stand-in photo before it is ready (224 mph left a player at 230 mph with brown flashes)
+# 149: a single pose's velocity can read far too high for a frame or two (a physics glitch: 270 then 268 mph at a real
+# 90, 2026-12-26, block -384,-1152), which alone sent the block with a stand-in instead of its photo. Connection._vel_sane
+# flags a pose whose reported speed outran the distance really driven since the last pose, and Connection._despike then
+# rolls the Server's speed (and the FAST_KEEP_S fast latch) back to the driven speed after the kernel call -- so the
+# photo/go-fast decision sites see the real speed. pl.vel, the prefetch direction and the CPU lend keep the raw sample.
+# A new anchor (a teleport or rebase sends a fresh first pose) and poses too far apart in time are trusted, not bounded.
+VEL_SANE_FACTOR = 1.6           # a reported speed over driven * this + VEL_SANE_SLACK_V is a bad sample
+VEL_SANE_SLACK_V = 8.0          # m/s (so a frame reported a little over its own average, really accelerating, is not one)
+VEL_SANE_MAX_DT = 1.0           # s: poses farther apart than this do not bound each other (a pause, a long stall)
 RECENT_FULL = 2                 # full ground photos kept for the stand-ins' overlap (write_quick_base)
 QUICK_SHARE_WAIT_S = 30.0       # Server._quick_once: a caller waits this long for the stand-in being made
 QUICK_MADE_KEPT = 256           # blocks whose stand-in file names _quick_once remembers
@@ -13619,8 +13628,47 @@ class Connection:
 
     def on_pose(self, msg):
         fast.require(557, "connection_pose")
+        driven = self._vel_sane(msg)        # 149: the driven speed if this pose's velocity is a glitch, else None
+        was_fast_at = getattr(self.s, "fast_at", None)   # the FAST_KEEP_S latch coming into this pose
         Connection.frame_note(self, msg.get("frameMs"))
         fast._ef.connection_pose(self, msg, globals())
+        if driven is not None:
+            self._despike(driven, was_fast_at)
+
+    def _vel_sane(self, msg):
+        """149: if this pose's reported speed far outran the distance really driven since the last pose, return that
+        driven speed (a glitched velocity sample, e.g. 270 mph at a real 90, 2026-12-26); else None. The last pose is
+        kept on the connection. A new anchor (a teleport or rebase opens with a fresh first pose) and a long gap between
+        poses are trusted, not bounded by a stale pose."""
+        try:
+            aid, x, y = msg["anchorId"], float(msg["x"]), float(msg["y"])
+            rep = math.hypot(float(msg["vx"]), float(msg["vy"]))
+        except (KeyError, TypeError, ValueError):
+            self._vel_prev = None           # an incomplete pose: do not bound the next one by it
+            return None
+        now = time.monotonic()
+        prev = self.__dict__.get("_vel_prev")        # (aid, x, y, t) of the last pose
+        self._vel_prev = (aid, x, y, now)
+        if prev is None or prev[0] != aid:
+            return None                     # first pose of the connection or of this anchor (teleport, rebase)
+        dt = now - prev[3]
+        if not 0.0 < dt <= VEL_SANE_MAX_DT:
+            return None                     # a pause or a long gap: do not bound this pose by a stale one
+        driven = math.hypot(x - prev[1], y - prev[2]) / dt
+        return driven if rep > driven * VEL_SANE_FACTOR + VEL_SANE_SLACK_V else None
+
+    def _despike(self, driven, was_fast_at):
+        """149: one glitched pose read far above the distance really driven; the kernel (host/pose.rs motion) set the
+        Server's speed from that reported value and may have latched fast_at. Roll them back to the driven speed so a
+        single bad sample cannot send a block with a stand-in over its photo: speed -> the driven speed, and the
+        FAST_KEEP_S latch back to before this pose unless the driven speed is itself over FAST_BASE_V. pl.vel, the
+        prefetch direction and the CPU lend (catch_up, already run inside the kernel) keep the raw sample."""
+        s = self.s
+        s.speed = driven
+        if driven > FAST_BASE_V:
+            return                          # the car really is fast: the kernel's fast_at and fast stand
+        s.fast_at = was_fast_at if was_fast_at is not None else -1e9
+        s.fast = (time.monotonic() - s.fast_at) < FAST_KEEP_S
 
     def wet_packs_due(self):
         """(event loop) The wet packs' readiness to this connection when it changed since what it was sent (hello,
