@@ -376,6 +376,13 @@ class PoleTest(unittest.TestCase):
         self.assertGreaterEqual(len(lamps), 3)
         self.assertTrue(all(x[2] < 50.0 for x in lamps), "right of travel along +x: south of the line")
         self.assertTrue(all(x[6] == furniture.HIGHWAY_LAMP_H[None] for x in lamps), "the taller highway post")
+        # ... none in the narrow strip to another carriageway beside it (I-64 at Willoughby Spit: 0.6 m off its lane)
+        for gap, stands in ((1.8, False), (2.3, True)):
+            other = road("n", "motorway", True, y=50.0 - 8.0 - gap)
+            other = (other[0], other[1]._replace(dir=1, oneway=True), other[2], other[3])
+            got = [x for x in furniture.place([hw, other], [], (0, 0, 256, 256)) if x[0] == furniture.G_LAMP]
+            self.assertEqual(bool([x for x in got if 46.0 - gap < x[2] < 46.0]), stands, gap)
+            self.assertTrue([x for x in got if x[2] < 38.0], "the outer edge's stay")
         lens = [x for x in furniture.place([hw], [], (0, 0, 256, 256)) if x[0] == furniture.G_LENS]
         k = furniture.HIGHWAY_LAMP_H[None] / furniture.LAMP_H[furniture.G_LAMP]
         self.assertAlmostEqual(lens[0][3] - lamps[0][3], furniture.LAMP_HEADS[furniture.G_LAMP][2] * k

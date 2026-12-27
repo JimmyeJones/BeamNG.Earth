@@ -258,7 +258,7 @@ class GuardrailForestTest(unittest.TestCase):
         decks, parapets = self.deck_fixture()
         # This lower road crosses the bridge at right angles. A point-only deck lookup used
         # to mistake the module at the crossing for a centre rail on the bridge.
-        under = [self.road([[50.0, -40.0], [50.0, 40.0]], width=8.0)]
+        under = [self.road([[50.0, -40.0], [50.0, 40.0]], width=8.0, oneway=False)]
         rows = self.rows_for([[50.0, -15.0], [50.0, 15.0]], 12.0, decks, parapets, roads=under)
         self.assertTrue(rows)
         for row in rows:
@@ -478,8 +478,8 @@ class GuardrailForestTest(unittest.TestCase):
         for row in rows:
             self.assertAlmostEqual(row[3], 12.0, delta=0.1)
 
-    def road(self, xy, width=12.0):
-        spec = roads.Spec(width=width, kind="paved", urban=False, cls="motorway", oneway=True)
+    def road(self, xy, width=12.0, oneway=True):
+        spec = roads.Spec(width=width, kind="paved", urban=False, cls="motorway", oneway=oneway)
         return ("road", spec, np.array(xy, np.float64), 0.0)
 
     def test_a_bridge_rail_mapped_off_its_deck_does_not_stand_across_the_road_under_it(self):
@@ -528,8 +528,9 @@ class GuardrailForestTest(unittest.TestCase):
 
     def test_a_side_rail_inside_the_lane_is_pushed_to_the_edge(self):
         """GitHub #680: a rail mapped along the road, but inside the generated width, stands in the lane.
-        It is shifted out to the carriageway edge. A centre barrier and a rail already beside the road stay."""
-        road = [self.road([[0.0, 0.0], [100.0, 0.0]], width=12.0)]
+        It is shifted out to the carriageway edge. A (two-way road's) centre barrier and a rail already beside the road
+        stay."""
+        road = [self.road([[0.0, 0.0], [100.0, 0.0]], width=12.0, oneway=False)]
         edge = 6.0 + guardrails.RAIL_CLEAR_M
         for cls in ("guard_rail", "jersey_barrier"):
             with self.subTest(cls=cls):
@@ -606,11 +607,11 @@ class GuardrailForestTest(unittest.TestCase):
 
     def test_a_raised_barrier_on_a_ground_roads_centre_line_is_not_its_centre_barrier(self):
         """Pittsburgh (Fort Pitt Boulevard's bridge over a ramp): a jersey barrier at Overture level 2 (no layer in its
-        kept tags) ran along a deck and right over a one-way ramp's centre line under it. It was taken for the ramp's
+        kept tags) ran along a deck and right over a (here: two-way) ramp's centre line under it. It was taken for the ramp's
         centre barrier and stood on the ramp's centre line at the ground. It is the deck's now; the same barrier at
         level 0 is still the ramp's centre barrier."""
         decks, parapets = [{"n": [[0.0, -1.0, 20.0], [100.0, 1.0, 20.0]], "w": 8.0}], ()
-        ramp = [self.road([[0.0, 8.0], [100.0, 8.0]], width=8.3)]
+        ramp = [self.road([[0.0, 8.0], [100.0, 8.0]], width=8.3, oneway=False)]
         for level, on_ramp in ((2.0, False), (0.0, True)):
             f = self.features("jersey_barrier", xy=[[10.0, 8.0], [90.0, 8.0]])
             f.attrs["level"] = np.array([level])
@@ -619,6 +620,21 @@ class GuardrailForestTest(unittest.TestCase):
                                           decks=decks, parapets=parapets, roads=ramp)
             at_centre = [r for r in rows if abs(r[2] - 8.0) < 1.5 and abs(r[3] - 12.0) < 0.5]
             self.assertEqual(bool(at_centre), on_ramp, level)
+
+    def test_no_rail_down_the_middle_of_a_one_way_road(self):
+        """I-64 at Willoughby Spit: a rail mapped 0-1.4 m off the drawn line of two one-way lanes (the road being
+        rebuilt) stood between them as a centre barrier, hit at 89 mph (2026-12-27). A two-way road's stays."""
+        rail = [[10.0, 0.0], [90.0, 1.4]]
+        for oneway in (True, False):
+            rows = self._on_road("guard_rail", rail, [self.road([[0.0, 0.0], [100.0, 0.0]], width=7.5, oneway=oneway)])
+            inside = [r for r in rows if abs(r[2]) < 3.7]
+            if oneway:
+                self.assertFalse(inside)
+                self.assertGreater(len(rows), 12, "the rest at the edge it leans to")
+                self.assertTrue(all(3.7 < r[2] < 4.6 for r in rows))
+            else:
+                self.assertEqual(len(inside), len(rows))
+                self.assertGreater(len(rows), 20)
 
     def test_a_side_rail_goes_to_the_edge_of_the_widest_piece_on_its_line(self):
         """Richmond (lanes widening): a road drawn 14 m and, on the same line, 18 m (a wider piece of it). A side rail

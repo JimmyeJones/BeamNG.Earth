@@ -515,6 +515,10 @@ def _deck_segments(decks):
 # looks like a dead end, and two modules stood in its lanes.
 RAIL_CLEAR_M = 0.25             # m a rail across a road's line keeps clear of its carriageway's edge
 LANE_CENTER_M = 1.5             # m of the centre line that stays put: a median, not a side rail drawn in the lane
+ONEWAY_CENTER_M = 0.6           # m of a ONE-WAY carriageway's centre line where a rail's side cannot be told: left out. Past
+                                # it the rail goes to that side's edge as any side rail: nothing divides one-way lanes (I-64
+                                # at Willoughby Spit, the road drawn 4 m off its mapped rail: 90 m of guardrail down the
+                                # middle of the two eastbound lanes, hit head-on at 89 mph, 2026-12-27)
 CROSS_SAMPLES = 7               # points along a module checked
 # Nor across a deck's lanes at its own height (a stacked interchange, tq337: rails mapped 34-90 deg across a
 # motorway deck, related to a nearer aligned deck, stood at the crossed deck's height, 38 modules in its lanes at one
@@ -589,7 +593,7 @@ def _across_deck_lanes(a, b, za, zb, lsegs):
 def _road_segments(roads):
     """Ground carriageway segments (build_tile roads_out: (fid, spec, centreline (k, >= 2), ...)): start, unit,
     length, half width."""
-    cols = {"a": [], "unit": [], "len": [], "half": [], "lo": [], "hi": []}
+    cols = {"a": [], "unit": [], "len": [], "half": [], "lo": [], "hi": [], "one": []}
     for item in roads or ():
         spec, line = item[1], np.asarray(item[2], np.float64)
         if spec is None or line.ndim != 2 or len(line) < 2:
@@ -603,6 +607,7 @@ def _road_segments(roads):
         cols["unit"].append(d[keep] / length[keep, None])
         cols["len"].append(length[keep])
         cols["half"].append(np.full(int(keep.sum()), float(spec.width) / 2.0))
+        cols["one"].append(np.full(int(keep.sum()), bool(getattr(spec, "oneway", False))))
         joint = np.full(int(keep.sum()), ROAD_SPAN_TOL_M)       # (the span's reach past an end met by the next segment)
         lo, hi = joint.copy(), joint.copy()
         lo[0] = hi[-1] = 1e-4
@@ -726,11 +731,16 @@ def _along_road(a, b, rsegs):
                 gap = (h1, sep - h2, d2[j])
     return {"dot": float(dots[k]), "lat": float(lateral[k]), "half": half,
             "origin": np.asarray(rsegs["a"][k], np.float64), "unit": np.asarray(unit, np.float64),
-            "median": median, "gap": gap}
+            "median": median, "gap": gap, "oneway": bool(rsegs["one"][k]) if "one" in rsegs else False}
+
+
+def _on_oneway_centre(road):
+    """Whether a rail lies on the centre line of the one-way carriageway it follows (ONEWAY_CENTER_M): its side unknown."""
+    return bool(road is not None and road["oneway"] and not road["median"] and abs(road["lat"]) <= ONEWAY_CENTER_M)
 
 
 def _shift_to_edge(a, b, road):
-    """Move both ends of a side rail out to its carriageway edge. A centre barrier, and a rail already outside the
+    """Move both ends of a side rail out to its carriageway edge. A two-way road's centre barrier, and a rail already outside the
     edge stay where they were mapped; a median barrier too, unless it stands on either carriageway's lanes: then
     it goes to the middle of the gap between their edges (the S7 at Gdansk: a mapped median's jersey barrier
     1.2-1.6 m into the left lane, GitHub #1025)."""
@@ -738,7 +748,7 @@ def _shift_to_edge(a, b, road):
         return a, b
     if road["median"]:
         return _to_gap(a, b, road["gap"], road["lat"], road["origin"], road["unit"])
-    if abs(road["lat"]) <= LANE_CENTER_M or abs(road["lat"]) >= road["half"] - 0.05:
+    if (abs(road["lat"]) <= LANE_CENTER_M and not road["oneway"]) or abs(road["lat"]) >= road["half"] - 0.05:
         return a, b
     target = math.copysign(road["half"] + RAIL_CLEAR_M, road["lat"])
     return _moved(a, b, target, road["origin"], road["unit"])
@@ -1169,6 +1179,8 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                             if shifts is not None:
                                 mode = "join"
                     if mode == "ground":
+                        if _on_oneway_centre(road):
+                            continue
                         source_a, source_b = _shift_to_edge(source_a, source_b, road)
                         if road is not None and not road["median"] and _inside_other(source_a, source_b, rsegs, road):
                             continue                           # in another carriageway's lanes beside its own

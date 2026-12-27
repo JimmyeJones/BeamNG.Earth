@@ -805,6 +805,8 @@ def pole_lamp(cls, k, region):
 # are buried) LAMP_EDGE_M beyond it (the user, 2026-10-27: lamps only near the camera; Potee Street's streets had
 # lamps on a quarter of their length: only where a sidewalk was mapped)
 LAMP_EDGE_M = 1.2
+HIGHWAY_LAMP_CLEAR_M = 1.0      # m a guessed highway lamp keeps off every other highway's edge: in the 2 m strip between two
+                                # carriageways that run together it stood 0.6 m from the fast lane (I-64 at Willoughby Spit)
 # highways (the user, 2026-10-27: "make sure highways have street lights"): in built-up land, and every ramp, lamp posts
 # along each carriageway's outer edge (a divided road's two one-way ways: both sides lit, nothing in the median)
 # (US freeways: 40-50 ft poles 220-270 ft apart, TxDOT's lighting manual; elsewhere closer and lower; the stock post
@@ -1445,6 +1447,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
     rows.extend(junction_props(roads, box, curb_h, left_hand, decks, signals, country, priority, ground, clearance,
                                 sign_obstacles=sign_obstacles, de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl))
     road_ends = {}      # fid -> (line, first pole or None, last pole or None): side_joins
+    beside = None       # (the other highways' edges, made at the first lit one)
     for fid, spec, line, _ in roads:
         if fid in lit or len(line) < 2:
             continue
@@ -1486,10 +1489,14 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             z = np.asarray(ground(P[:, 0] - D[:, 1] * side * off, P[:, 1] + D[:, 0] * side * off), np.float64)
             P[:, 2] = np.where(np.isfinite(z), z, P[:, 2])
         run = []
+        if highway and beside is None:
+            beside = fast.Others([(f, sp.width / 2, ln) for f, sp, ln, _ in roads if sp.cls in HIGHWAY_CLASSES])
         for k, (p, d) in enumerate(zip(P, D)):
             n = np.array([-d[1], d[0]]) * side
             q = p[:2] + n * off
             inside = _owns(box, q[0], q[1])
+            if highway and not beside.clear(q, fid, HIGHWAY_LAMP_CLEAR_M):
+                continue
             if on_bed(q):
                 if len(run) > 1 and wires is not None:
                     wires.extend(_own_spans(run, box, bands, rows))
