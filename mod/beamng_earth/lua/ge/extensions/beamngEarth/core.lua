@@ -2358,7 +2358,7 @@ M.dropHoldState = function() return dropHold end      -- (tests, tools)
 -- placed): Go waits for it (places.cannotGo; the user, 2026-10-28: "double check that it waits for the ground to load
 -- before allowing teleport. gray out the button"). Never for good: a teleport whose ground failed and waits to be
 -- asked again (teleportRetry) lets another place be asked, and one the server has not answered in GO_WAIT_MAX_S too.
-M.GO_WAIT_MAX_S = 120
+M.GO_WAIT_MAX_S = 30        -- (120 until 2026-12-27: a jump that was slow to answer left no way to go anywhere else)
 -- Changes whenever the collidable ground may have: a block installed or a collision rebuild (new road tiles, decks,
 -- buildings). gps.lua sets its route line's heights again then.
 function M.groundSerial() return (st.blockLoads or 0) + roads.reloads() end
