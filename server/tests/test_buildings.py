@@ -1679,6 +1679,31 @@ class UnclassedOutsideTownsTest(unittest.TestCase):
         office = bld.plan(rect(0, 0, 27.3, 22.4), dict(ML, height=8.0, subtype="commercial"), 0, *SML, town=True)
         self.assertGreater(office.floors, 1)        # (only the religious subtype)
 
+    def test_visitor_center_is_a_hall(self):
+        # #95: an unclassed "Visitor Center", a ragged 777 m² Z (box fill 0.44), ML 3.8 m: a flat dark brick block
+        ring = np.array([(0, 0), (30, 0), (30, 10), (42, 10), (42, 41), (12, 41), (12, 31), (0, 31), (0, 20),
+                         (22, 20), (22, 11), (0, 11)], float)
+        sp = bld.plan(ring, dict(ML, height=3.8, name="Visitor Center"), 0, *SML, town=True)
+        self.assertEqual(sp.floors, 1)
+        self.assertNotEqual(sp.roof, "flat")
+        self.assertGreaterEqual(sp.height, bld.HALL_WALL_M - 1e-6)
+
+    def test_historic_site_cabin(self):
+        # #92: a 20 m² unclassed hut on a historic site's grounds: a cabin in wood under shakes, not a vinyl shed
+        cab = bld.plan(rect(0, 0, 4.7, 4.3), {"_land": "historic"}, 0, *SML, town=True)
+        self.assertEqual(cab.roof, "gabled")
+        self.assertTrue(cab.facade.startswith(f"{bld.SIDING}|w"))
+        self.assertTrue(cab.roof_mat.startswith(bld.ROOF_WOOD))
+        plain = bld.plan(rect(0, 0, 4.7, 4.3), {}, 0, *SML, town=True)
+        self.assertFalse(plain.roof_mat.startswith(bld.ROOF_WOOD))
+
+        class F:        # (a land-use layer's two polygons: the monument, a plain park)
+            attrs = {"class": np.array(["national_park", "park"]), "name": np.array(["Booker T. Washington National "
+                                                                                     "Monument", "City Park"]),
+                     "tags": np.array(['{"protection_title":"National Monument"}', "{}"])}
+        self.assertTrue(bld._historic_land(F, 0))
+        self.assertFalse(bld._historic_land(F, 1))
+
     def test_big_ragged_church_keeps_a_church_look(self):
         # #97 Haleford Church: 2620 m², a 71 x 58 m box, ML 5.6 m: a flat block with no tower before
         ring = np.array([(0, 0), (71, 0), (71, 30), (40, 30), (40, 58), (0, 58)], float)

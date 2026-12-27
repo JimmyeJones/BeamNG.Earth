@@ -1001,6 +1001,9 @@ MOBILE_PITCH = 12.0         # degrees
 FIT_WALL_M = 2.7
 CHURCH_WALL_M = 5.0
 HALL_MAX_M2 = 1500.0        # an unclassed religious building to this size alone: one storey under a gable (#84)
+HALL_WALL_M = 3.2           # ... its walls no lower under its gable (a visitor center's ML 3.8 m mean: 2.5 m walls, #95)
+HALL_HF_MIN_FILL = 0.4      # ... its roof over its own outline down to this box fill (a visitor center's, 0.44, #95)
+HISTORIC_CABIN_M2 = 150.0   # an unclassed building to this size on a historic site: a timber cabin (#92)
 CHURCH_STEEPLE_MAX_M2 = 6000.0  # a church this big or less gets its tower (was 2500: a country church with its hall and
                                 # wings, Haleford Church's 2620 m², had none and read as a block, #97)
 FIT_PITCH_MIN = 12.0
@@ -1264,6 +1267,19 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # 27 x 22 m, ML 8 m: three storeys of windows under a flat roof, #84): one tall storey under a gable, no steeple
     hall = not church and cls in ("", "yes") and str(attrs.get("subtype") or "").lower() == "religious" \
         and neighbours == 0 and not part and area <= HALL_MAX_M2
+    # ... and a visitor center standing alone, unclassed (Booker T. Washington's, a dark brick block, #95): the same
+    hall = hall or (not church and cls in ("", "yes") and ("visitor center" in name or "visitor centre" in name)
+                    and neighbours == 0 and not part and area <= HALL_MAX_M2)
+    # an unclassed building on a historic site's grounds (historic_rings: tile_buildings' _land), standing alone:
+    # timber walls, and a small one a cabin of one storey under a gable of wood shakes, not a shed in vinyl siding
+    # (Booker T. Washington National Monument's two slave cabins, 20 and 26 m², #92)
+    historic = attrs.get("_land") == "historic" and cls in ("", "yes") and neighbours == 0 and not part \
+        and area <= HALL_MAX_M2
+    cabin = historic and area <= HISTORIC_CABIN_M2
+    if historic:
+        attrs = dict(attrs, facade_material=attrs.get("facade_material") or "wood")
+        if cabin:
+            attrs["roof_material"] = attrs.get("roof_material") or "wood"
     if "hangar" in name:
         cls = "hangar"
     # a parking structure (a small "parking" building is a carport or a booth: a shed); "parking" is also a
@@ -1298,7 +1314,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     outbuilding = unclassed_out and not mobile and area < OUTBUILDING_M2 and no_height
     rural_house = unclassed_out and not (mobile or outbuilding) and RURAL_HOUSE_M2[0] <= area <= RURAL_HOUSE_M2[1] \
         and (h_raw is None or h_raw <= RURAL_HOUSE_MAX_H)
-    shed = (cls in SHED_CLASSES and not garage) or (area < 40 and not row and not part) or outbuilding
+    shed = ((cls in SHED_CLASSES and not garage) or (area < 40 and not row and not part) or outbuilding) and not cabin
     shop = cls in SHOP_CLASSES
     # a restaurant standing alone with one place in it (or a class of its own and no count) is one business: its door,
     # windows and its wall sign, not shopfronts under a band of several shops' signs (a McDonald's, Rocky Mount, 45 x 12
@@ -1323,7 +1339,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         h, nf = 12.0, 1
     if church and (h is None or not np.isfinite(h)) and (nf is None or not np.isfinite(nf)) and area < 2500:
         nf = 1                                          # a nave: one tall storey under a steep gable
-    if hall and not (nf is not None and np.isfinite(nf) and nf > 0):
+    if (hall or cabin) and not (nf is not None and np.isfinite(nf) and nf > 0):
         nf = 1
     h = None if h is None or not np.isfinite(h) or h <= 0 else float(h)
     nf = None if nf is None or not np.isfinite(nf) or nf <= 0 else int(round(nf))
@@ -1508,7 +1524,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             # under tiled pitched roofs, predicted flat as a block before)
             roof = "flat" if measured_rise < RISE_FLAT_M else \
                 ("gabled" if seed < 1.0 - style.hipped else "hipped")
-        elif (church or hall) and neighbours == 0:
+        elif (church or hall or cabin) and neighbours == 0:
             roof = "gabled"
         elif home:                  # (pitched, joined to a neighbour too: a house with its garage)
             roof = "flat" if _hash01(seed, "flat roof") < style.flat else \
@@ -1546,6 +1562,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # Church, 71 x 58 m: a flat brick block, #97): its pitched roof over its own outline, as an L / T / U house's
     church_hf = church and roof in SKEL_FORMS and len(ring) <= HF_MAX_VERTS and box_fill >= HF_MIN_FILL \
         and shw >= 2.0 and (shw > 20.0 or box_fill < 0.6)
+    # (a hall's, a visitor center's, the same: its gable over its own outline where its box is too wide or ragged, #95)
+    church_hf = church_hf or (hall and roof in SKEL_FORMS and roof != roof_given and len(ring) <= HF_MAX_VERTS
+                              and box_fill >= HALL_HF_MIN_FILL and shw >= 2.0 and (shw > 14.0 or box_fill < 0.8))
     if roof in DOME_ROOFS:
         if hw < DOME_MIN_HW or hw > DOME_MAX_HW:
             roof = "flat"
@@ -1606,7 +1625,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 rise_ = max(h - wall_min, 0.0) / share_
                 fit_pitch = min(p_, max(FIT_PITCH_MIN, math.degrees(dmath.atan2(rise_, shw))))
                 h_w = wall_min
-            h = max(CHURCH_WALL_M if church else 2.5, h_w)     # (a church's walls under its outline's roof too, #97)
+            # (a church's walls under its outline's roof too, #97; a hall's no lower than a tall storey's, #95)
+            h = max(CHURCH_WALL_M if church else HALL_WALL_M if hall else 2.5, h_w)
         elif roof == "flat" and h_src == "ign_bdtopo" and measured_rise is not None \
                 and measured_rise >= RISE_FLAT_M:
             # a measured rise the outline cannot carry as a pitched roof (flattened above), or a block's lift housing:
@@ -4242,6 +4262,53 @@ if POWER_STRUCTS_ON:
     TANK_INFRA["cooling"] = "cooling_tower"
 
 
+# A historic site's grounds (a land-use polygon named or titled as one: Booker T. Washington National Monument, a
+# national_park by class, its slave cabins drawn as vinyl-sided sheds and its visitor center a dark brick box, #92 /
+# #95): its plain unclassed buildings are timber ones, its small ones cabins of logs under shakes (plan's _land)
+HISTORIC_LAND_WORDS = ("monument", "historic", "historical", "heritage", "battlefield")
+
+
+def _historic_land(f, i):
+    """Whether land-use feature i of f is a historic site's grounds (HISTORIC_LAND_WORDS in its name or its OSM
+    protection_title / historic tag, or class historic)."""
+    cls = str(f.attrs["class"][i]).lower() if f.attrs.get("class") is not None else ""
+    if cls == "historic":
+        return True
+    text = str(f.attrs["name"][i]).lower() if f.attrs.get("name") is not None else ""
+    tags = f.attrs.get("tags")
+    if tags is not None:
+        t = str(tags[i]).lower()
+        if '"historic"' in t:
+            return True
+        k = t.find('"protection_title"')
+        if k >= 0:
+            text += " " + t[k:k + 80].split(",")[0]
+    return any(w in text for w in HISTORIC_LAND_WORDS)
+
+
+def historic_rings(frame, land_layers, x0, y0, margin=50.0, size=256.0):
+    """[ring (k, 2) relative to (x0, y0)] of the historic sites' grounds (_historic_land) reaching the tile."""
+    out, seen = [], set()
+    for f in land_layers:
+        if f is None or len(f.kind) == 0:
+            continue
+        for i in np.flatnonzero(f.kind == 3):
+            fid = f.ids[i]
+            if fid in seen or not _historic_land(f, i):
+                continue
+            seen.add(fid)
+            for part in f.parts(i):
+                if not part or len(part[0]) < 3:
+                    continue
+                e, n = mapgeom.enu_xy(f, frame, part[0])
+                xy = np.stack([e - x0, n - y0], 1)
+                if xy[:, 0].max() < -margin or xy[:, 0].min() > size + margin or xy[:, 1].max() < -margin \
+                        or xy[:, 1].min() > size + margin:
+                    continue
+                out.append(xy)
+    return out
+
+
 def industrial_rings(frame, land_layers, x0, y0, margin=50.0, size=256.0):
     """[ring (k, 2) relative to (x0, y0)] of the industrial, port and depot land (INDUSTRIAL_LAND) reaching the tile."""
     out, seen = [], set()
@@ -5999,7 +6066,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, aprons=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None, structures=None, lidar=None, pois=None, open_floors=None, dishes=None):
+                   colours=None, structures=None, lidar=None, pois=None, open_floors=None, dishes=None, historic=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -6487,6 +6554,10 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     if industrial:
         from polygon import Path
         land_paths = [Path(np.asarray(r, np.float64)) for r in industrial]
+    hist_paths = None
+    if historic:
+        from polygon import Path
+        hist_paths = [Path(np.asarray(r, np.float64)) for r in historic]
     # (the places' class of an unclassed footprint on the ground, by its id: bldpois.tile_classes; its parts on the
     # ground too, the near tile's drawing of what a far tile draws whole: a Norfolk mall's two parts stayed unclassed)
     poi_cls = {}
@@ -6507,6 +6578,10 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             cxy = np.asarray(ring, np.float64)[:, :2].mean(0)
             if any(lp.contains_points(cxy[None])[0] for lp in land_paths):
                 at = dict(at, _land="industrial")
+        if hist_paths is not None and at.get("_land") is None:
+            cxy = np.asarray(ring, np.float64)[:, :2].mean(0)
+            if any(lp.contains_points(cxy[None])[0] for lp in hist_paths):
+                at = dict(at, _land="historic")
         if aprons and not str(at.get("class") or "").strip() and not str(at.get("name") or "").strip():
             rxy = np.asarray(ring, np.float64)[:, :2]
             lo_, hi_ = rxy.min(0) - HANGAR_NEAR_M, rxy.max(0) + HANGAR_NEAR_M
@@ -7752,6 +7827,7 @@ def road_tile_items(
         ),
         tanks=tank_rings(frame, [c.layers.get("infrastructure") for c in cds], x0, y0),
         industrial=industrial_rings(frame, [c.layers.get("land_use") for c in cds], x0, y0),
+        historic=historic_rings(frame, [c.layers.get("land_use") for c in cds], x0, y0),
         aprons=apron_rings(frame, [c.layers.get("infrastructure") for c in cds], x0, y0),
         bridges_xy=bridge_lines(frame, [c.layers.get("roads") for c in cds], x0, y0),
         water_xy=water_rings(frame, [c.layers.get("water") for c in cds], x0, y0),
