@@ -8307,6 +8307,7 @@ DECK_END_EASE_TAIL = 0.005      # grade the tail adds at its steepest ...
 DECK_END_EASE_TAIL_MAX = 0.01   # ... and at most, on a short part
 DECK_END_EASE_SAME_M = 0.02     # parts that overlap in plan within this height of each other stay so (deck_end_kept)
 DECK_END_EASE_MERGED_M = 0.05   # ... where over their overlap they are this close (median): one surface
+DECK_END_TWIN_LEVEL = os.environ.get("BNE_DECK_END_TWIN", "on") != "off"   # twins side by side not eased apart (#180)
 _DECK_EASE_KMH = (110.0, 100.0, 80.0, 70.0, 60.0, 50.0, 30.0)     # (by _SPEED_RANK, where the road has no limit)
 
 
@@ -8727,7 +8728,56 @@ def deck_end_kept(lines, before, after, widths, levels=None, level_clear=None, c
             out[k] = before[k]
             eased.discard(k)
             changed = True
+    if DECK_END_TWIN_LEVEL:
+        _deck_end_twins(pts, b, out, eased, widths, levels)
     return out
+
+
+def _deck_end_twins(pts, b, out, eased, widths, levels):
+    """out (deck_end_kept's) with the ease of each half of an eased part scaled down (by tenths) until it opens no gap
+    over DECK_END_EASE_SAME_M wider than before to a part of its level beside it (centre lines within half their widths
+    summed) that is not one surface with it: a twin eased at an end where its partner's clearance held it stood 0.39 m
+    over it, on I-581's twin decks in Roanoke (#180). Pairs judged on the state before any scaling. Pure."""
+    n = len(pts)
+    o0 = [None if z is None else np.asarray(z, np.float64) for z in out]
+    scale = {}
+    for k in sorted(eased):
+        if b[k] is None or o0[k] is None or len(b[k]) != len(pts[k]):
+            continue
+        c = o0[k] - b[k]
+        half = np.arange(len(c)) < len(c) // 2
+        for h in (half, ~half):
+            if not (np.abs(c[h]) > 1e-9).any():
+                continue
+            f_ok = 1.0
+            for j in range(n):
+                if j == k or b[j] is None or o0[j] is None or len(b[j]) != len(pts[j]):
+                    continue
+                if levels is not None and levels[k] != levels[j]:
+                    continue
+                got = _deck_end_feet(pts[k], pts[j], (float(widths[k]) + float(widths[j])) / 2.0)
+                if got is None:
+                    continue
+                ip, sq, tq = got
+                zj0 = b[j][sq] + tq * (b[j][sq + 1] - b[j][sq])
+                zj1 = o0[j][sq] + tq * (o0[j][sq + 1] - o0[j][sq])
+                g0 = np.abs(b[k][ip] - zj0)
+                if float(np.median(g0)) <= DECK_END_EASE_MERGED_M:
+                    continue            # (one surface: deck_end_kept's own rule)
+                m = h[ip]
+                if not m.any():
+                    continue
+                f = f_ok
+                while f > 0.0 and (np.abs(b[k][ip][m] + f * c[ip][m] - zj1[m]) > g0[m] + DECK_END_EASE_SAME_M + 1e-6).any():
+                    f = round(f - 0.1, 10)
+                f_ok = max(f, 0.0)
+            if f_ok < 1.0:
+                scale.setdefault(k, []).append((h, f_ok))
+    for k, hs in scale.items():
+        c = o0[k] - b[k]
+        for h, f in hs:
+            c[h] = c[h] * f
+        out[k] = b[k] + c
 
 
 def _deck_end_feet(pa, pb, reach):

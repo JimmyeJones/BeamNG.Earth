@@ -129,13 +129,27 @@ class DeckEndKeptTest(unittest.TestCase):
         self.assertLess(abs(grade_at(self.LINE, got[0], 0.0, 4.0)), 0.012)
         self.assertLessEqual(np.abs(got[0] - got[1]).max(), 1e-9)
 
-    def test_overlapping_parts_apart_in_height_already_keep_the_ease(self):
+    def test_overlapping_parts_apart_in_height_already_keep_the_ease_with_the_twin_rule_off(self):
         # (twin decks whose widths reach over each other, 0.5 m apart in height, never merged: Roanoke's I-581 pair)
         lines = [self.LINE, self.beside(3.0)]
         zs = [self.deck(), self.deck() + 0.5]
-        got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[0, 0])
+        with mock.patch.object(roads, "DECK_END_TWIN_LEVEL", False):
+            got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[0, 0])
         self.assertLess(abs(grade_at(self.LINE, got[0], 0.0, 4.0)), 0.012)
         self.assertTrue(np.array_equal(got[1], zs[1]))
+
+    def test_a_twin_is_not_eased_away_from_its_partner(self):
+        # (the twin beside it held where it is (here: too slow to ease; in Roanoke a clearance under it): the eased one
+        # stood 0.39 m off it where they had been 0.14 m apart, #180; now it eases only as far as keeps them so,
+        # here not at all: lowered 2 cm is all the gap may grow)
+        lines = [self.LINE, self.beside(3.0)]
+        zs = [self.deck(), self.deck() + 0.14]
+        got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[0, 0])
+        self.assertTrue(np.array_equal(got[1], zs[1]))
+        self.assertLessEqual(np.abs(got[0] - got[1]).max(), 0.14 + roads.DECK_END_EASE_SAME_M + 1e-6)
+        with mock.patch.object(roads, "DECK_END_TWIN_LEVEL", False):
+            off = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[0, 0])
+        self.assertGreater(np.abs(off[0] - off[1]).max(), 0.3)  # (without the rule: eased apart)
 
     def test_parts_apart_in_plan_are_eased_alone(self):
         lines = [self.LINE, self.beside(30.0)]
