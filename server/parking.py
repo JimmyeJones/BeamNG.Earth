@@ -799,6 +799,21 @@ def helipad_zones(frame, feats_list):
     return out
 
 
+def helipad_obstacles(frame, feats_list):
+    """[(id, half width, line (2, 2))] of the helipads' clear zones (helipad_zones), for furniture.place's obstacles: no
+    guessed street lamp, pole or sign stands in one (#68; its corners rounded)."""
+    out = []
+    for i, z in enumerate(helipad_zones(frame, feats_list)):
+        a, b = 0.5 * (z[1] - z[0]), 0.5 * (z[3] - z[0])     # (the half axes)
+        la, lb = float(dnp.hypot(a[0], a[1])), float(dnp.hypot(b[0], b[1]))
+        if la < lb:
+            a, la, lb = b, lb, la
+        d = a / la * max(la - lb, 0.01)
+        c = z.mean(0)
+        out.append((f"helipad:{i}", lb, np.stack([c - d, c + d])))
+    return out
+
+
 def helipad_markings(rings, box, z_at):
     """line_white chunks of each helipad's marking (the user's BeamMP test 2026-12-21: "no helipad" at a hospital): an H
     across the pad's long axis in its middle and an outline just inside its oriented box. Clipped to the tile box,

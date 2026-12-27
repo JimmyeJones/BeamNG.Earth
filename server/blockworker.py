@@ -2497,7 +2497,20 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     if roadsurf3.ON:
         cell_fn.lanes_md = _s.md        # (its home cells' lane graphs kept on disk too: roadsurf3.LANES_DISK)
         v3 = {"cell_fn": cell_fn, "signal_fn": lambda keys: furniture.signals_for(_s.md, frame, keys)}
+    pads_off = ()                   # (the helipads' clear zones: no guessed lamp or pole in one)
+    if props is not None:
+        try:
+            pads_off = parkingmod.helipad_obstacles(
+                frame, [_s.md.cell(k, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
+                        for k in roadsmod.cells_of_tile(frame, tx, ty)])
+        except pools.Abandoned:
+            raise
+        except Exception as e:
+            log.debug("helipads of tile %s_%s: %s: %s", tx, ty, type(e).__name__, e)
+            import revisit
+            revisit.fault()
     chunks = roadsmod.build_tile(frame, tx, ty, cells, elev, urban, walks=walks, deck_context=ctx, bridges=bridges, widths=_s.widths,
+                                 keep_off=pads_off,
                                  sign_obstacles=sign_obstacles, sheet_marks=sheet_marks,
                                  v3=v3,
                                  # (the stations' made-up driveways: no sidewalk across them; nor along a square's

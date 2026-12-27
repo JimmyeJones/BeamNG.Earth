@@ -442,6 +442,19 @@ class HelipadZones(unittest.TestCase):
         side = 2 * (parking.HELIPAD_POINT_HALF_M + parking.HELIPAD_CLEAR_M)
         self.assertTrue(np.allclose(zones[1].max(0) - zones[1].min(0), side, atol=0.3))
 
+    def test_no_guessed_lamp_in_a_zone(self):
+        import furniture
+        import geodesy
+        import mapgeom
+        frame = geodesy.EnuFrame(self.LAT0, self.LON0)
+        pad = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)]
+        feats = [None, self.infra([(mapgeom.POLYGON, pad), (mapgeom.POINT, [(100, 100)])])]
+        obs = parking.helipad_obstacles(frame, feats)
+        self.assertEqual(len(obs), 2)
+        rows = [("lamp", 10.0, 10.0), ("lamp", 24.0, 10.0), ("lamp", 100.0, 108.0), ("lamp", 60.0, 10.0)]
+        self.assertEqual(furniture.off_rail_beds(rows, obs), [rows[3]])
+        self.assertEqual(parking.helipad_obstacles(frame, [None]), [])
+
     def test_no_aisle_stall_in_a_zone(self):
         zone = np.array([(10.0, 30.0), (30.0, 30.0), (30.0, 50.0), (10.0, 50.0)])
         rs = [aisle("a", [(0.0, 0.0), (0.0, 120.0)]), aisle("b", [(40.0, 0.0), (40.0, 120.0)])]

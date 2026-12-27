@@ -7275,7 +7275,7 @@ def _canopy_paths(items, x0, y0):
         r = np.asarray(spec.ring, np.float64)[:, :2] + np.array([x0, y0])
         c = r.mean(0)
         v = r - c
-        n = np.hypot(v[:, 0], v[:, 1])[:, None]
+        n = dnp.hypot(v[:, 0], v[:, 1])[:, None]
         g = r + v / np.maximum(n, 1e-6) * CANOPY_GROW_M          # (grown out from its centre: a canopy is convex)
         out.append((Path(g), np.concatenate([g.min(0), g.max(0)])))
     return out
