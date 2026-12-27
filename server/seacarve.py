@@ -457,6 +457,29 @@ def _lonlat(mx, my, z=PX_ZOOM):
     return lat, lon
 
 
+def _in_reach(f, ox, oy, box, pad):
+    """Per feature of layer f: can it lie within pad pixels of box (x0, y0, x1, y1; z16 pixels from corner (ox, oy))? By
+    its longitudes and latitudes alone, a pixel or two too many: a lake's shore looks at every road and building of nine
+    cells and nearly all are elsewhere (their Web-Mercator lines were made one by one to see that: a third of a sea
+    cell's building time at Washington)."""
+    n = len(f.kind)
+    ll = getattr(f, "lonlat", None)
+    if ll is None or not len(ll) or not n:
+        return np.ones(n, bool)
+    first = np.asarray(f.coord_off)[np.asarray(f.ring_off)[np.asarray(f.part_off)]].astype(np.int64)
+    a, b = first[:-1], first[1:]
+    out = np.ones(n, bool)                  # (one without points: as its reader takes it)
+    has = np.flatnonzero(b > a)
+    if not len(has):
+        return out
+    lat, lon = _lonlat(np.array([ox + box[0] - pad - 2.0, ox + box[2] + pad + 2.0]),
+                       np.array([oy + box[1] - pad - 2.0, oy + box[3] + pad + 2.0]))
+    at = a[has]                             # (the features' points lie one after another: each run ends at the next's)
+    lo, hi = np.minimum.reduceat(ll, at, axis=0), np.maximum.reduceat(ll, at, axis=0)
+    out[has] = ~((hi[:, 0] < lon[0]) | (lo[:, 0] > lon[1]) | (hi[:, 1] < lat[1]) | (lo[:, 1] > lat[0]))
+    return out
+
+
 def _cells_of(cx, cy):
     """The distinct (cx, cy) of the points, sorted by cx then cy (np.unique's order). A terrain block's ~260k
     points lie in a few cells: their range is walked (np.unique(axis=0) sorted every point: ~0.8 s a 9-tile
@@ -1839,7 +1862,7 @@ class SeaCarver:
         import roads as roadsmod
         line = np.zeros((n, n), bool)
         for f in roads:
-            for i in np.flatnonzero(f.kind == 2):
+            for i in np.flatnonzero((f.kind == 2) & _in_reach(f, ox, oy, box, 8)):
                 pts = [r for part in f.parts(i) for r in part]
                 if not pts:
                     continue
@@ -1870,7 +1893,7 @@ class SeaCarver:
         if roofs is None:
             return None
         for f in builds:
-            for i in np.flatnonzero(f.kind == 3):
+            for i in np.flatnonzero((f.kind == 3) & _in_reach(f, ox, oy, box, 0)):
                 ring = f.parts(i)[0][0]
                 mx, my = _merc(ring[:, 1], ring[:, 0])
                 if (mx.max() - ox < box[0] or mx.min() - ox > box[2] or my.max() - oy < box[1]
