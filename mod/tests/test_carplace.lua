@@ -167,9 +167,10 @@ run(C.WAIT_S + 2, 6, v); T.check(not C.pending() and #puts == 0, 'the world neve
 -- a first visit whose houses and roads took minutes (Washington, 2026-12-27)
 fresh(); run(1, nil); v = car(-3.7, 0); C.spawned(7); run(400, 7, v); T.check(C.pending(), 'minutes of loading: still waiting')
 ready = true; run(3, 7, v); T.check(#puts == 1, '... something solid in the car: set in the lane')
-fresh(); run(1, nil); v = car(1.8, 0); C.spawned(7); run(400, 7, v); ready = true; run(3, 7, v)
-T.check(#puts == 0 and not C.pending(), '... free on the road, only the wrong way round: not touched so late')
-fresh(); run(1, nil); v = car(1.8, 0); C.spawned(7); run(20, 7, v); ready = true; run(3, 7, v)
+local function across() local c = car(0, 0); function c:getDirectionVector() return { x = 1, y = 0, z = 0 } end; return c end
+fresh(); run(1, nil); v = across(); C.spawned(7); run(400, 7, v); ready = true; run(3, 7, v)
+T.check(#puts == 0 and not C.pending(), '... only across the road, free: not touched so late')
+fresh(); run(1, nil); v = across(); C.spawned(7); run(20, 7, v); ready = true; run(3, 7, v)
 T.check(#puts == 1, '... within FRESH_S: turned')
 fresh(); run(1, nil); v = car(-3.7, 0); C.spawned(7); run(2, 7, v); v.x = 500; run(1, 7, v, 2); T.check(C.pending(), "a rebase's shift is not driving")
 T.done('test_carplace')
