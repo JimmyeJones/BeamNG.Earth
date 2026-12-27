@@ -37,6 +37,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- The game no longer stops for about half a second (at worst almost 4 seconds) roughly once a minute: the mod asked Windows about the graphics cards for its performance log, and the game waited for the answer. In BeamMP sessions the mod also no longer writes a status file every 5 seconds, a step in which the game sometimes stopped for up to 4 seconds.
 - A ramp or one-way carriageway that begins beside the end of a two-way road no longer presses a flat step into that road (VA 40 by Rocky Mount: 5 %, flat, then 8 % at the junction; now a steady climb).
 - A car held in place while the ground under it loads is no longer bent by the hold (a parked second car, or your own in multiplayer, picked up damage while standing still).
 - In deserts, the ground on top of underpass portals and behind retaining walls is sand, no longer a strip of green grass.

@@ -570,4 +570,26 @@ do
   package.loaded['beamngEarth/wetlook'], package.loaded['beamngEarth/wetstate'] = wl0, ws0
   beamngEarth_weather, TriggerServerEvent, jsonDecode, jsonEncode = wx0, ev0, dec0, enc0
 end
+-- the status every STATUS_S: a log line, its time apart in the frame's marks; no file written on the game's thread and
+-- nothing gathered for one (bug 127: 0.2-3.7 s in one frame), except in a -bngetest run
+do
+  local w0, l0, sky0, a0 = jsonWriteFile, log, beamngEarth_sky, Engine
+  local wrote, asked, status, marked = 0, 0, 0, {}
+  jsonWriteFile = function(path) if path == ms.STATUS_FILE then wrote = wrote + 1 end return true end
+  beamngEarth_sky = { status = function() asked = asked + 1; return {} end }
+  log = function(_, _, text) if tostring(text):find('BeamMP status:', 1, true) then status = status + 1 end end
+  ms.setMark(function(name, t) marked[name] = true; return t end, function() return 1 end)
+  for _ = 1, 3 do ms.update(ms.STATUS_S, anchor, { x = 100, y = 0, z = 0 }) end
+  T.check(status == 3 and wrote == 0 and asked == 0, 'an ordinary session: the log line, no file: '
+    .. status .. ' lines, ' .. wrote .. ' files')
+  T.check(marked['mp:statusLog'] and marked['mp:status'] and not marked['mp:statusFile'], 'the log line timed on its own')
+  ms.setMark(nil, nil)
+  Engine = { getStartingArgs = function() return { '-bngetest', 'status' } end }
+  package.loaded['beamngEarth/mpsession'] = nil
+  local mt = require('beamngEarth/mpsession')
+  package.loaded['beamngEarth/mpsession'] = ms
+  mt.update(mt.STATUS_S, anchor, { x = 100, y = 0, z = 0 })
+  T.check(wrote == 1 and asked == 1, 'a -bngetest run: the file too: ' .. wrote)
+  jsonWriteFile, log, beamngEarth_sky, Engine = w0, l0, sky0, a0
+end
 T.done('test_mpsession')

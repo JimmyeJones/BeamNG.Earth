@@ -3523,8 +3523,8 @@ local function perfContext()
   c.doing = table.concat(d, ', ')
   c.extra = string.format('Lua %.0f MB%s%s', collectgarbage('count') / 1024,
     st.terrainLatency and string.format(', last block %.1fs', st.terrainLatency) or '', M._alloc.text())
-  -- (the game's RAM, the video memory and what spilled, object counts: memstat.lua, sampled at most every 30 s)
-  local okM, mt = pcall(require('beamngEarth/memstat').text, st.clock)
+  -- (the game's RAM, the video memory, far tile counts: memstat.lua's last sample, taken by its step in perfFrame)
+  local okM, mt = pcall(require('beamngEarth/memstat').text)
   if okM and mt ~= '' then c.extra = c.extra .. ' | ' .. mt end
   return c
 end
@@ -3683,6 +3683,7 @@ function M._psum.frame(ms, hrec)
   if summary then net.send({ type = 'perf_summary', summary = summary }) end
 end
 local function perfFrame(ms, hrec)
+  pcall(require('beamngEarth/memstat').step, st.clock)      -- (at most one short engine call a frame)
   local lines = perflog.frame(ms, st.clock, perfContext, hrec, marks, perfEngine)
   pcall(M._psum.frame, ms, hrec)
   if not net.isConnected() then

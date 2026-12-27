@@ -51,7 +51,7 @@ M.FLOAT_IN_M = 96
 M.DAMAGE_STEP = 50          -- (the game's damage figure, map.objects[id].damage)
 M.DAMAGE_SETTLE_S = 2
 M.DAMAGE_NEAR_M = 2000      -- a player this near sees our cars' damage (sendDamage)
-M.STATUS_S = 5              -- the session's state to the log and STATUS_FILE this often
+M.STATUS_S = 5              -- the session's state to the log (in a -bngetest run to STATUS_FILE too) this often
 M.STATUS_FILE = '/temp/beamngEarth/mpsession_status.json'
 -- (shared world building, commented out 2026-10-27 (off since 2026-10-23; the user: not coming back for a while))
 -- M.CONFIG_WAIT_S = 10        -- the server's settings waited for this long before sharing without them (an older plugin
@@ -981,6 +981,93 @@ local markFn, markClock = nil, nil
 function M.setMark(fn, clockFn) markFn, markClock = fn, clockFn end
 local function mk(name, t) if markFn and t then return markFn(name, t) end return t end
 
+-- A -bngetest run's state as a file too (the game's log reaches the disk late; BeamMP turns the game's MCP off in a
+-- session), for reading beside it. Only there: gathering and writing it on the game's thread every STATUS_S held frames
+-- of ordinary sessions for 0.2-3.7 s (bug 127, 2026-12-26: which of the two was not timed then), and nothing reads it
+-- there. A slow one names its part in the log.
+M.STATUS_SLOW_MS = 20
+function M._statusFile(anchor, player, farcars)
+  local sw = require('beamngEarth/stopwatch').new()
+  local hidden = 0
+  for _ in pairs(deactivated) do hidden = hidden + 1 end
+  local remote = nil
+  local own = nil
+  if next(test) then
+    local v = getPlayerVehicle and getPlayerVehicle(0)
+    if v then
+      local gid = v:getId()
+      v:queueLuaCommand(string.format(COUNT, gid))
+      own = { broken = brokenOf[gid], deformed = deformedOf[gid], damage = rawget(_G, 'map') and map.objects[gid] and map.objects[gid].damage,
+        sent = sentDamage[gid] }
+      if anchor then
+        local q = v:getPosition()
+        own.lat, own.lon = anchor:worldToGeodetic(q.x, q.y, q.z)
+      end
+    end
+    remote = {}
+    for gid in pairs(remoteOwners()) do
+      local o = vehicle(gid)
+      if o then o:queueLuaCommand(string.format(COUNT, gid)) end
+      local r = { broken = brokenOf[gid], deformed = deformedOf[gid], hidden = deactivated[gid] == true }
+      if o and anchor then        -- (where it stands here, as latitude / longitude: the conversion's check)
+        local q = o:getPosition()
+        r.lat, r.lon = anchor:worldToGeodetic(q.x, q.y, q.z)
+        -- (its height over our ground: a car that looks to float; floating: off our block on purpose)
+        r.z = q.z
+        r.gz = be and be.getSurfaceHeightBelow and be:getSurfaceHeightBelow(vec3(q.x, q.y, q.z + 2)) or nil
+        r.float = floating[gid] == true
+      end
+      remote[tostring(gid)] = r
+    end
+  end
+  local perf = nil
+  if test.perf then
+    local pm = rawget(_G, 'beamngEarth_perfmon')
+    if not pm and extensions and extensions.load then extensions.load('beamngEarth_perfmon') end
+    pm = rawget(_G, 'beamngEarth_perfmon')
+    local ok, snap = pcall(function() return pm and pm.snapshot() end)
+    if ok and type(snap) == 'table' then
+      perf = { frames = snap.frames, fps = snap.fps, p50 = snap.p50, p99 = snap.p99, maxMs = snap.maxMs,
+        over33 = snap.over33, over50 = snap.over50, over100 = snap.over100 }
+      local gov = require('beamngEarth/governor')
+      if next(gov.slow) then perf.slow, gov.slow = gov.slow, {} end     -- (the slow frames since the last)
+    end
+  end
+  -- (the terrain block where it stands and the far field's box for it: the two should agree)
+  local blk = nil
+  local tb = scenetree and scenetree.findObject and scenetree.findObject('bngEarthTerrain')
+  local ff = package.loaded['beamngEarth/farfield']
+  local cb = ff and ff.coverBlock and ff.coverBlock()
+  if tb or cb then
+    local tp = tb and tb:getPosition()
+    blk = { tx = tp and tp.x, ty = tp and tp.y, tz = tp and tp.z, cx0 = cb and cb.x0, cy0 = cb and cb.y0,
+      cx1 = cb and cb.x1, cy1 = cb and cb.y1, near = ff and ff.nearVisual and ff.nearVisual() }
+    local ok, fs = pcall(function() return ff and ff.stats() end)
+    if ok and type(fs) == 'table' then
+      blk.partial, blk.partialSink, blk.partialLevel, blk.over = fs.partial, fs.partialSink, fs.partialLevel, fs.overBlock
+    end
+  end
+  -- (the real time and weather in the session: the sky's and weather's own state)
+  local skyNow, wxNow = nil, nil
+  local sk, wx = rawget(_G, 'beamngEarth_sky'), rawget(_G, 'beamngEarth_weather')
+  if sk and sk.status then local okS, v = pcall(sk.status) if okS then skyNow = v; v.manualBy = sk.manualBy end end
+  if wx and wx.getMode then
+    local okW, m = pcall(wx.getMode)
+    local okL, line = pcall(function() return wx.statusLine and wx.statusLine() end)
+    wxNow = { mode = okW and m or nil, line = okL and line or nil, manualBy = wx.manualBy }
+  end
+  local gathered = sw()
+  pcall(jsonWriteFile, M.STATUS_FILE, { t = os.time(), block = blk, sky = skyNow, weather = wxNow, anchor = anchor and M.key(anchor.lat, anchor.lon) or nil,
+    perf = perf, switch = next(switchLog) and switchLog or nil, away = next(awayLog) and awayLog or nil,
+    anchors = anchors, stats = stats, hidden = hidden, farcars = farcars, remote = remote, own = own, player = player and { x = player.x,
+    y = player.y, z = player.z, camera = player.camera } or nil }, true)
+  local total = sw()
+  if total > M.STATUS_SLOW_MS then
+    log('I', 'beamngEarth', string.format('BeamMP test: the status file took %.1f ms (gathering %.1f ms, writing %.1f ms)',
+      total, gathered, total - gathered))
+  end
+end
+
 function M.update(dt, anchor, player)
   local t = markClock and markClock()
   if not handlers and rawget(_G, 'AddEventHandler') then
@@ -1018,79 +1105,8 @@ function M.update(dt, anchor, player)
       .. 'poses %d, far cars kept %d (edits %d, spawned on coming near %d), %s', anchor and M.key(anchor.lat, anchor.lon)
       or 'none', n, stats.anchors, stats.go, stats.poses, farcars and farcars.kept or -1, farcars and farcars.keptEdits
       or -1, farcars and farcars.released or -1, mpanchor.status()))
-    -- the same as a file (the game's log reaches the disk late; BeamMP turns the game's MCP off in a session)
-    local hidden = 0
-    for _ in pairs(deactivated) do hidden = hidden + 1 end
-    local remote = nil
-    local own = nil
-    if next(test) then
-      local v = getPlayerVehicle and getPlayerVehicle(0)
-      if v then
-        local gid = v:getId()
-        v:queueLuaCommand(string.format(COUNT, gid))
-        own = { broken = brokenOf[gid], deformed = deformedOf[gid], damage = rawget(_G, 'map') and map.objects[gid] and map.objects[gid].damage,
-          sent = sentDamage[gid] }
-        if anchor then
-          local q = v:getPosition()
-          own.lat, own.lon = anchor:worldToGeodetic(q.x, q.y, q.z)
-        end
-      end
-      remote = {}
-      for gid in pairs(remoteOwners()) do
-        local o = vehicle(gid)
-        if o then o:queueLuaCommand(string.format(COUNT, gid)) end
-        local r = { broken = brokenOf[gid], deformed = deformedOf[gid], hidden = deactivated[gid] == true }
-        if o and anchor then        -- (where it stands here, as latitude / longitude: the conversion's check)
-          local q = o:getPosition()
-          r.lat, r.lon = anchor:worldToGeodetic(q.x, q.y, q.z)
-          -- (its height over our ground: a car that looks to float; floating: off our block on purpose)
-          r.z = q.z
-          r.gz = be and be.getSurfaceHeightBelow and be:getSurfaceHeightBelow(vec3(q.x, q.y, q.z + 2)) or nil
-          r.float = floating[gid] == true
-        end
-        remote[tostring(gid)] = r
-      end
-    end
-    local perf = nil
-    if test.perf then
-      local pm = rawget(_G, 'beamngEarth_perfmon')
-      if not pm and extensions and extensions.load then extensions.load('beamngEarth_perfmon') end
-      pm = rawget(_G, 'beamngEarth_perfmon')
-      local ok, snap = pcall(function() return pm and pm.snapshot() end)
-      if ok and type(snap) == 'table' then
-        perf = { frames = snap.frames, fps = snap.fps, p50 = snap.p50, p99 = snap.p99, maxMs = snap.maxMs,
-          over33 = snap.over33, over50 = snap.over50, over100 = snap.over100 }
-        local gov = require('beamngEarth/governor')
-        if next(gov.slow) then perf.slow, gov.slow = gov.slow, {} end     -- (the slow frames since the last)
-      end
-    end
-    -- (the terrain block where it stands and the far field's box for it: the two should agree)
-    local blk = nil
-    local tb = scenetree and scenetree.findObject and scenetree.findObject('bngEarthTerrain')
-    local ff = package.loaded['beamngEarth/farfield']
-    local cb = ff and ff.coverBlock and ff.coverBlock()
-    if tb or cb then
-      local tp = tb and tb:getPosition()
-      blk = { tx = tp and tp.x, ty = tp and tp.y, tz = tp and tp.z, cx0 = cb and cb.x0, cy0 = cb and cb.y0,
-        cx1 = cb and cb.x1, cy1 = cb and cb.y1, near = ff and ff.nearVisual and ff.nearVisual() }
-      local ok, fs = pcall(function() return ff and ff.stats() end)
-      if ok and type(fs) == 'table' then
-        blk.partial, blk.partialSink, blk.partialLevel, blk.over = fs.partial, fs.partialSink, fs.partialLevel, fs.overBlock
-      end
-    end
-    -- (the real time and weather in the session: the sky's and weather's own state)
-    local skyNow, wxNow = nil, nil
-    local sk, wx = rawget(_G, 'beamngEarth_sky'), rawget(_G, 'beamngEarth_weather')
-    if sk and sk.status then local okS, v = pcall(sk.status) if okS then skyNow = v; v.manualBy = sk.manualBy end end
-    if wx and wx.getMode then
-      local okW, m = pcall(wx.getMode)
-      local okL, line = pcall(function() return wx.statusLine and wx.statusLine() end)
-      wxNow = { mode = okW and m or nil, line = okL and line or nil, manualBy = wx.manualBy }
-    end
-    pcall(jsonWriteFile, M.STATUS_FILE, { t = os.time(), block = blk, sky = skyNow, weather = wxNow, anchor = anchor and M.key(anchor.lat, anchor.lon) or nil,
-      perf = perf, switch = next(switchLog) and switchLog or nil, away = next(awayLog) and awayLog or nil,
-      anchors = anchors, stats = stats, hidden = hidden, farcars = farcars, remote = remote, own = own, player = player and { x = player.x,
-      y = player.y, z = player.z, camera = player.camera } or nil }, true)
+    t = mk('mp:statusLog', t)
+    if next(test) then M._statusFile(anchor, player, farcars); t = mk('mp:statusFile', t) end
   end
   t = mk('mp:status', t)
   -- (shared world building, commented out 2026-10-27 (off since 2026-10-23; the user: not coming back for a while))

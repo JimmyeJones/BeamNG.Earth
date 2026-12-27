@@ -503,7 +503,8 @@ T.check(kept ~= nil and S.objects[kept] ~= nil, 'lossy anchor: its far_remove is
 held = farfield.heldAnchors()
 T.check(#held == 1 and held[1] == 2, 'heldAnchors: kept old tiles hold anchor 2')
 farfield.onDone({ type = 'far_done', anchorId = 3, count = 0 })
-do local b, s = farfield.brief(), farfield.stats(); T.check(b.queued == s.queued and b.done == s.done and b.done, 'farfield.brief() after far_done') end
+do local b, s = farfield.brief(), farfield.stats(); T.check(b.queued == s.queued and b.done == s.done and b.done and b.old == s.old and b.deleting == s.deleting
+  and b.materials == s.materials and farfield.brief(true).live == s.live, 'farfield.brief() after far_done') end
 step(free, camNorth, 40)
 T.check(S.objects[kept] == nil and farfield.stats().old == 0, 'lossy anchor tiles deleted after far_done')
 

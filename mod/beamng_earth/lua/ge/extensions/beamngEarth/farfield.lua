@@ -2465,7 +2465,8 @@ function M.brief(withLive)
     n = 0
     for _ in pairs(live) do n = n + 1 end
   end
-  return { queued = nQueued, done = doneReceived, live = n }
+  return { queued = nQueued, done = doneReceived, live = n, old = oldCount, deleting = #doomed,
+    materials = satmat.count() }
 end
 
 -- Every tile instance with an object (pending, live and previous anchors'; not the delete queue).
