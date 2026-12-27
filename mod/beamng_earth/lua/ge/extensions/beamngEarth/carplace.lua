@@ -17,7 +17,9 @@
 -- spawned / update.
 local M = {}
 
-M.WAIT_S = 90           -- s at most for the tiles and the graph; then the car stays where it is
+M.WAIT_S = 900          -- s at most for the tiles and the graph; then the car stays where it is (90 s until
+                        -- 2026-12-27: a first visit to Washington took 8 minutes, its houses came round the car after)
+M.FRESH_S = 90          -- s after which only a car something solid stands in is moved, none for the road's sake
 M.EVERY_S = 0.25
 M.SETTLE_S = 0.5        -- s the car stands before it is judged (just set down, it drops onto its springs)
 M.MOVED_M = 3.0         -- m from where it was put: the player drives it
@@ -224,7 +226,7 @@ function M.update(dt, c, env, place)
   if clock - req.since < M.SETTLE_S or not c.ready(mid.x, mid.y) then return nil end
   local L = math.sqrt(dir.x * dir.x + dir.y * dir.y)
   if L < 1e-3 then req = nil; return nil end
-  local fresh = req.fresh
+  local fresh = req.fresh and clock - req.t <= M.FRESH_S
   req = nil
   local spot, what = M.decide(mid.x, mid.y, mid.z - math.abs(half.z), dir.x / L, dir.y / L, math.abs(half.x),
     math.abs(half.y), fresh, env())
