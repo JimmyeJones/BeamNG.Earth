@@ -2206,20 +2206,37 @@ class StillHere:
 class _abandon_check:
     """While a job of anchor aid runs: its waits for other processes' road plans (xproc.once) and its stages
     (_stage_clock's mark) raise pools.Abandoned once a teleport leaves aid (the user, 2026-11-11: "stop generating
-    the old city"; a running graded first block and road tiles of the city left took 22-27 s more of the workers)."""
+    the old city"; a running graded first block and road tiles of the city left took 22-27 s more of the workers).
+
+    Once it said so the job's result is never used, whatever took the exception on the way: a step that goes on without
+    what failed ("no holes rather than no block") took it for a fault, and a block given up for a more urgent one came
+    out whole but for its tunnel's opening: a wall of ground across I-64 at the Hampton Roads tunnel, hit at 90 mph
+    (2026-12-27). Nor is what the job makes from then on kept for later (revisit.fault)."""
 
     def __init__(self, out_dir, aid, block=None):
         self.out_dir, self.aid, self.block = out_dir, aid, block    # (block: a terrain block's (cx, cy), unwanted())
+        self.told = False
         _ABANDON_DIR[0] = out_dir
 
     def __enter__(self):
         # (StillHere: only once the player has left the place, earthd.Server._write_abandoned's -id)
         aid = -self.aid if getattr(_HERE, "on", False) else self.aid
-        xproc.set_cancel(lambda: abandoned(self.out_dir, aid) or (
-            self.block is not None and unwanted(self.out_dir, self.aid, self.block)))
+
+        def check():
+            if abandoned(self.out_dir, aid) or (
+                    self.block is not None and unwanted(self.out_dir, self.aid, self.block)):
+                import revisit
+                self.told = True
+                revisit.fault()
+                return True
+            return False
+        xproc.set_cancel(check)
 
     def __exit__(self, *exc):
         xproc.set_cancel(None)
+        if self.told and (not exc or exc[0] is None):
+            import pools
+            raise pools.Abandoned()
         return False
 
 
@@ -4476,8 +4493,8 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
         return out
     finally:
         workspace.close()
-        chk.__exit__()
         watch.cancel()
+        chk.__exit__()              # (last: it raises where the job was told to stop and went on)
 
 
 TOWNS_MARGIN_M = 400.0      # m around a road tile whose communes its town signs read (a road's state is read along it)

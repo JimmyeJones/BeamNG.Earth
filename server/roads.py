@@ -16420,6 +16420,7 @@ def _block_ground_cut(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
 
 
 def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
+    import pools
     try:
         keys = mapcells.cells_for_frame_box(frame, box)
         cells = []
@@ -16435,6 +16436,8 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
         return arch_raise(parts, tunnels.heights, np.asarray(e), np.asarray(n),
                           np.asarray(z, np.float64).ravel(), getattr(tunnels, "mouths", None),
                           _subsea_of(tunnels) if MOUTH_HANDOVER else None).reshape(np.shape(z))
+    except pools.Abandoned:
+        raise
     except Exception as ex:         # no raise rather than no block (a network error quietly; a bug where it shows)
         (log.debug if isinstance(ex, OSError) else log.warning)("arch raise: %s: %s", type(ex).__name__, ex)
         import revisit
@@ -16454,12 +16457,15 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
     """tunnel_hole_mask for a terrain block being built (heightmap.generate's keep: lat, lon, u), its tunnels from
     the map cells under it (cell_fn(key) -> roads Features) through the anchor's TunnelProfiles. rail_parts: box ->
     railways.tunnel_hole_parts, the railway tunnels' portals cut as well (BNE_RAIL_TUNNELS)."""
+    import pools
     lat, lon, u = keep["lat"], keep["lon"], keep["u"]
     keys = mapcells.cells_for_points(lat, lon)
     cells = []
     for k in keys:
         try:
             cells.append(cell_fn(k))
+        except pools.Abandoned:     # (the block is given up: not a block without its openings)
+            raise
         except Exception as e:      # a cell not at hand (offline, a network error): no tunnels from it this time
             log.debug("tunnel holes: cell %s: %s: %s", k, type(e).__name__, e)
             cells.append(None)
@@ -16469,10 +16475,14 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
     if rail_parts is not None:
         try:
             rail = rail_parts(box)
+        except pools.Abandoned:
+            raise
         except Exception as e:      # no railway tunnels' holes rather than no block
             log.warning("rail tunnel holes: %s: %s", type(e).__name__, e)
     try:
         parts = tunnels.parts(cells, box)
+    except pools.Abandoned:
+        raise
     except Exception as e:          # a chain's other cells not at hand (offline): no holes this time
         (log.debug if isinstance(e, OSError) else log.warning)("tunnel holes: %s: %s", type(e).__name__, e)
         parts = []

@@ -223,8 +223,9 @@ class NeedTest(unittest.TestCase):
             self.assertTrue(blockworker.unwanted(d, A, BEHIND))
             self.assertFalse(blockworker.unwanted(d, A, NEEDED) or blockworker.unwanted(d, 8, (0.0, 0.0)))
             import xproc
-            with blockworker._abandon_check(d, A, BEHIND):
-                self.assertRaises(poolsmod.Abandoned, xproc.check_cancel)
+            with self.assertRaises(poolsmod.Abandoned, msg="nor is its result used where a step took the exception"):
+                with blockworker._abandon_check(d, A, BEHIND):
+                    self.assertRaises(poolsmod.Abandoned, xproc.check_cancel)
             with blockworker._abandon_check(d, A, NEEDED):
                 xproc.check_cancel()
             c.pending_answered = True
