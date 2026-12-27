@@ -315,11 +315,12 @@ class AbandonedWriterTest(unittest.TestCase):
             r.join()
             self.assertEqual(bad, [], "never a part of the file")
             with open(path, encoding="utf-8") as f:
-                self.assertEqual(len(json.load(f)), 1200, "every anchor in the end")
+                got = json.load(f)
+            self.assertEqual(len({a for a in got if a >= 0}), 1200, "every anchor in the end")
             self.assertEqual([n for n in os.listdir(d) if n.endswith(".tmp")], [], "no temporary file left")
             earthd.Server.set_abandoned(s, remove=[0, 1000])
             with open(path, encoding="utf-8") as f:
-                self.assertEqual(len(json.load(f)), 1198)
+                self.assertEqual(len({a for a in json.load(f) if a > 0}), 1198)
 
 
 class AbandonedPublicationTest(unittest.TestCase):
@@ -350,13 +351,14 @@ class AbandonedPublicationTest(unittest.TestCase):
             while time.time() - t0 < 5:
                 try:
                     with open(path, encoding="utf-8") as f:
-                        if json.load(f) == [1, 2]:
+                        if json.load(f) == [-2, -1, 1, 2]:
                             break
                 except (OSError, ValueError):
                     pass
                 time.sleep(0.01)
             with open(path, encoding="utf-8") as f:
-                self.assertEqual(json.load(f), [1, 2], "every anchor, once the reader let go")
+                # (-id: nobody is on it either, blockworker.StillHere)
+                self.assertEqual(json.load(f), [-2, -1, 1, 2], "every anchor, once the reader let go")
             self.assertEqual(left["n"], 0)
             while s.__dict__.get("_abandon_retrying") and time.time() - t0 < 5:
                 time.sleep(0.01)

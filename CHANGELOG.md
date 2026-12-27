@@ -37,6 +37,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Places you had already visited were built again from nothing each time while the US road inventory (lane counts, geo.dot.gov) was out: no ground, road plan or road tile made in the US was kept. They are kept now; lane counts the outage left out come at the next start after the service is back.
+- After a teleport to a place never visited before, the first rough ground no longer waits for the neighbouring areas' map and elevation data. One such piece took almost 18 minutes in a play session, and the jumps after it waited behind it.
+- Pressing Go twice, or teleporting within the same area, no longer has the ground and roads around you refused for up to two minutes.
 - A ramp or one-way carriageway that begins beside the end of a two-way road no longer presses a flat step into that road (VA 40 by Rocky Mount: 5 %, flat, then 8 % at the junction; now a steady climb).
 - A car held in place while the ground under it loads is no longer bent by the hold (a parked second car, or your own in multiplayer, picked up damage while standing still).
 - In deserts, the ground on top of underpass portals and behind retaining walls is sand, no longer a strip of green grass.

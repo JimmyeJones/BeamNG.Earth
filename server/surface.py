@@ -262,6 +262,8 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
     tapers' bridge specs held a cold Bozeman stand-in 16.5 s). Pure (a new array)."""
     import europewalks
 
+    if quick:               # (nothing of it waits for a neighbour cell or the lidar)
+        feats_list = [roadsmod.standin_layer(f) for f in feats_list]
     european = europewalks.enabled()
     h, w = idx.shape
     grid = grid_affine(lat, lon)
@@ -2364,17 +2366,18 @@ class Surface:
                 out.append(f)
         return out
 
-    def aprons(self, lat, lon):
+    def aprons(self, lat, lon, made_only=False):
         """The unmapped lots round businesses and along aisles (aprons.py) of the cells around the points, for the
         ground's painters, after the mapped ones: ([Features], until, short): until (unix s, or None) when a source
         that failed was done without. Never waits: a cell whose layers are on their way is left out (revisit.fault).
         short: None, or when something was left out or done without (a block is painted again once it is here:
-        earthd.Connection.roads_refresh) the layers done without (aprons.without)."""
+        earthd.Connection.roads_refresh) the layers done without (aprons.without). made_only (a stand-in block): only
+        those made before, none worked out here (8 s of CPU for a cell of Baltimore, the player waiting)."""
         out, until, short = [], None, None
         if not aprons.ON:
             return out, until, short
         for key in mapcells.cells_for_points(np.asarray(lat, np.float64), np.asarray(lon, np.float64)):
-            got, ends = aprons.cell_aprons(self.md, key)
+            got, ends = (aprons.made_aprons if made_only else aprons.cell_aprons)(self.md, key)
             if got is None:
                 revisit.fault()         # (left out: nothing built now is kept)
                 short = short or []

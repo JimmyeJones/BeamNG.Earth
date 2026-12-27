@@ -128,7 +128,9 @@ def post_for(frame, surface, cx, cy, size, stages=None):
     def post(u, keep):
         t0 = time.perf_counter()
         try:
+            import roads as roadsmod
             feats, _ = surface.roads(keep["lat"], keep["lon"])
+            feats = [roadsmod.standin_layer(f) for f in feats]      # (never waits: a stand-in block's)
             cor = corridors(frame, feats, surface.urban, keep["lat"], keep["lon"]) if feats else None
             xs, ys = heightmap.sample_coords(cx, cy, size)
             n, dmax, joins = flatten_grid(u, xs, ys, cor) if cor is not None else (0, 0.0, 0)

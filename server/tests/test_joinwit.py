@@ -210,6 +210,7 @@ class DecodeTest(Witnessing, unittest.TestCase):
             t.fail["shards.test"] = 503
         md = mapdata.MapData(self.cache, oj.mf.fetcher(t), oj.mf.RELEASE)
         self.addCleanup(md.close)
+        md.hpms = None              # (this transport has no lane counts service: an outage, a stand-in layer)
         md.station_tags = None
         md.rail_tags = RailShard(rail_shard(), via="weekly", built="RT1")
         md.lane_tags = TagsShard(lane_shard(), via="cip")

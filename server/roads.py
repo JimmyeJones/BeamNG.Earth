@@ -2684,6 +2684,23 @@ def ground_parts(feats, i):
     return _parts_by_level(feats, i, "ground")
 
 
+def standin_layer(feats):
+    """A copy of roads layer feats for a stand-in block (blockworker.build provisional: its L0 roads and road paint),
+    made once and kept on feats: the same map arrays with none of the hooks a decoded cell carries (mapdata's
+    _bnge_cell, _bnge_gradesep, _bnge_neighbours ...), so its widths and ranges are the map's own tags', and nothing
+    asked of it waits for the neighbour cells, their downloads or the lidar. Those were read from five places
+    (road_specs, ground_parts, joints, bridge_specs, the lidar's gaps): a teleport to Baltimore (39.27, -76.56,
+    2026-12-26) had its first block's road paint wait 1011 s. The graded block reads feats itself."""
+    if feats is None:
+        return None
+    got = feats.__dict__.get("_standin_layer")
+    if got is None:
+        import dataclasses
+        got = feats.__dict__["_standin_layer"] = dataclasses.replace(feats)
+        got.__dict__["_standin_layer"] = got
+    return got
+
+
 def quick_ground_parts(feats, i):
     """ground_parts by the map's own bridge / tunnel tags alone (tag_level_ranges: no grade separation inferred, no
     lidar asked; kept on feats apart from ground_parts'): a stand-in block's road paint (blockworker.build provisional;

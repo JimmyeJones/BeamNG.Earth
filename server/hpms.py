@@ -17,9 +17,12 @@ two-way streets it gives four lanes, OSM says three or more for 85 %. An odd cou
 the extra lane is not in the data: half of them are mapped with two) is not taken.
 
 Fail safe: a block's rows that cannot be read make the roads as before, in a build that is not kept (the fetcher's
-revisit.fault); after DOWN_AFTER failures in a row none of the server's processes asks for DOWN_S (DOWN_FILE) and the roads are as
-before, kept only that long (revisit.expires: an afternoon's outage of the service on 2026-12-26 had left Pell Avenue
-with two lanes for good). Then one of them asks for one block, beside the builds (_probe), and the service stays left
+revisit.fault); after DOWN_AFTER failures in a row none of the server's processes asks for DOWN_S (DOWN_FILE), and the
+outage is settled for the run's life (outage): the roads take the blocks on the disk and are otherwise as before,
+and what is made of them is kept, under keys of its own (identity, in MapData.versions()["hpms"]), so nothing of it is
+used once the service is back (Pell Avenue had kept two lanes for good) and nothing is made twice meanwhile: marked
+short or kept DOWN_S only, every US road layer was a stand-in, and no plan, block or road tile made of one was kept
+(2026-12-26: 186 plans of 13 cells, 289 builds of 91 road tiles, in one evening of an outage). Then one of them asks for one block, beside the builds (_probe), and the service stays left
 alone until that has an answer: all of them asked again every DOWN_S, 23 requests of 10 s in the same outage, each
 layer waiting its WAIT_S, and a teleport's road plans took 22-27 s longer.
 BNE_HPMS=off: none.
@@ -67,6 +70,7 @@ DOWN_AFTER = 3
 DOWN_S = 600.0
 DOWN_FILE = "down.txt"          # (beside the blocks: its time is when a process found the service down)
 DOWN_OLD_S = 3600.0             # s: an outage this old (the server was not running, or not in the US) is forgotten
+OUT_FILE = "hpms_out.json"      # (in the run's session folder: the blocks an outage's roads are made with)
 LOOK_S = 5.0
 MEM_BLOCKS = 64
 WAIT_S = 4.0                    # s a roads layer waits for its blocks at most (read on; the layer is a stand-in then)
@@ -202,7 +206,7 @@ def match(pts, oneway, rows_at):
 class Source:
     """The blocks' rows: in memory (MEM_BLOCKS), under root, from the service."""
 
-    def __init__(self, raw_dir, fetcher):
+    def __init__(self, raw_dir, fetcher, session=None):
         self.root = os.path.join(raw_dir, "hpms", str(YEAR))
         self.fetcher = fetcher
         self._mem = collections.OrderedDict()
@@ -210,12 +214,16 @@ class Source:
         self._locks = [threading.Lock() for _ in range(32)]
         self._pool = None
         self._fails, self._down_until, self._looked, self._due = 0, 0.0, -1e9, False
+        self.session = session                  # (the run's folder, pagesdata.session_dir; None: this process's own)
+        self._have = self._out_id = None        # (an outage settled, outage(): the block files on the disk then)
+        self._out_looked = -1e9
         self.stats = {"fetched": 0, "bytes": 0, "failed": 0}
 
     def tiles(self, keys, kind="demand", wait=WAIT_S):
         """({block key: Rows or None}, ok) of the blocks keys, read side by side; ok False: one failed or took longer
         than wait s (it is read on, for the next to ask)."""
         out, todo = {}, {}
+        settled = self.outage()
         for k in keys:
             with self._lock:
                 if tuple(k) in self._mem:
@@ -234,10 +242,69 @@ class Source:
             except Exception as e:
                 log.debug("hpms %s: %s: %s", k, type(e).__name__, e)
                 ok = ok and self.down()
-        if self.down() and any(r is None and self.states_of(k) for k, r in out.items()):
-            import revisit          # (these roads as the map has them: kept only until the service is asked again)
-            revisit.expires(time.time() + DOWN_S)
+        if self.outage() and not settled and any(r is None and self.states_of(k) for k, r in out.items()):
+            ok = False              # (found just now: this layer is made again, under the outage's keys)
         return out, ok
+
+    def outage(self):
+        """Has this run found the service down (down(); OUT_FILE in pagesdata's session folder: the first process to
+        find it settles it for all of them, those started later too; without a session each for itself)? For the run's
+        whole life then: what it makes of the roads is made with the blocks on the disk at that time (_have) and no
+        other, also when the service is back."""
+        if self._have is not None:
+            return True
+        now = time.monotonic()
+        if self.session is not None and now - self._out_looked >= LOOK_S:
+            self._out_looked = now
+            self._settle(self._read_out())
+        if self._have is None and self.down():
+            try:
+                have = sorted(f for f in os.listdir(self.root) if f.endswith(".bin"))
+            except OSError:
+                have = []
+            if self.session is not None:
+                have = self._write_out(have)
+            self._settle(have)
+        return self._have is not None
+
+    def _settle(self, have):
+        if have is None:
+            return
+        with self._lock:
+            if self._have is None:
+                self._out_id = [VERSION, "out", zlib.crc32("\n".join(have).encode())]
+                self._have = frozenset(have)
+                log.info("hpms: %s is out: the roads made with the %d blocks on the disk, until the next start", HOST,
+                         len(have))
+
+    def _read_out(self):
+        try:
+            with open(os.path.join(self.session, OUT_FILE), encoding="utf-8") as f:
+                return [str(x) for x in json.load(f)]
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def _write_out(self, have):
+        """have as the run's, or the list another process of the run settled first."""
+        path = os.path.join(self.session, OUT_FILE)
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(have, f)
+            try:
+                os.link(tmp, path)              # (whole at once, and never over another's)
+            except FileExistsError:
+                pass
+            finally:
+                os.remove(tmp)
+        except OSError as e:
+            log.info("hpms: %s not written: %s", path, e)
+        got = self._read_out()
+        return have if got is None else got
+
+    def identity(self):
+        """What the roads' lane counts are made with, for the keys of what is made of them."""
+        return list(self._out_id) if self.outage() else VERSION
 
     def path(self, key):
         return os.path.join(self.root, f"{key.z}_{key.x}_{key.y}.bin")
@@ -323,11 +390,12 @@ class Source:
                 if k in self._mem:
                     return self._mem[k]
             sts = self.states_of(key)
-            rows = self._read(key) if sts else None
+            settled = self.outage()
+            rows = self._read(key) if sts and (not settled or os.path.basename(self.path(key)) in self._have) else None
             if sts and rows is None:
                 if self.fetcher is None:
                     return None
-                if self.down():
+                if self.down() or settled:      # (down() first: it says when a probe is due)
                     self._probe(key, sts, kind)
                     return None
                 rows = self._fetch(key, sts, kind)
@@ -398,6 +466,12 @@ class Source:
                 os.remove(tmp)
             except OSError:
                 pass
+
+
+def identity(md):
+    """The lane counts' part of md's (a MapData's) keys: its Source.identity; VERSION without one, False when off."""
+    src = getattr(md, "hpms", None)
+    return ON and (src.identity() if src is not None else VERSION)
 
 
 def _known(v):

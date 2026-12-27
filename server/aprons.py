@@ -318,6 +318,22 @@ def cell_aprons(md, key):
     return got
 
 
+def made_aprons(md, key):
+    """cell_aprons of a cell whose aprons were made before (this process's, or kept on the disk); (None, None): not
+    made yet, and not made here."""
+    if not ON or md is None:
+        return None, None
+    k = (id(md), key)
+    got = _kept(k, md)
+    if got is None and not missing(md, key):
+        feats = _load(_disk_key(md, key))
+        if feats is not None:
+            got = (feats, None)
+            with _lock:
+                _memo[k] = (feats, None, ())
+    return got if got is not None else (None, None)
+
+
 def without(md, key):
     """[[z, x, y, layer]] the kept aprons of cell key were made without (their sources failed); a block kept on disk
     with them remembers it (blockcache.py) and is not served any more once they are here."""

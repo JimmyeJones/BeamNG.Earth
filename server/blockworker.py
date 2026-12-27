@@ -1362,7 +1362,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                 idx = surfacemod.paint_natural(idx, keep["lat"], keep["lon"], land)
         lots = _s.surface.lots(keep["lat"], keep["lon"]) if hasattr(_s.surface, "lots") else None
         if hasattr(_s.surface, "aprons"):
-            more, keep["surface_until"], keep["lots_short"] = _s.surface.aprons(keep["lat"], keep["lon"])
+            more, keep["surface_until"], keep["lots_short"] = _s.surface.aprons(keep["lat"], keep["lon"],
+                **({"made_only": True} if provisional else {}))
             lots = list(lots or ()) + more
         if lots:                        # farmland under the carriageways (a field does not cover the asphalt)
             idx = surfacemod.paint_fields(idx, keep["lat"], keep["lon"], lots)
@@ -2147,6 +2148,36 @@ def _place_left(aid):
     return _ABANDON_DIR[0] is not None and abandoned(_ABANDON_DIR[0], aid)
 
 
+_HERE = threading.local()
+
+
+class StillHere:
+    """fn as a pool job a player needs where they still drive while their teleport is prepared (earthd.Server.needed_here,
+    needed_geo): not given up with the place's other work (_abandon_check), only once the player has left. Picklable
+    (fn by its name). The ground ahead was refused every 5 s for two minutes, the car held at 144 mph (2026-12-27)."""
+    __slots__ = ("fn",)
+
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __getstate__(self):
+        return self.fn
+
+    def __setstate__(self, fn):
+        self.fn = fn
+
+    @property
+    def __name__(self):
+        return getattr(self.fn, "__name__", "job")
+
+    def __call__(self, *a, **k):
+        _HERE.on = True
+        try:
+            return self.fn(*a, **k)
+        finally:
+            _HERE.on = False
+
+
 class _abandon_check:
     """While a job of anchor aid runs: its waits for other processes' road plans (xproc.once) and its stages
     (_stage_clock's mark) raise pools.Abandoned once a teleport leaves aid (the user, 2026-11-11: "stop generating
@@ -2157,7 +2188,9 @@ class _abandon_check:
         _ABANDON_DIR[0] = out_dir
 
     def __enter__(self):
-        xproc.set_cancel(lambda: abandoned(self.out_dir, self.aid))
+        # (StillHere: only once the player has left the place, earthd.Server._write_abandoned's -id)
+        aid = -self.aid if getattr(_HERE, "on", False) else self.aid
+        xproc.set_cancel(lambda: abandoned(self.out_dir, aid))
 
     def __exit__(self, *exc):
         xproc.set_cancel(None)
