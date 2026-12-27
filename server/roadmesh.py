@@ -801,7 +801,7 @@ def side_arms(decks, skip=()):
             ways = [leave(a[0]) for a in arms]
             for m in range(len(arms)):
                 for n in range(m + 1, len(arms)):
-                    if float(ways[m] @ ways[n]) > -SIDE_ARM_THROUGH_COS:
+                    if float(ways[m][0] * ways[n][0] + ways[m][1] * ways[n][1]) > -SIDE_ARM_THROUGH_COS:
                         continue
                     key = (min(arms[m][1], arms[n][1]), max(arms[m][1], arms[n][1]), *sorted((arms[m][2], arms[n][2])))
                     if best is None or key > best[0]:

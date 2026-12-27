@@ -8450,7 +8450,7 @@ def _deck_end_d(P, zz, t, ground_fn):
     # (the ground road's grade at the joint itself, not over its last DECK_END_EASE_LOOK_M: an approach ramp levels
     # off onto its abutment, and the chord read it 1.7 % where it arrived at 0.5 %, a 2.4 % break left at the joint:
     # I-695's Key Bridge approach westbound at 62 mph, #173)
-    cab = _DECK_END_TANGENT_W @ g
+    cab = dnp.matmul(_DECK_END_TANGENT_W, g[:, None])[:, 0]
     fit = cab[0] + s * (cab[1] + s * cab[2])
     # (a ramp levelling off onto its abutment turns 2-3 % over them, I-695's; a hump of the ground's own turns 12-13 %
     # within them, and its grade at the joint is no road's: Bowker's motorway decks in Boston took a 0.19 m step)
