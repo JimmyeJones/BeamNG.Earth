@@ -129,8 +129,8 @@
    },
    "bridge:aa8443a9-d3a0-4e6b-b803-41358b7e87bb": {
     "step_m": 0.0192,
-    "grade": 0.0506,
-    "lift_g": 0.5886
+    "grade": 0.0515,
+    "lift_g": 0.5369
    },
    "bridge:c657c3d8-a1aa-4fd8-999b-274de4a937b9": {
     "step_m": 0.0478,
@@ -243,9 +243,9 @@
     "lift_g": 0.4235
    },
    "bridge:e9749529-0c71-4231-8592-9c5267b8b101": {
-    "step_m": 0.011,
-    "grade": 0.0629,
-    "lift_g": 0.3322
+    "step_m": 0.0127,
+    "grade": 0.0688,
+    "lift_g": 0.3802
    },
    "ground:34c1f770-ca66-4e1c-8412-2e21eeeb0cf0": {
     "step_m": 0.3919,
@@ -487,11 +487,6 @@
  "dc_capitol_crossing_1083": {
   "steps": 40,
   "parts": {
-   "bridge:22ac75d0-7ab8-483f-811d-57e68d09e323": {
-    "step_m": 0.0168,
-    "grade": 0.0666,
-    "lift_g": 0.2207
-   },
    "ground:07c9b0e6-db11-491b-a91d-955981528c9f": {
     "step_m": 0.0111,
     "grade": 0.0592,
