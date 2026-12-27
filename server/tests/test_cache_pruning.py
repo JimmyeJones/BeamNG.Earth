@@ -876,10 +876,12 @@ class PublishTest(unittest.TestCase):
                                        create=True):
                     md._mirrored(None, "dem", lay, _arrays())
             for tag, t in got:
+                if tag == "remove" and t.endswith(".mirror.lock"):
+                    continue                    # (its own claim on the publish, given back: one process publishes)
                 self.assertRegex(os.path.basename(os.path.dirname(t)) if tag != "rmdir" else os.path.basename(t),
                                  r"\.\d+\.\d+\.\d+\.tmp$", f"{tag} {t}: only its own tmp")
                 self.assertNotEqual(tag, "rmtree")
-            self.assertEqual(threads, [], "no thread")
+            self.assertEqual([t for t in threads if t != "xproc-heartbeat"], [], "no thread but its claims' own")
             self.assertTrue((d / "ok").exists())
             self.assertEqual([n for n in os.listdir(Path(td) / "mapdata-mirror") if n.startswith(".pru")], [])
             self.assertEqual(_tmps(d), [])
