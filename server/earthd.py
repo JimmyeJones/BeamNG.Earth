@@ -3692,6 +3692,9 @@ class Server:
         if fit:                         # (the game has it short: is the ground its whole one needs there?)
             job = functools.partial(job, fit=fit)
             seen = Server.tile_ground(self, aid, [(gx, gy)]).get((gx, gy))
+        elif not st and any(k in (getattr(anchor, "short_geo", None) or ())
+                            for k in ((gx + 1, gy), (gx - 1, gy), (gx, gy + 1), (gx, gy - 1))):
+            job = functools.partial(job, edges=True)    # (beside a short tile: do their decks meet? GeoTracker._mends)
         lh, mph, buried, lamps, country, gzoom = self.geo_rules(gx, gy)
         pending = getattr(anchor, "short_geo", None)
         if pending is None:
@@ -3896,6 +3899,22 @@ class Server:
         anchor = self.anchors.get(aid)
         if anchor is not None:
             anchor.__dict__.setdefault("deck_edges", {})[key] = edges
+
+    def seam_steps(self, aid, key, shown, edges=...):
+        """{neighbour (gx, gy): m its decks lie from tile key's at their common border (blockworker.seam_step)} of the
+        road tiles shown (a set) beside key whose edges are known; edges: another build's of key, not the shown one's."""
+        known = getattr(self.anchors.get(aid), "deck_edges", None) or {}
+        mine = known.get(key) if edges is ... else edges
+        if not mine:
+            return {}
+        beside = [(key[0] + a, key[1] + b) for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        return {k: blockworker.seam_step(mine, known[k]) for k in beside if k in shown and known.get(k)}
+
+    def seam_mended(self, aid, key):
+        """Tile key was sent whole though its ground is another (GeoTracker._mends): nothing of it is short any more."""
+        short = getattr(self.anchors.get(aid), "short_geo", None)
+        if short is not None:
+            short.pop(key, None)
 
     def tile_ground(self, aid, keys):
         """{road tile key: the heights of anchor aid's block in use under it and blockworker.GROUND_FIT_PAD_M round it,

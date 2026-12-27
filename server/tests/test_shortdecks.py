@@ -83,7 +83,7 @@ class WaterFillTest(unittest.TestCase):
             def _depth(self, lines):
                 return 0.9
 
-            def _water(self, lines, nav, depth):
+            def _water(self, lines, nav, depth, **_most):
                 # one requirement every 16 m from 20 m to 85 m along the first line
                 return [(0, a, 0.0, need) for a in np.arange(20.0, 86.0, 16.0)]
         g._chains_for = lambda: Chains()
@@ -110,7 +110,7 @@ class WaterFillTest(unittest.TestCase):
             def _depth(self, lines):
                 return 0.9
 
-            def _water(self, lines, nav, depth):
+            def _water(self, lines, nav, depth, **_most):
                 out = []
                 for a in np.arange(20.0, 86.0, 16.0):
                     la, lo, _ = frame.enu_to_geodetic(np.array([15000.0 + a]), np.zeros(1), 0.0)
