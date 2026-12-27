@@ -877,6 +877,11 @@ FIRST_HELPERS = 2           # processes besides the first block's cells' own tha
                             # will ask for (blockworker.stages_first), of those still idle, one always left for others
 FIRST_FANOUT_CPUS = 8       # threads the server's processes may run on (server_threads) for plan_first to hand cells out
 WARM_SPLIT = os.environ.get("BNE_WARM_SPLIT", "on") != "off"     # (Server.warm_roads; off: both lanes plan ahead)
+AHEAD_JOBS = os.environ.get("BNGE_AHEAD_JOBS", "off") == "on"    # B of 163 (default off until a logged run supports it):
+# the ahead (warm) cells go to the plan lane as their own low-priority jobs, nearest first and capped (AheadPlanner),
+# instead of a block process's inline warm loop. The measured late cells (14:4711:6370: demanded at +38.5 s, planned
+# inline only at +73.9 s) waited for that loop; submit_low keeps a demand job from ever waiting behind them for a slot.
+AHEAD_JOBS_CAP = 3          # ahead cells kept in flight at once (nearest first); the rest wait and fill in as these finish
 PLAN_ELSEWHERE_S = 120.0    # s a cell's plans are waited for from there before they are made here after all
 # s before a provisional block's graded one is built again after its worker process died (Connection.graded_block: that
 # many tries more); the second past pools.RESPAWN_S, within which a broken pool is not made again
@@ -1331,6 +1336,72 @@ def warm_first(keys, n_own, first):
     if not up:
         return keys
     return keys[:n_own] + up + [k for k in rest if k not in up]
+
+
+def _ahead_planned(g, c):
+    """(AheadPlanner.planned) cell c = (z, x, y) already planned here, or read in, or being made by another process
+    (its claim held): left out of the ahead jobs. A cell that becomes busy only after this still single-flights,
+    because plan_cell claims when it starts and skips a cell already planned."""
+    import mapcells as _mc
+    k = _mc.CellKey(int(c[0]), int(c[1]), int(c[2]))
+    try:
+        if g.planned(k):
+            return True
+        sh = getattr(g, "shared", None)
+        return bool(sh is not None and (sh.has(k) or sh.busy(k)))
+    except Exception:
+        return False
+
+
+class AheadPlanner:
+    """B of 163 (BNGE_AHEAD_JOBS, Server.warm_roads): the ahead (warm) cells of one player planned as their own
+    low-priority jobs in the plan lane, nearest first and capped, so a cell's plan can start before the car reaches
+    it instead of waiting in a busy block process's inline warm loop. submit (SlotPool.submit_low) hands a job to a
+    worker only when a slot is free of the demand jobs, so a demand job is never held behind these for a slot; the
+    claim is taken when a job starts (plan_cell -> _cell_plans), so a cell already planned or being planned is left
+    out and a job cancelled before it starts (its cell left the warm list) never claimed, leaving no lock (#174).
+
+    No server is needed to test it: submit(cell) -> future (or None to skip) and planned(cell) -> bool are given."""
+
+    def __init__(self, submit, cap, planned=None):
+        self._submit = submit               # (z, x, y) -> future, or None when not submitted
+        self._cap = max(1, int(cap))
+        self._planned = planned or (lambda c: False)    # cell already planned or claimed -> leave it out
+        self._inflight = {}                 # (z, x, y) -> future
+
+    def update(self, ordered):
+        """ordered: this player's warm cells as (z, x, y), nearest first. Drop (cancel) the jobs whose cell has left
+        the warm list, reap the finished, then fill the free capacity with the nearest cells not already in flight or
+        planned. Called once per pose; nearest first each time, so the cap slots follow the car."""
+        want = list(ordered)
+        wset = set(want)
+        for c, f in list(self._inflight.items()):
+            if c not in wset:               # left the warm list: a job not yet started cancels (never claimed, #174)
+                self._cancel(f)
+                self._inflight.pop(c, None)
+            elif f.done():                  # finished, failed or cancelled: reap so the slot can refill
+                self._inflight.pop(c, None)
+        for c in want:
+            if len(self._inflight) >= self._cap:
+                break
+            if c in self._inflight or self._planned(c):
+                continue
+            f = self._submit(c)
+            if f is not None:
+                self._inflight[c] = f
+
+    def drop_all(self):
+        """Cancel every ahead job (the player left, or the switch is going off): started ones finish, the rest cancel."""
+        for f in list(self._inflight.values()):
+            self._cancel(f)
+        self._inflight.clear()
+
+    @staticmethod
+    def _cancel(f):
+        try:
+            f.cancel()
+        except Exception:
+            pass
 
 
 def ahead_points(x, y, vx, vy, tree=None):
@@ -1817,13 +1888,14 @@ class Server:
         # hundreds of them queued ahead of the road tiles under the car, which drove on bare ground for minutes
         # (Sinaia 2026-10-15); falls back to the road pool
         self.far_bld_pool = far_bld_pool or road_pool
-        # (BNGE_JOBTRACE / BNGE_ETA_ORDER, B of 163: the pools read a job's ETA and centre through this. job_eta is
+        # (BNGE_JOBTRACE, and the ETA-order switch of 163 A: the pools read a job's ETA and centre through this. job_eta is
         # only ever called once anchors and connections hold a player, long after here.)
         for _p in {id(p): p for p in ([bp[0] for bp in self.block_pools]
                                       + [self.road_pool, self.far_pool, self.far_bld_pool])
                    if p is not None}.values():
             if hasattr(_p, "eta_hook"):
                 _p.eta_hook = self.job_eta
+        self._ahead = {}            # (BNGE_AHEAD_JOBS, B of 163: aid -> AheadPlanner, the player's ahead-cell jobs)
         self.warm_cv = threading.Condition()
         self.warm_thread = None
         self.tile_workers = tile_workers
@@ -5236,11 +5308,24 @@ class Server:
                 if _ck not in seen:
                     seen.add(_ck)
                     jobtrace.emit("warmq", phase="push", cell=_ck, rank=_i, n=len(keys))
-        for lane, (_, q) in {id(q_): (n_, (p_, q_)) for n_, (p_, q_) in enumerate(self.block_pools)}.values():
-            try:
-                q.put_nowait((anchor.id, anchor.lat, anchor.lon, keys, split and lane == LANE_REQUEST))
-            except Exception as e:      # a full / closed queue only costs the lookahead
-                log.debug("road plans ahead: %s", e)
+        if AHEAD_JOBS and self.block_pools:     # B of 163: ahead cells as plan-lane jobs, not a block warm queue
+            lane = LANE_PREFETCH if split else LANE_REQUEST
+            pool = self.block_pools[lane][0]
+            ap = self._ahead.get(anchor.id)
+            if ap is None:
+                aid, alat, alon = anchor.id, anchor.lat, anchor.lon
+                ap = AheadPlanner(
+                    cap=AHEAD_JOBS_CAP,
+                    submit=lambda c, p=pool, i=aid, la=alat, lo=alon: p.submit_low(blockworker.plan_cell, i, la, lo, c),
+                    planned=lambda c, gr=g: _ahead_planned(gr, c))
+                self._ahead[anchor.id] = ap
+            ap.update([(k.z, k.x, k.y) for k in keys])
+        else:
+            for lane, (_, q) in {id(q_): (n_, (p_, q_)) for n_, (p_, q_) in enumerate(self.block_pools)}.values():
+                try:
+                    q.put_nowait((anchor.id, anchor.lat, anchor.lon, keys, split and lane == LANE_REQUEST))
+                except Exception as e:      # a full / closed queue only costs the lookahead
+                    log.debug("road plans ahead: %s", e)
         if self.road_pool is not None:      # road tiles plan in their processes: this one needs none ahead
             return
         with self.warm_cv:
@@ -5272,7 +5357,7 @@ class Server:
 
     def job_eta(self, fn, args):
         """(seconds until the nearest player reaches this job's cell/block, (lat, lon) of it), or None. jobtrace's
-        queue record reads it (BNGE_JOBTRACE), and the waiting queue's order will (BNGE_ETA_ORDER, B of 163).
+        queue record reads it (BNGE_JOBTRACE), and the waiting queue's order will (the ETA-order switch of 163 A).
         Recomputed at each look, never frozen: the car turns. A standing player: eta_seconds' floor, not infinity."""
         try:
             c = self._job_centre(fn, args)

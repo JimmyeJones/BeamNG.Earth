@@ -2085,7 +2085,7 @@ class SlotPool:
         self.cpu = self.slots[0].cpu
         # (earthd.Server.job_eta: (fn, args) -> (seconds until the nearest player reaches this job's cell/block,
         # (lat, lon) of it), or None. Set by the server; BNGE_JOBTRACE records it on the queue event, and
-        # BNGE_ETA_ORDER will order the waiting queue by it. None here: nothing read, order unchanged.)
+        # the ETA-order switch of 163 A will order the waiting queue by it. None here: nothing read, order unchanged.)
         self.eta_hook = None
 
     def prestart(self):

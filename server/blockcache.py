@@ -150,6 +150,9 @@ _ENV_IGNORED = frozenset({
     # (one plan folder per run across a lane-service outage: plancache._folder_versions folds the outage's hpms identity
     # to the steady one in the working plan folder's name, so a cell is planned once; kept keys keep hpms.identity(). 163/175)
     "BNGE_HPMS_ONE_FOLDER",
+    # (ahead cells planned as plan-lane jobs, nearest first, instead of a block process's inline warm loop: which
+    # process plans a cell and when, never what -- the same plan, single-flighted by the claim. 163 B)
+    "BNGE_AHEAD_JOBS",
     # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
     "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)
