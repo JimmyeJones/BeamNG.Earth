@@ -105,7 +105,9 @@ M.BUDGETS = {
 M.POLL_S = 15              -- the app is asked this often (its answer is shared per cell for 15 s)
 M.RETRY_S = 5              -- ... sooner after an error (the app's own limiter, a teleport to a new cell)
 M.REQUEST_TIMEOUT_S = 40   -- no answer this long: ask again
-M.MISSING_KEEP_S = 45      -- an aircraft missing from the list is moved along this long before it is dropped
+M.MISSING_KEEP_S = 45      -- an aircraft missing from the list is moved along this long before it is dropped ...
+M.MISSING_LOW_KEEP_S = 3   -- ... but one lost on or near the ground stops where it is and goes after this long (a
+M.MISSING_LOW_AGL_M = 150  -- helicopter landing out of coverage slid on along the ground for 45 s, #113): below this
 M.BLEND_S = 4              -- a new position is glided to over this long
 M.SNAP_M = 6000            -- a correction larger than this is a jump, not a glide
 M.CONTRAIL_SAMPLE_S = 1.5
@@ -452,7 +454,7 @@ local function merge(list, srvNow)
         local lat0, lon0, alt0, trk0 = it.lat, it.lon, it.altFt, it.trk
         if not b.hasTrk then b.trk = it.base.trk end
         b.gsPrev = it.base.gs                             -- (speeding up or slowing: take-off or landing)
-        it.base, it.raw, it.seen, it.missing = b, a, clock, nil
+        it.base, it.raw, it.seen, it.missing, it.lowLost = b, a, clock, nil, nil
         if lat0 then
           local lat1, lon1, alt1, trk1 = predict.predict(b, clock)
           local d = predict.distM(lat0, lon0, lat1, lon1)
@@ -477,7 +479,11 @@ local function merge(list, srvNow)
     end
   end
   for id, it in pairs(items) do
-    if not seen[id] and not it.missing then it.missing = clock end
+    if not seen[id] and not it.missing then
+      it.missing = clock
+      -- (on or near the ground: held where it is drawn, stateNow, and dropped after MISSING_LOW_KEEP_S)
+      it.lowLost = it.base.ground == true or (it.agl or 99999) < M.MISSING_LOW_AGL_M or nil
+    end
   end
 end
 
@@ -738,6 +744,10 @@ end
 
 -- The drawn state of an aircraft now: prediction plus the fading correction.
 local function stateNow(it)
+  if it.lowLost and it.lat then             -- (lost near the ground: stopped where it was, no sliding on)
+    it.vs, it.tr = 0, 0
+    return
+  end
   local lat, lon, alt, trk, vs, tr = predict.predict(it.base, clock)
   local c = it.corr
   if c then
@@ -1360,7 +1370,7 @@ local function update(dtReal)
   local labels = {}
   local remove = {}
   for id, it in pairs(items) do
-    if it.missing and clock - it.missing > M.MISSING_KEEP_S then
+    if it.missing and clock - it.missing > (it.lowLost and M.MISSING_LOW_KEEP_S or M.MISSING_KEEP_S) then
       remove[#remove + 1] = id
     elseif it.base.ground and not M.cfg.showGround then
       it.visible = false
@@ -1835,7 +1845,8 @@ function M.mapItems()
   local out = {}
   if not M.enabled then return out end
   for id, it in pairs(items) do
-    if not it.missing and it.lat then
+    -- (every aircraft the world draws, a missing one too until it is dropped: the same list in both, #113)
+    if it.lat then
       local a = it.raw
       out[#out + 1] = { h = id, lat = it.lat, lon = it.lon, trk = math.floor((it.trk or 0) + 0.5) % 360,
         alt = (not it.base.ground) and math.floor((it.base.baroFt or it.altFt or 0) + 0.5) or nil,
@@ -1856,7 +1867,7 @@ function M.mapRows3d(base)
   local out = {}
   for i, r in ipairs(base or {}) do out[i] = r end
   for id, it in pairs(items) do
-    if not it.missing and it.lat then
+    if it.lat then                                  -- (as mapItems: a missing one too until it is dropped)
       local x, y, z = toGame(it.lat, it.lon, (it.altFt or 0) * FT)
       if x then
         local a = it.raw
