@@ -56,4 +56,30 @@ s = drive(moving)
 gone = true
 p = F.step(s, inp(8, 125, -40, -25, moving))
 T.check(p and p.x == 40, 'the newest place still solid')
+-- a jump that sets the car down over a hole (the Hampton Roads tunnel's mouth 2026-12-27): it never stood anywhere here
+local hole = world(function(x, y) return (x * x + y * y > 30 * 30) and (x > 0 and 2 or 12) or nil end)
+s = F.new()
+T.check(F.step(s, inp(0, 0, 1, 0, hole)) == nil, 'set down over a hole: not falling yet')
+T.check(F.step(s, inp(1, 0, -6, -10, hole)) == nil, '... not far enough yet')
+p = F.step(s, inp(3, 0, -45, -29, hole))
+T.check(p and math.abs(math.sqrt(p.x * p.x + p.y * p.y) - 35) < 1e-6, 'the nearest ring that is solid')
+T.check(p and p.z == 2.5 and p.hx == 1, '... the side nearest its height, on the ground, heading kept')
+T.check(F.step(s, inp(4, p.x, 2.5, 0, hole)) == nil and #s.spots == 1, 'standing there: a place like any other')
+-- first seen while falling fast already
+s = F.new()
+T.check(F.step(s, inp(0, 0, 1, -20, hole)) == nil, 'first seen falling')
+T.check(F.step(s, inp(2, 0, -45, -40, hole)) ~= nil, '... set on the ground round it')
+-- no ground anywhere: no search without end
+local rays = 0
+local none = function() rays = rays + 1 return nil end
+s = F.new()
+F.step(s, inp(0, 0, 1, 0, none))
+for i = 1, 40 do T.check(F.step(s, inp(i, 0, -50 * i, -50, none)) == nil, 'nothing solid near: nowhere to go') end
+T.check(rays <= F.TRIES * (#F.RINGS * F.RING_N + 2) + 120, 'searched TRIES times at most, ' .. rays .. ' rays')
+-- an aircraft set down in the air over ground: it may fall
+local plain = world(function() return 0 end)
+s = F.new()
+F.step(s, inp(0, 0, 900, 0, plain))
+T.check(F.step(s, inp(8, 0, 500, -60, plain)) == nil, 'ground below: left alone')
+
 T.done('test_fallnet')

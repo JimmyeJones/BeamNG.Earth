@@ -3,6 +3,7 @@ room they make closed all round, a tube that joins none as it was."""
 import math
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -356,6 +357,78 @@ class Joins(unittest.TestCase):
                 with mock.patch.object(tubejoins, "ON", False):
                     was = chunks(tunnels(parts))
                 self.assertEqual(mesh(got).tobytes(), mesh(was).tobytes())
+
+
+def _curtain_whole(u, line, half, tube, reach, x0, y0, square):
+    """curtain as it was until 2026-12-27: every square of the road's box against every segment."""
+    T = tubejoins
+    n = u.shape[0]
+    lo, hi = line[:, :2].min(0) - half - square, line[:, :2].max(0) + half + square
+    i0 = np.maximum(np.floor((lo - (x0, y0)) / square), 0).astype(int)
+    i1 = np.minimum(np.ceil((hi - (x0, y0)) / square), n - 2).astype(int)
+    if (i1 < i0).any():
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    ix, iy = (v.ravel() for v in np.meshgrid(np.arange(i0[0], i1[0] + 1), np.arange(i0[1], i1[1] + 1)))
+    q = np.c_[x0 + (ix + 0.5) * square, y0 + (iy + 0.5) * square]
+    d, z, beside = T._onto_some(q, line)
+    k = np.flatnonzero(beside & (d < half + T.OPEN_SIDE_M - 0.71 * square))
+    if not len(k):
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    dt, zt, bt = T._onto_some(q[k], tube)
+    k = k[bt & (dt < reach + T.FILL_REACH_M - 1.5 * square) & (z[k] - zt < T.OPEN_OVER_M) & (zt - z[k] < T.OPEN_OVER_M)]
+    c = np.stack([u[iy[k] + a, ix[k] + b] for a in (0, 1) for b in (0, 1)])
+    k = k[(c.max(0) > z[k] + T.CURTAIN_M) & (c.min(0) < z[k] + T.OPEN_H)]
+    return iy[k], ix[k]
+
+
+class LongTunnelMemory(unittest.TestCase):
+    """A block's squares against a long tunnel took 30 GB in each of three workers (Hampton Roads, 2026-12-27)."""
+
+    def test_onto_in_parts_is_the_whole(self):
+        r = np.random.default_rng(1)
+        line = np.c_[np.cumsum(r.normal(3, 4, (40, 2)), 0), r.normal(0, 3, 40)]
+        q = r.uniform(-60, 200, (701, 2))
+        q[5:9] = line[3, :2]                            # (ties)
+        whole = tubejoins._onto_some(q, line)
+        for cells in (1, 39, 40, 41, 280, 1 << 18):
+            with unittest.mock.patch.object(tubejoins, "ONTO_CELLS", cells):
+                for k in (0, 1, 7, 701):
+                    for a, b in zip(tubejoins._onto(q[:k], line), whole):
+                        self.assertEqual(a.dtype, b.dtype)
+                        np.testing.assert_array_equal(a, b[:k])
+
+    def test_curtain_same_squares(self):
+        r = np.random.default_rng(2)
+        found = 0
+        for n in range(60):
+            m, square = 129, (1.0, 2.0)[n % 2]
+            x0, y0 = r.uniform(-300, 300, 2)
+            u = r.normal(0.5, 2.5, (m, m))
+            t = np.linspace(-0.2, 1.2, int(r.integers(2, 25)))[:, None]
+            a, b = r.uniform(0, m * square, (2, 2)) + (x0, y0)
+            line = np.c_[a + t * (b - a) + r.normal(0, 1, (len(t), 2)), r.normal(0, 0.3, len(t))]
+            tube = line + np.r_[r.normal(0, 9, 2), 0.2] if n % 5 else line + [400.0, 0.0, 0.0]
+            half, reach = r.uniform(2, 12, 2)
+            want = _curtain_whole(u, line, half, tube, reach, x0, y0, square)
+            got = tubejoins.curtain(u, line, half, tube, reach, x0, y0, square)
+            for g, w in zip(got, want):
+                np.testing.assert_array_equal(g, w)
+            found += len(want[0]) > 0
+        self.assertGreater(found, 30)
+
+    def test_curtain_memory(self):
+        import tracemalloc
+        t = np.linspace(0, 1, 150)
+        line = np.c_[60 + 900 * t, 50 + 880 * t, -5 + 0 * t]
+        u = np.full((1025, 1025), -3.0)
+        tracemalloc.start()
+        try:
+            iy, _ix = tubejoins.curtain(u, line, 6.0, line, 8.0, 0.0, 0.0, 1.0)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertGreater(len(iy), 1000)
+        self.assertLess(peak, 200e6)                    # (7 GB)
 
 
 if __name__ == "__main__":

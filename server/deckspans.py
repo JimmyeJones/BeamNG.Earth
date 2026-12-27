@@ -16,6 +16,10 @@ Only the map's own bridge / level tags (roads.tag_level_ranges, as a stand-in bl
 waited for); the decks the road tiles infer from the elevation (gradesep, lidar) are not listed. Nothing here changes
 what a plan, block or tile builds. Deterministic: the pieces by feature id, the chains in that order, coordinates
 rounded to 0.1 m.
+
+The tunnels too (`tunnels`, `tunnelAbut`, as spans and abut; 2026-12-27): the block has a hole at a tunnel's mouth, and
+the tube is part of its road tile. A car stood with its front wheels over that hole at the Fort McHenry tunnel, its tile
+not there. The guard looks itself whether the ground is open there (a short "tunnel" often has no hole).
 """
 import logging
 import math
@@ -97,8 +101,9 @@ def drivable(feats):
     return ok
 
 
-def cell_pieces(feats, frame):
-    """[(fid, (k, 2) xy in frame's world)] of the tagged bridge pieces of a cell's drivable roads, in feature order."""
+def cell_pieces(feats, frame, kind="bridge"):
+    """[(fid, (k, 2) xy in frame's world)] of the tagged bridge (kind "tunnel": tunnel) pieces of a cell's drivable
+    roads, in feature order."""
     import geotiles
     import mapgeom
     import roads
@@ -110,7 +115,7 @@ def cell_pieces(feats, frame):
     for i in np.flatnonzero(ok).tolist():
         if feats.kind[i] != mapgeom.LINE:
             continue
-        pieces = [(a, b) for a, b, k in ranges[i] if k == "bridge" and b - a > roads.MIN_PART]
+        pieces = [(a, b) for a, b, k in ranges[i] if k == kind and b - a > roads.MIN_PART]
         if not pieces:
             continue
         fid = str(feats.ids[i])
@@ -193,9 +198,18 @@ def line_dist(xy, x, y):
     return float(np.min(dnp.hypot(a[:, 0] + t * ab[:, 0] - x, a[:, 1] + t * ab[:, 1] - y)))
 
 
-def message(aid, x, y, pieces, radius=RADIUS_M):
-    """The deck_spans message for the car at (x, y) of anchor aid from the pieces [(fid, xy)] round it: the chains
-    that come within radius, nearest first (MAX_SPANS of them), coordinates rounded to 0.1 m."""
+def message(aid, x, y, pieces, radius=RADIUS_M, tunnels=()):
+    """The deck_spans message for the car at (x, y) of anchor aid from the bridge pieces [(fid, xy)] round it and the
+    tunnel pieces: their chains (near_chains)."""
+    spans, abut = near_chains(x, y, pieces, radius)
+    tun, tabut = near_chains(x, y, tunnels, radius)
+    return {"type": "deck_spans", "anchorId": int(aid), "cx": round(float(x), 1), "cy": round(float(y), 1),
+            "r": float(radius), "spans": spans, "abut": abut, "tunnels": tun, "tunnelAbut": tabut}
+
+
+def near_chains(x, y, pieces, radius=RADIUS_M):
+    """(polylines, abut bits) of the chains of pieces [(fid, xy)] that come within radius of (x, y), nearest first
+    (MAX_SPANS of them), coordinates rounded to 0.1 m."""
     seen, uniq = set(), []
     for fid, xy in sorted(pieces, key=lambda p: (p[0], float(p[1][0][0]), float(p[1][0][1]))):
         key = (fid, tuple(np.round(xy[0], 2)), tuple(np.round(xy[-1], 2)), len(xy))
@@ -214,8 +228,7 @@ def message(aid, x, y, pieces, radius=RADIUS_M):
         xy = thin(xy)
         spans.append([round(float(v), 1) for v in xy.reshape(-1)])
         abut.append(int(bits))
-    return {"type": "deck_spans", "anchorId": int(aid), "cx": round(float(x), 1), "cy": round(float(y), 1),
-            "r": float(radius), "spans": spans, "abut": abut}
+    return spans, abut
 
 
 def bridge_tiles(frame, pieces):
@@ -428,6 +441,7 @@ class Spans:
         self.md = mapdata
         self.aid = None
         self.cells = {}         # str(cell key) -> its pieces in the anchor's world
+        self.tunnels = {}       # str(cell key) -> its tunnel pieces
         self.tiles = {}         # str(cell key) -> bridge_tiles of its pieces (LANE_ON only)
         self.lane = None
         self.last = None        # (aid, x, y, monotonic) of the last list made
@@ -458,11 +472,12 @@ class Spans:
         t0 = time.perf_counter()
         self.last = (aid, x, y, time.monotonic())
         if aid != self.aid:
-            self.aid, self.cells, self.tiles, self.lane = aid, {}, {}, None
+            self.aid, self.cells, self.tunnels, self.tiles, self.lane = aid, {}, {}, {}, None
         keys = self.keys_near(frame, x, y, RADIUS_M + CELL_MARGIN_M)
         want = {str(k) for k in keys}
         for sk in [sk for sk in self.cells if sk not in want]:
             del self.cells[sk]
+            self.tunnels.pop(sk, None)
             self.tiles.pop(sk, None)
         for k in keys:
             sk = str(k)
@@ -472,6 +487,7 @@ class Spans:
                 if not self.md.has(k, "roads"):
                     continue            # (not on disk yet: the next list reads it)
                 feats = self.md.layer_unkept(k, "roads", kind="background")
+                self.tunnels[sk] = cell_pieces(feats, frame, "tunnel")
                 self.cells[sk] = cell_pieces(feats, frame)
                 self.stats["cells"] += 1
             except Exception as e:      # (a cell that cannot be read: no spans from it)
@@ -479,15 +495,17 @@ class Spans:
         pieces = [p for sk in sorted(self.cells) for p in self.cells[sk]]
         if LANE_ON:
             self.lane = self._lane(aid, frame, x, y)
-        msg = message(aid, x, y, pieces)
+        msg = message(aid, x, y, pieces, tunnels=[p for sk in sorted(self.tunnels) for p in self.tunnels[sk]])
+        shape = (msg["spans"], msg["tunnels"])
+        ends = (msg["abut"], msg["tunnelAbut"])
         self.stats["made"] += 1
         self.stats["ms"] += (time.perf_counter() - t0) * 1000.0
         s = self.sent
         now = time.monotonic()
-        if s is not None and s[0] == aid and s[3] == msg["spans"] and s[4] == msg["abut"] \
+        if s is not None and s[0] == aid and s[3] == shape and s[4] == ends \
                 and math.hypot(s[1] - msg["cx"], s[2] - msg["cy"]) < MOVE_M and now - s[5] < RESEND_S:
             return None
-        self.sent = (aid, msg["cx"], msg["cy"], msg["spans"], msg["abut"], now)
+        self.sent = (aid, msg["cx"], msg["cy"], shape, ends, now)
         self.stats["sent"] += 1
         return msg
 

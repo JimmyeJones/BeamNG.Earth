@@ -1323,14 +1323,16 @@
    }
   },
   "deck_spans": {
-   "doc": "the bridges round the car (deckspans.py; the mod's deck guard, hello.deckGuard): spans [[x0, y0, x1, y1, ...]] in the anchor's world, abut [bits] (1 the first end on the ground, 2 the last), for the disc (cx, cy) r",
+   "doc": "the bridges round the car (deckspans.py; the mod's deck guard, hello.deckGuard): spans [[x0, y0, x1, y1, ...]] in the anchor's world, abut [bits] (1 the first end on the ground, 2 the last), tunnels and tunnelAbut the same for the tunnels, for the disc (cx, cy) r",
    "fields": {
     "anchorId": {"type": "int"},
     "cx": {"type": "num"},
     "cy": {"type": "num"},
     "r": {"type": "num"},
     "spans": {"type": "list"},
-    "abut": {"type": "list"}
+    "abut": {"type": "list"},
+    "tunnels": {"type": "list"},
+    "tunnelAbut": {"type": "list"}
    }
   },
   "sea": {

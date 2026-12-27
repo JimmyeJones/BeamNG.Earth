@@ -6,7 +6,11 @@
 -- Every LOOK_S one short ray under the car. Something there: the place is remembered (KEEP of them, SPACE_M apart).
 -- Nothing there, falling FALL_MS or faster, DROP_M under the last of them, and nothing at all under the car (a long ray,
 -- only then): set back. Never far from them (REACH_M) or long after (AGE_S): an aircraft that left the ground is not one
--- that fell through it. Pure (mod/tests/test_fallnet.lua); core.lua M._fallNet does the engine calls.
+-- that fell through it.
+--
+-- A car that never stood here (a jump that set it down right over a hole: beside the Hampton Roads tunnel's mouth it fell
+-- for 70 s, to -7525 m, 2026-12-27) has no such place: it goes on the nearest solid ground round where it began to fall
+-- (RINGS), at that height or near it (LEVEL_M). Pure (mod/tests/test_fallnet.lua); core.lua M._fallNet does the engine calls.
 local M = {}
 
 M.LOOK_S = 0.5
@@ -19,10 +23,31 @@ M.REACH_M = 600
 M.AGE_S = 90
 M.BACK_M = 20           -- m at least from the last solid place, where there is one farther back (not the hole's rim)
 M.FAR_RAY_M = 3000
+M.RINGS = { 10, 20, 35, 55, 80, 120, 170, 240 }     -- m round it, RING_N directions each
+M.RING_N = 12
+M.LEVEL_M = 30          -- m above or below where it began to fall
+M.REST_MS = 3           -- falling slower: not falling yet (its place is remembered: s.from)
+M.TRIES = 3             -- on this ground at most, until it stood somewhere
 
-function M.new() return { spots = {}, nextLook = -math.huge } end
+function M.new() return { spots = {}, nextLook = -math.huge, tries = 0 } end
 
-function M.reset(s) s.spots, s.back, s.anchorId, s.vehId = {}, nil, nil, nil end
+function M.reset(s) s.spots, s.back, s.anchorId, s.vehId, s.from, s.tries = {}, nil, nil, nil, nil, 0 end
+
+-- The nearest solid ground round s.from: every direction of a ring, the one nearest its height; the next ring only when
+-- the whole one is a hole.
+local function groundNear(s, inp)
+  local f = s.from
+  for _, r in ipairs(M.RINGS) do
+    local best, off = nil, math.huge
+    for i = 0, M.RING_N - 1 do
+      local a = 2 * math.pi * i / M.RING_N
+      local x, y = f.x + r * math.cos(a), f.y + r * math.sin(a)
+      local g = inp.under(x, y, f.z + M.LEVEL_M, 2 * M.LEVEL_M)
+      if g and math.abs(g - f.z) < off then best, off = { x = x, y = y, z = g + 0.5, hx = f.hx, hy = f.hy }, math.abs(g - f.z) end
+    end
+    if best then return best end
+  end
+end
 
 -- inp = { t (s), x, y, z, vz, hx, hy (heading), anchorId, vehId, under(x, y, z, len) -> the height of the collision under
 -- (x, y, z) within len m, or nil }. Returns the place to set the car back to ({ x, y, z, hx, hy }) or nil.
@@ -36,8 +61,9 @@ function M.step(s, inp)
   local spots = s.spots
   local last = spots[#spots]
   local x, y, z = inp.x, inp.y, inp.z
+  if not last and (not s.from or inp.vz > -M.REST_MS) then s.from = { x = x, y = y, z = z, hx = inp.hx, hy = inp.hy, t = inp.t } end
   if inp.under(x, y, z + 1, M.NEAR_M + 1) then
-    s.at = inp.t
+    s.at, s.tries = inp.t, 0
     if not last or (x - last.x) ^ 2 + (y - last.y) ^ 2 >= M.SPACE_M ^ 2 then
       -- (a jump: the places of before are elsewhere)
       if last and (x - last.x) ^ 2 + (y - last.y) ^ 2 > M.REACH_M ^ 2 then spots = {}; s.spots = spots end
@@ -46,7 +72,16 @@ function M.step(s, inp)
     end
     return nil
   end
-  if not last or inp.vz > -M.FALL_MS or z > last.z - M.DROP_M or inp.t - (s.at or -math.huge) > M.AGE_S
+  if not last then
+    local f = s.from
+    if inp.vz > -M.FALL_MS or z > f.z - M.DROP_M or inp.t - f.t > M.AGE_S or s.tries >= M.TRIES
+      or (x - f.x) ^ 2 + (y - f.y) ^ 2 > M.REACH_M ^ 2 or inp.under(x, y, z + 1, M.FAR_RAY_M) then
+      return nil
+    end
+    s.tries = s.tries + 1
+    return groundNear(s, inp)
+  end
+  if inp.vz > -M.FALL_MS or z > last.z - M.DROP_M or inp.t - (s.at or -math.huge) > M.AGE_S
     or (x - last.x) ^ 2 + (y - last.y) ^ 2 > M.REACH_M ^ 2 or inp.under(x, y, z + 1, M.FAR_RAY_M) then
     return nil
   end
