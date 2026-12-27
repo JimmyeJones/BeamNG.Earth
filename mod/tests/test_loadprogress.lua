@@ -25,7 +25,32 @@ T.check(L.line(24.9, { placed = true, progress = done, pending = {} }) == 'Loadi
 T.check(L.line(25.1, { placed = true, progress = done, pending = {} }) == nil and not L.active(), 'quiet for QUIET_S: over')
 L.start(30)
 T.check(L.line(31, { placed = true, progress = nil, pending = {} }) == 'Loading 99%', 'no counts yet: still loading')
-T.check(L.line(30 + L.MAX_S + 1, { placed = false }) == nil and not L.active(), 'never longer than MAX_S')
+T.check(L.line(30 + L.MAX_S + 1, { placed = false }) == 'Loading the ground' and L.active(),
+  'no ground under the car: never gone, whatever the time')
+T.check(L.line(30 + L.MAX_S + 2, { placed = true, progress = { ground = { 1, 1 }, roads = { 33, 33 }, near = { 9, 9 },
+  far = { 209, 500 } } }) == nil and not L.active(), 'distant land alone: not longer than MAX_S')
+-- bug 134 (2026-12-26): the counts stood still for minutes, then the line went after MAX_S with no road there
+L.start(5000)
+local stuckAt = { placed = true, progress = { ground = { 1, 1 }, roads = { 0, 33 }, near = { 0, 9 }, trees = { 0, 116 },
+  far = { 209, 500 } }, pending = {} }
+T.check(L.line(5000, stuckAt) == 'Loading 32%  |  roads & buildings 0/33  ·  trees 0/116  ·  distant land 209/500',
+  'the counts: ' .. tostring(L.line(5000, stuckAt)))
+line = L.line(5047, stuckAt)
+T.check(line:find('no progress for 45 s', 1, true), 'nothing moved: said, with the time: ' .. line)
+line = L.line(5000 + L.MAX_S + 100, stuckAt)
+T.check(line and line:find('0/33', 1, true) and L.active(), 'no roads near the car: still there after MAX_S')
+stuckAt.progress.roads = { 1, 33 }
+T.check(not L.line(5000 + L.MAX_S + 101, stuckAt):find('no progress', 1, true), 'a tile came: no longer said')
+L.reset()
+-- held: what for, and never 100% meanwhile
+L.start(6000, 'driving')
+line = L.line(6000, { placed = true, behind = false, wait = 'Waiting for the bridge ahead to load', progress = done, pending = {} })
+T.check(line == 'Loading 99%  |  Waiting for the bridge ahead to load', 'held: what for: ' .. tostring(line))
+line = L.line(6001, { placed = true, behind = false, progress = { roads = { 5, 9 }, near = { 2, 3 } }, pending = {} })
+T.check(line:find('roads & buildings 5/9', 1, true), 'not behind, but a road tile near the car missing: not done: ' .. line)
+line = L.line(6002, { placed = true, behind = false, progress = { roads = { 9, 9 }, near = { 2, 3 } }, pending = {} })
+T.check(line == 'Loading 99%  |  roads & buildings', 'never 100% with one missing near the car: ' .. line)
+L.reset()
 L.start(1000)
 T.check(L.line(1001, { placed = true, progress = { roads = { 0, 0 }, trees = { 0, 0 }, far = { 9, 9 } }, pending = {} })
   == 'Loading 100%', 'parts with nothing wanted (trees off) count as done')

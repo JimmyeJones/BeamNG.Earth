@@ -257,7 +257,9 @@ class Builders(unittest.TestCase):
             table = json.load(f)["server_to_mod"]
         for kind, fields in ef.msg_fields():
             self.assertEqual(fields[0], "type")
-            self.assertEqual(set(fields[1:]), set(table[kind]["fields"]), kind)
+            # (load_progress.near: added to the built message by earthd Connection.send_progress)
+            added = {"near"} if kind == "load_progress" else set()
+            self.assertEqual(set(fields[1:]), set(table[kind]["fields"]) - added, kind)
 
 
 class PyJobsExecutor(unittest.TestCase):

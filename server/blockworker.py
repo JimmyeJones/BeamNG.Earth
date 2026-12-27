@@ -1214,7 +1214,7 @@ def build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None,
     depth = revisit.depth()         # (the block cache's scope, blockcache.Build: closed if the build raised)
     try:
         import budget
-        with _abandon_check(out_dir, aid), budget.raised():     # (ahead of the server's other work: budget.BLOCK_RAISE)
+        with _abandon_check(out_dir, aid, (cx, cy)), budget.raised():     # (ahead of the server's other work: budget.BLOCK_RAISE)
             return _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name, fuel_pads, provisional,
                           ground_at)
     finally:
@@ -2124,6 +2124,29 @@ def abandoned(out_dir, aid):
     return aid in got[1]
 
 
+UNWANTED_FILE = "unwanted_blocks.json"      # (earthd.Server.give_way: running blocks nobody needs while a car waits)
+_unwanted_seen = {}             # path -> (mtime_ns, set of (anchor id, cx, cy))
+
+
+def unwanted(out_dir, aid, at):
+    """Is block at (cx, cy) of anchor aid in the server's UNWANTED_FILE (read again when it changes)?"""
+    p = os.path.join(out_dir, UNWANTED_FILE)
+    try:
+        m = os.stat(p).st_mtime_ns
+    except OSError:
+        return False
+    got = _unwanted_seen.get(p)
+    if got is None or got[0] != m:
+        try:
+            with open(p, "rb") as f:
+                keys = {(int(a), float(x), float(y)) for a, x, y in json.loads(f.read().decode("utf-8"))}
+        except (OSError, ValueError, TypeError):    # (being replaced: the list last read, again at the next check)
+            keys = None
+        if keys is not None:
+            got = _unwanted_seen[p] = (m, keys)
+    return got is not None and (int(aid), float(at[0]), float(at[1])) in got[1]
+
+
 ABANDONED_READ_TRIES = 5        # a read the server's rename holds off (Windows: PermissionError) tried this often ...
 ABANDONED_READ_WAIT_S = 0.002   # ... this long apart
 
@@ -2183,14 +2206,15 @@ class _abandon_check:
     (_stage_clock's mark) raise pools.Abandoned once a teleport leaves aid (the user, 2026-11-11: "stop generating
     the old city"; a running graded first block and road tiles of the city left took 22-27 s more of the workers)."""
 
-    def __init__(self, out_dir, aid):
-        self.out_dir, self.aid = out_dir, aid
+    def __init__(self, out_dir, aid, block=None):
+        self.out_dir, self.aid, self.block = out_dir, aid, block    # (block: a terrain block's (cx, cy), unwanted())
         _ABANDON_DIR[0] = out_dir
 
     def __enter__(self):
         # (StillHere: only once the player has left the place, earthd.Server._write_abandoned's -id)
         aid = -self.aid if getattr(_HERE, "on", False) else self.aid
-        xproc.set_cancel(lambda: abandoned(self.out_dir, aid))
+        xproc.set_cancel(lambda: abandoned(self.out_dir, aid) or (
+            self.block is not None and unwanted(self.out_dir, self.aid, self.block)))
 
     def __exit__(self, *exc):
         xproc.set_cancel(None)
@@ -4834,6 +4858,7 @@ def _open_tunnels(g, keep):
 
 def _tunnel_holes(aid, frame, elev, keep, cx, cy, idx, info, g=None):
     """idx with the block's tunnel portals as holes (roads.block_tunnel_holes); info["tunnelHoles"]: how many."""
+    import pools
     import roads as roadsmod
     if getattr(_s, "md", None) is None:     # no map data (roads off): no tunnels
         return idx
@@ -4842,6 +4867,8 @@ def _tunnel_holes(aid, frame, elev, keep, cx, cy, idx, info, g=None):
             tunnel_profiles(aid, frame, elev, g),
             lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"),
             frame, keep, cx, cy, heightmap.SQUARE, rail_parts=_rail_tunnel_parts(frame))
+    except pools.Abandoned:
+        raise
     except Exception:                   # no holes rather than no block
         log.exception("tunnel holes of block (%s, %s)", cx, cy)
         import revisit

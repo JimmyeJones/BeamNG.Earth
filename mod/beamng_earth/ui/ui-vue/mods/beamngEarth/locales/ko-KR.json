@@ -184,6 +184,7 @@
   "hud.loading.progress": "로딩 {percent}%",
   "hud.loading.rateLimited": ", 다운로드 제한 중",
   "hud.loading.roads": "도로 및 건물",
+  "hud.loading.stalled": "{seconds}초 동안 진행 없음",
   "hud.loading.terrain": "지형 생성 중",
   "hud.loading.tiles": "로드 중 {done}/{total}",
   "hud.loading.trees": "나무",

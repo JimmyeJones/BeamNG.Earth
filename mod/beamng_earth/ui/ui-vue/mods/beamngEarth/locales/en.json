@@ -185,6 +185,7 @@
   "hud.loading.progress": "Loading {percent}%",
   "hud.loading.rateLimited": ", rate-limited",
   "hud.loading.roads": "roads & buildings",
+  "hud.loading.stalled": "no progress for {seconds} s",
   "hud.loading.terrain": "Building terrain",
   "hud.loading.tiles": "Loading {done}/{total}",
   "hud.loading.trees": "trees",

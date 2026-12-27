@@ -64,6 +64,16 @@ SIMPLIFY_Z_M = 0.05     # ... and the vertical one of lines drawn at their own h
 MAX_NODES = 100         # nodes per DecalRoad (Road Spline's chunk size)
 MAX_SPACING = 12.0      # m between nodes at most (official maps: median 11-12 m)
 BUILD_PER_POSE = 4      # tiles started per pose at most
+# (bug 125, 2026-12-26: 289 geotile builds for 91 tiles in one drive, the rest short tiles made again, in the same 4
+# build slots as tiles the game had not got at all; and with 4 in flight the bridge tile the car was held for could not
+# start.) GeoTracker: a tile the game has already is built again beside those slots, only once no tile round the car is
+# missing (REBUILD_DRIVING at once while driving), or one at a time once it has been due REBUILD_WAIT_S; a tile the deck
+# guard waits for starts whatever is in flight, DECK_EXTRA past the slots at most.
+REBUILD_WAIT_S = 30.0
+REBUILD_DRIVING = 2
+REBUILD_MOVING_MS = 3
+DECK_EXTRA = 2
+_HIDDEN = 1e18          # (a retry time no pose reaches: GeoTracker._pose_tiles)
 POSE_TICK_S = 1e-6      # a pose's time at least this much after the last one's (GeoTracker.on_pose: Windows' clock steps)
 # At speed the tiles reach along the car's path (the user, 2026-10-19: "Going high speeds the road texture can struggle
 # to keep up ... even if we have to sacrifice some things further away from the car"): above FAST_MS the tiles within
@@ -16495,6 +16505,7 @@ def _join_holes(mask, u, tunnels, cells, parts, box, square, cut=None):
     street 7 m over that mouth kept a bank 3-5 m high across all of its lanes). Nor does the soil over a tube stand in
     the lanes of another tunnel beside it that has none over it there (fd9d20e8 beside 65734b7a, 5 m high)."""
     import roadmesh
+    import xproc
     try:
         open_ = tunnels.open_parts(cells, box)
         own = [np.c_[np.asarray(p[2], np.float64)[:, :2], np.asarray(p[3], np.float64)] for p in [*parts, *open_]]
@@ -16505,6 +16516,7 @@ def _join_holes(mask, u, tunnels, cells, parts, box, square, cut=None):
     tubes = [(str(p[0]).split("#")[0], p[1].width / 2, ln) for p, ln in zip(parts, own)
              if len(ln) >= 2 and np.isfinite(ln).all()]
     for line, w in near:
+        xproc.check_cancel()        # (minutes in a place with many tubes: Hampton Roads, 2026-12-26)
         for _fid, half, tube in tubes:
             iy, ix = tubejoins.curtain(u, line, w / 2, tube, half + roadmesh.TUNNEL_SHOULDER, box[0], box[1], square)
             mask[iy, ix] = True
@@ -16512,6 +16524,7 @@ def _join_holes(mask, u, tunnels, cells, parts, box, square, cut=None):
                 continue            # (not the tunnel this road comes out of)
             _cut_banks(mask, tunnels, u, tube, half, tube, half, box, square, cut)
     for n, (fid, half, tube) in enumerate(tubes):
+        xproc.check_cancel()
         for m, (other, reach, ln) in enumerate(tubes):
             gap = half + reach + 10.0
             if n != m and fid != other and (tube[:, :2].min(0) < ln[:, :2].max(0) + gap).all() and \
@@ -21876,6 +21889,8 @@ class GeoTracker:
         self.short_due = {}     # (gx, gy) -> the retry deadline its last short build set (cleared with it on a drop)
         self.started = {}
         self.stuck_said = set()
+        self.rebuilding = set()     # (gx, gy) in building that the mod had already when their build started
+        self.rebuild_since = {}     # (gx, gy) the mod has, due to be built again -> since when (_rebuilds_held)
         self.car = set()
         self.empty = set()      # (anchor tiles' interface: progress)
         self.stats = {"content": 0, "skins": 0, "exact": 0, "exact_base": 0, "anchors": 0,
@@ -22052,6 +22067,69 @@ class GeoTracker:
         return fast._ef.tracker_progress(self.car, self.sent, None, self.retry, skins,
                                          getattr(self, "car_m", None), near_m)
 
+    def near_tiles(self, near_m):
+        """(there, wanted, of the missing ones: waiting for a retry) of the tiles within near_m of the car: there =
+        the mod has the content and this anchor's skin (an older one while it is made again). progress counts a tile
+        whose build failed and waits for its retry as done; the player sees no road there."""
+        at = getattr(self, "car_m", None) or {}
+        near = [k for k in self.car if at.get(k, math.inf) <= near_m]
+        missing = [k for k in near if not self._has(k)]
+        return len(near) - len(missing), len(near), sum(k in self.retry for k in missing)
+
+    def _has(self, k):
+        return k in self.sent and (k in self.skins or k in self.reskinning)
+
+    def _rebuilds_held(self, now, speed):
+        """(held, go) of the tiles the mod has and that are due to be built again (short ones, a new look). held: they
+        must wait this pose: all while a tile round the car is missing, else those past the limit, nearest first. go:
+        the longest due one past REBUILD_WAIT_S while a tile is missing and none is being built again, to be started
+        whatever is in flight (else None). Not in a version swap (its own order), never a tile the deck
+        guard waits for."""
+        if self.swap is not None:
+            self.rebuild_since.clear()
+            return (), None
+        deck = set(getattr(self, "deck_first", None) or ())
+        due = {k for k in set(self.redo) | self.reskinning | set(self.__dict__.get("short_due", ()))
+               if self._has(k) and k not in self.building and k not in deck and self.retry.get(k, 0.) <= now}
+        since = self.rebuild_since = {k: self.rebuild_since.get(k, now) for k in due}
+        self.rebuilding &= self.building
+        if not due:
+            return (), None
+        if any(not self._has(k) and k not in self.rebuilding and self.retry.get(k, 0.) <= now
+               for k in (*self.car, *deck)):
+            go = min(due, key=lambda k: (since[k], k))
+            return due, go if not self.rebuilding and now - since[go] >= REBUILD_WAIT_S else None
+        at = getattr(self, "car_m", None) or {}
+        room = (REBUILD_DRIVING if speed > REBUILD_MOVING_MS else BUILD_PER_POSE) - len(self.rebuilding)
+        order = sorted(due, key=lambda k: (now - since[k] < REBUILD_WAIT_S, at.get(k, math.inf), k))
+        return due.difference(order[:max(0, room)]), None
+
+    def _pose_tiles(self, now, speed, start, run):
+        """run() (the native road_geo) with the rebuilds that must wait hidden from it, and those in flight too: they
+        take none of its BUILD_PER_POSE slots. Hidden: a retry time no pose reaches, for the call alone."""
+        held, go = self._rebuilds_held(now, speed)
+        if go is not None:                  # (road_geo's content and skin rule; an exact variant due comes on its own)
+            content = go in self.redo
+            start(go, content, content or go not in self.skins, "auto" if content else None)
+        flying = self.rebuilding & self.building if self.swap is None else set()
+        for k in getattr(self, "deck_first", None) or ():
+            if (len(self.building) - len(flying) >= BUILD_PER_POSE and k not in self.building and k not in self.sent
+                    and self.retry.get(k, 0.) <= now
+                    and len(self.building) - len(flying) < BUILD_PER_POSE + DECK_EXTRA):
+                start(k, True, True, "auto")        # (as road_geo starts a tile the mod has not got)
+        was = {k: self.retry.get(k) for k in (*held, *flying)}
+        self.building -= flying
+        self.retry.update(dict.fromkeys(was, _HIDDEN))
+        try:
+            run()
+        finally:
+            self.building |= flying
+            for k, t in was.items():
+                if t is None:
+                    self.retry.pop(k, None)
+                else:
+                    self.retry[k] = t
+
     def ready_tiles(self, frame, x, y, r):
         """The anchor road tiles (tx, ty) within r of (x, y) (tiles_near) whose road geotiles are all with the mod
         (content and this anchor's skin, or waiting for a retry): their highway and speed signs may come (signstream).
@@ -22125,6 +22203,7 @@ class GeoTracker:
                 old = min(a for a in self.frames if a != aid)
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
+            self.rebuilding, self.rebuild_since = set(), {}
             self.skin_kept = set()      # (another anchor's skins: the mod's are not this one's)
             self.skin_same = {}
             self.shorts = {}            # (a new anchor: new inputs, its short tiles' waits from SHORT_RETRY_S again)
@@ -22140,7 +22219,8 @@ class GeoTracker:
             self.stats["anchors"] += 1
         if self.pool is None:
             from runtimeprofiler import TileJobs
-            self.pool = TileJobs(BUILD_PER_POSE, "roads-geo")
+            # (each waits for a road process: the build slots', the bridge tiles' past them and the rebuilds')
+            self.pool = TileJobs(2 * BUILD_PER_POSE + DECK_EXTRA, "roads-geo")
         self.clock = getattr(loop, "now", None) or time.monotonic
         now = self.clock()
         # (each pose's own time, later than the last one's: road_geo stamps the tiles this pose wants with it (wanted_at)
@@ -22175,6 +22255,9 @@ class GeoTracker:
                                                deck_follow=self.deck_follow.get(k))
             if self.swap is not None and skin and getattr(conn, "road_patch", False):
                 self.swap_required.add(k)
+            self.rebuilding.discard(k)
+            if self.swap is None and self._has(k):
+                self.rebuilding.add(k)
             self.building.add(k)
             self.started[k] = now
             # (the content's and the skin's files read in the worker, not on the event loop)
@@ -22194,7 +22277,7 @@ class GeoTracker:
                                   self._built(conn, a, kk, f, c, sk, m, g, e))
 
         def stuck():
-            for k in list(self.building):    # (a snapshot: a tile's done callback or a start can change it meanwhile)
+            for k in list(self.building | self.rebuilding):    # (a snapshot: a tile's done callback or a start can change it meanwhile)
                 t0 = self.started.get(k)
                 if t0 is not None and now - t0 > TILE_STUCK_S and k not in self.stuck_said:
                     self.stuck_said.add(k)
@@ -22204,8 +22287,13 @@ class GeoTracker:
 
         fast.require(588, "road_geo")
         velocity = (float(vel[0]), float(vel[1])) if vel else (0., 0.)
-        fast._ef.road_geo(self, conn, aid, frame, (x, y), velocity, tuple(view) if view else None, foci, tree,
-                          ground_busy, now, start, stuck, functools.partial(self._drop_tile, conn, aid))
+
+        def drop(k):
+            if k not in self.rebuilding:    # (one in flight, hidden from the native call, stays as before)
+                self._drop_tile(conn, aid, k)
+        self._pose_tiles(now, math.hypot(*velocity), start, lambda: fast._ef.road_geo(
+            self, conn, aid, frame, (x, y), velocity, tuple(view) if view else None, foci, tree, ground_busy, now, start,
+            stuck, drop))
         if self.__dict__.get("short_due"):
             self._forget_left_shorts(now)
 

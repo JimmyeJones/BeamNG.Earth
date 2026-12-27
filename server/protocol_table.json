@@ -1366,7 +1366,8 @@
     "roads": {"type": "list"},
     "trees": {"type": "list"},
     "far": {"type": "list"},
-    "net": {"type": "list", "doc": "(the downloads in flight: loadprogress.downloadText)"}
+    "net": {"type": "list", "doc": "(the downloads in flight: loadprogress.downloadText)"},
+    "near": {"type": "list", "optional": true, "doc": "[there, wanted] of the road tiles near the car: the line stays while one is missing (loadprogress.nearMissing)"}
    }
   },
   "roads_tile": {

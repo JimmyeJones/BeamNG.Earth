@@ -186,6 +186,7 @@
   "hud.loading.progress": "Chargement à {percent} %",
   "hud.loading.rateLimited": ", débit limité",
   "hud.loading.roads": "routes et bâtiments",
+  "hud.loading.stalled": "aucune progression depuis {seconds} s",
   "hud.loading.terrain": "Création du terrain",
   "hud.loading.tiles": "Chargement {done}/{total}",
   "hud.loading.trees": "arbres",

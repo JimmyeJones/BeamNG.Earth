@@ -184,6 +184,7 @@
   "hud.loading.progress": "加载 {percent}%",
   "hud.loading.rateLimited": "，下载受限",
   "hud.loading.roads": "道路和建筑",
+  "hud.loading.stalled": "{seconds} 秒无进展",
   "hud.loading.terrain": "正在生成地形",
   "hud.loading.tiles": "正在加载 {done}/{total}",
   "hud.loading.trees": "树木",

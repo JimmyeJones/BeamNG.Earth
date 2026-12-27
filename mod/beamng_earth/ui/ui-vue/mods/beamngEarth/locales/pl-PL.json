@@ -187,6 +187,7 @@
   "hud.loading.progress": "Wczytywanie {percent}%",
   "hud.loading.rateLimited": ", limit żądań",
   "hud.loading.roads": "drogi i budynki",
+  "hud.loading.stalled": "brak postępu od {seconds} s",
   "hud.loading.terrain": "Tworzenie terenu",
   "hud.loading.tiles": "Wczytywanie {done}/{total}",
   "hud.loading.trees": "drzewa",

@@ -184,6 +184,7 @@
   "hud.loading.progress": "読み込み {percent}%",
   "hud.loading.rateLimited": "、ダウンロード制限中",
   "hud.loading.roads": "道路と建物",
+  "hud.loading.stalled": "{seconds} 秒間進行なし",
   "hud.loading.terrain": "地形を生成中",
   "hud.loading.tiles": "読み込み中 {done}/{total}",
   "hud.loading.trees": "樹木",
