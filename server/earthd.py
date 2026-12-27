@@ -818,7 +818,11 @@ FAR_MAX_DESKTOP = 10            # ... up to this many with the 3D map open / the
 # of them is held. Off by default; its own switch, no plan or fact changes (route-only).
 FAR_HOLD = os.environ.get("BNGE_FAR_HOLD", "off").lower() not in ("off", "0", "false", "no")
 FAR_HOLD_N = max(1, int(os.environ.get("BNGE_FAR_HOLD_N", "") or 2))        # far tiles at once while the hold is on
-FAR_HOLD_CORES = int(os.environ.get("BNGE_FAR_HOLD_CORES", "") or 8)        # hold only at this many effective cores or fewer
+# hold only when the server's effective cores (Server.far_cores) are this many or fewer. Default 16: a drive's load
+# boost pins the server to sets of 6 (rough ground under the car), 10 or 12 (joining) cores on this 16-thread PC even
+# offline (earthd 163 A/B logs), and a real player without the game sits near 4; 16 fires across all of those while a
+# player waits, and a server with more than 16 effective cores has headroom (and near_waiting must also be true).
+FAR_HOLD_CORES = int(os.environ.get("BNGE_FAR_HOLD_CORES", "") or 16)
 
 
 def held_far_limit(base_limit, waits, cores, on=None, hold_n=None, hold_cores=None):
@@ -8518,14 +8522,19 @@ class Server:
         return server_threads()
 
     def near_waiting(self):
-        """A plan or block a player needs now is queued or being made, or a player is behind (player_waits): the
-        signal the far hold follows (something the server already knows). The road pool is left out on purpose -- it
-        also runs the far buildings and the nav graph, so its inflight is not a clean near-work signal; the block
-        pools (the plan and request lanes) and player_waits are."""
+        """A player is behind (player_waits), or a block the player needs NOW is in flight in the request lane: the
+        signal the far hold follows (something the server already knows). Only LANE_REQUEST is read -- the prefetch
+        lane (warm/ahead blocks a player is not waiting on) is left out, so a steady drive's prefetch does not hold
+        far. Its low-priority jobs are subtracted too (demand = inflight - running low), so when the request and
+        prefetch lanes share one block pool, 2b's ahead jobs (submit_low) do not make C hold on its own ahead work.
+        The road pool is left out on purpose: it also runs the far buildings and the nav graph, not a clean near
+        signal."""
         if self.player_waits():
             return True
-        for bp in self.block_pools:
-            if bp and getattr(bp[0], "inflight", 0):
+        bp = self.block_pools
+        if bp and len(bp) > LANE_REQUEST and bp[LANE_REQUEST] and bp[LANE_REQUEST][0] is not None:
+            p = bp[LANE_REQUEST][0]
+            if (getattr(p, "inflight", 0) or 0) - (getattr(p, "_low_active", 0) or 0) > 0:
                 return True
         return False
 

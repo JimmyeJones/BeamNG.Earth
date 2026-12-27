@@ -15,8 +15,9 @@ class FakeConn:
 
 
 class FakePool:
-    def __init__(self, inflight=0):
-        self.inflight = inflight
+    def __init__(self, inflight=0, low=0):
+        self.inflight = inflight        # all jobs in flight
+        self._low_active = low          # of those, low-priority (ahead/warm) jobs running
 
 
 class FakeS:
@@ -29,7 +30,8 @@ class FakeS:
     def __init__(self, conns=(), pools=(), wait_cpus=None, lent_cpus=None, server_cpus=None,
                  far_max=10, far_drive=3, boost_on=False):
         self.connections = list(conns)
-        self.block_pools = [[p] for p in pools]     # each lane is [pool, ...]; near_waiting reads bp[0].inflight
+        # each lane is [pool, ...]; pools[0] is LANE_REQUEST (demand), pools[1] is LANE_PREFETCH (warm/ahead)
+        self.block_pools = [[p] for p in pools]
         self.wait_cpus, self.lent_cpus, self.server_cpus = wait_cpus, lent_cpus, server_cpus
         self.far_max, self.far_drive, self.boost_on = far_max, far_drive, boost_on
 
@@ -66,8 +68,21 @@ class NearWaiting(unittest.TestCase):
         self.assertTrue(FakeS(conns=[FakeConn(0)]).near_waiting())
         self.assertTrue(FakeS(conns=[FakeConn(3)]).near_waiting())
 
-    def test_a_plan_or_block_in_flight_waits(self):
-        self.assertTrue(FakeS(conns=[FakeConn(-1)], pools=[FakePool(0), FakePool(2)]).near_waiting())
+    def test_a_demand_block_in_the_request_lane_waits(self):
+        # a non-low job in flight in LANE_REQUEST (pools[0]) -- the player needs it now
+        self.assertTrue(FakeS(conns=[FakeConn(-1)], pools=[FakePool(3)]).near_waiting())
+
+    def test_prefetch_lane_alone_does_not_wait(self):
+        # work only in LANE_PREFETCH (pools[1]); the request lane is idle -> not a near wait (a steady drive's warm work)
+        self.assertFalse(FakeS(conns=[FakeConn(-1)], pools=[FakePool(0), FakePool(5)]).near_waiting())
+
+    def test_low_only_in_request_lane_does_not_wait(self):
+        # a single shared block pool whose only in-flight work is 2b's ahead jobs (submit_low): demand = 3 - 3 = 0
+        self.assertFalse(FakeS(conns=[FakeConn(-1)], pools=[FakePool(3, low=3)]).near_waiting())
+
+    def test_mixed_request_lane_waits_on_the_demand_part(self):
+        # 3 in flight, 1 of them low ahead work -> 2 demand jobs remain -> near wait
+        self.assertTrue(FakeS(conns=[FakeConn(-1)], pools=[FakePool(3, low=1)]).near_waiting())
 
     def test_two_players_any_waiting(self):
         self.assertTrue(FakeS(conns=[FakeConn(-1), FakeConn(1)]).near_waiting())
