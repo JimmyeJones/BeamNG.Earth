@@ -430,11 +430,37 @@ def aisle_rows(roads, aisles, blockers=(), lots=()):
     return rows
 
 
+CAP_HALF_M = 128.0          # the stalls counted against LOT_MAX_PER_TILE: those in a road tile's square (roads.TILE)
+                            # round the box's centre, the same for the spots' box and the lines' (a skin margin wider)
+
+
+def capped_rows(roads, aisles, box, blockers=(), lots=()):
+    """aisle_rows, and when more than LOT_MAX_PER_TILE of their stalls stand in the tile's square (CAP_HALF_M round the
+    box's centre), each row's stalls there shortened alike from both ends (Kroger, Westlake: 779; the last aisles had
+    lost all their lines, #114). The spots and the lines use the same rows: no car past the last painted stall."""
+    rows = aisle_rows(roads, aisles, blockers, lots)
+    cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+    ins = [(np.abs(r[6][:, 0] - cx) <= CAP_HALF_M) & (np.abs(r[6][:, 1] - cy) <= CAP_HALF_M) for r in rows]
+    total = sum(int((r[7] & i).sum()) for r, i in zip(rows, ins))
+    if total <= LOT_MAX_PER_TILE:
+        return rows
+    out = []
+    for r, i in zip(rows, ins):
+        keep = r[7].copy()
+        idx = np.flatnonzero(keep & i)
+        cut = len(idx) - len(idx) * LOT_MAX_PER_TILE // total
+        if cut:
+            keep[idx[:cut // 2]] = False
+            keep[idx[len(idx) - (cut - cut // 2):]] = False
+        out.append(r[:7] + (keep,))
+    return out
+
+
 def aisle_spots(roads, aisles, box, blockers=(), lots=()):
-    """Rows [x, y, z, heading, 1] of the stalls of aisle_rows whose centres are in the tile box (Overture maps many
+    """Rows [x, y, z, heading, 1] of the stalls of capped_rows whose centres are in the tile box (Overture maps many
     lots by their aisles alone); nose in, away from the aisle."""
     out = []
-    for fid, line, spec, st, P, side, Q, keep in aisle_rows(roads, aisles, blockers, lots):
+    for fid, line, spec, st, P, side, Q, keep in capped_rows(roads, aisles, box, blockers, lots):
         for i in np.flatnonzero(keep):
             q = Q[i]
             if not _owns(box, q[0], q[1]):
@@ -676,20 +702,9 @@ def aisle_markings(roads, aisles, box, blockers=(), lots=()):
     x0, y0, x1, y1 = box
     pad = LOT_SPOT_D_M
     ex0, ey0, ex1, ey1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
-    rows = []
-    for fid, line, spec, st, P, side, Q, keep in aisle_rows(roads, aisles, blockers, lots):
-        keep = keep & (Q[:, 0] >= ex0) & (Q[:, 0] < ex1) & (Q[:, 1] >= ey0) & (Q[:, 1] < ey1)
-        if keep.any():
-            rows.append((line, spec, st, side, keep))
-    total = sum(int(r[4].sum()) for r in rows)
     segs = []
-    for line, spec, st, side, keep in rows:
-        if total > LOT_MAX_PER_TILE:    # (over the cap: every row shortened alike from its ends, not whole aisles
-            idx = np.flatnonzero(keep)  # left without lines past the first 500: Kroger, Westlake's 779, #114)
-            m = len(idx) * LOT_MAX_PER_TILE // total
-            cut = len(idx) - m
-            keep = np.zeros_like(keep)
-            keep[idx[cut // 2:len(idx) - (cut - cut // 2)]] = True
+    for fid, line, spec, st, P, side, Q, keep in capped_rows(roads, aisles, box, blockers, lots):
+        keep = keep & (Q[:, 0] >= ex0) & (Q[:, 0] < ex1) & (Q[:, 1] >= ey0) & (Q[:, 1] < ey1)
         if keep.any():
             segs.extend(_aisle_side_segs(line, spec, st, keep, side))
     return _boxed_chunks(segs, box)

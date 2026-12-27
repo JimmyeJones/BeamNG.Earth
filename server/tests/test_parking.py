@@ -403,6 +403,18 @@ class AisleRowsOverlap(unittest.TestCase):
         for x in xs:            # (before: the first aisles took all 500, the last ones had no lines)
             self.assertTrue(any(abs(n[0] - x) < 10.0 for c in marks for n in c["n"]), x)
 
+    def test_cars_follow_the_lines_over_the_cap(self):
+        xs = [k * 20.0 for k in range(12)]
+        rs = [aisle(f"a{k:02d}", [(x, 0.0), (x, 240.0)]) for k, x in enumerate(xs)]
+        box = (-20.0, -20.0, 250.0, 260.0)
+        wider = (box[0] - 2.0, box[1] - 2.0, box[2] + 2.0, box[3] + 2.0)    # (the lines' box: a skin margin wider)
+        spots = parking.aisle_spots(rs, {r[0] for r in rs}, box)
+        marks = parking.aisle_markings(rs, {r[0] for r in rs}, wider)
+        self.assertLessEqual(len(spots), parking.LOT_MAX_PER_TILE)
+        pts = np.array([n[:2] for c in marks for n in c["n"]])
+        for s in spots:         # (a stall's corners are painted: one within its half diagonal)
+            self.assertLess(np.hypot(*(pts - np.array(s[:2])).T).min(), 3.1, s)
+
 
 if __name__ == "__main__":
     unittest.main()
