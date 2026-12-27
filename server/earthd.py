@@ -5229,6 +5229,13 @@ class Server:
         # road tiles waited for 4 of them, the prefetch lane's process beside it planning none; York PA, 2026-11-12)
         bp = self.block_pools
         split = WARM_SPLIT and len(bp) > LANE_PREFETCH and bp[LANE_PREFETCH][0] is not bp[LANE_REQUEST][0]
+        if jobtrace.ON:         # (records only, B of 163: when each ahead cell first enters the warm list and its rank,
+            seen = self.__dict__.setdefault("_warmq_seen", set())   # so a logged run shows how long a cell sat before a
+            for _i, _k in enumerate(keys):      # block process planned it, blockworker._warm_loop's warmq take/done)
+                _ck = "%d:%d:%d" % (_k.z, _k.x, _k.y)
+                if _ck not in seen:
+                    seen.add(_ck)
+                    jobtrace.emit("warmq", phase="push", cell=_ck, rank=_i, n=len(keys))
         for lane, (_, q) in {id(q_): (n_, (p_, q_)) for n_, (p_, q_) in enumerate(self.block_pools)}.values():
             try:
                 q.put_nowait((anchor.id, anchor.lat, anchor.lon, keys, split and lane == LANE_REQUEST))
