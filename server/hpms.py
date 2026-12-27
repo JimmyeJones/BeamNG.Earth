@@ -246,14 +246,18 @@ class Source:
             ok = False              # (found just now: this layer is made again, under the outage's keys)
         return out, ok
 
-    def outage(self):
+    def outage(self, fresh=False):
         """Has this run found the service down (down(); OUT_FILE in pagesdata's session folder: the first process to
         find it settles it for all of them, those started later too; without a session each for itself)? For the run's
         whole life then: what it makes of the roads is made with the blocks on the disk at that time (_have) and no
-        other, also when the service is back."""
+        other, also when the service is back. fresh (bug 163/175, BNGE_HPMS_ONE_FOLDER): re-read the run's markers now,
+        past the LOOK_S throttle, so a process learns at once that the run settled the outage elsewhere (gap b); one
+        read at a fetch or a store, never per road."""
         if self._have is not None:
             return True
         now = time.monotonic()
+        if fresh:
+            self._out_looked = self._looked = -1e9
         if self.session is not None and now - self._out_looked >= LOOK_S:
             self._out_looked = now
             self._settle(self._read_out())
@@ -377,6 +381,21 @@ class Source:
         got = signstates.states(la.ravel(), lo.ravel())
         return sorted({str(x) for x in got.tolist() if x})
 
+    def _absent(self, key):
+        """Bug 163/175, gap a (applied unconditionally): once the run has settled the outage, a block not in the frozen
+        _have is absent for every process -- also one this process holds in memory or just fetched. Keeps the run's
+        answer for a block the same no matter which process, or when, asks; outside an outage, never absent. Not behind
+        BNGE_HPMS_ONE_FOLDER: the run's block answer must be uniform whether or not the run merges its plan folder, so
+        that merging (the switch) can keep no plan a process could not itself have made."""
+        return self.outage() and os.path.basename(self.path(key)) not in self._have
+
+    def _absent_after_fetch(self, key):
+        """Gap b (applied unconditionally): having fetched a block, look afresh (past the LOOK_S throttle) for an outage
+        the run settled elsewhere while we fetched, then apply gap a. One read per fetch, never per road. The .bin
+        stays on disk for a later run; it is only kept out of this run's answer."""
+        self.outage(fresh=True)
+        return self._absent(key)
+
     def tile(self, key, kind="demand"):
         """The Rows of block key (a ZOOM tile), or None: outside the US, or the service is down for now. The fetcher's
         errors are raised."""
@@ -384,10 +403,11 @@ class Source:
         with self._lock:
             if k in self._mem:
                 self._mem.move_to_end(k)
-                return self._mem[k]
+                if not self._absent(key):
+                    return self._mem[k]
         with self._locks[hash(k) % len(self._locks)]:
             with self._lock:
-                if k in self._mem:
+                if k in self._mem and not self._absent(key):
                     return self._mem[k]
             sts = self.states_of(key)
             settled = self.outage()
@@ -399,6 +419,8 @@ class Source:
                     self._probe(key, sts, kind)
                     return None
                 rows = self._fetch(key, sts, kind)
+                if self._absent_after_fetch(key):   # (the run settled the outage while we fetched: this block is out)
+                    return None
             with self._lock:
                 self._mem[k] = rows
                 while len(self._mem) > MEM_BLOCKS:

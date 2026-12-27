@@ -147,6 +147,9 @@ _ENV_IGNORED = frozenset({
     "BNGE_BRIDGE_LANE",
     # (where the lock and claim files are: xproc.local_locks, the switch and its decision for the workers)
     "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT",
+    # (one plan folder per run across a lane-service outage: plancache._folder_versions folds the outage's hpms identity
+    # to the steady one in the working plan folder's name, so a cell is planned once; kept keys keep hpms.identity(). 163/175)
+    "BNGE_HPMS_ONE_FOLDER",
     # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
     "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)
