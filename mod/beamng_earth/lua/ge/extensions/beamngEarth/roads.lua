@@ -1258,7 +1258,10 @@ end
 -- server's GeoTracker, the one before it was short). Its decks can lie elsewhere then, and between the old collider's
 -- delete and the new one's rebuild there is none: under a car it would fall or be thrown. So such a tile waits here,
 -- the old one as it is, until no car can be on it before the new one is solid: none within LATER_CLEAR_M of it plus
--- LATER_LEAD_S of its driving (the player's, and the other cars': setFoci). What the server sends for it meanwhile
+-- LATER_LEAD_S of its driving (the player's, and the other cars': setFoci). (Since bug 168, 2026-12-27, a tile with a
+-- bridge waits only while a car is on its deck, M.deckInUse: its old deck stays until the rebuild that makes the new one
+-- solid, M.handOver. Waiting for the car to be far away kept a deck 2 m over the road that led to it, and the car drove
+-- in under it.) What the server sends for it meanwhile
 -- (its skin, exact variants) waits behind it, in order; a newer content takes its place.
 M.LATER_CLEAR_M = 100       -- m from a car to the tile's edge, standing (it needs ~6 s to get there from rest)
 M.LATER_LEAD_S = 15         -- s from the drop to the new collision (tiles drawn: a median 4.3 s, p90 13.8 s)
@@ -1294,16 +1297,53 @@ function M.forgetLater(key)
   for _, e in ipairs(list) do releaseSlots(e[2]) end
 end
 
+-- Is a car on one of tile t's solid decks (over a piece of it, at its height or higher)? Other cars: anywhere over it.
+function M.deckInUse(t)
+  local function on(p, high)
+    for w, boxes in pairs(t.colliders or {}) do
+      if (w == 'deck' or w == 'tunnel' or M.DECK_PIECE_SET[w]) and t.colWant and t.colWant[w] and type(boxes) == 'table' then
+        local pp = t.pls and t.pls[w]
+        local x, y, z = p.x, p.y, p.z or 0
+        if pp then x, y, z = pp.inv:apply(x, y, z) end
+        for _, b in ipairs(boxes) do
+          if x >= b[1] - 3 and x <= b[4] + 3 and y >= b[2] - 3 and y <= b[5] + 3
+              and (not high or w == 'tunnel' or (z > b[3] + M.DECK_BOX_BELOW_M - M.DECK_ON_M and z < b[6] + 4)) then
+            return true
+          end
+        end
+      end
+    end
+    return false
+  end
+  local veh = getPlayerVehicle and getPlayerVehicle(0)
+  if veh and on(veh:getPosition(), true) then return true end
+  for _, f in ipairs(foci) do if on(f, false) then return true end end
+  return false
+end
+
+-- Would tile t's new content take something from under a car? (a bridge's: only a car on it, else M.carNear)
+function M.mustWait(t)
+  local listed = false
+  for w in pairs(t.colWant or {}) do
+    if w == 'deck' or M.DECK_PIECE_SET[w] then listed = true end
+    if (w == 'deck' or w == 'tunnel' or M.DECK_PIECE_SET[w]) and not (t[w] and type((t.colliders or {})[w]) == 'table') then
+      return M.carNear(t)       -- (not made yet, or where it stands is not known)
+    end
+  end
+  if not listed then return M.carNear(t) end
+  return M.deckInUse(t)
+end
+
 -- Must msg (kind) for geotile key wait? True when it was kept for later.
 function M.holdLater(kind, key, msg)
   local list, t = M._later[key], tiles[key]
   if kind == 'tile' then
-    if not list and not (msg.later and t and t.geo and not t.ghost and M.carNear(t)) then return false end
+    if not list and not (msg.later and t and t.geo and not t.ghost and M.mustWait(t)) then return false end
     if t and msg.h and msg.h == t.h then M.forgetLater(key); return false end      -- (the one shown again)
     if list and msg.h and list[1][1] == 'tile' and list[1][2].h == msg.h then releaseSlots(msg); return true end
     M.forgetLater(key)
     list = nil
-  elseif not list and not (msg.later and t and M.carNear(t)) then return false end
+  elseif not list and not (msg.later and t and M.mustWait(t)) then return false end
   if type(msg.data) ~= 'table' and msg.path then      -- (read now: the server may delete the file)
     local ok, data = pcall(jsonDecode, readFile(msg.path) or '')
     if ok and type(data) == 'table' then msg.data = data end
@@ -1322,7 +1362,7 @@ function M.stepLater(currentAnchor, a, all)
   end
   local due = {}
   for key in pairs(M._later) do
-    if all or not tiles[key] or not M.carNear(tiles[key]) then due[#due + 1] = key end
+    if all or not tiles[key] or not M.mustWait(tiles[key]) then due[#due + 1] = key end
   end
   for _, key in ipairs(due) do
     local list = M._later[key]
@@ -4083,7 +4123,7 @@ function M.keepDecks(key, t)
   end)
   if n == 0 then return end                 -- (none that collides is made: nothing to hand over)
   for w in pairs(ids) do t[w] = nil end
-  M._kept[key] = { ids = ids, at = now() }
+  M._kept[key] = { ids = ids, at = now(), old = { colliders = t.colliders, colWant = t.colWant, pls = t.pls } }
 end
 
 function M.releaseDecks(key)
@@ -4108,7 +4148,10 @@ function M.handOver(rebuild)
         end
       end)
     end
-    if want > 0 and made and rebuild then
+    -- (a car drove onto the old deck meanwhile: both are solid until it is off it, the higher one carries)
+    local used = want > 0 and made and M.deckInUse(e.old) and now() - e.at <= M.HANDOVER_MAX_S * 1000
+    if used then                                    -- luacheck: ignore
+    elseif want > 0 and made and rebuild then
       M._kept[key] = nil
       for _, id in pairs(e.ids) do
         local o = scenetree.findObjectById(id)

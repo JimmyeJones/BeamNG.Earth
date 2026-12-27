@@ -211,6 +211,8 @@ class NeedTest(unittest.TestCase):
         s = server(car(roads=tr))
         need = [s.process_need(roads_geo, (A, 0, 0, 0, *k)) for k in ((1, 1), (9, 9), (2, 2), (3, 3))]
         self.assertEqual(need, [nf.HELD, nf.NEXT, nf.AHEAD, nf.NEXT], "bridge, missing, there already, there but late")
+        tr.fitting = {(2, 2)}
+        self.assertEqual(s.process_need(roads_geo, (A, 0, 0, 0, 2, 2)), nf.NEXT, "a bridge that follows its ground")
 
     def test_give_way(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("BNGE_GEO_TEST_TMP")) as d:
@@ -339,6 +341,38 @@ class TrackerTest(unittest.TestCase):
             if not seen:
                 self.assertLess(waited, roads.REBUILD_WAIT_S + 3)
         self.assertEqual(seen, set(self.first), "each of them")
+
+    def test_a_bridge_whose_whole_tile_is_ready_is_made_again_at_once(self):
+        """Bug 168: the ground under it moves on to the new heights, the deck shown must follow."""
+        self.short(*self.first)
+        a, b, c, d = self.first
+        for k in self.first:
+            self.tr.info[k] = {"complete": False, "parts": {"deck": {}}}
+            self.tr.short_due[k] = self.tr.retry[k] = self.loop.now_s + 500.0
+        self.assertTrue(self.tr.end_short_wait(1, a))           # (the late work has it whole)
+        self.tr.info[b]["parts"] = {"bld": {}}
+        self.assertTrue(self.tr.end_short_wait(1, b))
+        self.pose(vel=(25.0, 0.0))
+        self.assertEqual(set(self.first) & self.tr.building, {a} if self.ahead(a) else set(),
+                         "not the one without a deck, nor those still waiting")
+        self.assertEqual(len(self.tr.building - self.tr.rebuilding), roads.BUILD_PER_POSE,
+                         "beside the missing tiles' slots")
+
+    def test_two_such_bridges_at_a_time_and_none_behind(self):
+        keys = sorted(self.tr.car, key=self.tr.car_m.get)
+        self.short(*keys[:12])
+        for k in keys[:12]:
+            self.tr.info[k] = {"complete": False, "parts": {"deck": {}}}
+            self.tr.retry[k] = self.tr.short_due[k] = 0.0
+        for _ in range(4):
+            self.pose(vel=(25.0, 0.0))
+        got = set(keys[:12]) & self.tr.building
+        self.assertEqual(len(got), roads.FIT_AT_ONCE)
+        self.assertTrue(all(self.ahead(k) for k in got))
+
+    def ahead(self, k):
+        import geotiles
+        return max(q[0] for q in geotiles.quad(self.frame, *k)) >= 0.0
 
     def test_all_there_made_again_at_once(self):
         self.land(*self.tr.car)

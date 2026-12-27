@@ -5547,7 +5547,8 @@ class Server:
                 return needfirst.HELD
             if key in getattr(tr, "rebuilding", ()):
                 t0 = getattr(tr, "started", {}).get(key)
-                again = t0 is not None and time.monotonic() - t0 < roadsmod.REBUILD_WAIT_S
+                again = (t0 is not None and time.monotonic() - t0 < roadsmod.REBUILD_WAIT_S
+                         and key not in getattr(tr, "fitting", ()))     # (a bridge that must follow its ground: NEXT)
         return needfirst.AHEAD if again else needfirst.NEXT
 
     def low_roads(self):

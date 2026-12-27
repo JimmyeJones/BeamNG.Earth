@@ -674,6 +674,52 @@ do
   for _ = 1, 30 do step(1, A) end
   T.check(#objsWith('l_old') == 0 and next(roads._kept) == nil, 'handover: the tile dropped: its old deck goes too')
 
+  -- ... and a tile with a bridge does not wait for the car to be far away (its deck 2 m over the road that led to it:
+  -- the car drove in under it), only while a car is on that deck
+  local function bridge(h, deck, later)
+    files['/s/l_' .. h .. '.json'] = string.format([[{ v = 1, key = "%s", frame = { %.10f, %.10f }, h = "%s",
+      deck = { shape = "%s", pos = { -118, -118, 0 }, pivot = 12, relief = 2 },
+      colliders = { deck = { { -30, -10, 5, 30, 10, 9 } } } }]], key, clat, clon, h, deck)
+    return roads.onTile({ anchorId = 1, key = key, path = '/s/l_' .. h .. '.json', n = 0, frame = { clat, clon }, h = h,
+      later = later }, 1, A)
+  end
+  local function up(dx, z, v) place(dx, v); car.z = z end
+  local function first()
+    roads.clear(); roads.reset(); roads.setFoci({}); up(-100, 5)
+    bridge('b_short', '/s/l_old.cdae'); run(1, A)
+    T.check(solid('l_old'), 'bridge: the short one is in')
+  end
+  first()
+  up(-100, 5, 25)
+  bridge('b_whole', '/s/l_new.cdae', true)
+  T.check(next(roads._later) == nil, 'bridge: a car driving up does not keep the whole one waiting')
+  run(1, A)
+  for _ = 1, 40 do step(1, A) end
+  T.check(solid('l_new'), 'bridge: ... it is in')
+
+  first()
+  local bx, by, bz = A:geodeticToWorld(clat, clon, 8)       -- (over the deck: its boxes' surface is at 7.2 m)
+  car.x, car.y, car.z = bx, by, bz
+  bridge('b_whole', '/s/l_new.cdae', true)
+  T.check(next(roads._later) ~= nil, 'bridge: a car on its deck keeps it')
+  for _ = 1, 60 do step(1, A) end
+  T.check(solid('l_old') and #objsWith('l_new') == 0, 'bridge: ... for as long as it is on it')
+  car.z = bz - 6
+  for _ = 1, 60 do step(1, A) end
+  T.check(next(roads._later) == nil, 'bridge: a car under it does not')
+
+  first()
+  up(-100, 5, 25)
+  bridge('b_whole', '/s/l_new.cdae', true)
+  T.check(next(roads._kept) ~= nil, 'bridge: handing over')
+  car.x, car.y, car.z = bx, by, bz
+  for _ = 1, 400 do step(1, A) end
+  T.check(solid('l_old') and solid('l_new'), 'bridge: a car that got onto the old deck meanwhile: both are there')
+  up(-100, 5)
+  for _ = 1, 400 do step(1, A) end
+  T.check(#objsWith('l_old') == 0 and solid('l_new') and next(roads._kept) == nil, 'bridge: off it: the old one goes')
+  car.z = 0
+
   begin()
   place(9000)
   send('other', '/s/l_new.cdae')

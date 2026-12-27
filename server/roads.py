@@ -70,6 +70,12 @@ BUILD_PER_POSE = 4      # tiles started per pose at most
 # missing (REBUILD_DRIVING at once while driving), or one at a time once it has been due REBUILD_WAIT_S; a tile the deck
 # guard waits for starts whatever is in flight, DECK_EXTRA past the slots at most.
 REBUILD_WAIT_S = 30.0
+# ... but a bridge's tile shown short whose whole one can be made now (_deck_fits) goes at once, FIT_AT_ONCE at a time,
+# beside all of these: the next ground block has the heights that came meanwhile, its road goes down to where the bridge
+# really begins, and the deck shown still began 2 m higher, 24 s long: the car drove in under it and into the sea
+# (I-64 at Hampton Roads, 2026-12-27, bug 168).
+FIT_AT_ONCE = 2
+FIT_NEAR_M = 1500.0     # ... from the car at most, and not behind it
 REBUILD_DRIVING = 2
 REBUILD_MOVING_MS = 3
 DECK_EXTRA = 2
@@ -21914,6 +21920,8 @@ class GeoTracker:
         self.started = {}
         self.stuck_said = set()
         self.rebuilding = set()     # (gx, gy) in building that the mod had already when their build started
+        self.fitting = set()        # ... those of them started at once for their bridge (_deck_fits)
+        self.pose_at = (0.0, 0.0, 0.0, 0.0)     # the last pose's place and speed (x, y, vx, vy)
         self.rebuild_since = {}     # (gx, gy) the mod has, due to be built again -> since when (_rebuilds_held)
         self.car = set()
         self.empty = set()      # (anchor tiles' interface: progress)
@@ -22117,16 +22125,39 @@ class GeoTracker:
                if self._has(k) and k not in self.building and k not in deck and self.retry.get(k, 0.) <= now}
         since = self.rebuild_since = {k: self.rebuild_since.get(k, now) for k in due}
         self.rebuilding &= self.building
+        self.fitting &= self.building
         if not due:
             return (), None
         if any(not self._has(k) and k not in self.rebuilding and self.retry.get(k, 0.) <= now
                for k in (*self.car, *deck)):
+            fits = self._deck_fits(due)
+            if fits and len(self.rebuilding & self.fitting) < FIT_AT_ONCE:
+                self.fitting.add(fits[0])
+                return due, fits[0]
             go = min(due, key=lambda k: (since[k], k))
             return due, go if not self.rebuilding and now - since[go] >= REBUILD_WAIT_S else None
         at = getattr(self, "car_m", None) or {}
         room = (REBUILD_DRIVING if speed > REBUILD_MOVING_MS else BUILD_PER_POSE) - len(self.rebuilding)
         order = sorted(due, key=lambda k: (now - since[k] < REBUILD_WAIT_S, at.get(k, math.inf), k))
         return due.difference(order[:max(0, room)]), None
+
+    def _deck_fits(self, due):
+        """Those of the due tiles that have a bridge deck, were shown short, and whose wait the late work ended (their
+        whole content is there: end_short_wait) within FIT_NEAR_M of the car and not behind it, nearest first."""
+        import geotiles
+        at, (x, y, vx, vy) = getattr(self, "car_m", None) or {}, self.pose_at
+        out = []
+        for k in due:
+            info = self.info.get(k) or {}
+            if (self.retry.get(k) != 0.0 or "deck" not in (info.get("parts") or ())
+                    or not (info.get("complete") is False or info.get("exact_short"))
+                    or at.get(k, math.inf) > FIT_NEAR_M):
+                continue
+            q = np.asarray(geotiles.quad(self.frame, *k), np.float64)[:, :2] - (x, y)
+            if (vx or vy) and (q[:, 0] * vx + q[:, 1] * vy).max() < 0.0:
+                continue
+            out.append(k)
+        return sorted(out, key=lambda k: (at.get(k, math.inf), k))
 
     def _pose_tiles(self, now, speed, start, run):
         """run() (the native road_geo) with the rebuilds that must wait hidden from it, and those in flight too: they
@@ -22227,7 +22258,7 @@ class GeoTracker:
                 old = min(a for a in self.frames if a != aid)
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
-            self.rebuilding, self.rebuild_since = set(), {}
+            self.rebuilding, self.rebuild_since, self.fitting = set(), {}, set()
             self.skin_kept = set()      # (another anchor's skins: the mod's are not this one's)
             self.skin_same = {}
             self.shorts = {}            # (a new anchor: new inputs, its short tiles' waits from SHORT_RETRY_S again)
@@ -22311,6 +22342,7 @@ class GeoTracker:
 
         fast.require(588, "road_geo")
         velocity = (float(vel[0]), float(vel[1])) if vel else (0., 0.)
+        self.pose_at = (float(x), float(y), *velocity)
 
         def drop(k):
             if k not in self.rebuilding:    # (one in flight, hidden from the native call, stays as before)

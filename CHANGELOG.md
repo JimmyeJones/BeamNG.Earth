@@ -38,6 +38,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- On a first visit, the road up to a bridge could already be at its exact height while the bridge itself was still about 2 m too high, and the car drove in under it. Such a bridge is now built again at once, and shown even while you drive up to it.
 - A bridge that is built again while you drive up to it (its exact heights arrived, say) stays solid the whole time: the old deck is taken away only in the moment the new one can carry the car. Before, a car could fall through a bridge it could see.
 - The loading line stays until the ground under the car is the finished one with its picture; it could go away while a road was still plain sand.
 - A car or plane that breaks through a lake bed far from any road it drove on is put back too, instead of falling for good.
