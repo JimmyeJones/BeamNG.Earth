@@ -8211,6 +8211,8 @@ DECK_END_EASE_MAX_M = 150.0     # m of curve at most
 DECK_END_EASE_SHORT_M = 8.0     # m: a curve that only fits shorter than this is left out
 DECK_END_EASE_TAIL = 0.005      # grade the tail adds at its steepest ...
 DECK_END_EASE_TAIL_MAX = 0.01   # ... and at most, on a short part
+DECK_END_EASE_SAME_M = 0.02     # parts that overlap in plan within this height of each other stay so (deck_end_kept)
+DECK_END_EASE_MERGED_M = 0.05   # ... where over their overlap they are this close (median): one surface
 _DECK_EASE_KMH = (110.0, 100.0, 80.0, 70.0, 60.0, 50.0, 30.0)     # (by _SPEED_RANK, where the road has no limit)
 
 
@@ -8234,11 +8236,13 @@ def deck_end_bend(t, d, L, T):
     return out - 0.5 * d * L * (u - dnp.sin(2.0 * dmath.pi * u) / (2.0 * dmath.pi))
 
 
-def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pins=None, speeds=None):
+def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pins=None, speeds=None, widths=None,
+                  levels=None, level_clear=None):
     """zs (one height array per part of a bridge chain) with each abutment's start bent to the arriving ground grade
     (DECK_END_EASE). An abutment: a chain end, or a joint a ground road goes on from (pins). crossings as
     deck_profile's (part, arc m, height under[, own clearance]): their clearance is kept wherever the deck had it, as
-    is the ground + lift under it, wherever the deck met them. Pure given ground_fn."""
+    is the ground + lift under it, wherever the deck met them. widths, levels, level_clear (deck_profile's): an ease that parts
+    overlapping in plan do not keep is put back (deck_end_kept). Pure given ground_fn."""
     if not DECK_END_EASE_ON or not lines or speeds is None or zs is None or len(zs) != len(lines):
         return zs
     clear = DECK_ROAD_CLEAR if clear is None else clear
@@ -8301,7 +8305,97 @@ def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pin
                         break
                 L *= 0.75
         out[k] = z
+    return deck_end_kept(lines, zs, out, widths, levels, level_clear, clear)
+
+
+def deck_end_kept(lines, before, after, widths, levels=None, level_clear=None, clear=None):
+    """after (deck_end_ease's heights) with each part whose ease breaks what it kept with a part overlapping it in plan
+    (centre lines within half their widths summed) put back to before, until none does: parts of one level (or with no
+    levels) that are one surface (median height apart over the overlap within DECK_END_EASE_MERGED_M: _merge_overlaps'
+    merged parts) stay within DECK_END_EASE_SAME_M of each other where they were (twin decks apart may move apart); a higher level's part at least min(its clearance before, the lower one's level_clear, else clear)
+    over a lower one's (_deck_stacks' and _deck_crossings' clearance, met where it was). Pure."""
+    n = len(lines)
+    out = list(after)
+    if widths is None or n < 2 or len(widths) != n:
+        return out
+    clear = DECK_ROAD_CLEAR if clear is None else clear
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    def arr(z):
+        return None if z is None else np.asarray(z, np.float64)
+    b = [arr(z) for z in before]
+    eased = {k for k in range(n) if b[k] is not None and out[k] is not None and len(b[k]) == len(out[k])
+             and not np.array_equal(b[k], np.asarray(out[k], np.float64))}
+    changed = bool(eased)
+    while changed:
+        changed = False
+        for i in range(n):
+            for j in range(i + 1, n):
+                if (i not in eased and j not in eased) or b[i] is None or b[j] is None:
+                    continue
+                if len(b[i]) != len(pts[i]) or len(b[j]) != len(pts[j]):
+                    continue
+                reach = (float(widths[i]) + float(widths[j])) / 2.0
+                zi0, zj0, zi1, zj1 = [], [], [], []
+                for p, q in ((i, j), (j, i)):           # (each part's points against the other's line, both ways)
+                    got = _deck_end_feet(pts[p], pts[q], reach)
+                    if got is None:
+                        continue
+                    ip, sq, tq = got
+                    zq0 = b[q][sq] + tq * (b[q][sq + 1] - b[q][sq])
+                    oq = np.asarray(out[q], np.float64)
+                    zq1 = oq[sq] + tq * (oq[sq + 1] - oq[sq])
+                    zp0, zp1 = b[p][ip], np.asarray(out[p], np.float64)[ip]
+                    (zi0, zj0, zi1, zj1) = ((zi0 + [zp0], zj0 + [zq0], zi1 + [zp1], zj1 + [zq1]) if p == i else
+                                            (zi0 + [zq0], zj0 + [zp0], zi1 + [zq1], zj1 + [zp1]))
+                if not zi0:
+                    continue
+                zi0, zj0, zi1, zj1 = (np.concatenate(v) for v in (zi0, zj0, zi1, zj1))
+                if levels is None or levels[i] == levels[j]:
+                    if float(np.median(np.abs(zi0 - zj0))) > DECK_END_EASE_MERGED_M:
+                        continue            # (not one surface: twin decks apart, crossing one height at a point)
+                    # (where they were at one height)
+                    bad = (np.abs(zi0 - zj0) <= DECK_END_EASE_SAME_M + 1e-6) & (np.abs(zi1 - zj1) > DECK_END_EASE_SAME_M + 1e-6)
+                else:
+                    up = levels[i] > levels[j]
+                    lo = j if up else i
+                    g0, g1 = (zi0 - zj0, zi1 - zj1) if up else (zj0 - zi0, zj1 - zi1)
+                    need = level_clear[lo] if level_clear is not None and level_clear[lo] is not None else clear
+                    bad = g1 < np.minimum(g0, float(need)) - 1e-6
+                if np.any(bad):
+                    for k in (i, j):
+                        if k in eased:
+                            out[k] = before[k]
+                            eased.discard(k)
+                            changed = True
     return out
+
+
+def _deck_end_feet(pa, pb, reach):
+    """(indices of pa's points, pb's segment under each, the fraction along it) where a point of pa is within reach
+    of polyline pb, at its foot on pb; None where none is. Pure."""
+    if len(pa) < 1 or len(pb) < 2:
+        return None
+    lo, hi = pb.min(0) - reach, pb.max(0) + reach
+    fa = np.nonzero(((pa >= lo) & (pa <= hi)).all(1))[0]
+    if not len(fa):
+        return None
+    A, B = pb[:-1], pb[1:]
+    lo2, hi2 = pa[fa].min(0) - reach, pa[fa].max(0) + reach
+    fs = np.nonzero(((np.maximum(A, B) >= lo2) & (np.minimum(A, B) <= hi2)).all(1))[0]
+    if not len(fs):
+        return None
+    P = pa[fa][:, None, :]
+    a, ab = A[fs][None, :, :], (B[fs] - A[fs])[None, :, :]
+    ll = (ab * ab).sum(-1)
+    t = np.clip(((P - a) * ab).sum(-1) / np.where(ll > 0.0, ll, 1.0), 0.0, 1.0)
+    d = P - (a + t[..., None] * ab)
+    d2 = (d * d).sum(-1)
+    k = d2.argmin(1)
+    r = np.arange(len(fa))
+    ok = d2[r, k] <= reach * reach
+    if not ok.any():
+        return None
+    return fa[ok], fs[k[ok]], t[r, k][ok]
 
 
 LIFT_GRADE = 0.03       # _lift_smooth: a lift over the ground is run out along the deck at this grade ...
@@ -12318,7 +12412,7 @@ class BridgeProfiles:
                                levels=levels, widths=[pool[k][0].width for k in comp], pins=pins, crest=crest,
                                fast=fast, level_clear=level_clear)
             return deck_end_ease(lines, zs_, ground_fn, required + rails + water, deck_road_clear(depth), None, pins,
-                                 speeds)
+                                 speeds, [pool[k][0].width for k in comp], levels, level_clear)
         base = self._portal_ground(self._landing_ground(lines, gl), lines)
         if crest is not None:
             base = _profile_ground_cache(base)

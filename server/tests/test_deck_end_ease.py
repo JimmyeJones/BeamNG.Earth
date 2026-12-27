@@ -81,5 +81,77 @@ class DeckEndEaseTest(unittest.TestCase):
         self.assertTrue(np.array_equal(got[1], zs[1]))
 
 
+class DeckEndKeptTest(unittest.TestCase):
+    """deck_end_kept: an ease is put back where parts overlapping in plan do not keep what they had."""
+
+    LINE = DeckEndEaseTest.LINE
+    ground = staticmethod(DeckEndEaseTest.ground)
+
+    def deck(self):
+        return 7.8 + 0.057 * self.LINE[:, 0]
+
+    def beside(self, dy):
+        return self.LINE + np.r_[0.0, dy]
+
+    def test_overlapping_parts_of_one_level_stay_at_one_height(self):
+        # (two parts 3 m apart, 8 m wide, merged at one height; only the first one's road is fast enough for an ease)
+        lines = [self.LINE, self.beside(3.0)]
+        zs = [self.deck(), self.deck()]
+        loose = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0])
+        self.assertGreater(np.abs(loose[0] - loose[1]).max(), 0.5)        # (without the widths: torn apart)
+        got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[0, 0])
+        self.assertLessEqual(np.abs(got[0] - got[1]).max(), roads.DECK_END_EASE_SAME_M + 1e-9)
+        self.assertTrue(np.array_equal(got[0], zs[0]))
+
+    def test_overlapping_parts_eased_alike_keep_the_ease(self):
+        lines = [self.LINE, self.beside(3.0)]
+        zs = [self.deck(), self.deck()]
+        got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 110.0], widths=[8.0, 8.0], levels=[0, 0])
+        self.assertLess(abs(grade_at(self.LINE, got[0], 0.0, 4.0)), 0.012)
+        self.assertLessEqual(np.abs(got[0] - got[1]).max(), 1e-9)
+
+    def test_overlapping_parts_apart_in_height_already_keep_the_ease(self):
+        # (twin decks whose widths reach over each other, 0.5 m apart in height, never merged: Roanoke's I-581 pair)
+        lines = [self.LINE, self.beside(3.0)]
+        zs = [self.deck(), self.deck() + 0.5]
+        got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[0, 0])
+        self.assertLess(abs(grade_at(self.LINE, got[0], 0.0, 4.0)), 0.012)
+        self.assertTrue(np.array_equal(got[1], zs[1]))
+
+    def test_parts_apart_in_plan_are_eased_alone(self):
+        lines = [self.LINE, self.beside(30.0)]
+        zs = [self.deck(), self.deck()]
+        got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[0, 0])
+        self.assertLess(abs(grade_at(self.LINE, got[0], 0.0, 4.0)), 0.012)
+        self.assertTrue(np.array_equal(got[1], zs[1]))
+
+    def test_a_deck_over_another_keeps_its_clearance(self):
+        # (an upper roadway 5 m over a lower one from x = 100 on, the lower road's clearance 4.9 m: an ease of the upper
+        # would take up to ~0.8 m of it)
+        lower = self.LINE[self.LINE[:, 0] >= 100.0]
+        lines = [self.LINE, lower]
+        zs = [self.deck(), 7.8 + 0.057 * lower[:, 0] - 5.0]
+        loose = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0])
+        gap = lambda z: z[0][self.LINE[:, 0] >= 100.0] - z[1]           # noqa: E731
+        self.assertLess(gap(loose).min(), 4.9 - 0.1)                      # (without the levels: under its clearance)
+        got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[1, 0],
+                                  level_clear=[None, 4.9])
+        self.assertGreaterEqual(gap(got).min(), 4.9 - 1e-6)
+
+    def test_a_clearance_short_already_gets_no_shorter_and_room_to_spare_keeps_the_ease(self):
+        lower = self.LINE[self.LINE[:, 0] >= 100.0]
+        lines = [self.LINE, lower]
+        gap = lambda z: z[0][self.LINE[:, 0] >= 100.0] - z[1]           # noqa: E731
+        short = [self.deck(), 7.8 + 0.057 * lower[:, 0] - 4.0]          # (4 m where 4.9 is asked)
+        got = roads.deck_end_ease(lines, short, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0],
+                                  levels=[1, 0], level_clear=[None, 4.9])
+        self.assertGreaterEqual(gap(got).min(), 4.0 - 1e-6)
+        roomy = [self.deck(), 7.8 + 0.057 * lower[:, 0] - 8.0]
+        got = roads.deck_end_ease(lines, roomy, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0],
+                                  levels=[1, 0], level_clear=[None, 4.9])
+        self.assertLess(abs(grade_at(self.LINE, got[0], 0.0, 4.0)), 0.012)
+        self.assertGreaterEqual(gap(got).min(), 4.9 - 1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()
