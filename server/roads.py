@@ -7978,6 +7978,13 @@ def _path_curve(lines, order, ground_fn, crossings, spans, clear, lift, max_grad
         zL, gL = ends[1]
     req = g + lift
     junction = np.full(len(s), np.inf)
+    shore = [(to_s(cr[0], cr[1]), float(cr[2]), float(cr[3])) for cr in crossings
+             if cr[0] in info and len(cr) > 3 and isinstance(cr[3], ShoreClear)]
+    if shore:       # (these rows held at their rounded heights here, the others below)
+        for (sc, zc, cl), rel in zip(shore, _shore_round(shore, z0, zL, L, max_grade)):
+            m = np.abs(s - sc) <= DECK_ROAD_HALF + 1e-8
+            req[m] = np.maximum(req[m], zc + cl + 0.06 - rel)
+        crossings = [cr for cr in crossings if not (len(cr) > 3 and isinstance(cr[3], ShoreClear))]
     for cr in crossings:
         k, arc, zc = cr[:3]
         own = not _road_crossing(cr)
@@ -8005,6 +8012,54 @@ def _path_curve(lines, order, ground_fn, crossings, spans, clear, lift, max_grad
         o, r, a = info[k]
         out[k] = dnp.interp(o + (a[-1] - a if r else a), s, z)
     return out, xy, s, z
+
+
+# A guessed clearance over water was held at its full height from the first metre of water on: a deck climbing to it at
+# the steepest grade has to pass over the corner to round it, so it overshot the level by 1.3 m and fell back onto it,
+# a hump of 300 m radius at 70 mph (I-695's bridge at Baltimore, bug 176, 2026-12-27). The guess is lowered beside that
+# corner by what a vertical curve of DECK_SHORE_R takes there instead. BNE_DECK_SHORE_ROUND=off: as before.
+DECK_SHORE_ROUND = os.environ.get("BNE_DECK_SHORE_ROUND", "on") != "off"
+DECK_SHORE_R = DECK_CURVE_K     # m, the vertical curve's radius (0.65 m/s2 at 70 mph)
+DECK_SHORE_MIN_M = 8.0      # m: lower clearances as they are
+DECK_SHORE_SHARE = 0.2      # of the clearance given up at most ...
+DECK_SHORE_CLIMB = 0.5      # ... and of the climb to it from that end
+
+
+def _shore_round(rows, z0, zL, L, max_grade=None):
+    """m each row (station s, height under it, clearance: ShoreClear's) is lowered by: per wet run (rows at most two
+    WATER_STEP_M apart: also on over a joint of parts), beside each end where a deck from that end's height (z0 at 0, zL
+    at L) first gets to the clearance: the shore, or where the grade cap meets it. Pure."""
+    max_grade = DECK_MAX_GRADE if max_grade is None else max_grade
+    out = np.zeros(len(rows))
+    order = sorted(range(len(rows)), key=lambda i: rows[i][0])
+    runs = []
+    for i in order:
+        if runs and rows[i][0] - rows[runs[-1][-1]][0] <= 2.0 * WATER_STEP_M:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    for run in runs:
+        s = np.array([rows[i][0] for i in run], np.float64)
+        cl = np.array([rows[i][2] for i in run], np.float64)
+        h = np.array([rows[i][1] for i in run], np.float64) + cl
+        rel = np.zeros(len(run))
+        for d, z in ((s, float(z0)), (float(L) - s[::-1], float(zL))):      # (d: m from that end, ascending)
+            hh, cc = (h, cl) if d is s else (h[::-1], cl[::-1])
+            reach = np.flatnonzero(z + max_grade * d >= hh - 1e-9)
+            climb = hh - z
+            if not len(reach) or climb[reach[0]] <= 0.0:
+                continue            # (never reached from there, or no climb to it)
+            k = int(reach[0])
+            at = float(d[0]) if k == 0 else float(climb[k]) / max_grade
+            grade = min(max(float(climb[k]) / max(at, 1.0), DECK_DESIGN_GRADE), max_grade)
+            u = np.maximum(DECK_SHORE_R * grade - np.maximum(d - at, 0.0), 0.0)
+            # (water before the corner: the climb's own line there, given up to the same rule)
+            under = max_grade * np.maximum(at - d, 0.0)
+            r = under + np.minimum(u * u / (2.0 * DECK_SHORE_R), np.minimum(
+                DECK_SHORE_SHARE * np.maximum(cc - under, 0.0), DECK_SHORE_CLIMB * np.maximum(climb - under, 0.0)))
+            rel = np.maximum(rel, r if d is s else r[::-1])
+        out[run] = rel
+    return out
 
 
 def _path_crest(info, crest):
@@ -10917,6 +10972,13 @@ class RoadClear(float):
     __slots__ = ()
 
 
+class ShoreClear(float):
+    """A wet run's clearance that is the planner's own guess from the run's length (BridgeProfiles._water: no
+    inventory clearance, not measured), DECK_SHORE_MIN_M or more: rounded where the deck's climb meets it
+    (_shore_round)."""
+    __slots__ = ()
+
+
 def _road_crossing(cr):
     """Is deck crossing cr a road's (no own clearance, or a RoadClear)?"""
     return len(cr) == 3 or cr[3] is None or isinstance(cr[3], RoadClear)
@@ -12019,7 +12081,8 @@ class BridgeProfiles:
                     # the sea a clearance over the ground let a causeway's deck run under the water, Chesapeake Bay
                     # Bridge-Tunnel's trestle at -1.4 m by its portal island, 2026-12-21)
                     fl = max(float(dnp.interp(sc, s, base)), float(dnp.interp(sc, s, sea)) + WATER_SEA_CLEAR_M - cc)
-                    out.append((k, float(sc), fl, cc))
+                    guess = nav <= 0 and measured is None and cc >= DECK_SHORE_MIN_M
+                    out.append((k, float(sc), fl, ShoreClear(cc) if DECK_SHORE_ROUND and guess else cc))
                 i = j + 1
         return out
 
