@@ -278,9 +278,10 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
 - Fast teleports: picking a destination on the world map (its "Teleport here?" box or a search result) starts
   downloading the place's terrain and map data before you confirm. Right after a teleport, while you wait, the world server may borrow some of the game's
   CPU cores (at idle priority) to build the world faster (Linux; `--load-boost off` turns it off). It builds
-  2 to 4 road pieces at once, by your computer's CPU threads and memory. While you drive and the world falls
-  behind, it borrows a quarter of the game's cores until it has caught up (`BNGE_CATCHUP_LEND=0` turns that off,
-  `0.5` borrows half).
+  2 to 4 road pieces at once, by your computer's CPU threads and memory. While you wait (a teleport, the car held or
+  standing where ground or roads are still missing) it keeps them until they are there, all but a quarter of the CPU's
+  cores (at least two); while you drive and the world falls behind, it borrows a quarter of the game's cores, then more,
+  and gives some back when the game's frame rate drops (`BNGE_CATCHUP_LEND=0` turns the borrowing while driving off).
 - New places' roads, buildings and places come from Overture's own map tiles: one small download per area instead
   of reading the large map data files, a few seconds sooner on a first visit (the same data; road lines within about
   a quarter of a metre of the files'). Water, land use and the other map layers still come from the files, and the

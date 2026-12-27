@@ -72,6 +72,23 @@ class BoostTest(unittest.TestCase):
             json.dump({"teleportPriority": False}, f)
         self.assertFalse(cpupin.player_settings(d).get("teleport_full"))
 
+    def test_waiting_leaves_the_game_its_floor(self):
+        # (cores, threads a core, small machine) -> (server's own, its set while the player waits) in threads
+        for (n, smt, share), want in {(8, 2, 0.25): (4, 12), (6, 2, 0.25): (4, 8), (4, 2, 0.25): (2, 4),
+                                      (4, 1, 0.25): (1, 2), (6, 1, 0.25): (2, 4), (4, 2, 0.5): (4, 6),
+                                      (12, 2, 0.25): (6, 18), (16, 2, 0.25): (8, 24)}.items():
+            cores = [((0, i), [i * smt + j for j in range(smt)]) for i in range(n)]
+
+            def sib(usable=None, cores=cores):
+                return [(k, c) for k, c in cores if usable is None or set(c) <= set(usable)]
+            with self.subTest(n=n, smt=smt, share=share), mock.patch.object(cpupin, "_siblings", side_effect=sib):
+                server, game = cpupin.split(share)
+                wait, half = cpupin.waiting(server, game), cpupin.boosted(server, game)
+                self.assertEqual((len(server), len(wait)), want)
+                self.assertTrue(server < half <= wait)
+                self.assertTrue(set(range(smt)) <= game - wait, "the first core stays the game's alone")
+        self.assertIsNone(cpupin.waiting(None, {1, 2}))
+
     def test_native_threads(self):
         # the native kernels' cap: none of its own on 8 cores (the CPU set caps them), one per physical server core on 4
         with mock.patch.object(cpupin, "_siblings", side_effect=fake_siblings):
@@ -702,6 +719,7 @@ class HybridSplitTest(unittest.TestCase):
                 (k, c) for k, c in machine[0] if usable is None or set(c) <= set(usable)]):
             self.assertEqual(cpupin.boosted(server, game) - server, {8, 9})
             self.assertEqual(cpupin.boosted(server, game, 0.25) - server, {8, 9})
+            self.assertEqual(cpupin.waiting(server, game) - server, {8, 9})
             self.check_game_fast(machine, game - (cpupin.boosted(server, game) - server))
             # one class (no FAST): the lend as before
             cpupin.FAST.clear()
@@ -874,6 +892,12 @@ class PlanInvariantTest(unittest.TestCase):
                         self.assertGreaterEqual(kept, min(cpupin.GAME_MIN_FAST, len(game_fast)), msg)
                         self.assertLessEqual(sum(1 for cpus in game_cores if cpus <= lent),
                                              int(len(game_cores) * share), msg)
+                    wait = cpupin.waiting(server, game)
+                    if wait is not None:
+                        self.assertTrue(cpupin.boosted(server, game) <= wait, msg)
+                        self.assertGreaterEqual(sum(1 for cpus in game_fast if not cpus & wait),
+                                                min(cpupin.GAME_MIN_FAST, len(game_fast)), msg)
+                        self.assertTrue(game - wait, msg)
                     full = cpupin.full_split(server, game)
                     if full is None:
                         self.assertLessEqual(len(game_cores), cpupin.FULL_GAME_CORES, msg)
