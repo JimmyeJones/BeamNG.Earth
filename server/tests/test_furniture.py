@@ -257,6 +257,29 @@ class PoleTest(unittest.TestCase):
         m = furniture.wire_mesh(wires, (0, 0, 0))
         self.assertEqual(len(m[1]) % 4, 0)
 
+    def test_a_row_changing_sides_is_wired_across(self):
+        """#104: a road split in two pieces (a side road joins there), each piece's poles on its own hashed side: the
+        row ended at the split, no wire crossed the road. Now one span crosses, CROSS_CLEAR_M over the road at least;
+        the side road's row is not joined to it."""
+        side = lambda f: 1 if furniture._h01(f, "pside") < 0.5 else -1     # noqa: E731
+        fa = next(f"pa{k}" for k in range(200) if side(f"pa{k}") == 1)
+        fb = next(f"pb{k}" for k in range(200) if side(f"pb{k}") == -1)
+        fc = f"pc{0}"
+        a = road(fa, "tertiary", False, x0=-300.0, x1=128.0)
+        b = road(fb, "tertiary", False, x0=128.0, x1=600.0)
+        c = (fc, roads.Spec(8.0, "paved", False, "tertiary", False), np.array([(128.0, 50.0, 0.0), (128.0, 400.0, 0.0)]), 0.0)
+        wires = []
+        furniture.place([a, b, c], [], (0, 0, 256, 256), wires=wires)
+        cross = [w for w in wires if (w[0][1] - 50.0) * (w[-1][1] - 50.0) < 0 and abs(w[0][0] - w[-1][0]) > 1.0]
+        self.assertEqual(len(cross), 3, "the three wires of one span across the road")
+        self.assertGreaterEqual(min(float(np.min(w[:, 2])) for w in cross), furniture.CROSS_CLEAR_M)
+        self.assertTrue(all(min(w[0][0], w[-1][0]) < 128.0 < max(w[0][0], w[-1][0]) for w in cross))
+        # (a crossing too low over the ground under it: none)
+        low = []
+        furniture.place([a, b, c], [], (0, 0, 256, 256), wires=low,
+                        ground=lambda x, y: np.where(np.abs(np.asarray(y) - 50.0) < 6.0, 3.0, 0.0))
+        self.assertFalse([w for w in low if (w[0][1] - 50.0) * (w[-1][1] - 50.0) < 0 and abs(w[0][0] - w[-1][0]) > 1.0])
+
     def test_poles_keep_off_a_railway_bed(self):
         """A track crossing the road right at a pole: that pole is gone (a pole stood between two tracks, Kalynivka)."""
         free = [x for x in furniture.place([road("c", "tertiary", False)], [], (0, 0, 256, 256)) if x[0] == furniture.G_POLE]
