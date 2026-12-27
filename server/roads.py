@@ -8313,8 +8313,8 @@ def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pin
             o = np.arange(len(z)) if end == 0 else np.arange(len(z))[::-1]
             s = p["s"]
             P, zz, t = p["ln"][o], z[o], (s if end == 0 else s[-1] - s)[o]
-            d = _deck_end_d(P, zz, t, ground_fn)
-            if d is None:
+            dd = _deck_end_d(P, zz, t, ground_fn)
+            if dd is None:
                 continue
             other = b if end == 0 else a
             room = float(t[-1]) * (0.5 if deg[other] == 1 else 1.0)     # (an abutment at the other end: half each)
@@ -8322,7 +8322,7 @@ def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pin
 
             def fits(c, zz=zz, fl=fl, hd=hd):
                 return not (hd & (zz + c < fl - 1e-6)).any()            # (no clearance it met given up)
-            c = _deck_end_fit(d, p["v"], room, lambda L, T, t=t, d=d: deck_end_bend(t, d, L, T), fits)
+            c = _deck_end_fit2(dd, p["v"], room, lambda d, L, T, t=t: deck_end_bend(t, d, L, T), fits)
             if c is not None:
                 z[o] = zz + c
         out[k] = z
@@ -8355,6 +8355,7 @@ def _quad_weights(s):
 _DECK_END_TANGENT_S = tuple(DECK_END_EASE_LOOK_M * k / 6.0 for k in range(7))    # m out from the joint (0..LOOK)
 _DECK_END_TANGENT_W = _quad_weights(_DECK_END_TANGENT_S)
 DECK_END_TANGENT_FIT_M = 0.05   # m: ground further than this off its fitted curve (not one road's ramp): the chord
+DECK_END_TANGENT_BEND = 0.04    # grade the fitted curve turns through over its DECK_END_EASE_LOOK_M, at most; more: the chord
 
 
 def _deck_end_d(P, zz, t, ground_fn):
@@ -8375,19 +8376,54 @@ def _deck_end_d(P, zz, t, ground_fn):
     # I-695's Key Bridge approach westbound at 62 mph, #173)
     cab = _DECK_END_TANGENT_W @ g
     fit = cab[0] + s * (cab[1] + s * cab[2])
-    if float(np.abs(g - fit).max()) <= DECK_END_TANGENT_FIT_M:
+    # (a ramp levelling off onto its abutment turns 2-3 % over them, I-695's; a hump of the ground's own turns 12-13 %
+    # within them, and its grade at the joint is no road's: Bowker's motorway decks in Boston took a 0.19 m step)
+    if (float(np.abs(g - fit).max()) <= DECK_END_TANGENT_FIT_M
+            and abs(2.0 * float(cab[2]) * DECK_END_EASE_LOOK_M) <= DECK_END_TANGENT_BEND):
         g_in = -float(cab[1])
-    else:               # (the ground there not one smooth road: water under a deck end, another road's edge)
+    else:               # (the ground there not one smooth road: water under a deck end, another road's edge, a hump)
         g_in = (float(zz[0]) - float(g[-1])) / DECK_END_EASE_LOOK_M
+    g_chord = float(np.clip((float(zz[0]) - float(g[-1])) / DECK_END_EASE_LOOK_M, -APPROACH_GRADE, APPROACH_GRADE))
     g_in = float(np.clip(g_in, -APPROACH_GRADE, APPROACH_GRADE))
     g_deck = (float(dnp.interp(DECK_END_EASE_DECK_M, t, zz)) - float(zz[0])) / DECK_END_EASE_DECK_M
-    d = g_in - g_deck
-    return None if abs(d) <= DECK_END_EASE_MIN else d
+    d, d0 = g_in - g_deck, g_chord - g_deck
+    # (eased wherever the chord asked for it as well: an end whose grade at the joint is nearer the deck's than its
+    # chord still has that break, and left uneased kept all of it, M1 at Drogheda's lift 0.24 g back)
+    return None if max(abs(d), abs(d0)) <= DECK_END_EASE_MIN else (d, d0)
+
+
+def _deck_end_fit2(dd, v, room, bend, fits):
+    """_deck_end_fit of dd = (d, d0) (_deck_end_d's): d's ease, only at an end where the chord's d0, if it asked for one
+    (over DECK_END_EASE_MIN), found one that fits; else d0's (an ease the chord found no room for stays out: Bowker's
+    motorway deck in Boston lowered 0.17 m where a road beside it stayed, a 0.19 m step)."""
+    d, d0 = dd
+    c0 = L0 = None
+    if abs(d0) > DECK_END_EASE_MIN:
+        c0, L0 = _deck_end_fit_L(d0, v, room, lambda L, T: bend(d0, L, T), fits)
+        if c0 is None:
+            return None
+        if d == d0:
+            return c0
+    c, L = _deck_end_fit_L(d, v, room, lambda L, T: bend(d, L, T), fits)
+    if c is None or c0 is None:
+        return c if c is not None else c0
+    # (the one a car feels less: a curve's grade change per metre, the break the chord leaves at the joint read over
+    # DECK_END_BREAK_M; the joint's grade can ask for more bend than the room left lets it have: Storrow Drive's deck
+    # at Massachusetts Avenue, lift 0.33 -> 0.38 g)
+    return c if abs(d) / L <= abs(d0) / L0 + abs(d - d0) / DECK_END_BREAK_M else c0
+
+
+DECK_END_BREAK_M = 5.0          # m a break in grade at a joint is felt over (tests/drivability.py's lift chord)
 
 
 def _deck_end_fit(d, v, room, bend, fits):
     """The ease bend(L, T) of grade d at v km/h in room m: L from the speed (DECK_END_EASE_MAX_M at most), its tail
     T the gentle one, else the shortest; L made shorter (x 0.75) until fits(c) or under DECK_END_EASE_SHORT_M (None)."""
+    return _deck_end_fit_L(d, v, room, bend, fits)[0]
+
+
+def _deck_end_fit_L(d, v, room, bend, fits):
+    """_deck_end_fit's ease and its L ((None, None): none fits)."""
     L = min(DECK_END_EASE_MAX_M, 100.0 * abs(d) * v * v / 395.0)
     while L >= DECK_END_EASE_SHORT_M:
         # (the gentle tail, else the shortest one: a clearance past the curve may leave no room for the long)
@@ -8397,9 +8433,9 @@ def _deck_end_fit(d, v, room, bend, fits):
                 continue
             c = bend(L, T)
             if c is not None and fits(c):
-                return c
+                return c, L
         L *= 0.75
-    return None
+    return None, None
 
 
 def _deck_end_groups(part, widths, levels):
@@ -8511,14 +8547,14 @@ def _deck_end_group_ease(group, part, deg, at_node, ground_fn, widths, out):
         for k, end in fast:
             o = np.arange(len(z[k])) if end == 0 else np.arange(len(z[k]))[::-1]
             s = part[k]["s"]
-            d = _deck_end_d(part[k]["ln"][o], z[k][o], (s if end == 0 else s[-1] - s)[o], ground_fn)
-            if d is not None:
-                ds.append(d)
+            dd = _deck_end_d(part[k]["ln"][o], z[k][o], (s if end == 0 else s[-1] - s)[o], ground_fn)
+            if dd is not None:
+                ds.append(dd)
         if not ds:
             continue
         ds.sort()
-        d = float(sum(ds)) / len(ds)
-        if abs(d) <= DECK_END_EASE_MIN:
+        dd = (float(sum(x[0] for x in ds)) / len(ds), float(sum(x[1] for x in ds)) / len(ds))
+        if max(abs(dd[0]), abs(dd[1])) <= DECK_END_EASE_MIN:
             continue
         v = max(part[k]["v"] for k, _e in fast)
         # (room: to the group's other abutments ahead, half way (theirs the other half), and to its main line's end)
@@ -8537,7 +8573,7 @@ def _deck_end_group_ease(group, part, deg, at_node, ground_fn, widths, out):
                 # (an abutment stays; a joint moves only with every part at it in the group)
                 moved_ok[(k, end)] = deg[node] != 1 and all(j in group for j in at_node[node])
 
-        def bend(L, T):
+        def bend(d, L, T):
             return {k: deck_end_bend(st[k] - t0, d, L, T) for k in group}
 
         def fits(c):
@@ -8548,7 +8584,7 @@ def _deck_end_group_ease(group, part, deg, at_node, ground_fn, widths, out):
                     if (k, end) in moved_ok and not moved_ok[(k, end)] and abs(float(c[k][0 if end == 0 else -1])) > 1e-9:
                         return False
             return True
-        c = _deck_end_fit(d, v, room, bend, fits)
+        c = _deck_end_fit2(dd, v, room, bend, fits)
         if c is not None:
             for k in group:
                 out[k] = z[k] + c[k]
