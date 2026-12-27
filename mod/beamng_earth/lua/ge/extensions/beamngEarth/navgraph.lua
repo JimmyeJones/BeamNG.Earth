@@ -30,6 +30,10 @@ M.HALO_M = 0
 -- overtaking cost nothing measurable. 650 to try it.
 M.FAST_HALO_M = 0
 M.FAST_HALO_MS = 24.5     -- (55 mph)
+-- On while the player's autodrive drives, whatever FAST_HALO_M: its AI brakes for the end of the road it knows, and that
+-- lay as near as 150 m ahead between two graphs. On I-80 it fell from 90 mph to 55 every 2 km, and could not have reached
+-- 120 mph anywhere (the laptop's drive over the salt flats, 2026-12-27). 0: off.
+M.AUTO_HALO_M = 650
 -- An apply (or its signals' second step) waits for a light frame (governor roomFor: at most APPLY_ROOM_MS of streaming
 -- and other work spent in it, not a terrain commit's), APPLY_WAIT_FRAMES at most
 M.APPLY_ROOM_MS = 4.0
@@ -130,6 +134,7 @@ M.EXTENSIONS = { 'core_multiSpawn', 'gameplay_traffic', 'gameplay_walk' }
 local graph = nil       -- the server's last graph {anchor, nodes, edges}
 local applied = nil     -- {anchor, serial, box} of the graph in the game's map now
 local dirty = false
+local autodriving = false       -- the player's autodrive is on (M.setAutodrive, gps.lua)
 local lastApply = -math.huge
 local persistent = nil  -- the node table handed out once (research §2.7.2)
 local ours = false
@@ -630,7 +635,7 @@ local function apply(b, pre, moved)
   local tN = wall()
   local nodes, nn, ne, cl
   if pre then nodes, nn, ne, cl = pre[1], pre[2], pre[3], pre[4]
-  else nodes, nn, ne, cl = M.toNodes(graph, b, M.EDGE_M, M.rules.rightHandDrive, nil, M.HALO_M, M.FAST_HALO_M) end
+  else nodes, nn, ne, cl = M.toNodes(graph, b, M.EDGE_M, M.rules.rightHandDrive, nil, M.HALO_M, M.fastHalo()) end
   stats.nodesMs = wall() - tN         -- (the parts of an apply's frame: the hitch hunt, 2026-10-23)
   local ts = signalsSystem()
   -- before the reset: its onNavgraphReloaded would place the old instances on the new graph (research §2.8)
@@ -1466,13 +1471,25 @@ M.PREP_MS = 2.0
 M.PREP_YIELD = 256
 local prep = nil        -- { graph, box, co, result }
 
+-- m past the box the fast roads' nodes are kept now
+function M.fastHalo() return autodriving and math.max(M.FAST_HALO_M, M.AUTO_HALO_M) or M.FAST_HALO_M end
+
+-- The player's autodrive on or off: on, the graph is clipped again at once, with its halo; off, at the next apply.
+function M.setAutodrive(on)
+  on = on and true or false
+  if on == autodriving then return end
+  local was = M.fastHalo()
+  autodriving = on
+  if M.fastHalo() > was then prep, dirty = nil, true end
+end
+
 local function buildNodes(b)
   if not prep or prep.graph ~= graph or not (prep.box == b or (prep.box and b and prep.box[1] == b[1] and prep.box[2] == b[2]
       and prep.box[3] == b[3] and prep.box[4] == b[4])) then
     setRules()
     local g, box, rh = graph, b and { b[1], b[2], b[3], b[4] } or nil, M.rules.rightHandDrive
     prep = { graph = g, box = box, co = coroutine.create(function()
-      return { M.toNodes(g, box, M.EDGE_M, rh, M.PREP_YIELD, M.HALO_M, M.FAST_HALO_M) }
+      return { M.toNodes(g, box, M.EDGE_M, rh, M.PREP_YIELD, M.HALO_M, M.fastHalo()) }
     end) }
   end
   if prep.result then return prep.result end
@@ -1715,7 +1732,7 @@ function M.update(aid, b, gov)
   if urgent then
     setRules()
     pre = { M.toNodes(graph, b and { b[1], b[2], b[3], b[4] } or nil, M.EDGE_M, M.rules.rightHandDrive, nil, M.HALO_M,
-                      M.FAST_HALO_M) }
+                      M.fastHalo()) }
   else
     pre = buildNodes(b)
     if not pre or not room(gov) then return end

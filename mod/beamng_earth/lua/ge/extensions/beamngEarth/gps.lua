@@ -1258,6 +1258,8 @@ function M.setAutodrive(on, brake, quiet)
   surfaceGap=false
   autoSeen, blockedAt = nil, nil
   auto = on
+  local ng = require('beamngEarth/navgraph')
+  if ng.setAutodrive then ng.setAutodrive(on) end     -- (the graph reaches further ahead on fast roads)
   autoFinished = nil
   autoPath, autoRoadPath, autoSerial, stillSince, paused, pathWait = nil, nil, nil, nil, false, nil
   autoForce, autoBlocked, wrongWay = true, false, false

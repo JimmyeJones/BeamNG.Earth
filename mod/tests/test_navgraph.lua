@@ -135,6 +135,14 @@ do
   local bn = N.toNodes(fg, box, 60, false, nil, 0, 0)
   T.check(bn.m == nil, 'no fast halo: the motorway ends at the box')
   T.check(#fcuts >= 1 and fcuts[1][1] <= 440, 'fast halo: the cut stays at the box')
+  -- the player's autodrive drives: its AI braked for the end of the graph every 2 km (I-80, 2026-12-27)
+  local halo = N.FAST_HALO_M
+  T.check(N.fastHalo() == halo, 'autodrive off: the halo as set')
+  N.setAutodrive(true)
+  T.check(N.fastHalo() == math.max(halo, N.AUTO_HALO_M) and N.fastHalo() >= 600, 'autodrive on: further ahead')
+  T.check(N.toNodes(fg, box, 60, false, nil, 0, N.fastHalo()).m ~= nil, 'autodrive on: the motorway goes on past the box')
+  N.setAutodrive(false)
+  T.check(N.fastHalo() == halo, 'autodrive off again: as before')
 end
 -- a respawned car launched (PR #728's spawn velocity): at LAUNCH_SHARE of its road's limit, along a one-way road only
 -- its way, not at a junction, not facing off the road, not on a slow street

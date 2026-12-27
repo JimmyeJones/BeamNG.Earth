@@ -47,7 +47,8 @@ local function fixture(path, y, radius, configure)
   if configure then configure(f) end
   f.anchor = { geodeticToEnu = function(_, lat, lon) return lon * 10000, lat * 10000, 0 end }
   os.clock = function() return f.now end
-  package.loaded['beamngEarth/navgraph'] = { applies = function() return f.serial end }
+  package.loaded['beamngEarth/navgraph'] = { applies = function() return f.serial end,
+    setAutodrive = function(on) f.graphAuto = on end }
   vec3 = function(x, y, z) return { x = x, y = y, z = z } end
   map = { getMap = function() return f.map end }
   getPlayerVehicle = function() return {
@@ -100,6 +101,7 @@ do
   local f = fixture(nil, 2, 6)
   local kept = {}
   for id, n in pairs(f.nodes) do kept[id] = n; f.nodes[id] = nil end
+  T.check(f.graphAuto == true, 'the graph is told that the autodrive drives (its fast roads reach further)')
   local ok, err = pcall(f.step, f)
   T.check(ok, 'an emptied map with the same count is survived: ' .. tostring(err))
   f.serial = f.serial + 1       -- (navgraph.lua's changes: the clearing counts)
