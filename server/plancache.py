@@ -248,6 +248,7 @@ def for_grader(cache_dir, grader, widths, wet):
         # (the versions followed, not taken once: they are the run's (pagesdata's session decides the weekly builds
         # before the workers start), and a plan is kept only under the versions it was planned with (claim / store))
         pc._versions_of = md.versions
+        pc._hpms = getattr(md, "hpms", None)        # (bug 163/175, gap b: look afresh for the run's settled outage at store)
     return pc
 
 
@@ -256,17 +257,44 @@ def versions_tag(versions):
     return hashlib.sha256(json.dumps(versions, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
 
 
+def _one_folder_on():
+    """BNGE_HPMS_ONE_FOLDER (default on; off = two folders, as before bug 163/175): fold a lane-service outage's hpms
+    identity to the steady one in the WORKING plan folder's name, so one server run keeps one plan folder and plans
+    each cell once. This changes only where a plan is kept, never what: the run's block answer is already frozen
+    uniform without the switch (hpms._absent / _absent_after_fetch, applied unconditionally), so the merged folder
+    keeps no plan a process could not itself have made (test_env_keys NO_OUTPUT)."""
+    return os.environ.get("BNGE_HPMS_ONE_FOLDER", "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+def _folder_versions(versions):
+    """The versions that name a run's working plan folder (PlanCache.dir). With BNGE_HPMS_ONE_FOLDER on, a lane-service
+    outage's hpms identity ([hpms.VERSION, "out", crc]) folds to the steady hpms.VERSION, so one server run keeps ONE
+    plan folder and plans each cell once even when the service is found down mid-run: the folder's lock (claim), the
+    road-stage claim and the stored files are all under self.dir, so sharing it makes them one. Every KEPT key keeps
+    hpms.identity() as is (persist / _revisit_key / _planned_with read the full versions, not these), so a complete
+    plan is still kept apart by whether its lanes were the live service's or an outage's. Off (the default): the
+    versions are returned unchanged, so the folder's name is today's, byte for byte (test_plan_neutral)."""
+    if not isinstance(versions, dict) or not _one_folder_on():
+        return versions
+    h = versions.get("hpms")
+    if not isinstance(h, list):         # up (hpms.VERSION, an int) or off (False): already the steady identity
+        return versions
+    import hpms
+    return dict(versions, hpms=hpms.VERSION)
+
+
 class PlanCache:
     def __init__(self, root, signature, versions=None):
         """root: the run's folder; versions: the map data's versions the run's plans are of (None: a folder of the
         signature alone), a digest of them in the folder's name (versions_tag)."""
         self.dir = os.path.join(frames_dir(root), signature if versions is None else
-                                f"{signature}.v{versions_tag(versions)}")
+                                f"{signature}.v{versions_tag(_folder_versions(versions))}")
         self.signature = signature
         self._planned_with = {}     # cell key -> the versions when this process began planning it (claim; store)
         self._refused = set()       # cell keys whose complete plans store kept as short (refused)
         self._persist = None    # (cache dir, key parts) of the revisit cache's copy (for_grader), or None: persist
         self._versions_of = None    # (for_grader: the map data's versions(), read again at most every VERSIONS_RECHECK_S)
+        self._hpms = None       # (for_grader: the map data's hpms.Source, to look afresh for the run's outage at store; bug 163/175, gap b)
         self._persist_at = time.monotonic()
         self.stats = {"read": 0, "written": 0, "waited": 0, "wait_s": 0.0}
         self._stage_tokens = {}     # cell key -> the owner token of its road stage's claim held here (stage_claim)
@@ -429,6 +457,15 @@ class PlanCache:
             return None
         if self._versions_of is None:
             return p[1][2]
+        if self._hpms is not None:
+            # (bug 163/175, gap b, applied unconditionally: a plan is keyed and kept by the outage the run has settled
+            # by now -- a fresh look past hpms's LOOK_S throttle, once at plan start and once at store, never per road;
+            # so a plan that began before the run settled and finished after it is refused rather than kept whole under
+            # the live versions. Not behind BNGE_HPMS_ONE_FOLDER: it must hold whether or not the run merges its folder)
+            try:
+                self._hpms.outage(fresh=True)
+            except Exception:
+                pass
         try:
             v = self._versions_of()
         except Exception:

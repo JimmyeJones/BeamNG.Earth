@@ -47,6 +47,15 @@ NO_OUTPUT = {
                            "the same bytes on or off",
     "BNGE_HANDOVER_DUMP": "a probe's JSON of the deck ends' hand-over beside the exact deck (BNE_ROADSYS=structures)",
     "BNGE_PLAN_RUN": "the run's shared plan folder (where, not what)",
+    "BNGE_HPMS_ONE_FOLDER": "the WORKING plan folder only (plancache._folder_versions): folds a lane-service outage's "
+                            "hpms identity to the steady one in the folder's name, so one run keeps one plan folder and "
+                            "plans each cell once. The run's block answer is frozen uniform WITHOUT this switch "
+                            "(hpms._absent / _absent_after_fetch, applied unconditionally: once the outage is settled no "
+                            "process uses a block the run does not have), so a cell's kept plan is the same bytes under "
+                            "the same key whoever makes it and whether on or off; every kept key keeps hpms.identity() "
+                            "(persist/_revisit_key read the full versions). The switch changes only which working folder "
+                            "holds a plan and which redundant cross-identity copies are skipped, a later run re-deriving "
+                            "them alike (163/175)",
     "BNGE_ENU_AHEAD": "when the ENU frames are made (scheduling)",
     "BNGE_BNWT_URL": "where the prebaked input tiles are read (the same Overture rows)",
     "BNGE_MAP_SOURCE": "keyed by MapData.versions()['mapsrc'] (pmtiles.source_key)",
@@ -300,6 +309,7 @@ ENV_INVENTORY = {
     "BNGE_LOCKS_LOCAL": (ROUTE, "xproc.local_locks: the switch for where the lock and claim files go (auto/on/off); which file a lock is, never what is made; stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_XPROC_LOCAL": (ROUTE, "xproc: the run's folder for lock and claim files, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_XPROC_ROOT": (ROUTE, "xproc: the cache folder whose locks go to that folder, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
+    "BNGE_HPMS_ONE_FOLDER": (ROUTE, "plancache._folder_versions (set by no start, default on; off = two folders, as before 163/175): folds a lane-service outage's hpms identity to the steady one in the WORKING plan folder's name, so one run keeps one plan folder and plans each cell once (163/175). The run's block answer is frozen uniform WITHOUT this switch (hpms._absent / _absent_after_fetch, applied unconditionally), so it changes only which folder a cell's plan/lock/stage file is in and which redundant cross-identity copies are skipped, never the bytes of a kept plan under its key (persist/_revisit_key read the full versions with hpms.identity() unchanged)"),
     # --- keyed ---
     "BNGE_ROAD_ORDER": (KEYED, "earthd (tq528 D6, set by no start, default off): the default tier's road pool order (roads first, trees after a grace); not shown to change no kept byte (trees batch composition, who plans), and ROUTE would need blockcache._ENV_IGNORED, inside the closure"),
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
@@ -437,7 +447,8 @@ IGNORED_UNREAD = {
 NEW_ROUTE = frozenset({"BNGE_START_WORKERS", "BNGE_WARM_SPARE", "BNGE_LAG_LOG_MS", "BNGE_STANDIN_AHEAD", "BNGE_BLOCK_RAISE", "BNGE_SEG_HITS_MEMO", "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
-                       "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS", "BNGE_NEED_FIRST", "BNGE_SHED_PROBE"})
+                       "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS", "BNGE_NEED_FIRST", "BNGE_SHED_PROBE",
+                       "BNGE_HPMS_ONE_FOLDER"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
