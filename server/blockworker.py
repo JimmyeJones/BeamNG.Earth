@@ -34,6 +34,7 @@ import dnp
 
 import secrossings
 import streetparking
+import airporttubes
 import blockcache
 import dem as demmod
 import development as developmentmod
@@ -5174,6 +5175,7 @@ def tunnel_profiles(aid, frame, elev, g=None):
         t.water = sea.water if sea is not None else None
         t.raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),  # noqa: E731
                                       yards=False, airports=False, islands=False)
+        t.tube_fit = airporttubes.fitter(getattr(_s, "airports", None))      # (as built; no plan reads it)
         if g is not None:
             t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)    # noqa: E731
             # (the safety net's road stage: point by point, as the grading's own store reads it)

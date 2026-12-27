@@ -14209,6 +14209,8 @@ class TunnelProfiles(BridgeProfiles):
     open = None
     water = None    # water(lat, lon) -> (depth, surface level): required for supported underwater profiles
     raw = None      # raw(lat, lon) -> the ground without the roads' grading (the cover over a tunnel is read on it)
+    tube_fit = None     # tube_fit(self, part, sections, subs, ground): the tubes as built where the terrain over them is not
+                    # the planned ground (set by the builders' stores only, never a plan's; heights alone, no floor)
     stage = None    # (t1k) stage(lat, lon) -> the road stage's ground point by point (grading.roads_ground_points)
     ends = None     # ends(lat, lon) -> the graded ground (its portals' floor), else the profiles' elev. Both at one DEM
                     # zoom (grading.PROFILE_ZOOM) in every process: the terrain blocks and the road tiles are built in
@@ -14487,7 +14489,12 @@ class TunnelProfiles(BridgeProfiles):
         return f"{key[0]}.{key[1]}"
 
     def _precommit(self, k, part, ground=None):
-        return None                 # (a tunnel part has no piers: its sections were staged by its solve)
+        """(a tunnel part has no piers: its sections were staged by its solve.) {section: (height, faces' reach, caps)} of
+        the covered sections built lower than planned (tube_fit), read before the commit's lock."""
+        staged = getattr(self._tls, "staged", {}).get(k)
+        if self.tube_fit is None or staged is None or staged[2]:
+            return None
+        return self.tube_fit(self, part, staged[0], staged[1], ground)
 
     def _commit(self, k, ground=None, pre=None):
         staged = getattr(self._tls, "staged", {}).pop(k, None)
@@ -14511,6 +14518,8 @@ class TunnelProfiles(BridgeProfiles):
             if kind == 0:
                 self.open.add(sub)
                 continue
+            if pre and n in pre:
+                th, ups, caps = pre[n]
             if kind == 1 or th < TUNNEL_FULL_H - 0.05:
                 self.heights[sub] = th
             self.ups[sub] = ups

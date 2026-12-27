@@ -38,6 +38,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- The ground over a road tunnel under an airport is whole again. Where levelling the runways took the ground down below the tunnel's roof, a strip was cut open along the whole tunnel, and a car could fall out of the world on the taxiway (Airport Road at Roanoke-Blacksburg Regional Airport, Virginia: 280 m). The tunnel there is now a lower arch that fits under the runway.
 - Where one bridge ends on the side of another that climbs, there is no kerb across the climbing road any more. The joining bridge's level end stood up to 19 cm above the lane (Walnut Avenue at Old Woods Avenue, Roanoke, Virginia) until measured heights arrived; it now lies in the other road's surface and eases back to its own height over 12 m.
 - A divided road whose two halves lie less than 0.8 m apart no longer gets a sidewalk between them. Each half's inner sidewalk reached about 2 m into the other half's lane, and cars drove into its end (Orange Avenue at Williamson Road, Roanoke).
 - A street that leads onto a bridge just past a junction no longer drops steeply to the junction and bends up again behind it: the ramp and side roads meeting it there are held at the street's own height, not at one read down in the cut under the bridge (Broening Highway at I-695, Baltimore).
