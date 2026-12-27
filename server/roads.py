@@ -1497,6 +1497,18 @@ def _ranges_settle(st, claim):
 
 
 def _cell_ranges_claimed(feats, st, tried, load_only):
+    """_cell_ranges_made, its claim on the run's file given back however it ends (#174: an error past the making, or
+    before it, left the lock behind, kept fresh as long as this process lived)."""
+    held = []
+    try:
+        _cell_ranges_made(feats, st, tried, load_only, held)
+    finally:
+        for lock in held:
+            import xproc
+            xproc.release(lock)         # (released already: nothing)
+
+
+def _cell_ranges_made(feats, st, tried, load_only, held):
     """_cell_ranges' body once this thread holds the layer's claim ("busy"): tried, the state it claimed from (None or
     "loadable"). It leaves the state "done" or "loadable", or raises (_ranges_settle)."""
     if tried is None:
@@ -1533,6 +1545,8 @@ def _cell_ranges_claimed(feats, st, tried, load_only):
     if run_path is not None:            # (this run's: another process's, or theirs being made, waited for briefly)
         import xproc
         got, mine = xproc.once(run_path + ".lock", lambda: _run_facts_load(run_path, len(feats)), FACTS_WAIT_S)
+        if mine:
+            held.append(run_path + ".lock")
         if got is not None:
             n = len(feats)
             raw_m = {i: [tuple(r) for r in got["raw"][i]] for i in range(n)}

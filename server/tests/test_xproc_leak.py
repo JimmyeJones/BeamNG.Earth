@@ -76,5 +76,73 @@ class LeakTest(unittest.TestCase):
         self.assertIn("it has ended", cm.output[0])
 
 
+class SwapTest(unittest.TestCase):
+    """A new anchor puts another plan cache in the store while a cell is planned: the claim is given back all the same."""
+
+    def planner(self, d):
+        import grading
+        pl = grading._Planner.__new__(grading._Planner)
+        a, b = plancache.PlanCache(d, "s", versions={"v": 1}), plancache.PlanCache(d, "s", versions={"v": 2})
+        pl.store = type("Store", (), {"shared": a, "delegate": None})()
+        pl.lock = threading.RLock()
+        for n in ("cells", "failed", "keeps", "covers", "opens", "dgcells", "stages"):
+            setattr(pl, n, {})
+        pl.short, pl.stage_short = set(), set()
+        pl._dg_local = threading.local()
+        pl._cell_deck_patches = lambda key: ()
+        pl._stack_entry = lambda key, dg: None
+        return pl, a, b
+
+    def test_a_cells_plans(self):
+        import mapcells
+        with tempfile.TemporaryDirectory() as d:
+            pl, a, b = self.planner(d)
+            key, seen = mapcells.CellKey(14, 1, 2), []
+
+            def make(k):
+                seen.append(a.busy(k))
+                pl.store.shared = b
+                return [], [], [], [], None
+            pl._make_cell = make
+            pl._plan_cell(key)
+            self.assertEqual(seen, [True])
+            self.assertFalse(a.busy(key))
+            self.assertFalse(b.has(key))
+            self.assertTrue(a.has(key))     # (kept where the others wait for it)
+
+    def test_a_road_stage(self):
+        import mapcells
+        with tempfile.TemporaryDirectory() as d:
+            pl, a, b = self.planner(d)
+            key = mapcells.CellKey(14, 1, 2)
+            if plancache._stage_ef() is None:
+                self.skipTest("no kernel")
+            held = []
+
+            def make(k):
+                held.append(bool(a._stage_tokens))
+                pl.store.shared = b
+                return None, [], []
+            pl._make_cell_roads = make
+            pl._road_stage(key)
+            self.assertEqual(held, [True])
+            self.assertEqual(a._stage_tokens, {})
+
+
+class FactsTest(unittest.TestCase):
+    def test_an_error_past_the_making_gives_the_claim_back(self):
+        import roads
+        with tempfile.TemporaryDirectory() as d:
+            lock = os.path.join(d, "f.json.lock")
+
+            def made(feats, st, tried, load_only, held):
+                self.assertTrue(xproc.take(lock))
+                held.append(lock)
+                raise Stop()
+            with mock.patch.object(roads, "_cell_ranges_made", made), self.assertRaises(Stop):
+                roads._cell_ranges_claimed(None, {}, None, False)
+            self.assertFalse(os.path.exists(xproc.where(lock)))
+
+
 if __name__ == "__main__":
     unittest.main()

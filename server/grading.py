@@ -3669,16 +3669,20 @@ class _Planner:
             return []               # offline: no block waits on the same failing fetch again
         import xproc
         xproc.check_cancel()        # (a block / road tile of a place a teleport left: not planned for it)
+        # (the run's plan cache as it is now, to the end: a new anchor in this process puts another in its place
+        # (_State.anchor), the claim's lock was then released in that one and stayed, kept fresh, with nobody planning:
+        # a road tile waited 240 s for it, I-695 in Baltimore, 2026-12-27, #174)
+        sh = self.shared
         deleg = getattr(self.store, "delegate", None)
-        if deleg is not None and self.shared is not None:
+        if deleg is not None and sh is not None:
             # (the server's own process: a worker process plans the cell, this thread waits for its plans and reads
             # them below as any other process's, PlanStore.delegate; planned here as before when it could not)
             try:
-                if not self.shared.has(key):
+                if not sh.has(key):
                     deleg(key)
             except Exception as e:
                 log.debug("grading: cell %s's plans not made elsewhere: %s: %s", key, type(e).__name__, e)
-        shared, mine = (self.shared.claim(key) if self.shared is not None else (None, False))
+        shared, mine = (sh.claim(key) if sh is not None else (None, False))
         pt = None                   # (BNGE_JOBTRACE: this cell planned here, its "plan" record)
         try:
             import revisit
@@ -3687,7 +3691,7 @@ class _Planner:
             b = revisit.begin()
             if shared is not None:
                 got = shared
-                if self.shared.is_short(key):      # (another process's, made short of something: read so)
+                if sh.is_short(key):      # (another process's, made short of something: read so)
                     if jobtrace.ON:     # (BNGE_JOBTRACE, tq457: that read, its reader's job)
                         jobtrace.plan_read(key, "shared")
                     revisit.fault(here=True)
@@ -3724,7 +3728,7 @@ class _Planner:
                 _note_plans(key, False)
                 return []
             if shared is not None:      # (another process's: complete when the cache says so)
-                known = getattr(self.shared, "known_complete", None)
+                known = getattr(sh, "known_complete", None)
                 _note_plans(key, whole and known is not None and known(key))
             else:
                 _note_plans(key, whole)
@@ -3734,8 +3738,8 @@ class _Planner:
             if not whole and revisit.SITES:
                 log.info("revisit: cell %s's plans made short: %s", key, b.why_not())
             if mine:        # (kept for later visits too when complete: nothing it read failed or was missing)
-                self.shared.store(key, *got[:5], stage=got[5] if len(got) > 5 else None, persist=whole)
-                refused = getattr(self.shared, "refused", None)
+                sh.store(key, *got[:5], stage=got[5] if len(got) > 5 else None, persist=whole)
+                refused = getattr(sh, "refused", None)
                 if whole and refused is not None and refused(key):
                     # (planned across a change of the map data's versions: short here too, plancache.store)
                     _note_plans(key, False)
@@ -3745,7 +3749,7 @@ class _Planner:
             revisit.end(b)
             try:
                 if mine:
-                    self.shared.release(key)
+                    sh.release(key)
             finally:
                 if pt is not None:
                     jobtrace.plan_end(pt, key, mine, b, locals().get("got"))
@@ -3853,7 +3857,8 @@ class _Planner:
             # cache's stage_*, earthfast's stageshare. Each made its neighbours' stages again for its own cell's
             # tunnels: a first block's cells planned side by side in four processes cost 13.5 CPU-s each where 6.5
             # were its own, 2026-11-13)
-            claim = getattr(self.shared, "stage_claim", None) if self.shared is not None else None
+            sh = self.shared        # (as _plan_cell: the claim's token is this one's, #174)
+            claim = getattr(sh, "stage_claim", None) if sh is not None else None
             shared, mine = (None, False)
             # (its claim only when this process makes no other stage meanwhile, _STAGE_CROWD: a block's process plans
             # its cells side by side on one interpreter lock, and a road tile's process waiting for one of those
@@ -3900,7 +3905,7 @@ class _Planner:
                             memo.popitem(last=False)
                     if mine:
                         try:
-                            self.shared.stage_store(key, got[1], got[2], bool(b.n or b.lidar), deck_patches_id(dg))
+                            sh.stage_store(key, got[1], got[2], bool(b.n or b.lidar), deck_patches_id(dg))
                         except Exception as e:      # (the others make it themselves)
                             log.debug("grading: road stage of %s not kept for the run: %s: %s", key,
                                       type(e).__name__, e)
@@ -3908,7 +3913,7 @@ class _Planner:
                 with _STAGE_CROWD_LOCK:
                     _STAGE_CROWD[0] -= 1
                 if mine:
-                    self.shared.stage_release(key)
+                    sh.stage_release(key)
             return got
 
     def _stage_adopt(self, key, plans, keeps, short, decks=None):

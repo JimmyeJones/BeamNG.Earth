@@ -768,7 +768,7 @@ def _say_long(lock):
             got[2] = True
             ident, since = got[0], got[1]
         import stackdump
-        log.warning("%s: held for %.0f s by process %d; the thread that took it:\n%s", os.path.basename(lock),
+        log.warning("%s: held for %.0f s by process %d; the thread that took it:\n%s", lock,
                     time.monotonic() - since, os.getpid(), stackdump.thread_stack(ident) or "  it has ended")
     except Exception:
         pass
