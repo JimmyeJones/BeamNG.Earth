@@ -13399,7 +13399,7 @@ class Connection:
             return True
         if self.s.mapdata is not None:
             vx, vy = getattr(self, "vel", None) or (0.0, 0.0)
-            ahead = min(CATCHUP_AHEAD_M, max(CATCHUP_ROADS_M, CATCHUP_AHEAD_S * (vx * vx + vy * vy) ** 0.5))
+            ahead = min(CATCHUP_AHEAD_M, max(CATCHUP_ROADS_M, CATCHUP_AHEAD_S * math.sqrt(vx * vx + vy * vy)))
             try:
                 done, want = self.roads.progress(near_m=ahead)
             except TypeError:           # (a tracker without the radius)
