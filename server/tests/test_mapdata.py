@@ -674,6 +674,89 @@ class OvertureTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertEqual(inf.kind.tolist(), [mg.LINE, mg.POINT])
         self.assertEqual(list(cd.layers["connectors"].ids), ["con-a", "con-b"])
 
+    def test_one_mirror_decode_per_cell_across_processes(self):
+        """Several of the server's processes meet a cell whose file is on disk but whose decoded mirror is not (a cold
+        cache): one localizes and publishes the mirror, the rest wait for that one and read it, rather than each
+        localizing and publishing a second, bit-identical copy over it (bug 155; ~360 'not replaced' lines on a cold
+        coast build). The localize (Features.from_arrays) is counted once for the run, not once per process. Threads
+        here stand for processes, as test_one_fetch_per_block_across_processes: the mirror lock and wait are a file."""
+        md0, _ = self.mapdata()
+        md0.cell(mf.CELL, ("water",)).layers["water"]                   # build the cell file (and its first mirror)
+        path = md0.path(mf.CELL, "water")
+        shutil.rmtree(md0._mirror_dir(path), ignore_errors=True)        # keep the file, drop the decoded mirror
+        for extra in (xproc.where(path + ".mirror.lock"),):
+            try:
+                os.remove(extra)
+            except OSError:
+                pass
+        pubs = []
+        gate = threading.Event()
+        orig_pub = mapdata._MirrorTmp.publish
+
+        def gated_pub(self):            # the one that claims the mirror holds the lock here while the others pile up
+            pubs.append(1)
+            gate.wait(5)
+            return orig_pub(self)
+        p = mock.patch.object(mapdata._MirrorTmp, "publish", gated_pub)
+        p.start()
+        self.addCleanup(p.stop)
+        out, errs = {}, []
+
+        def work(i):
+            try:
+                t = mf.Transport(self.files)
+                md = mapdata.MapData(os.path.join(self.tmp, "cache"), mf.fetcher(t, None), mf.RELEASE)
+                try:
+                    out[i] = list(md.cell(mf.CELL, ("water",)).layers["water"].ids)
+                finally:
+                    md.close()
+            except Exception as e:      # noqa: BLE001
+                errs.append(repr(e))
+        ths = [threading.Thread(target=work, args=(i,)) for i in range(4)]
+        for th in ths:
+            th.start()
+        time.sleep(1.0)                 # the other three reach the mirror lock and wait on it
+        gate.set()
+        for th in ths:
+            th.join()
+        self.assertEqual(errs, [])
+        self.assertEqual(len(pubs), 1, "the cell's mirror was published once for all the processes, not once each")
+        self.assertEqual(len(out), 4)
+        for got in out.values():
+            self.assertEqual(got, out[0])
+
+    def test_a_killed_maker_does_not_block_the_mirror(self):
+        """A process that claimed a cell's decoded mirror and died holding the claim (a worker killed mid-decode) does
+        not leave the others stuck: the next one finds the dead claim, breaks it (xproc.once) and publishes the mirror
+        once and correct. bug 155, 'a maker that dies never blocks the others for long'."""
+        import subprocess
+        md0, _ = self.mapdata()
+        want = list(md0.cell(mf.CELL, ("water",)).layers["water"].ids)
+        path = md0.path(mf.CELL, "water")
+        shutil.rmtree(md0._mirror_dir(path), ignore_errors=True)        # keep the file, drop the decoded mirror
+        pr = subprocess.Popen([sys.executable, "-c", ""])               # a pid that has exited: the dead "maker"
+        pr.wait()
+        lock = xproc.where(path + ".mirror.lock")
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        rank, prio = xproc._rank("demand")
+        with open(lock, "w") as f:
+            f.write("%d %d %d %s" % (rank, prio, pr.pid, "deadtoken"))   # held by the dead process, fresh
+        pubs = []
+        orig_pub = mapdata._MirrorTmp.publish
+
+        def counting_pub(self):
+            pubs.append(1)
+            return orig_pub(self)
+        p = mock.patch.object(mapdata._MirrorTmp, "publish", counting_pub)
+        p.start()
+        self.addCleanup(p.stop)
+        md1, _ = self.mapdata()
+        got = list(md1.cell(mf.CELL, ("water",)).layers["water"].ids)
+        self.assertEqual(got, want)                     # correct result despite the dead claim
+        self.assertEqual(len(pubs), 1)                  # published once, by the survivor
+        self.assertIsNotNone(md1._mirror_load(path))    # the mirror is published now
+        self.assertFalse(os.path.exists(lock))          # the dead claim was broken (xproc.once), not left to rot
+
     def test_places_layer_reads_station_columns(self):
         """Overture places (an optional layer: the gas stations, 2026-10-23): category, brand, status."""
         self.assertNotIn("places", mapdata.LAYERS)
