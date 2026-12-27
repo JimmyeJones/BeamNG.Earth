@@ -20,6 +20,8 @@ local done = { ground = { 1, 1 }, roads = { 52, 52 }, trees = { 40, 40 }, far = 
 T.check(L.line(20, { placed = true, progress = done, pending = {} }) == 'Loading 100%', 'all in: 100 %')
 T.check(L.line(21, { placed = true, progress = done, pending = { trees = 1 } }):find('trees', 1, true),
   'something new comes: listed again')
+T.check(L.line(21.5, { placed = true, progress = done, pending = { ground = 1 } }) == 'Loading 99%  |  ground',
+  'the mod still stands on a stand-in ground, or one without its photo (core.lua loadLine): not over')
 T.check(L.line(22, { placed = true, progress = done, pending = {} }) == 'Loading 100%', 'in again')
 T.check(L.line(24.9, { placed = true, progress = done, pending = {} }) == 'Loading 100%', 'not yet QUIET_S')
 T.check(L.line(25.1, { placed = true, progress = done, pending = {} }) == nil and not L.active(), 'quiet for QUIET_S: over')

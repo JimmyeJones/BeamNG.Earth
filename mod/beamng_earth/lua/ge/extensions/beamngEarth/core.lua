@@ -3249,6 +3249,11 @@ local function loadLine()
   if okT and ts then pend.trees = ts.pending or 0 end
   local okF, fs = pcall(farfield.brief)
   if okF and fs then pend.far = fs.queued or 0 end
+  -- (the ground under the car a stand-in, or without its photo, the road surface in it: the line went while a roundabout
+  -- was plain sand for 71 s, 2026-12-26)
+  local bm = st.block and st.blockMsg
+  if (bm and bm.rough and bm.cx == st.block.cx and bm.cy == st.block.cy)
+    or (nearVisual == 'detail' and st.photoMissing == true) then pend.ground = 1 end
   -- (what the car is held for: the line says it, not only the banner)
   local wait
   if st.guard and st.guard.mode == 'hold' then

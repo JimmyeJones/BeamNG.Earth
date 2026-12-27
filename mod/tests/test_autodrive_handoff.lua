@@ -107,8 +107,14 @@ local stopDistance, speedMode
 ai.setStopPoint = function(_, distance) stopDistance = distance end
 ai.setSpeedMode = function(mode) speedMode = mode end
 A.drive({'b','c'}, 4, true, 20, .3)
+T.check(starts[#starts].routeSpeedMode == 'limit' and starts[#starts].routeSpeed == 20,
+  'the test tools\' speed is a ceiling: the AI still slows for bends')
+A.reset()
+ai.bngePanel.speed, ai.bngePanel.mode = 20, 'set'
+A.drive({'b','c'}, 4, true, nil, .3)
 A.approach(105)
 T.check(stopDistance == 100 and speedMode == 'limit', 'a selected speed no longer overrides the final stopping profile')
+ai.bngePanel.speed, ai.bngePanel.mode = nil, nil
 speedMode = nil
 A.drive({'b','c'}, 5, true, nil, .3)
 A.approach(50)

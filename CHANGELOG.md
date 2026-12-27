@@ -38,6 +38,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- The loading line stays until the ground under the car is the finished one with its picture; it could go away while a road was still plain sand.
 - No guardrail stands down the middle of a one-way road any more, and no guessed highway lamp stands in the narrow strip between two carriageways that run side by side (I-64 at Willoughby Spit: hit at about 85 mph).
 - The car stops before the mouth of a tunnel that has not loaded yet, as it does before a bridge, and the tunnel is built first. It hung over the open ground there before.
 - It also stops where the tunnel is there but the quick first ground still stands across its mouth. A car hit that wall of ground at 68 mph at Hampton Roads.
