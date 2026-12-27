@@ -397,6 +397,21 @@ class LongTunnelMemory(unittest.TestCase):
                         self.assertEqual(a.dtype, b.dtype)
                         np.testing.assert_array_equal(a, b[:k])
 
+    def test_onto_near_is_the_whole_within_its_limit(self):
+        r = np.random.default_rng(5)
+        for n in range(40):
+            m = int(r.integers(2, 60))
+            line = np.c_[np.cumsum(r.normal(4, 9, (m, 2)), 0), r.normal(0, 3, m)]
+            q = r.uniform(line[:, :2].min(0) - 40, line[:, :2].max(0) + 40, (900, 2))
+            q[:m] = line[:, :2]                         # (ties between two segments)
+            limit = float(r.uniform(1, 25))
+            whole, got = tubejoins._onto_some(q, line), tubejoins._onto_near(q, line, limit, (16.0, 32.0)[n % 2])
+            k = whole[0] < limit
+            self.assertGreater(k.sum(), 0)
+            for a, b in zip(got, whole):
+                np.testing.assert_array_equal(a[k], b[k])
+            self.assertTrue((got[0][~k] >= limit).all())
+
     def test_curtain_same_squares(self):
         r = np.random.default_rng(2)
         found = 0
