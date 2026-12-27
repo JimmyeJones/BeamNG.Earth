@@ -99,6 +99,7 @@ NO_OUTPUT = {
                      "reads it",
     "BNGE_MEMATTR_S": "memory attribution",
     "BNGE_SHED_PROBE": "per-structure memory attribution and a second gc/trim, logged right after each shed",
+    "BNGE_TER_TIMING": "per-build timing of the ter stage's road suspects (tertiming.py)",
     "BNGE_SAMPLE": "a sampling profiler",
     "BNGE_STACK_DUMP_S": "stack dumps",
     "BNGE_TRACEMALLOC": "memory tracing",
@@ -290,6 +291,7 @@ ENV_INVENTORY = {
     "BNGE_LATE_PROCS": (ROUTE, "latework.processes: the late pool's process count (which process runs a job)"),
     "BNGE_NEED_FIRST": (ROUTE, "needfirst: which waiting job a free thread or process takes next (same jobs, same args)"),
     "BNGE_SHED_PROBE": (ROUTE, "blockworker/earthd (set by no start): per-structure bytes and a second gc.collect+heap-compact logged right after each shed (bug 144 memory diagnostic); records only, nothing made, kept or keyed reads it"),
+    "BNGE_TER_TIMING": (ROUTE, "blockworker/tertiming (set by no start): per-build (count, seconds) timing of roads._join_holes, _cut_banks, _no_roads_ground, tubejoins._onto/curtain and TunnelProfiles._chain_pins (bug 123 ter-stage diagnostic); records only, nothing made, kept or keyed reads it"),
     "BNGE_ROAD_SLOTS": (ROUTE, "earthd: the road pool as n 1-process pools or one n-process executor (same jobs)"),
     "BNGE_BRIDGE_LANE": (ROUTE, "deckspans.LANE_ON (set by no start): earthd Connection.bridge_lane's pose deckWait (deck_first rank) and warm_roads' first= order of the same cells; no job argument or key reads it (argued, not proven, for block bytes)"),
     "BNGE_JOBTRACE": (ROUTE, "jobtrace.py (tq384 stage 0, set by no start): the opt-in job trace's directory; records only, no job argument, order or output reads it; stripped from BNGE_SERVER_ENV's key too"),
@@ -435,7 +437,8 @@ IGNORED_UNREAD = {
 NEW_ROUTE = frozenset({"BNGE_START_WORKERS", "BNGE_WARM_SPARE", "BNGE_LAG_LOG_MS", "BNGE_STANDIN_AHEAD", "BNGE_BLOCK_RAISE", "BNGE_SEG_HITS_MEMO", "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
-                       "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS", "BNGE_NEED_FIRST", "BNGE_SHED_PROBE"})
+                       "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS", "BNGE_NEED_FIRST", "BNGE_SHED_PROBE",
+                       "BNGE_TER_TIMING"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
