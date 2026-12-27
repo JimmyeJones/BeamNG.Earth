@@ -364,19 +364,38 @@ def tile_lot_spots(frame, tx, ty, md, elev, items=None, existing=None, separate_
 AISLE_END_M = 6.0           # stalls kept this far from an aisle's ends (its junctions)
 
 
-def aisle_spots(roads, aisles, box, blockers=(), lots=()):
-    """Rows [x, y, z, heading, 1] of 90-degree stalls along both sides of the parking aisles (aisles: their
-    fids; Overture maps many lots by their aisles alone), LOT_SPOT_W_M apart at stations of the aisle, clear
-    of its ends, of other roads, of buildings (blockers) and of mapped lots (lots: lot_spots covers those);
-    nose in, away from the aisle."""
-    x0, y0, x1, y1 = box
+STALL_SLACK_M = 0.1         # a stall's footprint this much inside its nominal size: neighbours in a row only touch
+AISLE_STALL_CLEAR_M = LOT_SPOT_D_M / 2 - 0.3    # a stall's centre at least this beyond another aisle's edge: not on
+                                                # its lanes (a T-junction's through row across the joining aisle)
+STALL_BEND_COS = 0.94       # a stall's two sides more than ~20 degrees apart (on an aisle's bend): left out
+_GRID_M = 6.5              # > a stall's diagonal (6.1 m): two overlapping stalls are in neighbouring grid cells
+
+
+def _overlap(c1, u1, c2, u2):
+    """Do two stall footprints overlap (centres c, unit row directions u; separating axes)?"""
+    a, b = LOT_SPOT_W_M / 2 - STALL_SLACK_M, LOT_SPOT_D_M / 2 - STALL_SLACK_M
+    dx, dy = c2[0] - c1[0], c2[1] - c1[1]
+    for ax, ay in ((u1[0], u1[1]), (-u1[1], u1[0]), (u2[0], u2[1]), (-u2[1], u2[0])):
+        r1 = a * abs(u1[0] * ax + u1[1] * ay) + b * abs(-u1[1] * ax + u1[0] * ay)
+        r2 = a * abs(u2[0] * ax + u2[1] * ay) + b * abs(-u2[1] * ax + u2[0] * ay)
+        if abs(dx * ax + dy * ay) >= r1 + r2:
+            return False
+    return True
+
+
+def aisle_rows(roads, aisles, blockers=(), lots=()):
+    """The 90-degree stall rows along both sides of the parking aisles (aisles: their fids), before any tile box:
+    a list of (fid, line, spec, st, P, side, Q, keep) per aisle side, st the stations (LOT_SPOT_W_M apart, clear of
+    the aisle's ends), P/D the aisle there, Q the stall centres, keep the stalls that stand: clear of other roads,
+    of other aisles' lanes, of buildings (blockers) and of mapped lots (lots), and overlapping no stall kept before
+    them (#67, #107: rows of close aisles, a bend's inside and a junction's rows drawn over each other). The order is
+    the aisles' fids, then side and station, so every tile that sees the same aisles keeps the same stalls."""
     import fast
     others = fast.Others([(fid, spec.width / 2, pts) for fid, spec, pts, _ in roads if fid not in aisles])
-    paths = [Path(np.asarray(b, np.float64)) for b in list(blockers) + list(lots) if len(b) >= 3]
-    out = []
-    for fid, spec, line, _ in roads:
-        if fid not in aisles or len(line) < 2:
-            continue
+    lanes = fast.Others([(fid, spec.width / 2, pts) for fid, spec, pts, _ in roads if fid in aisles])
+    paths = [Path(np.asarray(b, np.float64)) for b in list(blockers) + list(lots) if len(np.asarray(b)) >= 3]
+    rows, grid = [], {}
+    for fid, spec, line, _ in sorted((r for r in roads if r[0] in aisles and len(r[2]) >= 2), key=lambda r: str(r[0])):
         L = furniture._arclen(line)[-1]
         if L < 2 * AISLE_END_M + LOT_SPOT_W_M:
             continue
@@ -385,19 +404,44 @@ def aisle_spots(roads, aisles, box, blockers=(), lots=()):
         if not len(st):
             continue
         P, D = furniture._at(line, st)
+        _, Da = furniture._at(line, np.clip(st - LOT_SPOT_W_M / 2, 0.0, L))
+        _, Db = furniture._at(line, np.clip(st + LOT_SPOT_W_M / 2, 0.0, L))
+        straight = (Da[:, 0] * Db[:, 0] + Da[:, 1] * Db[:, 1]) >= STALL_BEND_COS   # (a stall on a bend: its lines fan)
         for side in (1.0, -1.0):
             n = np.stack([-D[:, 1], D[:, 0]], 1) * side
             Q = P[:, :2] + n * (spec.width / 2 + LOT_SPOT_D_M / 2)
-            hit = _hits(paths, Q)
-            for q, nn, p, h in zip(Q, n, P, hit):
-                if not (_owns(box, q[0], q[1])):
+            keep = ~_hits(paths, Q) & straight
+            for i, (q, p) in enumerate(zip(Q, P)):
+                if not keep[i]:
                     continue
-                if not furniture._clear(np.array([q[0], q[1], p[2]]), others, fid):
+                pt = np.array([q[0], q[1], p[2]])
+                if not furniture._clear(pt, others, fid) or not lanes.clear(pt, fid, AISLE_STALL_CLEAR_M):
+                    keep[i] = False
                     continue
-                if h:
+                u = (float(D[i, 0]), float(D[i, 1]))
+                c = (float(q[0]), float(q[1]))
+                gx, gy = int(math.floor(c[0] / _GRID_M)), int(math.floor(c[1] / _GRID_M))
+                if any(_overlap(c, u, c2, u2) for kx in (gx - 1, gx, gx + 1) for ky in (gy - 1, gy, gy + 1)
+                       for c2, u2 in grid.get((kx, ky), ())):
+                    keep[i] = False
                     continue
-                out.append([round(float(q[0]), 2), round(float(q[1]), 2), round(float(p[2]), 2),
-                            round(math.degrees(dmath.atan2(nn[1], nn[0])) % 360.0, 1), 1])
+                grid.setdefault((gx, gy), []).append((c, u))
+            rows.append((fid, line, spec, st, P, side, Q, keep))
+    return rows
+
+
+def aisle_spots(roads, aisles, box, blockers=(), lots=()):
+    """Rows [x, y, z, heading, 1] of the stalls of aisle_rows whose centres are in the tile box (Overture maps many
+    lots by their aisles alone); nose in, away from the aisle."""
+    out = []
+    for fid, line, spec, st, P, side, Q, keep in aisle_rows(roads, aisles, blockers, lots):
+        for i in np.flatnonzero(keep):
+            q = Q[i]
+            if not _owns(box, q[0], q[1]):
+                continue
+            nn = Q[i] - P[i, :2]
+            out.append([round(float(q[0]), 2), round(float(q[1]), 2), round(float(P[i, 2]), 2),
+                        round(math.degrees(dmath.atan2(nn[1], nn[0])) % 360.0, 1), 1])
     return out
 
 
@@ -630,47 +674,24 @@ def aisle_markings(roads, aisles, box, blockers=(), lots=()):
     the rows aisle_spots parks in: clear of the aisle's ends, of other roads, of buildings and of mapped
     lots. Nose away from the aisle. Clipped to the tile box. Deterministic."""
     x0, y0, x1, y1 = box
-    import fast
-    others = fast.Others([(fid, spec.width / 2, pts) for fid, spec, pts, _ in roads if fid not in aisles])
-    paths = [Path(np.asarray(b, np.float64)) for b in list(blockers) + list(lots) if len(np.asarray(b)) >= 3]
     pad = LOT_SPOT_D_M
     ex0, ey0, ex1, ey1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
-    segs, n_stalls = [], 0
-    for fid, spec, line, _ in roads:
-        if n_stalls >= LOT_MAX_PER_TILE or fid not in aisles or len(line) < 2:
-            continue
-        L = furniture._arclen(line)[-1]
-        if L < 2 * AISLE_END_M + LOT_SPOT_W_M:
-            continue
-        phase = furniture._h01(fid, "aisle") * LOT_SPOT_W_M
-        st = np.arange(AISLE_END_M + phase, L - AISLE_END_M, LOT_SPOT_W_M)
-        if not len(st):
-            continue
-        P, D = furniture._at(line, st)
-        for side in (1.0, -1.0):
-            if n_stalls >= LOT_MAX_PER_TILE:
-                break
-            n = np.stack([-D[:, 1], D[:, 0]], 1) * side
-            Q = P[:, :2] + n * (spec.width / 2 + LOT_SPOT_D_M / 2)
-            keep = np.ones(len(st), bool)
-            hit = _hits(paths, Q)
-            for i, (q, p) in enumerate(zip(Q, P)):
-                if not (ex0 <= q[0] < ex1 and ey0 <= q[1] < ey1):
-                    keep[i] = False
-                    continue
-                if not furniture._clear(np.array([q[0], q[1], p[2]]), others, fid):
-                    keep[i] = False
-                    continue
-                if hit[i]:
-                    keep[i] = False
-            room = LOT_MAX_PER_TILE - n_stalls
-            if int(keep.sum()) > room:
-                idx = np.flatnonzero(keep)
-                keep[:] = False
-                keep[idx[:room]] = True
-            n_stalls += int(keep.sum())
-            if keep.any():
-                segs.extend(_aisle_side_segs(line, spec, st, keep, side))
+    rows = []
+    for fid, line, spec, st, P, side, Q, keep in aisle_rows(roads, aisles, blockers, lots):
+        keep = keep & (Q[:, 0] >= ex0) & (Q[:, 0] < ex1) & (Q[:, 1] >= ey0) & (Q[:, 1] < ey1)
+        if keep.any():
+            rows.append((line, spec, st, side, keep))
+    total = sum(int(r[4].sum()) for r in rows)
+    segs = []
+    for line, spec, st, side, keep in rows:
+        if total > LOT_MAX_PER_TILE:    # (over the cap: every row shortened alike from its ends, not whole aisles
+            idx = np.flatnonzero(keep)  # left without lines past the first 500: Kroger, Westlake's 779, #114)
+            m = len(idx) * LOT_MAX_PER_TILE // total
+            cut = len(idx) - m
+            keep = np.zeros_like(keep)
+            keep[idx[cut // 2:len(idx) - (cut - cut // 2)]] = True
+        if keep.any():
+            segs.extend(_aisle_side_segs(line, spec, st, keep, side))
     return _boxed_chunks(segs, box)
 
 

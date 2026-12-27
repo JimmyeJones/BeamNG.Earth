@@ -363,5 +363,46 @@ class AisleLedLots(unittest.TestCase):
         self.assertEqual(parking.aisle_led([self.lot, other], aisles), [True, False])
 
 
+def aisle(fid, pts, width=6.0):
+    pts = np.asarray(pts, np.float64)
+    return (fid, roads.Spec(width, "paved", True, "service", False), np.hstack([pts, np.zeros((len(pts), 1))]), 0.0)
+
+
+def overlapping(spots):
+    """Pairs of aisle_spots rows whose footprints overlap."""
+    u = [(math.cos(math.radians(r[3] + 90.0)), math.sin(math.radians(r[3] + 90.0))) for r in spots]
+    return [(i, j) for i in range(len(spots)) for j in range(i + 1, len(spots))
+            if math.dist(spots[i][:2], spots[j][:2]) < 6.5 and parking._overlap(spots[i][:2], u[i], spots[j][:2], u[j])]
+
+
+class AisleRowsOverlap(unittest.TestCase):
+    """#67, #107: the stall rows of close aisles, of a bend's inside and of a junction never overlap."""
+    box = (-100.0, -100.0, 300.0, 300.0)
+
+    def test_close_parallel_aisles(self):
+        rs = [aisle("a", [(0.0, 0.0), (0.0, 120.0)]), aisle("b", [(12.0, 0.0), (12.0, 120.0)])]
+        spots = parking.aisle_spots(rs, {"a", "b"}, self.box)
+        self.assertGreater(len(spots), 60)
+        self.assertEqual(overlapping(spots), [])
+
+    def test_bend_and_tee(self):
+        rs = [aisle("a", [(0.0, 0.0), (0.0, 80.0), (60.0, 80.0)]), aisle("b", [(30.0, 0.0), (30.0, 80.0)])]
+        spots = parking.aisle_spots(rs, {"a", "b"}, self.box)
+        self.assertGreater(len(spots), 40)
+        self.assertEqual(overlapping(spots), [])
+
+    def test_same_stalls_whatever_the_order(self):
+        rs = [aisle("a", [(0.0, 0.0), (0.0, 120.0)]), aisle("b", [(12.0, 0.0), (12.0, 120.0)])]
+        self.assertEqual(parking.aisle_spots(rs, {"a", "b"}, self.box),
+                         parking.aisle_spots(rs[::-1], {"a", "b"}, self.box))
+
+    def test_cap_shared_by_every_aisle(self):
+        xs = [k * 20.0 for k in range(12)]
+        rs = [aisle(f"a{k:02d}", [(x, 0.0), (x, 240.0)]) for k, x in enumerate(xs)]
+        marks = parking.aisle_markings(rs, {r[0] for r in rs}, (-20.0, -20.0, 250.0, 260.0))
+        for x in xs:            # (before: the first aisles took all 500, the last ones had no lines)
+            self.assertTrue(any(abs(n[0] - x) < 10.0 for c in marks for n in c["n"]), x)
+
+
 if __name__ == "__main__":
     unittest.main()
