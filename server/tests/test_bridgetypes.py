@@ -147,6 +147,29 @@ class NavTest(unittest.TestCase):
         self.assertAlmostEqual(bt.nav_clearance(FRAME, [deck()[0]]), 41.1, places=3)
         self.assertEqual(bt.nav_clearance(FRAME, [deck(y=500.0)[0]]), 0.0)
 
+    def test_no_ship_channel_under_it(self):
+        """I-64 over the Hampton River (12 m up) stood at 31 m until its lidar was in, 2026-12-27."""
+        import geodesy
+        import roads
+        us, abroad = geodesy.EnuFrame(37.03, -76.335), geodesy.EnuFrame(52.4, 4.9)
+        bt._db = db_with((3000.0, 0.0, 2, 60.0, 9.0))
+        self.assertEqual(bt.no_channel(us, [deck(y=500.0)[0]]), bt.NO_CHANNEL_M)
+        self.assertIsNone(bt.no_channel(abroad, [deck(y=500.0)[0]]), "no inventory there")
+        bp = roads.BridgeProfiles(us, lambda key: None, lambda la, lo: np.full(np.shape(la), -3.0))
+        bp.wet = lambda la, lo: np.full(np.shape(la), 3.0)
+        bp._ground = lambda xy: np.full(len(np.asarray(xy)), -3.0)
+        for run, kept in ((50.0, True), (400.0, False), (1000.0, False)):
+            line = np.c_[np.linspace(0.0, run, 51), np.zeros(51)]
+            was, now = bp._water([line], depth=1.5), bp._water([line], depth=1.5, most=bt.NO_CHANNEL_M)
+            self.assertEqual(len(was), len(now))
+            if kept:
+                self.assertEqual(was, now, "a small river: as before")
+                continue
+            self.assertGreater(max(f + c for _k, _s, f, c in was), 30.0, "the bug")
+            for _k, _s, f, c in now:
+                self.assertAlmostEqual(f + c, bt.NO_CHANNEL_M + 1.5, delta=0.1)
+            self.assertEqual(bp._water([line], 20.0, 1.5), bp._water([line], 20.0, 1.5, most=bt.NO_CHANNEL_M))
+
     def test_girder_record_is_not_a_truss(self):
         bt._db = db_with((20.0, 5.0, 2, 60.0, 41.1))
         info = bt.chain_structure(FRAME, [deck()])

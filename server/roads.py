@@ -11524,12 +11524,13 @@ class BridgeProfiles:
             return None
         return float(np.clip(np.median(np.concatenate(got)), WATER_CAUSEWAY_CLEAR, WATER_CLEAR_MAX))
 
-    def _water(self, lines, nav=0.0, depth=None, channel=0.0, measured=None):
+    def _water(self, lines, nav=0.0, depth=None, channel=0.0, measured=None, most=None):
         """Clearance requirements over water (deck_profile_once crossings with their own clearance): every
         WATER_STEP_M along each wet run of each line, water_clear of the run's length over the ground there; over a
         run of NAV_RUN_M or more at least nav (m: the bridge's navigation clearance, bridgetypes.nav_clearance) plus
         the slab and girders under the road. measured (m, _causeway_clear): over a causeway's run (WATER_CAUSEWAY_M or
-        longer) the deck's measured height over the sea's surface, held along the whole run."""
+        longer) the deck's measured height over the sea's surface, held along the whole run. most (m,
+        bridgetypes.no_channel): without a navigation clearance at most this much, over the water's surface."""
         out = []
         if self.wet is None:
             return out
@@ -11566,6 +11567,8 @@ class BridgeProfiles:
                     # held the Chesapeake Bay Bridge-Tunnel's middle trestles 2.5 m over it, the bay's waves over
                     # the deck, 2026-12-22)
                     base = np.maximum(g, g + dep)
+                elif most is not None and nav <= 0 and c > most + under:
+                    c, base = most + under, np.maximum(g, g + dep)
                 if nav > 0:
                     # the inventory's clearance decides over the share-of-span rule, from the water's surface (sea
                     # level) not the carved bed: a causeway's 100 m channel bridge with 3.8 m of clearance was asked
@@ -12154,8 +12157,14 @@ class BridgeProfiles:
         except Exception as ex:             # (the causeway rule alone)
             log.debug("causeway clearance: %s: %s", type(ex).__name__, ex)
             measured = None
-        water = self._water(lines, nav, depth, channel) if measured is None else \
-            self._water(lines, nav, depth, channel, measured=measured)
+        try:
+            most = bridgetypes.no_channel(self.frame, lines) if nav <= 0 else None
+        except Exception as ex:             # (the share-of-span rule alone)
+            log.debug("no channel: %s: %s", type(ex).__name__, ex)
+            most = None
+        kw = {} if most is None else {"most": most}
+        water = self._water(lines, nav, depth, channel, **kw) if measured is None else \
+            self._water(lines, nav, depth, channel, measured=measured, **kw)
         if not water and nav > 0 and bridge_profile_mode() == "curve":
             water = self._gap(lines, nav, depth)
         levels = [pool[k][3] for k in comp]
@@ -20341,7 +20350,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                clearance_out=None, development=None, pole_profile=None, signs=None,
                sign_obstacles=None, roadside_jobs=None, towns=None, mapped_poles=None, de_on=False, de_routes=(),
                driveways_out=None, mapped_lamps=None, wear=None, cover_fn=None, sheet_marks=None, v3=None,
-               drive=None):
+               drive=None, keep_off=()):
     """The chunks of one tile. cells: the mapgeom.Features of the "roads" layer of every cell touching
     the tile; elev(lat, lon) -> metres (the DEM); urban_fn: as road_specs. Features in several cells are
     taken once (by id). The carriageways, then each road's sidewalks / gutters / markings (extras), cut
@@ -21210,7 +21219,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     if props is not None and walks is not None:     # street lights and utility poles (furniture.py)
         # (the speed-limit signs are the sign tiles' since 2026-10-28: speedsigns.py)
         import railxing
-        rail_beds = railxing.rail_obstacles(frame, cells, own_box)
+        rail_beds = railxing.rail_obstacles(frame, cells, own_box) + list(keep_off)     # (and the helipads' clear zones)
         if sign_obstacles is not None:
             sign_obstacles.ground = ground
         props.extend(furniture.place(roads, walks, own_box, wires=wires, town=bool(town), left_hand=left_hand,
@@ -21611,6 +21620,9 @@ def fail_retry_s(fails, e):
 # does not depend on it.
 SHORT_RETRY_S = 3
 SHORT_RETRY_MAX_S = 120
+SEAM_STEP_M = 0.25      # m two shown neighbours' decks lie apart at their common border: mended (GeoTracker._mends) ...
+SEAM_FAR_M = 350.0      # ... with every car this far from the tile's middle at least (a tile is ~240 m wide) ...
+SEAM_WAKES = 4          # ... each tile woken this often at most
 GROUND_FIT_M = 0.05     # m the ground of a tile made whole may lie from that of the block in use (GeoTracker._keep_ground)
 GROUND_SAME_M = 0.01    # m the block's ground under such a tile may move and still be the same (the .ter's steps: 1/128)
 GROUND_HELD_S = 86400   # s such a tile is left alone (until another block: ground_changed)
@@ -22339,6 +22351,46 @@ class GeoTracker:
         log.info("road geotile %s: whole now, but the ground or the decks beside it are %.2f m from its own: it stays "
                  "as it is until the next block", key, off)
 
+    def _mends(self, conn, s, aid, key, res):
+        """Does tile key's whole build go to the game though its ground or decks are not those it was shown with
+        (_keep_ground)? Where the decks shown do not meet its neighbours' as it is (SEAM_STEP_M: two short tiles built
+        in two processes, one before a survey came and one after; I-64 in Hampton, Virginia: the deck went on 1.5 m
+        higher, hit at 89 mph, 2026-12-27), while every car is SEAM_FAR_M or more away: the next blocks bring the
+        ground, its neighbours follow (_wake_seams). Not short itself, or its decks meet theirs better."""
+        if (res.get("ground_off", 0.0) <= GROUND_FIT_M or aid != self.aid or key not in self.sent
+                or self.swap is not None or not res.get("deck_edges") or not hasattr(s, "seam_steps")):
+            return False
+        had = max(s.seam_steps(aid, key, self.sent).values(), default=0.0)
+        if had <= SEAM_STEP_M:
+            return False
+        short = res.get("exact_short") or any((res[w][i] or {}).get("complete") is False
+                                              for w, i in (("content", 2), ("skin", 1)) if res.get(w) is not None)
+        now = max(s.seam_steps(aid, key, self.sent, res["deck_edges"]).values(), default=0.0)
+        if short and now >= had - SEAM_STEP_M:
+            return False
+        import geotiles
+        x, y = np.asarray(geotiles.quad(self.frame, *key), np.float64).mean(0)[:2]
+        cars = [c.focus for c in {id(c): c for c in (conn, *getattr(s, "connections", ()))}.values()
+                if getattr(c, "active", aid) == aid and getattr(c, "focus", None) is not None]
+        if not cars or min(math.hypot(x - f[0], y - f[1]) for f in cars) < SEAM_FAR_M:
+            return False
+        log.info("road geotile %s: its decks lay %.2f m from its neighbours' (now %.2f): sent again, whole", key, had, now)
+        return True
+
+    def _wake_seams(self, s, aid, key):
+        """Tile key was just sent: the short neighbours its decks do not meet are built again now, SEAM_WAKES times each
+        at most (two that stay short would wake each other for ever)."""
+        if not hasattr(s, "seam_steps") or self.swap is not None:
+            return
+        wakes = self.__dict__.setdefault("seam_wakes", {})
+        for k, step in s.seam_steps(aid, key, self.sent).items():
+            if step > SEAM_STEP_M and wakes.get(k, 0) < SEAM_WAKES:
+                held = self.__dict__.get("ground_held", {}).pop(k, ...)
+                if self.end_short_wait(aid, k):
+                    wakes[k] = wakes.get(k, 0) + 1
+                elif held is not ...:
+                    self.ground_held[k] = held
+
     def ground_changed(self, aid, ground=None):
         """Another terrain block is in use: the tiles kept back for their ground (_keep_ground) are built again where
         it changed, each once. ground(keys): {key: the block's heights under it, NaN where it has none}
@@ -22453,6 +22505,7 @@ class GeoTracker:
         # departed tile's grown wait, and a long drive keeps no counter per tile it left)
         self.__dict__.setdefault("shorts", {}).pop(k, None)
         self.__dict__.get("ident", {}).pop(k, None)
+        self.__dict__.get("seam_wakes", {}).pop(k, None)
         # (and its short wait: a revisit before the deadline builds it at once, Codex tq205b r1 #2; a failure's
         # cooldown, set over the short deadline, stays)
         due = self.__dict__.setdefault("short_due", {}).pop(k, None)
@@ -22525,7 +22578,12 @@ class GeoTracker:
             self.retry[key] = time.monotonic() + TILE_RETRY_S
             return
         self.fails.pop(key, None)
-        if (res.get("ground_off", 0.0) > GROUND_FIT_M and aid == self.aid and key in self.sent and self.swap is None):
+        mends = self._mends(conn, s, aid, key, res)
+        if mends:
+            s.seam_mended(aid, key)
+            self.__dict__.get("ground_held", {}).pop(key, None)
+        if (res.get("ground_off", 0.0) > GROUND_FIT_M and aid == self.aid and key in self.sent and self.swap is None
+                and not mends):
             self._keep_ground(key, res["ground_off"], bool(
                 res.get("exact_short") or any((res[w][i] or {}).get("complete") is False
                                               for w, i in (("content", 2), ("skin", 1)) if res.get(w) is not None)), res.get("ground_seen"))
@@ -22534,6 +22592,7 @@ class GeoTracker:
             return
         if "deck_edges" in res and aid == self.aid and hasattr(s, "decks_shown"):
             s.decks_shown(aid, key, res["deck_edges"])
+            self._wake_seams(s, aid, key)
         gkey = geotiles.key(*key)
         out_dir = getattr(s, "out_dir", None)
         snapshots = res.get("_swap_files")

@@ -1660,6 +1660,91 @@ class UnclassedOutsideTownsTest(unittest.TestCase):
         sp = bld.plan(rect(0, 0, 34.8, 13.5), dict(ML, height=4.01, **{"class": "restaurant"}), 0, *SML, town=True)
         self.assertEqual(sp.floors, 1)
 
+    def test_lone_restaurant_is_one_business(self):
+        # #54: a detached McDonald's, 45 x 12 m with one place in it, drew shopfronts under several shops' signs
+        sp = bld.plan(rect(0, 0, 45.3, 11.9), dict(ML, height=3.98, _pois=1, **{"class": "restaurant"}), 0, *SML, town=True)
+        self.assertFalse(sp.shop)
+        strip = bld.plan(rect(0, 0, 45.3, 11.9), dict(ML, height=3.98, _pois=2, **{"class": "restaurant"}), 0, *SML,
+                         town=True)
+        self.assertTrue(strip.shop)                 # (two restaurants in it: still a row of units)
+        joined = bld.plan(rect(0, 0, 20, 12), dict(ML, height=3.98, _pois=1, **{"class": "restaurant"}), 1, *SML, town=True)
+        self.assertTrue(joined.shop)                # (a unit of a row: its shopfront)
+
+    def test_lone_religious_hall_is_one_storey(self):
+        # #84: a Kingdom Hall, 27 x 22 m, no class, Overture's religious subtype, ML 8 m: three storeys, flat roof
+        sp = bld.plan(rect(0, 0, 27.3, 22.4), dict(ML, height=8.0, subtype="religious"), 0, *SML, town=True)
+        self.assertEqual(sp.floors, 1)
+        self.assertNotEqual(sp.roof, "flat")
+        self.assertFalse(sp.steeple)
+        office = bld.plan(rect(0, 0, 27.3, 22.4), dict(ML, height=8.0, subtype="commercial"), 0, *SML, town=True)
+        self.assertGreater(office.floors, 1)        # (only the religious subtype)
+
+    def test_white_stone_seat_of_government_has_tall_storeys(self):
+        # #49: the White House's parts, 18-23 m mapped white, class government: six 3 m storeys of a brick band's small
+        # windows, "looks like a school"
+        r = rect(0, 0, 52, 26)
+        at = {"class": "government", "height": 18.0, "roof_shape": "flat", "building_height": 23.0, "_part_min": 0.0,
+              "facade_color": "#FFFFFF"}
+        sp = bld.plan(r, at, 0, 38.8977, -77.0365, town=False, dense=True)
+        self.assertLessEqual(sp.floors, 4)
+        self.assertEqual(sp.band, bld.BAND_TALL)
+        self.assertFalse(sp.shop)
+        school = bld.plan(r, dict(at, **{"class": "school"}), 0, 38.8977, -77.0365, town=False, dense=True)
+        self.assertGreaterEqual(school.floors, 5)   # (a school keeps its storeys)
+
+    def test_no_front_door_behind_a_drive_through_canopy(self):
+        # #111: a bank's door at the back of its drive-through canopy's lanes, the canopy between it and the road
+        bank = rect(0, 0, 20, 14)
+        canopy = rect(4, -9, 12, 7)
+        roads = [(np.array([(-60.0, -20.0), (80.0, -20.0)]), 4.0, "residential", False),
+                 (np.array([(-26.0, -60.0), (-26.0, 60.0)]), 4.0, "residential", False)]
+
+        def door(with_canopy):
+            sp = bld.plan(bank, dict(ML, height=5.5), 0, *SML, town=True)
+            items = [(sp, 0.0, 0.0)]
+            if with_canopy:
+                items.append((bld.plan(canopy, dict(ML, height=3.0, **{"class": "roof"}), 0, *SML, town=True), 0.0, 0.0))
+            bld.doors(items, roads, 0.0, 0.0, infer_fences=False)
+            return sp.door
+        self.assertEqual(door(False)[0], 0)         # (the south wall, facing the nearer road)
+        got = door(True)
+        self.assertIsNotNone(got)
+        self.assertEqual(got[0], 3)                 # (the west wall, clear of the canopy)
+
+    def test_visitor_center_is_a_hall(self):
+        # #95: an unclassed "Visitor Center", a ragged 777 m² Z (box fill 0.44), ML 3.8 m: a flat dark brick block
+        ring = np.array([(0, 0), (30, 0), (30, 10), (42, 10), (42, 41), (12, 41), (12, 31), (0, 31), (0, 20),
+                         (22, 20), (22, 11), (0, 11)], float)
+        sp = bld.plan(ring, dict(ML, height=3.8, name="Visitor Center"), 0, *SML, town=True)
+        self.assertEqual(sp.floors, 1)
+        self.assertNotEqual(sp.roof, "flat")
+        self.assertGreaterEqual(sp.height, bld.HALL_WALL_M - 1e-6)
+
+    def test_historic_site_cabin(self):
+        # #92: a 20 m² unclassed hut on a historic site's grounds: a cabin in wood under shakes, not a vinyl shed
+        cab = bld.plan(rect(0, 0, 4.7, 4.3), {"_land": "historic"}, 0, *SML, town=True)
+        self.assertEqual(cab.roof, "gabled")
+        self.assertTrue(cab.facade.startswith(f"{bld.SIDING}|w"))
+        self.assertTrue(cab.roof_mat.startswith(bld.ROOF_WOOD))
+        plain = bld.plan(rect(0, 0, 4.7, 4.3), {}, 0, *SML, town=True)
+        self.assertFalse(plain.roof_mat.startswith(bld.ROOF_WOOD))
+
+        class F:        # (a land-use layer's two polygons: the monument, a plain park)
+            attrs = {"class": np.array(["national_park", "park"]), "name": np.array(["Booker T. Washington National "
+                                                                                     "Monument", "City Park"]),
+                     "tags": np.array(['{"protection_title":"National Monument"}', "{}"])}
+        self.assertTrue(bld._historic_land(F, 0))
+        self.assertFalse(bld._historic_land(F, 1))
+
+    def test_big_ragged_church_keeps_a_church_look(self):
+        # #97 Haleford Church: 2620 m², a 71 x 58 m box, ML 5.6 m: a flat block with no tower before
+        ring = np.array([(0, 0), (71, 0), (71, 30), (40, 30), (40, 58), (0, 58)], float)
+        sp = bld.plan(ring, dict(ML, height=5.6, **{"class": "church"}), 0, *SML, town=True)
+        self.assertNotEqual(sp.roof, "flat")
+        self.assertTrue(sp.hf and sp.skel)
+        self.assertTrue(sp.steeple)
+        self.assertGreaterEqual(sp.height, bld.CHURCH_WALL_M)
+
     def test_church_walls_stand_under_a_fitted_roof(self):
         # Epworth UMC: 31.5 x 25.5, ML 3.96 m: walls 2.5 m under an 8 m gable before
         sp = bld.plan(rect(0, 0, 31.5, 25.5), dict(ML, height=3.96, **{"class": "church"}), 0, *SML, town=True)
@@ -2713,6 +2798,42 @@ class BridgePassageTest(unittest.TestCase):
         hill = at(lambda x: np.where(x < 5.0, 0.0, 20.0))
         self.assertEqual(bld._portal_lift(frame, ring, 0.0, 0.0, line, hill, [(floor[0], np.zeros(2), 9.6)]),
                          bld._portal_lift(frame, ring, 0.0, 0.0, line, hill))
+
+    def test_a_portal_building_has_walls_down_to_the_tube_and_the_cut(self):
+        """#118 (2026-12-26): the building over the I-64 tunnel's north mouth floated over the tube and the cut beside it.
+        Its walls go down to the tube's roof along the tube and to the cut's floor beside the road; none across the
+        road at the mouth."""
+        frame = geodesy.EnuFrame(37.0, -76.0)
+
+        def elev(la, lo):
+            e, n, _u = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            e, n = np.asarray(e), np.asarray(n)
+            return np.where((e < 20.0) & (np.abs(n) < 16.0), -5.0, 4.0)
+        tube = (np.array([[0.0, 0.0], [300.0, 0.0]]), 4.0, True)
+        road = (np.array([[-50.0, 0.0], [0.0, 0.0]]), 4.0, False)
+        z0 = -5.0 + bld.OVER_TUNNEL_CLEAR_M
+        wide = np.array([[0.0, -15.0], [40.0, -15.0], [40.0, 15.0], [0.0, 15.0]])
+        walls = bld._portal_skirt(frame, wide, 0.0, 0.0, elev, z0, [tube, road])
+        self.assertTrue(walls)
+        for a, b, zb in walls:
+            p = a + np.linspace(0.0, 1.0, 21)[:, None] * (b - a)
+            self.assertFalse(((np.abs(p[:, 0]) < 0.1) & (np.abs(p[:, 1]) < 5.4)).any())     # (the road stays free)
+            self.assertAlmostEqual(zb, -5.0 - bld.SKIRT_M, places=3)                          # (the cut's floor)
+        self.assertTrue(any(abs(a[1]) > 14.9 and abs(b[1]) > 14.9 for a, b, _ in walls))     # (beside the tube)
+        self.assertTrue(any(abs(a[0]) < 0.1 and abs(b[0]) < 0.1 for a, b, _ in walls))       # (its face beside the road)
+        narrow = np.array([[0.0, -3.0], [40.0, -3.0], [40.0, 3.0], [0.0, 3.0]])
+        walls = bld._portal_skirt(frame, narrow, 0.0, 0.0, elev, z0, [tube, road])
+        self.assertEqual(len(walls), 2)
+        for a, b, zb in walls:
+            self.assertAlmostEqual(abs(a[1]), 3.0)
+            self.assertAlmostEqual(abs(b[1]), 3.0)
+            self.assertAlmostEqual(zb, z0 - bld.TUBE_ROOF_UNDER_M)
+        spec = bld.Spec(ring=narrow, floors=2, floor_h=3.0, height=6.0, roof="flat", roof_mat=bld.ROOF_FLAT,
+                        facade=bld.FACADE, band=bld.BAND_PANEL, shop=False, plain=True, min_h=bld.OVER_TUNNEL_CLEAR_M,
+                        seed=0.5, portal=True, skirt=walls)
+        got = bld.build([(spec, -5.0, 4.0)])
+        P = np.asarray(got[0], float).reshape(-1, 3)
+        self.assertAlmostEqual(P[:, 2].min(), z0 - bld.TUBE_ROOF_UNDER_M, places=3)
 
     def test_the_open_sections_floors_reach_the_portal_buildings(self):
         """(2026-12-23) The first metres of a tunnel are open to the sky, and no floor of the closed tube: three of the

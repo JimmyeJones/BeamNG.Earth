@@ -269,6 +269,28 @@ def nav_clearance(frame, lines):
     return 0.0
 
 
+NO_CHANNEL_M = 10.0         # m over the water of a deck over no ship channel (no_channel)
+
+
+def no_channel(frame, lines):
+    """m a deck on these lines clears the water by at most, None: not known. In the US the inventory's records hold every
+    bridge over a controlled navigation channel (tools/build_bridge_db.py): one that matches none lets no ship through,
+    however wide its water. A record without a clearance: what a channel as wide as its main span asks, or that. The
+    share-of-span rule over the whole river humped I-64's bridge in Hampton, Virginia (12 m up in life) to 31 m until
+    its lidar was in, a step in the deck where a tile built with it met one built without (2026-12-27)."""
+    import fra
+    import roads
+    if "nav" not in _load():
+        return None
+    p = np.concatenate([np.asarray(ln, np.float64)[:, :2] for ln in lines])
+    la, lo, _ = frame.enu_to_geodetic(*p.mean(0), 0.0)
+    if not fra.in_us(float(la), float(lo)):
+        return None
+    db = _load()
+    spans = [float(db["span"][i]) for _, i in matches(frame, lines)]
+    return max([NO_CHANNEL_M] + [roads.water_clear(s) for s in spans])
+
+
 def nav_span(frame, lines):
     """m: the main span (NBI item 48) of the record nav_clearance takes its clearance from, 0 if none: the channel
     that clearance holds over."""

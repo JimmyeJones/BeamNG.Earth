@@ -8755,7 +8755,11 @@ class _Planner:
                 nav = bridgetypes.nav_clearance(self.frame, lines)
             except Exception:
                 nav = 0.0
-            req = ch._water(lines, nav, ch._depth(lines))
+            try:
+                most = bridgetypes.no_channel(self.frame, lines) if nav <= 0 else None      # (as the deck's own: _solve)
+            except Exception:
+                most = None
+            req = ch._water(lines, nav, ch._depth(lines), **({} if most is None else {"most": most}))
             if not req:
                 return 0.0
             pts, need = [], []

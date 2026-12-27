@@ -733,9 +733,9 @@ class CellKeyTest(unittest.TestCase):
             self.assertEqual(text, iso1)
             self.assertEqual(json.loads(text), dict(json.loads(base), iso=1))
             self.assertEqual(v._folder(), folder(iso1))
-            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v35",
+            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", f"v{veg.VERSION}",
                                                                  folder(iso1), str(KEY.x), f"{KEY.y}.npz"))
-            old = os.path.join(self.tmp.name, "vegetation", "v35", folder(base), str(KEY.x), f"{KEY.y}.npz")
+            old = os.path.join(self.tmp.name, "vegetation", f"v{veg.VERSION}", folder(base), str(KEY.x), f"{KEY.y}.npz")
             built = []
 
             def build(x, y):

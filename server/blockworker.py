@@ -2609,7 +2609,20 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     if roadsurf3.ON:
         cell_fn.lanes_md = _s.md        # (its home cells' lane graphs kept on disk too: roadsurf3.LANES_DISK)
         v3 = {"cell_fn": cell_fn, "signal_fn": lambda keys: furniture.signals_for(_s.md, frame, keys)}
+    pads_off = ()                   # (the helipads' clear zones: no guessed lamp or pole in one)
+    if props is not None:
+        try:
+            pads_off = parkingmod.helipad_obstacles(
+                frame, [_s.md.cell(k, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
+                        for k in roadsmod.cells_of_tile(frame, tx, ty)])
+        except pools.Abandoned:
+            raise
+        except Exception as e:
+            log.debug("helipads of tile %s_%s: %s: %s", tx, ty, type(e).__name__, e)
+            import revisit
+            revisit.fault()
     chunks = roadsmod.build_tile(frame, tx, ty, cells, elev, urban, walks=walks, deck_context=ctx, bridges=bridges, widths=_s.widths,
+                                 keep_off=pads_off,
                                  sign_obstacles=sign_obstacles, sheet_marks=sheet_marks,
                                  v3=v3,
                                  # (the stations' made-up driveways: no sidewalk across them; nor along a square's
@@ -3450,6 +3463,16 @@ def edges_off(had, now):
         for x, y, z in a:
             dz = [abs(z - q[2]) for q in b if math.hypot(x - q[0], y - q[1]) <= EDGE_NEAR_M]
             off = max(off, min(dz) if dz else math.inf)
+    return off
+
+
+def seam_step(a, b):
+    """How far (m, the largest) two neighbouring tiles' decks lie from each other where one goes on in the other: the
+    crossings (deck_edges) both have at the same place of their common border. 0.0 where they share none."""
+    off = 0.0
+    for x, y, z in a or ():
+        dz = [abs(z - q[2]) for q in b or () if math.hypot(x - q[0], y - q[1]) <= EDGE_NEAR_M]
+        off = max(off, min(dz) if dz else 0.0)
     return off
 
 
@@ -4490,14 +4513,14 @@ def _publish_skin(private, out_dir, vfs_dir, names, info, follow):
 
 def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
               gas_stations, buried=0.0, lamp_region=None, country=None, content=True, skin=True, exact=None, pole_profile=None,
-              de_junctions=False, towns_on=False, wear=None, deck_follow=None, fit=None):
+              de_junctions=False, towns_on=False, wear=None, deck_follow=None, fit=None, edges=False):
     """earthd.Server.build_roads_geo here (road-tile pool): geotile (gx, gy)'s content (content: built in its own
     frame, or from the revisit cache; gzoom its DEM zoom, the rules its own place's), anchor aid's skin (skin) and its
     parts' exact variants for that anchor (exact: {what: {pivot}}, or "auto": those of the content built here that its
     rigid placement would leave off, roads.geo_exact_auto). Returns {"content": (vfs path, chunks, info,
     fuel pads) or None, "skin": (vfs path, info) or None, "exact": {what: vfs path}, "stages": {...}}. fit: the
-    blocks the game has, for a tile it has built short: "ground_off" (ground_off), and "deck_edges" with it and with
-    every short tile."""
+    blocks the game has, for a tile it has built short: "ground_off" (ground_off), and "deck_edges" with it, with
+    every short tile and where edges is on (a tile beside a short one)."""
     watch = _stack_watch(f"road geotile {gx}_{gy}")
     chk = _abandon_check(out_dir, aid)      # (given up once a teleport leaves aid: pools.Abandoned)
     chk.__enter__()
@@ -4596,7 +4619,7 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
         out["time"] = {"content_s": t1 - t0, "content_cpu": c1 - c0, "skin_s": t2 - t1, "skin_cpu": c2 - c1,
                        "exact_s": time.perf_counter() - t2}
         c3 = time.process_time()
-        if fit or out.get("exact_short") or any((out[w][i] or {}).get("complete") is False
+        if fit or edges or out.get("exact_short") or any((out[w][i] or {}).get("complete") is False
                                                 for w, i in (("content", 2), ("skin", 1)) if out[w] is not None):
             out["deck_edges"] = deck_edges(aid, lat, lon, zoom, gx, gy)     # (where a neighbour goes on from it)
         if fit:                         # (short again or whole: its plans may be whole before its skin is)

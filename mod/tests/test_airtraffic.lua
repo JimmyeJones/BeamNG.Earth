@@ -154,6 +154,37 @@ for _ = 1, 40 do at.onUpdate(0.5) end
 T.check(#sent == n0, 'not asked while the game is paused')
 pausedNow = false
 
+-- #113: a helicopter lost low (out of coverage as it lands) stops where it is and is gone from the world and the
+-- maps within a few seconds; one lost high is kept moving, on the maps too
+local function answer(ac)
+  local k = #sent
+  for _ = 1, 80 do
+    if #sent > k then break end
+    at.onUpdate(0.5)
+  end
+  at.onResult({ type = 'air_traffic_result', id = sent[#sent].id, ok = true, srvNow = NOW, ac = ac })
+end
+answer({ { h = 'he11c0', f = 'N44HX', t = 'R44', c = 'A7', lat = LAT0 + 0.003, lon = LON0, g = false, ts = NOW,
+  ab = 300, gs = 40, trk = 90, vs = -300 },
+  { h = 'h19h00', f = 'UAL9', t = 'B738', c = 'A3', lat = LAT0 + 0.05, lon = LON0, g = false, ts = NOW,
+  ab = 30000, gs = 450, trk = 0 } })
+for _ = 1, 4 do at.onUpdate(0.25) end
+local heli = at._items().he11c0
+T.check(heli and heli.lat and (heli.agl or 1e9) < at.MISSING_LOW_AGL_M, 'the helicopter is low: ' .. tostring(heli and heli.agl))
+answer({})
+local la, lo = heli.lat, heli.lon
+at.onUpdate(1.0)
+T.check(heli.lowLost and heli.lat == la and heli.lon == lo, 'lost low: held where it was, not slid on')
+local function onMap(h)
+  for _, r in ipairs(at.mapItems()) do if r.h == h then return true end end
+  return false
+end
+T.check(onMap('he11c0') and onMap('h19h00'), 'while drawn, both on the map too')
+for _ = 1, math.ceil(at.MISSING_LOW_KEEP_S / 0.5) + 1 do at.onUpdate(0.5) end
+T.check(at._items().he11c0 == nil and not onMap('he11c0'), 'lost low: gone from the world and the map within seconds')
+T.check(at._items().h19h00 ~= nil and onMap('h19h00') and not at._items().h19h00.lowLost,
+  'lost high: still moved along, and on the map')
+
 -- off again: everything gone, the hooks out, no more requests, the credit gone
 at.setEnabled(false)
 T.check(at.onUpdate == nil and at.onPreRender == nil, 'off: hooks removed')

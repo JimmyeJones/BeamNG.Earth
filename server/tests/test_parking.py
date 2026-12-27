@@ -341,5 +341,127 @@ class HelipadTest(unittest.TestCase):
                                                   lambda x, y: np.zeros(np.shape(x))), [])
 
 
+class AisleLedLots(unittest.TestCase):
+    """#114 (Kroger, Westlake): a mapped lot with its aisles mapped inside it is marked along those aisles, not with
+    its own box pattern across them."""
+    lot = np.array([(0.0, 0.0), (80.0, 0.0), (80.0, 60.0), (0.0, 60.0)])
+
+    def test_lot_with_aisles_inside(self):
+        aisles = [np.array([(x, 5.0), (x + 3.0, 55.0)]) for x in (15.0, 40.0, 65.0)]
+        self.assertEqual(parking.aisle_led([self.lot], aisles), [True])
+
+    def test_lot_without_aisles_or_a_stub(self):
+        far = [np.array([(200.0, 0.0), (200.0, 50.0)])]
+        stub = [np.array([(78.0, 30.0), (90.0, 30.0)])]        # 2 m of it inside: below AISLE_LED_MIN_M
+        self.assertEqual(parking.aisle_led([self.lot], far), [False])
+        self.assertEqual(parking.aisle_led([self.lot], stub), [False])
+        self.assertEqual(parking.aisle_led([self.lot], []), [False])
+
+    def test_each_lot_on_its_own(self):
+        other = self.lot + np.array([100.0, 0.0])
+        aisles = [np.array([(20.0, 5.0), (20.0, 55.0)])]
+        self.assertEqual(parking.aisle_led([self.lot, other], aisles), [True, False])
+
+
+def aisle(fid, pts, width=6.0):
+    pts = np.asarray(pts, np.float64)
+    return (fid, roads.Spec(width, "paved", True, "service", False), np.hstack([pts, np.zeros((len(pts), 1))]), 0.0)
+
+
+def overlapping(spots):
+    """Pairs of aisle_spots rows whose footprints overlap."""
+    u = [(math.cos(math.radians(r[3] + 90.0)), math.sin(math.radians(r[3] + 90.0))) for r in spots]
+    return [(i, j) for i in range(len(spots)) for j in range(i + 1, len(spots))
+            if math.dist(spots[i][:2], spots[j][:2]) < 6.5 and parking._overlap(spots[i][:2], u[i], spots[j][:2], u[j])]
+
+
+class AisleRowsOverlap(unittest.TestCase):
+    """#67, #107: the stall rows of close aisles, of a bend's inside and of a junction never overlap."""
+    box = (-100.0, -100.0, 300.0, 300.0)
+
+    def test_close_parallel_aisles(self):
+        rs = [aisle("a", [(0.0, 0.0), (0.0, 120.0)]), aisle("b", [(12.0, 0.0), (12.0, 120.0)])]
+        spots = parking.aisle_spots(rs, {"a", "b"}, self.box)
+        self.assertGreater(len(spots), 60)
+        self.assertEqual(overlapping(spots), [])
+
+    def test_bend_and_tee(self):
+        rs = [aisle("a", [(0.0, 0.0), (0.0, 80.0), (60.0, 80.0)]), aisle("b", [(30.0, 0.0), (30.0, 80.0)])]
+        spots = parking.aisle_spots(rs, {"a", "b"}, self.box)
+        self.assertGreater(len(spots), 40)
+        self.assertEqual(overlapping(spots), [])
+
+    def test_same_stalls_whatever_the_order(self):
+        rs = [aisle("a", [(0.0, 0.0), (0.0, 120.0)]), aisle("b", [(12.0, 0.0), (12.0, 120.0)])]
+        self.assertEqual(parking.aisle_spots(rs, {"a", "b"}, self.box),
+                         parking.aisle_spots(rs[::-1], {"a", "b"}, self.box))
+
+    def test_cap_shared_by_every_aisle(self):
+        xs = [k * 20.0 for k in range(12)]
+        rs = [aisle(f"a{k:02d}", [(x, 0.0), (x, 240.0)]) for k, x in enumerate(xs)]
+        marks = parking.aisle_markings(rs, {r[0] for r in rs}, (-20.0, -20.0, 250.0, 260.0))
+        for x in xs:            # (before: the first aisles took all 500, the last ones had no lines)
+            self.assertTrue(any(abs(n[0] - x) < 10.0 for c in marks for n in c["n"]), x)
+
+    def test_cars_follow_the_lines_over_the_cap(self):
+        xs = [k * 20.0 for k in range(12)]
+        rs = [aisle(f"a{k:02d}", [(x, 0.0), (x, 240.0)]) for k, x in enumerate(xs)]
+        box = (-20.0, -20.0, 250.0, 260.0)
+        wider = (box[0] - 2.0, box[1] - 2.0, box[2] + 2.0, box[3] + 2.0)    # (the lines' box: a skin margin wider)
+        spots = parking.aisle_spots(rs, {r[0] for r in rs}, box)
+        marks = parking.aisle_markings(rs, {r[0] for r in rs}, wider)
+        self.assertLessEqual(len(spots), parking.LOT_MAX_PER_TILE)
+        pts = np.array([n[:2] for c in marks for n in c["n"]])
+        for s in spots:         # (a stall's corners are painted: one within its half diagonal)
+            self.assertLess(np.hypot(*(pts - np.array(s[:2])).T).min(), 3.1, s)
+
+
+class HelipadZones(unittest.TestCase):
+    """#68 (a hospital's pad between two aisles, Rocky Mount: cars parked on it): a clear zone round every pad."""
+    LAT0, LON0 = 36.99, -79.89
+
+    def infra(self, geoms):
+        import mapgeom
+        kx = 111320.0 * math.cos(math.radians(self.LAT0))
+        ll = lambda xy: np.column_stack((self.LON0 + np.asarray(xy, float)[:, 0] / kx,
+                                         self.LAT0 + np.asarray(xy, float)[:, 1] / 110574.0))
+        f = mapgeom.build("infrastructure", mapgeom.text_column([f"p{i}" for i in range(len(geoms))]),
+                          [(k, [[ll(xy)]]) for k, xy in geoms])
+        f.attrs = {"class": mapgeom.text_column(["helipad"] * len(geoms))}
+        return f
+
+    def test_zones_of_a_pad_and_a_point(self):
+        import geodesy
+        import mapgeom
+        frame = geodesy.EnuFrame(self.LAT0, self.LON0)
+        pad = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)]
+        zones = parking.helipad_zones(frame, [self.infra([(mapgeom.POLYGON, pad), (mapgeom.POINT, [(100, 100)])])])
+        self.assertEqual(len(zones), 2)
+        lo, hi = zones[0].min(0), zones[0].max(0)
+        self.assertTrue(np.allclose(lo, -parking.HELIPAD_CLEAR_M, atol=0.3) and np.allclose(hi, 20 + parking.HELIPAD_CLEAR_M, atol=0.3))
+        side = 2 * (parking.HELIPAD_POINT_HALF_M + parking.HELIPAD_CLEAR_M)
+        self.assertTrue(np.allclose(zones[1].max(0) - zones[1].min(0), side, atol=0.3))
+
+    def test_no_guessed_lamp_in_a_zone(self):
+        import furniture
+        import geodesy
+        import mapgeom
+        frame = geodesy.EnuFrame(self.LAT0, self.LON0)
+        pad = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)]
+        feats = [None, self.infra([(mapgeom.POLYGON, pad), (mapgeom.POINT, [(100, 100)])])]
+        obs = parking.helipad_obstacles(frame, feats)
+        self.assertEqual(len(obs), 2)
+        rows = [("lamp", 10.0, 10.0), ("lamp", 24.0, 10.0), ("lamp", 100.0, 108.0), ("lamp", 60.0, 10.0)]
+        self.assertEqual(furniture.off_rail_beds(rows, obs), [rows[3]])
+        self.assertEqual(parking.helipad_obstacles(frame, [None]), [])
+
+    def test_no_aisle_stall_in_a_zone(self):
+        zone = np.array([(10.0, 30.0), (30.0, 30.0), (30.0, 50.0), (10.0, 50.0)])
+        rs = [aisle("a", [(0.0, 0.0), (0.0, 120.0)]), aisle("b", [(40.0, 0.0), (40.0, 120.0)])]
+        spots = parking.aisle_spots(rs, {"a", "b"}, (-50.0, -50.0, 150.0, 150.0), blockers=[zone])
+        self.assertGreater(len(spots), 40)
+        self.assertFalse(parking._hits([parking.Path(zone)], np.array([s[:2] for s in spots])).any())
+
+
 if __name__ == "__main__":
     unittest.main()

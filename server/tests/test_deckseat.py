@@ -1177,6 +1177,57 @@ class ReviewTest(unittest.TestCase):
         self.assertFalse(tracker.ground_held)
         self.assertNotIn(key, tracker.retry)
 
+    def test_decks_that_do_not_meet_are_mended_far_from_the_car(self):
+        """I-64, Hampton: two short tiles from two processes, their decks 1.5 m apart at the border, the whole ones
+        kept back for their ground: a step hit at 89 mph (2026-12-27)."""
+        import time
+        import earthd
+        import geotiles
+        import roads
+        from unittest.mock import Mock
+        short, whole = self._tile(short=True), self._tile(short=False)
+        path, n, info, pads = whole["content"]
+        whole = dict(whole, content=(path, n, dict(info, h="moved"), pads))
+        key = self.tile.gx, self.tile.gy
+        beside = key[0] + 1, key[1]
+        mid = np.asarray(geotiles.quad(self.frame, *key), np.float64).mean(0)
+
+        def run(step, away, res, edge):
+            tracker = roads.GeoTracker()
+            tracker.aid, tracker.frame = 1, self.frame
+            s = SimpleNamespace(anchors={1: SimpleNamespace(short_geo={key: True})})
+            for name in ("seam_steps", "decks_shown", "seam_mended"):
+                setattr(s, name, getattr(earthd.Server, name).__get__(s))
+            conn = SimpleNamespace(send=Mock(), s=s, active=1, focus=(mid[0] + away, mid[1]))
+            s.connections = [conn]
+
+            def deliver(k, r):
+                conn.send.reset_mock()
+                fut = concurrent.futures.Future()
+                fut.set_result(r)
+                tracker._built(conn, 1, k, fut, True, True, None)
+                return [c.args[0] for c in conn.send.call_args_list]
+            tracker.sent.add(beside)
+            tracker.short_due[beside] = tracker.retry[beside] = time.monotonic() + 60.0
+            s.decks_shown(1, beside, [(0.0, 0.0, 12.0 + step)])
+            deliver(key, dict(short, deck_edges=[(0.0, 0.0, 12.0)]))
+            woken = tracker.retry[beside] == 0.0
+            return woken, bool(deliver(key, dict(res, ground_off=22.0, deck_edges=[(0.0, 0.0, edge)]))), s, tracker
+        far = roads.SEAM_FAR_M + 50.0
+        woken, sent, s, tracker = run(1.5, far, whole, 34.0)
+        self.assertTrue(woken, "the neighbour is built again at once")
+        self.assertTrue(sent)
+        self.assertNotIn(key, s.anchors[1].short_geo)
+        self.assertNotIn(key, tracker.__dict__.get("ground_held", {}))
+        for _ in range(10):         # (two that stay short do not wake each other for ever)
+            tracker.short_due[beside] = tracker.retry[beside] = time.monotonic() + 60.0
+            tracker._wake_seams(s, 1, key)
+        self.assertGreater(tracker.retry[beside], 0.0)
+        self.assertEqual(run(0.0, far, whole, 34.0)[:2], (False, False), "they meet: kept as it was")
+        self.assertFalse(run(1.5, 100.0, whole, 34.0)[1], "the car is on it")
+        self.assertFalse(run(1.5, far, short, 34.0)[1], "short again and no better")
+        self.assertTrue(run(1.5, far, short, 13.5)[1], "short again, but it meets its neighbour")
+
     def test_dropped_short_tile_revisited_before_its_wait_is_built(self):
         """Codex tq205b r1 #2: a short tile the car leaves (the native scheduler drops it) and comes back to before its
         short wait ran out is built again at once on the revisit, through on_pose's scheduler, not held for up to

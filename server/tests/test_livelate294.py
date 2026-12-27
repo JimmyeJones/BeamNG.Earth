@@ -195,6 +195,26 @@ class RoutingTableTest(unittest.TestCase):
         self.assertAlmostEqual(res["ground_off"], 0.02)
         self.assertNotIn(KEY, s.anchors[1].short_geo)
 
+    def test_the_seams_of_the_tiles_shown(self):
+        s = _server(late_pool=None, short=[KEY])
+        s.anchors[1].id = 1
+        east, north = (KEY[0] + 1, KEY[1]), (KEY[0], KEY[1] + 1)
+        self.assertEqual(earthd.Server.seam_steps(s, 1, KEY, {KEY, east}), {})
+        earthd.Server.decks_shown(s, 1, KEY, [(120.0, 5.0, 12.0), (-120.0, 5.0, 11.0)])
+        earthd.Server.decks_shown(s, 1, east, [(120.2, 5.0, 13.5), (360.0, 5.0, 14.0)])
+        earthd.Server.decks_shown(s, 1, north, [(0.0, 120.0, 40.0)])
+        shown = {KEY, east, north}
+        self.assertEqual(earthd.Server.seam_steps(s, 1, KEY, shown), {east: 1.5, north: 0.0})
+        self.assertEqual(earthd.Server.seam_steps(s, 1, KEY, {KEY, north}), {north: 0.0}, "east dropped")
+        self.assertEqual(earthd.Server.seam_steps(s, 1, KEY, shown, [(120.0, 5.0, 13.5)])[east], 0.0)
+        # a whole tile beside a short one tells its decks' edges too, one beside none does not
+        _run(s, east)
+        self.assertEqual(s.road_pool.calls[-1][0].keywords, {"edges": True})
+        _run(s, (KEY[0] + 3, KEY[1]))
+        self.assertFalse(hasattr(s.road_pool.calls[-1][0], "keywords"))
+        earthd.Server.seam_mended(s, 1, KEY)
+        self.assertNotIn(KEY, s.anchors[1].short_geo)
+
     def test_tile_ground(self):
         """The heights of the block in use under a tile, on the anchor's lattice whatever the block's centre."""
         import tempfile

@@ -1444,6 +1444,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                 lambda out: _yaw(-out[0], -out[1]), optional=True)
     rows.extend(junction_props(roads, box, curb_h, left_hand, decks, signals, country, priority, ground, clearance,
                                 sign_obstacles=sign_obstacles, de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl))
+    road_ends = {}      # fid -> (line, first pole or None, last pole or None): side_joins
     for fid, spec, line, _ in roads:
         if fid in lit or len(line) < 2:
             continue
@@ -1522,8 +1523,15 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                 rows.append(pole)
                 if lamp is not None:
                     rows.append(lamp)
+            if poles and k == 0:
+                road_ends[fid] = (line, run[-1], None)
+        if poles and len(P) > 1 and run and run[-1][6][2] == len(P) - 1:
+            road_ends[fid] = (line, road_ends.get(fid, (None, None))[1], run[-1])
         if len(run) > 1 and wires is not None:
             wires.extend(_own_spans(run, box, bands, rows))
+    if wires is not None and road_ends:
+        for a, b in side_joins(road_ends, ground):
+            wires.extend(_own_spans([a, b], box, bands, rows))
     # Poles were checked before joining their wire runs; signs before selecting their relocated spot.
     rows = [r for r in rows if r[0] in (G_POLE, G_SIGNAL, G_SIGNAL_LEFT, G_STOP, G_YIELD) or clearance.clear(r)]
     if poleprofiles.kit_enabled(pole_profile):
@@ -1560,6 +1568,96 @@ def off_rail_beds(rows, obstacles):
     import fast
     bed = fast.Others(list(obstacles))
     return [r for r in rows if bed.clear(np.array([float(r[1]), float(r[2])]), None, CLEAR_OTHER_M)]
+
+
+# Where a road's line runs on into the next piece of the same road (Overture splits a way at every junction) its pole
+# row is joined to that piece's, across the road when the two pieces drew their poles on opposite sides (the sides are
+# hashed per piece): the row ended there, no wire crossed (37.1378,-79.7131, #104). The two pieces meeting most nearly
+# straight on at a shared end (their directions out of it at least JOIN_STRAIGHT_COS apart), their end poles at most
+# JOIN_MAX_M apart, the wires at least CROSS_CLEAR_M over the ground under them all the way.
+JOIN_END_M = 1.0            # m: the two lines' ends this close are one point
+JOIN_STRAIGHT_COS = -0.7    # the pieces' directions out of the shared end: about straight on (135 degrees or more)
+JOIN_DIR_M = 15.0           # m along each piece its direction out of the end is taken over
+JOIN_MAX_M = 80.0           # m between the two end poles at most (wire_lines' longest span)
+CROSS_CLEAR_M = 5.5         # m of the lowest wire over the ground at least (a road crossing's)
+CROSS_SAMPLE_M = 2.0
+
+
+def _out_dir(line, at_start):
+    """Unit direction (2,) out of a line's start (at_start) or end, over JOIN_DIR_M of it."""
+    p = np.asarray(line, np.float64)[:, :2]
+    if not at_start:
+        p = p[::-1]
+    s = _arclen(p)
+    j = int(np.searchsorted(s, min(JOIN_DIR_M, s[-1])))
+    j = max(1, min(j, len(p) - 1))
+    d = p[j] - p[0]
+    n = float(dnp.hypot(d[0], d[1]))
+    return d / n if n > 1e-9 else None
+
+
+def _span_clear(a, b, ground):
+    """Whether every wire of the span a -> b (run poles) is CROSS_CLEAR_M over the ground (ground(xs, ys) -> zs; None:
+    the straight line between the poles' bases)."""
+    lines = wire_lines([a[:4], b[:4]], a[4].wire_anchors, None)
+    if not lines:
+        return False
+    for w in lines:
+        w = np.asarray(w, np.float64)
+        span = float(dnp.hypot(*(w[-1, :2] - w[0, :2])))
+        k = max(2, int(math.ceil(span / CROSS_SAMPLE_M)))
+        t = np.linspace(0.0, 1.0, k + 1)
+        s = np.linspace(0.0, 1.0, len(w))
+        xs, ys, zs = (dnp.interp(t, s, w[:, c]) for c in range(3))
+        g = None
+        if ground is not None:
+            g = np.asarray(ground(xs, ys), np.float64)
+        base = a[2] + (b[2] - a[2]) * t
+        g = base if g is None else np.where(np.isfinite(g), g, base)
+        if float(np.min(zs - g)) < CROSS_CLEAR_M:
+            return False
+    return True
+
+
+def side_joins(road_ends, ground=None):
+    """[(a, b)] run poles to wire across a split between two pieces of a road (JOIN_*): road_ends {fid: (line, first
+    pole or None, last pole or None)}, each pole a run's tuple (x, y, z, yaw, style, lamp, (fid, side, k))."""
+    ends = []
+    for fid in sorted(road_ends, key=str):
+        line, first, last = road_ends[fid]
+        if line is None:
+            continue
+        for at_start, pole in ((True, first), (False, last)):
+            if pole is None:
+                continue
+            p = np.asarray(line[0] if at_start else line[-1], np.float64)[:2]
+            d = _out_dir(line, at_start)
+            if d is not None:
+                ends.append((p, d, pole, str(fid)))
+    out, used = [], set()       # (each end joined once)
+    pairs = []
+    for i in range(len(ends)):
+        for j in range(i + 1, len(ends)):
+            pi, di, ai, fi = ends[i]
+            pj, dj, aj, fj = ends[j]
+            if fi == fj or float(dnp.hypot(*(pi - pj))) > JOIN_END_M:
+                continue
+            c = float(di[0] * dj[0] + di[1] * dj[1])
+            if c > JOIN_STRAIGHT_COS:
+                continue
+            pairs.append((c, i, j))
+    for c, i, j in sorted(pairs):           # (the straightest first; each end joined once)
+        if i in used or j in used:
+            continue
+        a, b = ends[i][2], ends[j][2]
+        if (a[4].wire_anchors, a[4].wire_radius) != (b[4].wire_anchors, b[4].wire_radius):
+            continue
+        span = float(dnp.hypot(b[0] - a[0], b[1] - a[1]))
+        if not 5.0 <= span <= JOIN_MAX_M or not _span_clear(a, b, ground):
+            continue
+        used.update((i, j))
+        out.append((a, b))
+    return out
 
 
 def _support_row(p):
