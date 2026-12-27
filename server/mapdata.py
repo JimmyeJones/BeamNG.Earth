@@ -322,6 +322,10 @@ SIGNAL_UNIT = 1 << 20   # a pool worker appends one byte to .grew per this many 
 AUTO_PRUNE = os.environ.get("BNGE_MIRROR_AUTO_PRUNE", "1") != "0"
 _ASK = object()         # (MapData._rails / _lanes: the tag data's version not asked for yet)
 MIRROR_SMALL = 65536    # bytes: an array this small is read into memory (no mapping)
+# (_mirrored: one process of the run localizes and publishes a cell layer's decoded mirror, the others wait for it and
+# read that one instead of each publishing a second, bit-identical copy over it — xproc.once, as the build itself, bug
+# 155. MIRROR_WAIT_S: waited for another to publish; MIRROR_LIVE_S: longer, but only while it is alive and no lock held)
+MIRROR_WAIT_S, MIRROR_LIVE_S = 5.0, 30.0
 MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3x3 build still reads ~97 roads layers,
                     # ~341 MB: 256 cut cold road tiles' instructions 3.7 / 2.5 / 1.7 % at Manhattan / Munich / Fells Point
                     # for +45-57 MB peak RSS; budget.py's small machines of 14 GB or more keep SMALL_MAPDATA_MB, the smaller ones SMALL_LOW_MAPDATA_MB / TINY / LEAN)
@@ -1946,7 +1950,7 @@ class MapData:
             return arrays, True
         arrays = self._load(path)
         if arrays is not None and _mode_ok(layer, arrays):
-            return self._mirrored(key, layer, path, arrays), True
+            return self._mirrored(key, layer, path, arrays, kind), True
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             # (CIP on: the cell's arrays from its CIP cell as they are, ~ms; no cell file, no mirror: the CIP cell is
             # the copy on disk)
@@ -1963,7 +1967,7 @@ class MapData:
             arrays, mine = xproc.once(path + ".lock", lambda: _if_mode_ok(layer, self._load(path)), BUILD_WAIT_S, kind)
             if arrays is not None:
                 self._stand_in_drop(path)
-                return self._mirrored(key, layer, path, arrays), True
+                return self._mirrored(key, layer, path, arrays, kind), True
             try:
                 got = self._stand_in_get(path, kind)    # (another thread's fallback while this one waited)
                 if got is not None:
@@ -1984,7 +1988,7 @@ class MapData:
                     ppath = self.path(key, layer, parquet=True)
                     if not os.path.exists(ppath):
                         self._store(ppath, arrays)
-                    got = StandIn(self._mirrored(key, layer, ppath, arrays))
+                    got = StandIn(self._mirrored(key, layer, ppath, arrays, kind))
                     since = self._stand_in_put(path, got, None, kind) if fell and kind in _FALLBACK_KINDS else None
                     if since is not None:
                         return _fresh(got, since), False    # (the kept arrays never handed out: no caller changes them)
@@ -1994,7 +1998,7 @@ class MapData:
             finally:
                 if mine:
                     xproc.release(path + ".lock")
-            return self._mirrored(key, layer, path, arrays), False
+            return self._mirrored(key, layer, path, arrays, kind), False
 
     def _stand_in_get(self, path, kind):
         """The fallback's kept outcome for the tiles' path (STAND_IN_S): a fresh StandIn of its arrays, or its error
@@ -2103,11 +2107,27 @@ class MapData:
         except (OSError, ValueError) as e:
             log.debug("mapdata mirror %s: not packed: %s", d, e)
 
-    def _mirrored(self, key, layer, path, arrays):
-        """arrays written to the mirror and read back from it (memory-mapped), or as they are when it cannot be."""
+    def _mirrored(self, key, layer, path, arrays, kind="demand"):
+        """arrays written to the mirror and read back from it (memory-mapped), or as they are when it cannot be.
+        One process of the run localizes and publishes a cell layer's decoded mirror, the others wait for it and read
+        that one instead of each localizing and publishing a second, bit-identical copy over it (that race left ~360
+        'mapdata mirror ... not replaced' lines on a cold coast build, bug 155). The wait is xproc.once's, the cell
+        file's own build (layer_arrays) over again for its decoded form: a holder that dies is found and its lock
+        broken so exactly one other remakes it; a live but slow holder is waited for only while this thread holds no
+        lock, so no circle of waits forms when cells ask for cells. _mirrored is always called with no build lock held
+        (layer_arrays released it first), so that wait cannot close a circle either."""
         if MIRROR_MB <= 0 or "provenance" not in arrays:
             return arrays
         d = self._mirror_dir(path)
+        waited = []
+        got, mine = xproc.once(path + ".mirror.lock", lambda: _if_mode_ok(layer, self._mirror_load(path)),
+                               MIRROR_WAIT_S, kind, on_wait=lambda: waited.append(1),
+                               live_s=MIRROR_LIVE_S, live_note=f"cell {key}'s {layer} mirror")
+        if got is not None:                 # another process of the run published it: read that one, do not redo it
+            if waited:
+                with self._mem_lock:
+                    self._cell_stats["mirror_waited"] = self._cell_stats.get("mirror_waited", 0) + 1
+            return got
         full = dict(arrays)
         try:
             if layer in VECTOR_LAYERS and "lonlat" in full and "en.local" not in full:
@@ -2129,6 +2149,9 @@ class MapData:
         except (OSError, ValueError) as e:
             log.debug("mapdata mirror %s: %s", d, e)
             return arrays
+        finally:
+            if mine:
+                xproc.release(path + ".mirror.lock")
         got = self._mirror_load(path)
         return got if got is not None else arrays
 
