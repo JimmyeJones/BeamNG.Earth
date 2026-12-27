@@ -604,9 +604,6 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
         _memattr_loop(float(os.environ["BNGE_MEMATTR_S"]))
     if os.environ.get("BNGE_SHED_PROBE"):       # debug: per-structure bytes + a 2nd gc/trim, right after each shed
         install_shed_probe()
-    if os.environ.get("BNGE_TER_TIMING"):       # debug: time the ter stage's road suspects per build (bug 123)
-        import tertiming
-        tertiming.install()
     import sampler
     sampler.maybe_start(f".{os.getpid()}")      # BNGE_SAMPLE: this worker's own sampling profile (debugging)
     xproc.PRIORITY = nice
