@@ -8241,28 +8241,34 @@ def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pin
     """zs (one height array per part of a bridge chain) with each abutment's start bent to the arriving ground grade
     (DECK_END_EASE). An abutment: a chain end, or a joint a ground road goes on from (pins). crossings as
     deck_profile's (part, arc m, height under[, own clearance]): their clearance is kept wherever the deck had it, as
-    is the ground + lift under it, wherever the deck met them. widths, levels, level_clear (deck_profile's): an ease that parts
-    overlapping in plan do not keep is put back (deck_end_kept). Pure given ground_fn."""
+    is the ground + lift under it, wherever the deck met them. widths, levels, level_clear (deck_profile's): parts
+    merged to one surface (_deck_end_groups) are eased together, one bend at the same station of each
+    (_deck_end_group_ease); an ease that parts overlapping in plan do not keep is put back (deck_end_kept). Pure given
+    ground_fn."""
     if not DECK_END_EASE_ON or not lines or speeds is None or zs is None or len(zs) != len(lines):
         return zs
     clear = DECK_ROAD_CLEAR if clear is None else clear
     lift = DECK_CLEAR if lift is None else lift
     nodes, edges, _ = _chain_graph(lines)
     deg = np.zeros(len(nodes), int)
-    for a, b, _s in edges:
+    at_node = [[] for _ in nodes]
+    for k, (a, b, _s) in enumerate(edges):
         deg[a] += 1
         deg[b] += 1
+        at_node[a].append(k)
+        at_node[b].append(k)
     deg = _pin(nodes, deg, pins)
-    out = list(zs)
-    for k, (a, b, s) in enumerate(edges):
-        z = out[k]
-        v = float(speeds[k]) if k < len(speeds) and speeds[k] is not None else np.nan
-        if z is None or not np.isfinite(v) or v < DECK_END_EASE_MIN_KMH:
+    n = len(lines)
+    part = [None] * n
+    for k, (a, b, s) in enumerate(edges[:n]):
+        z = zs[k]
+        if z is None:
             continue
         z = np.array(z, np.float64)
         ln = np.asarray(lines[k], np.float64)[:, :2]
-        if len(z) < 3 or len(z) != len(ln) or not np.isfinite(z).all() or s[-1] < 2.0 * DECK_END_EASE_DECK_M:
+        if len(z) < 3 or len(z) != len(ln) or not np.isfinite(z).all():
             continue
+        v = float(speeds[k]) if k < len(speeds) and speeds[k] is not None else np.nan
         floor = np.asarray(ground_fn(ln), np.float64).reshape(len(ln)) + lift
         for cr in crossings:
             if cr[0] != k or cr[2] is None or not np.isfinite(cr[2]):
@@ -8270,42 +8276,228 @@ def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pin
             cl = cr[3] if len(cr) > 3 and cr[3] is not None else clear
             reach = max(DECK_ROAD_HALF, DECK_CLEAR_REACH_M if _road_crossing(cr) else 0.0)
             floor = np.where(np.abs(s - float(cr[1])) <= reach, np.maximum(floor, float(cr[2]) + float(cl)), floor)
-        held = z >= floor - 1e-6                    # (where the deck met its floor it still must)
+        part[k] = {"z": z, "ln": ln, "s": np.asarray(s, np.float64), "floor": floor,
+                   "held": z >= floor - 1e-6,           # (where the deck met its floor it still must)
+                   "v": v, "nodes": (a, b),
+                   "fast": bool(np.isfinite(v) and v >= DECK_END_EASE_MIN_KMH and s[-1] >= 2.0 * DECK_END_EASE_DECK_M)}
+    out = list(zs)
+    groups = _deck_end_groups(part, widths, levels)
+    grouped = {k for g in groups if len(g) > 1 for k in g}
+    for k in range(n):
+        p = part[k]
+        if p is None or k in grouped or not p["fast"]:
+            continue
+        z = p["z"].copy()
+        a, b = p["nodes"]
         for end, node in ((0, a), (1, b)):
             if deg[node] != 1:
                 continue
             o = np.arange(len(z)) if end == 0 else np.arange(len(z))[::-1]
-            P, zz, t = ln[o], z[o], (s if end == 0 else s[-1] - s)[o]
-            u = P[0] - P[1]
-            n = float(dnp.hypot(*u))
-            if n < 1e-9:
-                continue
-            g_out = float(np.asarray(ground_fn((P[0] + u / n * DECK_END_EASE_LOOK_M)[None]), np.float64).ravel()[0])
-            if not np.isfinite(g_out):
-                continue
-            g_in = float(np.clip((zz[0] - g_out) / DECK_END_EASE_LOOK_M, -APPROACH_GRADE, APPROACH_GRADE))
-            g_deck = (float(dnp.interp(DECK_END_EASE_DECK_M, t, zz)) - float(zz[0])) / DECK_END_EASE_DECK_M
-            d = g_in - g_deck
-            if abs(d) <= DECK_END_EASE_MIN:
+            s = p["s"]
+            P, zz, t = p["ln"][o], z[o], (s if end == 0 else s[-1] - s)[o]
+            d = _deck_end_d(P, zz, t, ground_fn)
+            if d is None:
                 continue
             other = b if end == 0 else a
             room = float(t[-1]) * (0.5 if deg[other] == 1 else 1.0)     # (an abutment at the other end: half each)
-            L = min(DECK_END_EASE_MAX_M, 100.0 * abs(d) * v * v / 395.0)
-            done = False
-            while L >= DECK_END_EASE_SHORT_M and not done:
-                # (the gentle tail, else the shortest one: a clearance past the curve may leave no room for the long)
-                for T in sorted({min(max(abs(d) * L / DECK_END_EASE_TAIL, L), room - L),
-                                 max(abs(d) * L / DECK_END_EASE_TAIL_MAX, L)}, reverse=True):
-                    if T <= 0.0 or L + T > room + 1e-9 or abs(d) * L / T > DECK_END_EASE_TAIL_MAX + 1e-12:
-                        continue
-                    new = zz + deck_end_bend(t, d, L, T)
-                    if not (held[o] & (new < floor[o] - 1e-6)).any():   # (no clearance it met given up)
-                        z[o] = new
-                        done = True
-                        break
-                L *= 0.75
+            fl, hd = p["floor"][o], p["held"][o]
+
+            def fits(c, zz=zz, fl=fl, hd=hd):
+                return not (hd & (zz + c < fl - 1e-6)).any()            # (no clearance it met given up)
+            c = _deck_end_fit(d, p["v"], room, lambda L, T, t=t, d=d: deck_end_bend(t, d, L, T), fits)
+            if c is not None:
+                z[o] = zz + c
         out[k] = z
+    for g in groups:
+        if len(g) > 1:
+            _deck_end_group_ease(g, part, deg, at_node, ground_fn, widths, out)
     return deck_end_kept(lines, zs, out, widths, levels, level_clear, clear)
+
+
+def _deck_end_d(P, zz, t, ground_fn):
+    """The grade to add at an abutment (P, zz, t from it, P[0] the end): the road's arriving grade (ground
+    DECK_END_EASE_LOOK_M out, at most APPROACH_GRADE) less the deck's over its first DECK_END_EASE_DECK_M; None when
+    within DECK_END_EASE_MIN or not to be told."""
+    u = P[0] - P[1]
+    n = float(dnp.hypot(*u))
+    if n < 1e-9 or t[-1] < 2.0 * DECK_END_EASE_DECK_M:
+        return None
+    g_out = float(np.asarray(ground_fn((P[0] + u / n * DECK_END_EASE_LOOK_M)[None]), np.float64).ravel()[0])
+    if not np.isfinite(g_out):
+        return None
+    g_in = float(np.clip((zz[0] - g_out) / DECK_END_EASE_LOOK_M, -APPROACH_GRADE, APPROACH_GRADE))
+    g_deck = (float(dnp.interp(DECK_END_EASE_DECK_M, t, zz)) - float(zz[0])) / DECK_END_EASE_DECK_M
+    d = g_in - g_deck
+    return None if abs(d) <= DECK_END_EASE_MIN else d
+
+
+def _deck_end_fit(d, v, room, bend, fits):
+    """The ease bend(L, T) of grade d at v km/h in room m: L from the speed (DECK_END_EASE_MAX_M at most), its tail
+    T the gentle one, else the shortest; L made shorter (x 0.75) until fits(c) or under DECK_END_EASE_SHORT_M (None)."""
+    L = min(DECK_END_EASE_MAX_M, 100.0 * abs(d) * v * v / 395.0)
+    while L >= DECK_END_EASE_SHORT_M:
+        # (the gentle tail, else the shortest one: a clearance past the curve may leave no room for the long)
+        for T in sorted({min(max(abs(d) * L / DECK_END_EASE_TAIL, L), room - L),
+                         max(abs(d) * L / DECK_END_EASE_TAIL_MAX, L)}, reverse=True):
+            if T <= 0.0 or L + T > room + 1e-9 or abs(d) * L / T > DECK_END_EASE_TAIL_MAX + 1e-12:
+                continue
+            c = bend(L, T)
+            if c is not None and fits(c):
+                return c
+        L *= 0.75
+    return None
+
+
+def _deck_end_groups(part, widths, levels):
+    """The parts (part: deck_end_ease's, None for none) merged to one surface, as sorted lists, singles too: two of
+    one level (or no levels) whose lines lie within half their widths summed of each other, their heights at the foot
+    on the other's line within DECK_END_EASE_MERGED_M (median, both ways), transitively. Order free. Pure."""
+    n = len(part)
+    root = list(range(n))
+
+    def find(i):
+        while root[i] != i:
+            root[i] = root[root[i]]
+            i = root[i]
+        return i
+    idx = [k for k in range(n) if part[k] is not None]
+    if widths is not None and len(widths) == n:
+        for ii, i in enumerate(idx):
+            for j in idx[ii + 1:]:
+                if levels is not None and levels[i] != levels[j]:
+                    continue
+                reach = (float(widths[i]) + float(widths[j])) / 2.0
+                gaps = []
+                for p, q in ((i, j), (j, i)):
+                    got = _deck_end_feet(part[p]["ln"], part[q]["ln"], reach)
+                    if got is None:
+                        continue
+                    ip, sq, tq = got
+                    zq = part[q]["z"]
+                    gaps.append(np.abs(part[p]["z"][ip] - (zq[sq] + tq * (zq[sq + 1] - zq[sq]))))
+                if gaps and float(np.median(np.concatenate(gaps))) <= DECK_END_EASE_MERGED_M:
+                    ri, rj = find(i), find(j)
+                    root[max(ri, rj)] = min(ri, rj)
+    out = {}
+    for k in idx:
+        out.setdefault(find(k), []).append(k)
+    return sorted(sorted(g) for g in out.values())
+
+
+DECK_END_EASE_EXT_M = 1000.0    # a group's stations run on past its main line's ends along their directions this far
+
+
+def _deck_end_key(p):
+    """An order-free key of a part (deck_end_ease's): longest first, then its ends' coordinates (mm)."""
+    ends = sorted((round(float(q[0]), 3), round(float(q[1]), 3)) for q in (p["ln"][0], p["ln"][-1]))
+    return (-round(float(p["s"][-1]), 6), tuple(ends))
+
+
+def _deck_end_stations(main, pts):
+    """The stations (m along main, from its first point; before it < 0, past it > its length) of pts at their foot
+    on main run on DECK_END_EASE_EXT_M past both ends along their directions. Pure."""
+    u0 = main[0] - main[1]
+    u1 = main[-1] - main[-2]
+    n0, n1 = float(dnp.hypot(*u0)), float(dnp.hypot(*u1))
+    ext = np.vstack([main[0] + u0 / n0 * DECK_END_EASE_EXT_M, main, main[-1] + u1 / n1 * DECK_END_EASE_EXT_M])
+    arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ext, axis=0).T))] - DECK_END_EASE_EXT_M
+    got = _deck_end_feet(pts, ext, 1e9)
+    st = np.full(len(pts), np.nan)
+    if got is not None:
+        ip, sq, tq = got
+        st[ip] = arc[sq] + tq * (arc[sq + 1] - arc[sq])
+    return st
+
+
+def _deck_end_group_ease(group, part, deg, at_node, ground_fn, widths, out):
+    """out (deck_end_ease's) with the parts of a group merged to one surface eased together at each of its ends: the
+    abutment ends of its parts within half their widths summed of each other are one end; its stations run along the
+    group's main line there (_deck_end_key: the longest of the parts ending there) and one bend, from the innermost
+    of those ends' stations, of the parts' mean added grade (_deck_end_d), at the fastest one's speed, is added to
+    every part of the group at its points' stations (the ends there all kept). Given up when it would move another
+    abutment of the group, a joint shared with a part outside it, or a clearance the deck met. Order free."""
+    ends = []                       # (part, end, its point)
+    for k in group:
+        for end, node in enumerate(part[k]["nodes"]):
+            if deg[node] == 1:
+                ends.append((k, end, part[k]["ln"][0 if end == 0 else -1]))
+    # (the ends of one place: within half their parts' widths summed of each other, transitively)
+    root = list(range(len(ends)))
+
+    def find(i):
+        while root[i] != i:
+            root[i] = root[root[i]]
+            i = root[i]
+        return i
+    for i in range(len(ends)):
+        for j in range(i + 1, len(ends)):
+            reach = (float(widths[ends[i][0]]) + float(widths[ends[j][0]])) / 2.0
+            dd = ends[i][2] - ends[j][2]
+            if float(dd[0] * dd[0] + dd[1] * dd[1]) <= reach * reach:
+                ri, rj = find(i), find(j)
+                root[max(ri, rj)] = min(ri, rj)
+    places = {}
+    for i in range(len(ends)):
+        places.setdefault(find(i), []).append(i)
+    order = sorted(places.values(), key=lambda c: min((round(float(ends[i][2][0]), 3), round(float(ends[i][2][1]), 3))
+                                                         for i in c))
+    for c in order:
+        here = [ends[i] for i in c]
+        fast = [(k, end) for k, end, _p in here if part[k]["fast"]]
+        if not fast:
+            continue
+        main_k, main_end = min(((k, end) for k, end, _p in here), key=lambda e: (_deck_end_key(part[e[0]]), e[1]))
+        main = part[main_k]["ln"] if main_end == 0 else part[main_k]["ln"][::-1]
+        z = {k: np.asarray(out[k], np.float64) for k in group}
+        st = {k: _deck_end_stations(main, part[k]["ln"]) for k in group}
+        if any(not np.isfinite(st[k]).all() for k in group):
+            continue
+        t0 = max(float(st[k][0 if end == 0 else -1]) for k, end, _p in here)
+        ds = []
+        for k, end in fast:
+            o = np.arange(len(z[k])) if end == 0 else np.arange(len(z[k]))[::-1]
+            s = part[k]["s"]
+            d = _deck_end_d(part[k]["ln"][o], z[k][o], (s if end == 0 else s[-1] - s)[o], ground_fn)
+            if d is not None:
+                ds.append(d)
+        if not ds:
+            continue
+        ds.sort()
+        d = float(sum(ds)) / len(ds)
+        if abs(d) <= DECK_END_EASE_MIN:
+            continue
+        v = max(part[k]["v"] for k, _e in fast)
+        # (room: to the group's other abutments ahead, half way (theirs the other half), and to its main line's end)
+        mine = {(k, end) for k, end, _p in here}
+        room = float(part[main_k]["s"][-1]) - t0
+        for k, end, p in ends:
+            if (k, end) not in mine:
+                ahead = float(st[k][0 if end == 0 else -1]) - t0
+                if ahead > 0.0:
+                    room = min(room, 0.5 * ahead)
+        moved_ok = {}
+        for k in group:
+            for end, node in enumerate(part[k]["nodes"]):
+                if (k, end) in mine:
+                    continue
+                # (an abutment stays; a joint moves only with every part at it in the group)
+                moved_ok[(k, end)] = deg[node] != 1 and all(j in group for j in at_node[node])
+
+        def bend(L, T):
+            return {k: deck_end_bend(st[k] - t0, d, L, T) for k in group}
+
+        def fits(c):
+            for k in group:
+                if (part[k]["held"] & (z[k] + c[k] < part[k]["floor"] - 1e-6)).any():
+                    return False
+                for end in (0, 1):
+                    if (k, end) in moved_ok and not moved_ok[(k, end)] and abs(float(c[k][0 if end == 0 else -1])) > 1e-9:
+                        return False
+            return True
+        c = _deck_end_fit(d, v, room, bend, fits)
+        if c is not None:
+            for k in group:
+                out[k] = z[k] + c[k]
 
 
 def deck_end_kept(lines, before, after, widths, levels=None, level_clear=None, clear=None):
@@ -8327,7 +8519,9 @@ def deck_end_kept(lines, before, after, widths, levels=None, level_clear=None, c
              and not np.array_equal(b[k], np.asarray(out[k], np.float64))}
     changed = bool(eased)
     while changed:
+        # (every pair judged on the same state, then all theirs put back at once: the same whatever the parts' order)
         changed = False
+        back = set()
         for i in range(n):
             for j in range(i + 1, n):
                 if (i not in eased and j not in eased) or b[i] is None or b[j] is None:
@@ -8362,11 +8556,11 @@ def deck_end_kept(lines, before, after, widths, levels=None, level_clear=None, c
                     need = level_clear[lo] if level_clear is not None and level_clear[lo] is not None else clear
                     bad = g1 < np.minimum(g0, float(need)) - 1e-6
                 if np.any(bad):
-                    for k in (i, j):
-                        if k in eased:
-                            out[k] = before[k]
-                            eased.discard(k)
-                            changed = True
+                    back |= {i, j} & eased
+        for k in sorted(back):
+            out[k] = before[k]
+            eased.discard(k)
+            changed = True
     return out
 
 

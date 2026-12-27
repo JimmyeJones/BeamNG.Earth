@@ -94,14 +94,16 @@ class DeckEndKeptTest(unittest.TestCase):
         return self.LINE + np.r_[0.0, dy]
 
     def test_overlapping_parts_of_one_level_stay_at_one_height(self):
-        # (two parts 3 m apart, 8 m wide, merged at one height; only the first one's road is fast enough for an ease)
+        # (two parts 3 m apart, 8 m wide, merged at one height; one of them eased alone: the guard puts it back)
         lines = [self.LINE, self.beside(3.0)]
         zs = [self.deck(), self.deck()]
         loose = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0])
         self.assertGreater(np.abs(loose[0] - loose[1]).max(), 0.5)        # (without the widths: torn apart)
+        got = roads.deck_end_kept(lines, zs, [loose[0], zs[1]], [8.0, 8.0], [0, 0])
+        self.assertTrue(np.array_equal(got[0], zs[0]))
+        # (through deck_end_ease they are one group, eased together: still at one height)
         got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[0, 0])
         self.assertLessEqual(np.abs(got[0] - got[1]).max(), roads.DECK_END_EASE_SAME_M + 1e-9)
-        self.assertTrue(np.array_equal(got[0], zs[0]))
 
     def test_overlapping_parts_eased_alike_keep_the_ease(self):
         lines = [self.LINE, self.beside(3.0)]
@@ -151,6 +153,93 @@ class DeckEndKeptTest(unittest.TestCase):
                                   levels=[1, 0], level_clear=[None, 4.9])
         self.assertLess(abs(grade_at(self.LINE, got[0], 0.0, 4.0)), 0.012)
         self.assertGreaterEqual(gap(got).min(), 4.9 - 1e-6)
+
+
+class DeckEndGroupTest(unittest.TestCase):
+    """Parts merged to one surface that share an abutment end are eased together (#131 b): one bend along the group,
+    taken by every part at the same station, so they stay as merged."""
+
+    LINE = DeckEndEaseTest.LINE
+    ground = staticmethod(DeckEndEaseTest.ground)
+
+    @staticmethod
+    def deck(x):
+        return 7.8 + 0.057 * np.asarray(x, np.float64)
+
+    def twins(self, west=0.0, first=0.0):
+        a = self.LINE
+        xb = np.r_[west, np.arange(first, 301.0, 4.0)] if west < 0.0 else self.LINE[:, 0]
+        b = np.c_[xb, np.full(len(xb), 3.0)][::-1]                  # (the other direction, 3 m beside)
+        return [a, b], [self.deck(a[:, 0]), self.deck(b[:, 0]) + 0.01]
+
+    def ground_b(self, west):
+        def g(xy):
+            xy = np.asarray(xy, np.float64).reshape(-1, 2)
+            return np.where(xy[:, 0] <= west, 7.8 + 0.057 * west, np.where(xy[:, 0] >= 300.0, 7.8 + 0.057 * xy[:, 0], 0.0))
+        return g
+
+    @staticmethod
+    def apart(lines, zs):
+        """|height a - height b| at each of a's points, b's height at the foot on b's line."""
+        a, b = (np.asarray(ln, np.float64)[:, :2] for ln in lines)
+        ia, sb, tb = roads._deck_end_feet(a, b, 8.0)
+        zb = zs[1][sb] + tb * (zs[1][sb + 1] - zs[1][sb])
+        return np.abs(zs[0][ia] - zb)
+
+    def ease(self, lines, zs, ground=None, speeds=(110.0, 110.0)):
+        return roads.deck_end_ease(lines, zs, ground or self.ground, speeds=list(speeds), widths=[8.0] * len(lines),
+                                   levels=[0] * len(lines))
+
+    @staticmethod
+    def ground_two(xy):
+        # (a's road arrives level, b's (y = 3) climbing 1 %: their eases alone differ by 1 % and tear them apart)
+        xy = np.asarray(xy, np.float64).reshape(-1, 2)
+        west = np.where(xy[:, 1] > 1.5, 7.8 + 0.01 * xy[:, 0], 7.8)
+        return np.where(xy[:, 0] <= 0.0, west, np.where(xy[:, 0] >= 300.0, 7.8 + 0.057 * xy[:, 0], 0.0))
+
+    def test_twins_sharing_an_end_are_eased_together_and_stay_merged(self):
+        lines, zs = self.twins()
+        got = self.ease(lines, zs, ground=self.ground_two)
+        self.assertLess(abs(grade_at(lines[0], got[0], 0.0, 4.0)), 0.012)                  # (both eased: was 5.7 %)
+        self.assertLess(abs(grade_at(lines[1][::-1], got[1][::-1], 0.0, 4.0)), 0.012)
+        self.assertAlmostEqual(float(got[0][0]), float(zs[0][0]), places=9)                 # (the ends kept)
+        self.assertAlmostEqual(float(got[1][-1]), float(zs[1][-1]), places=9)
+        self.assertLessEqual(float(np.abs(self.apart(lines, got) - self.apart(lines, zs)).max()), 0.02 + 1e-9)
+
+    def test_twins_whose_ends_are_apart_along_the_road_stay_merged(self):
+        lines, zs = self.twins(west=-4.0)                   # (b's abutment 4 m further out, on a's 4 m grid)
+        got = self.ease(lines, zs, ground=self.ground_b(-4.0))
+        self.assertAlmostEqual(float(got[0][0]), float(zs[0][0]), places=9)
+        self.assertAlmostEqual(float(got[1][-1]), float(zs[1][-1]), places=9)
+        self.assertLessEqual(float(np.abs(self.apart(lines, got) - self.apart(lines, zs)).max()), 0.02 + 1e-9)
+        self.assertLess(abs(grade_at(lines[0], got[0], 0.0, 4.0)), 0.02)                   # (a eased from its end: the mean d)
+
+    def test_twins_with_vertices_apart_at_the_end_are_never_left_apart(self):
+        # (b's end 2 m out, its next vertex 4 m past a's end: the bend's start lies inside b's first segment, whose
+        # straight surface would be 7 cm off a's end; then the group is put back)
+        lines, zs = self.twins(west=-2.0, first=4.0)
+        got = self.ease(lines, zs, ground=self.ground_b(-2.0))
+        self.assertLessEqual(float(np.abs(self.apart(lines, got) - self.apart(lines, zs)).max()), 0.02 + 1e-9)
+        self.assertAlmostEqual(float(got[1][-1]), float(zs[1][-1]), places=9)
+
+    def test_the_same_whatever_order_or_direction_the_parts_come_in(self):
+        lines, zs = self.twins()
+        got = self.ease(lines, zs, ground=self.ground_two)
+        self.assertGreater(float(np.abs(got[0] - zs[0]).max()), 0.1)                       # (eased at all)
+        swapped = self.ease(lines[::-1], zs[::-1], ground=self.ground_two)
+        self.assertTrue(np.array_equal(swapped[0], got[1]) and np.array_equal(swapped[1], got[0]))
+        flipped = self.ease([lines[0][::-1], lines[1]], [zs[0][::-1], zs[1]], ground=self.ground_two)
+        self.assertTrue(np.allclose(flipped[0][::-1], got[0], atol=1e-9, rtol=0.0))
+        self.assertTrue(np.allclose(flipped[1], got[1], atol=1e-9, rtol=0.0))
+
+    def test_a_ramp_on_the_surface_away_from_the_end_is_never_left_apart(self):
+        # (I-83 in Baltimore: a ramp on the deck's surface from x = 60 to 160, its own abutment at x = 60 in the bend)
+        ramp = np.c_[np.arange(60.0, 161.0, 4.0), np.full(26, 2.0)]
+        lines = [self.LINE, ramp]
+        zs = [self.deck(self.LINE[:, 0]), self.deck(ramp[:, 0])]
+        got = self.ease(lines, zs)
+        self.assertLessEqual(float(np.abs(self.apart(lines, got) - self.apart(lines, zs)).max()), 0.02 + 1e-9)
+        self.assertAlmostEqual(float(got[1][0]), float(zs[1][0]), places=9)                # (its abutment kept)
 
 
 if __name__ == "__main__":
