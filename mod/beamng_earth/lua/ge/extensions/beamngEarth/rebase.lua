@@ -129,13 +129,40 @@ end
 --   50 m of the new position are tested that way: the new position's coordinates are small (near the
 --   new origin), so a plain "nearer old than new" test would skip old-frame points near the OLD
 --   origin, e.g. the home point saved at the teleport target.
+-- (the reset place alone: where the car stands now, or x, y, z turned by xf at a rebase)
+function M.setResetPlace(veh, x, y, z, bx, by, bz, bw, geodesy)
+  local m = quat(veh:getSpawnWorldOOBB():getMatrix():toQuatF()) -- as spawn.lua:514
+  -- BeamNG order: apply the vehicle's rotation first, then R  ->  rot * Rq
+  local rx, ry, rz, rw = geodesy.quatMul(m.x, m.y, m.z, m.w, bx, by, bz, bw)
+  veh:setOriginalTransform(x, y, z, rx, ry, rz, rw)
+end
+
+-- The reset place follows a car that drives away from it. It was set at a spawn, a teleport and a rebase only: one press
+-- of reset (the game's R, a controller's button) put a tester back 4.6 km, to where the origin had last moved, on ground
+-- no longer there ("randomly teleported", 2026-12-26, bug 94). Within RESET_FAR_M of it nothing changes: a jump or a
+-- crash tried again and again starts from its own spot. Farther, the car's place now, once it rolls upright and steady.
+-- s: the state { id, lat, lon }; c: { id, lat, lon, upZ, vz, speed }. True when the place is to be set to c's.
+M.RESET_FAR_M = 700         -- (road tiles go 960 m behind the car: roads.DROP_M)
+M.RESET_UP_Z = 0.94         -- the car's up vector (20 degrees)
+M.RESET_VZ, M.RESET_MIN_V = 2.5, 2      -- m/s: not in the air or falling; not standing (a wreck, a car held)
+function M.resetFollows(s, c)
+  if s.id ~= c.id or not s.lat then
+    s.id, s.lat, s.lon = c.id, c.lat, c.lon       -- (another car, or the first look: its spawn is about here)
+    return false
+  end
+  local k = 111320
+  local dy = (c.lat - s.lat) * k
+  local dx = ((c.lon - s.lon + 540) % 360 - 180) * k * math.cos(math.rad(c.lat))
+  if dx * dx + dy * dy < M.RESET_FAR_M * M.RESET_FAR_M then return false end
+  if c.upZ < M.RESET_UP_Z or math.abs(c.vz) > M.RESET_VZ + 0.12 * c.speed or c.speed < M.RESET_MIN_V then return false end
+  s.lat, s.lon = c.lat, c.lon
+  return true
+end
+
 function M.updateResetState(veh, xf, geodesy, x, y, z)
   local ok, err = pcall(function()
-    local m = quat(veh:getSpawnWorldOOBB():getMatrix():toQuatF()) -- as spawn.lua:514
     local bx, by, bz, bw = xf:beamngQuat()
-    -- BeamNG order: apply the vehicle's rotation first, then R  ->  rot * Rq
-    local rx, ry, rz, rw = geodesy.quatMul(m.x, m.y, m.z, m.w, bx, by, bz, bw)
-    veh:setOriginalTransform(x, y, z, rx, ry, rz, rw)
+    M.setResetPlace(veh, x, y, z, bx, by, bz, bw, geodesy)
   end)
   if not ok then log('W', 'beamngEarth', 'setOriginalTransform skipped: ' .. tostring(err)) end
 

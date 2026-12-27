@@ -52,4 +52,25 @@ T.check(rebase.aheadLead(nil) == rebase.LATENCY_S + rebase.LEAD_EXTRA_S and reba
 T.check(rebase.configure(2048) == 2048 and rebase.STALE_DIST == 450 and rebase.KEEP_EDGE == 0, 'configure(2048) restores v1.3.1')
 T.check(rebase.configure(nil) == 1024, 'no width: 1 km')
 
+-- the reset place follows the car (bug 94: a reset threw a car 4.6 km back, to where the origin had last moved)
+do
+  local s, k = {}, 1 / 111320
+  local function c(m, o)
+    local r = { id = 7, lat = 37 + m * k, lon = -79.8, upZ = 1, vz = 0, speed = 30 }
+    for n, v in pairs(o or {}) do r[n] = v end
+    return r
+  end
+  T.check(not rebase.resetFollows(s, c(0)), 'first look: noted only')
+  T.check(not rebase.resetFollows(s, c(600)), 'near: the spot stays (a jump tried again)')
+  T.check(not rebase.resetFollows(s, c(800, { upZ = 0.2 })), 'far but on its side: not there')
+  T.check(not rebase.resetFollows(s, c(800, { vz = -9 })), 'far but falling: not there')
+  T.check(not rebase.resetFollows(s, c(800, { speed = 0 })), 'far but standing (a wreck, held): not there')
+  T.check(rebase.resetFollows(s, c(800)), 'far, upright and rolling: the place now')
+  T.check(not rebase.resetFollows(s, c(1400)) and rebase.resetFollows(s, c(1510)), 'measured from the new place')
+  T.check(not rebase.resetFollows(s, c(9000, { id = 8 })), 'another car: its own place')
+  s = {}
+  rebase.resetFollows(s, c(0, { lon = 179.9999 }))
+  T.check(not rebase.resetFollows(s, c(0, { lon = -179.9999 })), 'over the date line: near')
+end
+
 T.done('test_rebase')

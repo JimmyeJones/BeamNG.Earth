@@ -2689,6 +2689,23 @@ function M._resetLine()
   if text then log('I', 'beamngEarth', text) end
 end
 
+-- Once a second: the reset place of the car driven follows it (rebase.lua resetFollows, bug 94).
+M._resetPlace = { at = 0 }
+function M._resetPlaceStep()
+  local s, pl = M._resetPlace, st.player
+  if st.clock < s.at then return end
+  s.at = st.clock + 1
+  if not pl or pl.camera or not pl.lat or st.paused or st.viewFrame or st.placeFrames or st.rebasing or st.guard.mode == 'hold'
+      or dropHold.active then return end
+  local veh = getPlayerVehicle(0)
+  if not veh or not veh.getDirectionVectorUp then return end
+  if rebase.resetFollows(s, { id = pl.vehicleId, lat = pl.lat, lon = pl.lon, upZ = veh:getDirectionVectorUp().z, vz = pl.vz,
+      speed = pl.speed }) then
+    local ok, err = pcall(rebase.setResetPlace, veh, pl.x, pl.y, pl.z, 0, 0, 0, 1, geodesy)
+    if not ok then log('W', 'beamngEarth', 'reset place: ' .. tostring(err)) end
+  end
+end
+
 local function updateWorld(dt)
   if (st.pending and (st.pending.purpose == 'teleport' or st.pending.importAt)) or st.teleportRetry then
     if M._anchorload.expired(st.pending, st.teleportRetry, st.clock) then
@@ -2701,6 +2718,7 @@ local function updateWorld(dt)
   if st.placedAt and not st.placeFrames then M.fallGuard() end
   M._fallNet()
   M._resetLine()
+  M._resetPlaceStep()
   if st.placeFrames then
     st.placeFrames = st.placeFrames - 1
     if st.placeFrames <= 0 then

@@ -38,6 +38,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Resetting your car could throw it back many kilometres, to a place you had left long ago. The place it goes back to now follows you once you are more than about 700 m from it.
 - About every 15 km the game moves its origin to the car. At that moment the road just ahead and all the trees round you could vanish for several seconds, at speed on a road loaded only just before. Roads now stay, and trees stay until their new copies stand.
 - The world server no longer keeps planning roads in the background after everybody has left the game.
 - Every reset of your own car is now written to the log, with whether the game's reset/recover action asked for it.
