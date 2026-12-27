@@ -595,6 +595,10 @@ APPROACH_CAP_GRADE = 0.10   # steepest grade a ramp falls at where a road beside
 # at a bridge whose last ABUT_NEAR_M fall much more steeply toward it than its own grade further on keeps that grade to
 # its end instead, as the fill under a real approach does (every class, motorways too).
 ABUT_FILL_ON = os.environ.get("BNE_ABUT_FILL", "on") != "off"
+# ... and in the height another road's end is held at (_stronger_z), as in that road's own plan: without it the ground
+# falling into the cut under a bridge 50 m off pulled the pin down, the junction 0.8 m under its own street's plan and
+# the street 10-13 % down to it and 7 % up again within 10 m (I-695's Broening Highway ramps, 39.2393 N 76.4736 W, #178)
+PIN_ABUT_ON = os.environ.get("BNE_PIN_ABUT", "on") != "off"
 # A road split at a junction (the map's segments end at every one) is smoothed as one: each part's profile also samples
 # the ground along the straightest part that goes on from its end, so the parts meet at one height. Each was smoothed
 # alone, and on a slope each end took the average of its own side: on BR-381's 20 % grades the next part began 2 m
@@ -4750,7 +4754,7 @@ class _Planner:
                 # (_landings_in: its end at its 0.1 m key), so each pin is the same planned alone (_stronger_z) or in
                 # any batch, also after _strong_memo or the road stages were evicted: the least of the copies read was
                 # taken, and Castlegar's 0a58d21e differed by 5e-6 m between batch and alone, M5 round 7)
-                plans = plan_roads(self.frame, parts, self.elev, None, ext, cuts=False,
+                plans = plan_roads(self.frame, parts, self.elev, self._strong_abut(parts), ext, cuts=False,
                                    landings=self._landings_of(parts), part_ids=[asks[n][0][6] for n, _p in jobs],
                                    ext_ids=eids, portals=self._portal_ends(parts),
                                    **self._strong_args(cell, parts[0][0]))
@@ -4759,6 +4763,16 @@ class _Planner:
             except Exception as e:      # one at a time, each its own failure (_stronger_z)
                 _caught(e)
                 log.debug("grading: pin heights at once: %s: %s", type(e).__name__, e)
+
+    def _strong_abut(self, parts):
+        """Per part (first, last): does it lead onto a bridge there, as its own cell's plans have it (_make_cell_roads'
+        abut); None without PIN_ABUT_ON. Each answer a function of the part's end alone, whichever cell asks."""
+        if not (PIN_ABUT_ON and ABUT_FILL_ON and parts):
+            return None
+        pe = np.array([[r[0], r[-1]] for r, _sp in parts], np.float64)[..., :2].reshape(-1, 2)
+        e, n, _ = self.frame.geodetic_to_enu(pe[:, 1], pe[:, 0], 0.0)
+        abut = self._abut_ends(None, np.stack([np.asarray(e), np.asarray(n)], axis=1)).reshape(-1, 2)
+        return portal_stubs(parts, abut, self._portal_ends(parts))[1] if PORTAL_WALL_ON and PORTAL_STUB_ON else abut
 
     def _strong_args(self, cell, part):
         """plan_roads' coarse / obs / decks for a _stronger_z plan of lon/lat part: the cell being planned's, as its own
@@ -4832,7 +4846,7 @@ class _Planner:
             # (the profile alone: its cutting's walls cost most of a plan and no height, 2026-10-25)
             ext, eids = self._extensions([(part, cand[4])], [cand[5]], with_ids=True) if FAST_GAP else \
                 (self._extensions([(part, cand[4])], [cand[5]]), None)
-            p = plan_roads(self.frame, [(part, cand[4])], self.elev, None, ext, cuts=False,
+            p = plan_roads(self.frame, [(part, cand[4])], self.elev, self._strong_abut([(part, cand[4])]), ext, cuts=False,
                            landings=self._landings_of([(part, cand[4])]), part_ids=[cand[6]], ext_ids=eids,
                            portals=self._portal_ends([(part, cand[4])]), **self._strong_args(cell, part))[0]
             self._strong_keep(cand, k, p, last, whole)
@@ -6634,14 +6648,16 @@ class _Planner:
         return z
 
     def _abut_ends(self, key, pe, ok=None):
-        """Which of the points pe (n, 2) (road ends; ok: those to look at) near cell key are within APPROACH_TOUCH_M
-        of a bridge's end in their own cell."""
+        """Which of the points pe (n, 2) (road ends; ok: those to look at) near cell key (None: wherever they are) are
+        within APPROACH_TOUCH_M of a bridge's end in their own cell."""
         la, lo, _ = self.frame.enu_to_geodetic(pe[:, 0], pe[:, 1], 0.0)
         la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
-        lon0, lat0, lon1, lat1 = (float(v) for v in key.bounds())
-        dla = np.maximum(np.maximum(lat0 - la, la - lat1), 0.0) * 111320.0
-        dlo = np.maximum(np.maximum(lon0 - lo, lo - lon1), 0.0) * 111320.0 * dnp.cos(np.radians(la))
-        touch = dnp.hypot(dla, dlo) <= APPROACH_CELL_M
+        touch = np.ones(len(la), bool)
+        if key is not None:
+            lon0, lat0, lon1, lat1 = (float(v) for v in key.bounds())
+            dla = np.maximum(np.maximum(lat0 - la, la - lat1), 0.0) * 111320.0
+            dlo = np.maximum(np.maximum(lon0 - lo, lo - lon1), 0.0) * 111320.0 * dnp.cos(np.radians(la))
+            touch = dnp.hypot(dla, dlo) <= APPROACH_CELL_M
         if ok is not None:
             touch &= ok
         homes = {}

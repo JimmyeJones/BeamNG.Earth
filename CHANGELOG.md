@@ -38,6 +38,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- A street that leads onto a bridge just past a junction no longer drops steeply to the junction and bends up again behind it: the ramp and side roads meeting it there are held at the street's own height, not at one read down in the cut under the bridge (Broening Highway at I-695, Baltimore).
 - On a first visit, a piece of road or a bridge could be missing for up to four minutes, because one of the app's processes waited for another that had already stopped working on that place. It happened when you went to another place while roads were still being planned. The log now also says what a process is doing when others wait long for it.
 - The ground no longer jumps under a moving car on a first visit when the next piece of ground is late: a rough stand-in was put under the car although it still stood on finished ground, and could throw it up and damage it. The car now keeps the finished ground as long as there is enough of it ahead. At very high speed it can still happen, but less often.
 - A bridge that climbs to its height over water no longer has a hump at the shore: it rose up to about 1.5 m too high there and dropped back again, a hard bounce at 70 mph (I-695 at the Key Bridge). It now rounds off smoothly, and near the shore it stands a little lower over the water. It also stays level over a small island in the water, where it used to dip.
