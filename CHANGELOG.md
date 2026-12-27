@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - The car stops before the mouth of a tunnel that has not loaded yet, as it does before a bridge, and the tunnel is built first. It hung over the open ground there before.
 - It also stops where the tunnel is there but the quick first ground still stands across its mouth. A car hit that wall of ground at 68 mph at Hampton Roads.
 - After a jump, a car that the houses or walls loaded into is set on the nearest road even when the place took minutes to load, not only within 90 seconds.
+- Autodrive no longer leaves a motorway for a service road that crosses over its tunnel (the I-64 Hampton Roads tunnel), and it goes back to its route when it has ended up on another road beside it.
 - Resetting your car could throw it back many kilometres, to a place you had left long ago. The place it goes back to now follows you once you are more than about 700 m from it.
 - About every 15 km the game moves its origin to the car. At that moment the road just ahead and all the trees round you could vanish for several seconds, at speed on a road loaded only just before. Roads now stay, and trees stay until their new copies stand.
 - The world server no longer keeps planning roads in the background after everybody has left the game.
