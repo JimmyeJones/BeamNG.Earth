@@ -8775,6 +8775,10 @@ def _deck_end_twins(pts, b, out, eased, widths, levels):
                 scale.setdefault(k, []).append((h, f_ok))
     for k, hs in scale.items():
         c = o0[k] - b[k]
+        mid = len(c) // 2
+        if np.abs(c[max(mid - 1, 0):mid + 1]).max() > 1e-3:
+            # (the two ends' eases meet in the middle: one factor for both, or the deck steps there)
+            hs = [(np.ones(len(c), bool), min(f for _h, f in hs))]
         for h, f in hs:
             c[h] = c[h] * f
         out[k] = b[k] + c

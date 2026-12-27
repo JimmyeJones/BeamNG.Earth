@@ -151,6 +151,17 @@ class DeckEndKeptTest(unittest.TestCase):
             off = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 40.0], widths=[8.0, 8.0], levels=[0, 0])
         self.assertGreater(np.abs(off[0] - off[1]).max(), 0.3)  # (without the rule: eased apart)
 
+    def test_a_short_twin_has_no_step_in_its_middle(self):
+        # (the eases of both ends meeting in the middle, one end's held back by a partner: one factor for the whole part)
+        x = np.arange(0.0, 41.0, 2.0)
+        a = np.c_[x, np.zeros(len(x))]
+        b = np.c_[x[x <= 16.0], np.full(int((x <= 16.0).sum()), 3.0)]       # (beside the first half only)
+        before = [np.zeros(len(a)), np.full(len(b), 0.14)]
+        out = [np.full(len(a), -0.3), before[1].copy()]
+        roads._deck_end_twins([a, b], before, out, {0}, [8.0, 8.0], [0, 0])
+        self.assertLessEqual(float(np.abs(np.diff(out[0])).max()), 1e-9)
+        self.assertLessEqual(float(np.abs(out[0]).max()), roads.DECK_END_EASE_SAME_M + 1e-6)
+
     def test_parts_apart_in_plan_are_eased_alone(self):
         lines = [self.LINE, self.beside(30.0)]
         zs = [self.deck(), self.deck()]
