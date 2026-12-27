@@ -4,10 +4,12 @@ teleport, stop generating the old city" and "use this to improve loading during 
 import concurrent.futures
 import os
 import sys
+import tempfile
 import threading
 import threading as _t
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -30,6 +32,61 @@ class ResultRunningAbandonTest(unittest.TestCase):
     def test_a_running_or_wanted_job_is_waited_for(self):
         with concurrent.futures.ThreadPoolExecutor(1) as ex:
             self.assertEqual(pools.result_running(ex.submit(lambda: 7), None, abandon=lambda: False), 7)
+
+
+class SwallowedTest(unittest.TestCase):
+    """A step that goes on without what failed took a job's end for a fault: a block given up for a more urgent one was
+    used without its tunnel's opening (Hampton Roads, 2026-12-27)."""
+
+    def job(self, stop, swallow=True):
+        import blockworker
+        import revisit
+        import xproc
+        scope = revisit.begin()
+        depth = revisit.depth()
+        self.scope = scope
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(blockworker, "unwanted", lambda *a: stop[0]):
+            try:
+                with blockworker._abandon_check(d, 1, (0.0, 0.0)):
+                    try:
+                        xproc.check_cancel()
+                    except Exception:
+                        if not swallow:
+                            raise
+                    stop[0] = False             # (wanted again meanwhile: what was left out is still missing)
+                    xproc.check_cancel()
+                    return "a block"
+            finally:
+                self.complete = scope.complete
+                revisit.unwind(depth - 1)
+
+    def test_the_result_is_not_used_nor_kept(self):
+        for swallow in (True, False):
+            with self.assertRaises(pools.Abandoned):
+                self.job([True], swallow)
+            self.assertFalse(self.complete, "not kept on the disk")
+
+    def test_a_wanted_job_is_untouched(self):
+        self.assertEqual(self.job([False]), "a block")
+        self.assertTrue(self.complete)
+
+    def test_the_tunnel_steps_pass_it_on(self):
+        import geodesy
+        import numpy as np
+        import roads
+
+        def gone(*a, **k):
+            raise pools.Abandoned()
+        frame = geodesy.EnuFrame(37.0, -76.32)
+        la, lo = np.full((4, 4), 37.0), np.full((4, 4), -76.32)
+        keep = {"lat": la, "lon": lo, "u": np.zeros((4, 4))}
+        with self.assertRaises(pools.Abandoned):
+            roads.block_tunnel_holes(SimpleNamespace(parts=gone), lambda k: None, frame, keep, 0.0, 0.0, 1.0)
+        with self.assertRaises(pools.Abandoned):
+            roads.block_tunnel_holes(SimpleNamespace(parts=lambda *a: []), gone, frame, keep, 0.0, 0.0, 1.0)
+        with self.assertRaises(pools.Abandoned):
+            roads._block_arch_raise(SimpleNamespace(parts=gone, heights={}), lambda k: None, frame, la, lo,
+                                    np.zeros((4, 4)), (-2.0, -2.0, 2.0, 2.0))
 
 
 def conn(aid, focus, vel=(0.0, 0.0), **kw):
@@ -140,8 +197,12 @@ class StillHereTest(unittest.TestCase):
         import xproc
         with tempfile.TemporaryDirectory() as d:
             def look(*_a):
-                with blockworker._abandon_check(d, 9):
-                    return xproc._cancelled()
+                try:
+                    with blockworker._abandon_check(d, 9):
+                        xproc.check_cancel()
+                        return False
+                except pools.Abandoned:
+                    return True
             still = blockworker.StillHere(look)
             s = self.server(d)
             earthd.Server.write_abandoned(s)
