@@ -999,6 +999,8 @@ MOBILE_PITCH = 12.0         # degrees
 # the roof shallower to fit, FIT_PITCH_MIN at least
 FIT_WALL_M = 2.7
 CHURCH_WALL_M = 5.0
+CHURCH_STEEPLE_MAX_M2 = 6000.0  # a church this big or less gets its tower (was 2500: a country church with its hall and
+                                # wings, Haleford Church's 2620 m², had none and read as a block, #97)
 FIT_PITCH_MIN = 12.0
 FIT_PITCH_ROOFS = ("gabled", "hipped", "half-hipped", "pyramidal")
 # Flats, condominiums and hotels of a town or a resort (low tile coverage) up to TOWN_FLATS_FLOORS: the region's house
@@ -1526,9 +1528,15 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # pitched roof with its mapped height, is drawn over its own outline (heightfield_roof) whatever its box
     mapped_hf = (roof == roof_given and roof in HF_FORMS and len(ring) <= HF_MAX_VERTS and hw >= 0.5
                  and (roof == "skillion" or mapped_roof_h(roof, attrs.get("roof_height")) is not None))
+    # a church too wide or too ragged for one gable over its box (a country church with its hall and wings, Haleford
+    # Church, 71 x 58 m: a flat brick block, #97): its pitched roof over its own outline, as an L / T / U house's
+    church_hf = church and roof in SKEL_FORMS and len(ring) <= HF_MAX_VERTS and box_fill >= HF_MIN_FILL \
+        and shw >= 2.0 and (shw > 20.0 or box_fill < 0.6)
     if roof in DOME_ROOFS:
         if hw < DOME_MIN_HW or hw > DOME_MAX_HW:
             roof = "flat"
+    elif church_hf:
+        pass
     elif roof != "flat" and (shw < 2.0 or shw > (18.0 if barn else 20.0 if church else 14.0)) \
             and not (holed and roof in SKEL_FORMS) and not mapped_hf:
         roof = "flat"           # (a block round a yard: its wings' width counts, the skeleton's, not its box's)
@@ -1537,8 +1545,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         # church keeps its nave's box)
         roof = "flat" if (church or roof not in HF_FORMS or (box_fill < HF_MIN_FILL and not mapped_hf)
                           or len(ring) > HF_MAX_VERTS) else roof
-    hf = roof in HF_FORMS and not church and (box_fill < HF_BOX_FILL or (holed and roof in SKEL_FORMS)) \
-        and len(ring) <= HF_MAX_VERTS
+    hf = (roof in HF_FORMS and not church and (box_fill < HF_BOX_FILL or (holed and roof in SKEL_FORMS))
+          and len(ring) <= HF_MAX_VERTS) or church_hf
     if mapped_hf and roof in HF_FORMS and (shw < 2.0 or shw > 14.0 or box_fill < HF_BOX_FILL):
         hf = True               # (its box's span says nothing of it: the slopes over the outline itself)
     # (a hipped-style roof over the outline and its yards by the straight skeleton: its rise from the skeleton itself,
@@ -1584,7 +1592,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 rise_ = max(h - wall_min, 0.0) / share_
                 fit_pitch = min(p_, max(FIT_PITCH_MIN, math.degrees(dmath.atan2(rise_, shw))))
                 h_w = wall_min
-            h = max(2.5, h_w)
+            h = max(CHURCH_WALL_M if church else 2.5, h_w)     # (a church's walls under its outline's roof too, #97)
         elif roof == "flat" and h_src == "ign_bdtopo" and measured_rise is not None \
                 and measured_rise >= RISE_FLAT_M:
             # a measured rise the outline cannot carry as a pitched roof (flattened above), or a block's lift housing:
@@ -1901,7 +1909,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         eave = style.eaves[1] + (style.eaves[2] - style.eaves[1]) * _hash01(seed, "eave width")
     spec = Spec(ring=ring, floors=nf, floor_h=floor_h, height=h, roof=roof, roof_mat=roof_mat, facade=facade,
                 band=band, shop=shop and not shed and nf >= 1, plain=plain, seed=seed, min_h=0.0, wall=wall,
-                windows=windows, steeple=(church and area < 2500 and roof not in DOME_ROOFS and not part
+                windows=windows, steeple=(church and area < CHURCH_STEEPLE_MAX_M2 and roof not in DOME_ROOFS and not part
                                           and not attrs.get("_parts_drawn")
                                           and (STEEPLE_KIND.get(style.name, "spire") if
                                                _hash01(seed, "tower") < STEEPLE_SHARE.get(style.name, 1.0) else False))

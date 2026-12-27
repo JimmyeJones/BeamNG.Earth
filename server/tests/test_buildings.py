@@ -1660,6 +1660,15 @@ class UnclassedOutsideTownsTest(unittest.TestCase):
         sp = bld.plan(rect(0, 0, 34.8, 13.5), dict(ML, height=4.01, **{"class": "restaurant"}), 0, *SML, town=True)
         self.assertEqual(sp.floors, 1)
 
+    def test_big_ragged_church_keeps_a_church_look(self):
+        # #97 Haleford Church: 2620 m², a 71 x 58 m box, ML 5.6 m: a flat block with no tower before
+        ring = np.array([(0, 0), (71, 0), (71, 30), (40, 30), (40, 58), (0, 58)], float)
+        sp = bld.plan(ring, dict(ML, height=5.6, **{"class": "church"}), 0, *SML, town=True)
+        self.assertNotEqual(sp.roof, "flat")
+        self.assertTrue(sp.hf and sp.skel)
+        self.assertTrue(sp.steeple)
+        self.assertGreaterEqual(sp.height, bld.CHURCH_WALL_M)
+
     def test_church_walls_stand_under_a_fitted_roof(self):
         # Epworth UMC: 31.5 x 25.5, ML 3.96 m: walls 2.5 m under an 8 m gable before
         sp = bld.plan(rect(0, 0, 31.5, 25.5), dict(ML, height=3.96, **{"class": "church"}), 0, *SML, town=True)
