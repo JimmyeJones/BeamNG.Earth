@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - A car that falls out of the world (a tunnel floor, a lake bottom or a piece of ground that is not there) is set back on the last solid place it drove over.
 - Bridges still loading: a car held over the end of one is set back on the road before it instead of being let go in the air; it waits up to two minutes instead of 45 s; a gap found late is braked for harder before the car is stopped at once; in BeamMP the car gets its speed back when the bridge comes.
 - A car held in the air after a jump ("waiting for collision to load") no longer hangs there for good when no ground is found under it, and the map lets you go somewhere else meanwhile.
+- When a place you teleported to takes long to load, the map's Go works again after 30 s instead of two minutes.
 - The game no longer stops for about half a second (at worst almost 4 seconds) roughly once a minute: the mod asked Windows about the graphics cards for its performance log, and the game waited for the answer. In BeamMP sessions the mod also no longer writes a status file every 5 seconds, a step in which the game sometimes stopped for up to 4 seconds.
 - A ramp or one-way carriageway that begins beside the end of a two-way road no longer presses a flat step into that road (VA 40 by Rocky Mount: 5 %, flat, then 8 % at the junction; now a steady climb).
 - A car held in place while the ground under it loads is no longer bent by the hold (a parked second car, or your own in multiplayer, picked up damage while standing still).
