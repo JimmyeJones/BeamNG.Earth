@@ -986,7 +986,8 @@ OUTBUILDING_M2 = 70.0
 STOREY_ROUND = 0.25
 SHOP_STOREY_M = 4.0         # m a storey of a low shop counted from its height (a store, a restaurant: tall storeys) ...
 SHOP_STOREY_MAX_H = 12.0    # ... under this height
-STRIP_POIS = 3              # a shop holding this many places (bldpois) is a row of stores: shopfronts, not a big box
+LONE_EATERY_M2 = 1000.0     # a detached restaurant up to this big with one place: one business, not shopfronts (#54)
+STRIP_POIS = 3             # a shop holding this many places (bldpois) is a row of stores: shopfronts, not a big box
 # A mobile home (building=static_caravan; unclassed outside towns: a long narrow box, a single-wide's 4-5.5 m wide
 # and 12-26 m long, low): one storey on blocks under a shallow gable, vinyl siding (the user, 2026-12-21: "this is a
 # trailer house", drawn as a pitched-roof house).
@@ -1294,6 +1295,12 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         and (h_raw is None or h_raw <= RURAL_HOUSE_MAX_H)
     shed = (cls in SHED_CLASSES and not garage) or (area < 40 and not row and not part) or outbuilding
     shop = cls in SHOP_CLASSES
+    # a restaurant standing alone with one place in it (or a class of its own and no count) is one business: its door,
+    # windows and its wall sign, not shopfronts under a band of several shops' signs (a McDonald's, Rocky Mount, 45 x 12
+    # m: drawn as a strip mall of five units, #54)
+    if cls in ("restaurant", "fast_food", "cafe") and neighbours == 0 and int(attrs.get("_pois") or 1) < 2 \
+            and area <= LONE_EATERY_M2:
+        shop = False
     industrial = cls in INDUSTRIAL_CLASSES or (area > 2500 and cls in ("", "commercial"))
     # (on industrial land, industrial_rings: a refinery's or a port's control rooms and stores, not houses with porches
     # and chimneys; Pernis, Rotterdam, against its aerial photo, 2026-11-10)

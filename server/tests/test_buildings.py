@@ -1660,6 +1660,16 @@ class UnclassedOutsideTownsTest(unittest.TestCase):
         sp = bld.plan(rect(0, 0, 34.8, 13.5), dict(ML, height=4.01, **{"class": "restaurant"}), 0, *SML, town=True)
         self.assertEqual(sp.floors, 1)
 
+    def test_lone_restaurant_is_one_business(self):
+        # #54: a detached McDonald's, 45 x 12 m with one place in it, drew shopfronts under several shops' signs
+        sp = bld.plan(rect(0, 0, 45.3, 11.9), dict(ML, height=3.98, _pois=1, **{"class": "restaurant"}), 0, *SML, town=True)
+        self.assertFalse(sp.shop)
+        strip = bld.plan(rect(0, 0, 45.3, 11.9), dict(ML, height=3.98, _pois=2, **{"class": "restaurant"}), 0, *SML,
+                         town=True)
+        self.assertTrue(strip.shop)                 # (two restaurants in it: still a row of units)
+        joined = bld.plan(rect(0, 0, 20, 12), dict(ML, height=3.98, _pois=1, **{"class": "restaurant"}), 1, *SML, town=True)
+        self.assertTrue(joined.shop)                # (a unit of a row: its shopfront)
+
     def test_big_ragged_church_keeps_a_church_look(self):
         # #97 Haleford Church: 2620 m², a 71 x 58 m box, ML 5.6 m: a flat block with no tower before
         ring = np.array([(0, 0), (71, 0), (71, 30), (40, 30), (40, 58), (0, 58)], float)
