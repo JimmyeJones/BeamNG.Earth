@@ -233,6 +233,17 @@ function M.photoHolds(px, py, vx, vy, d, pending)
     and (M.cheb(px, py, pending.cx, pending.cy) <= M.PREPARE_DIST or M.centreAhead(px, py, vx, vy, pending.cx, pending.cy))
 end
 
+-- Is a ready block's ground fit to take the place of the one in use (block: st.block, blockMsg: the message it came
+-- with)? A provisional block (terrain message "rough": the DEM's ground, its roads not graded; the graded one follows as
+-- a refresh) is not, over graded ground: swapped in under a car at 30 mph its road stood higher and threw the car up at
+-- 1.9 m/s, 1.5 s before the graded block came, with 200 m of the graded one still ahead (Hampton, 2026-12-27). It waits
+-- like a block without its photo (photoHolds): taken when the car needs it, whatever its ground.
+function M.groundFit(msg, block, blockMsg)
+  if type(msg) ~= 'table' or not msg.rough then return true end
+  if not block or type(blockMsg) ~= 'table' or blockMsg.cx ~= block.cx or blockMsg.cy ~= block.cy then return true end
+  return blockMsg.rough and true or false
+end
+
 -- photo: function() -> false while the ready block has no photo and the one in use shows one (nil: never waits for it)
 function M.decide(px, py, vx, vy, cx, cy, pending, now, retryAt, gate, latency, photo)
   if not cx then return nil end

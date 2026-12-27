@@ -375,6 +375,52 @@ do
   T.check(old > 0 and new < old / 2, 'photo wait: far fewer blocks taken without their photo')
   T.check(near > eg.STOP_M + 33, 'photo wait: never near the edge guard\'s stop line')
 end
+-- a provisional block ("rough": ungraded) is not swapped in under a car with graded ground to spare (Hampton, 2026-12-27)
+do
+  local here, fine = { cx = 0, cy = 0 }, { cx = 0, cy = 0 }
+  T.check(f.groundFit({ rough = true }, here, fine) == false, 'stand-in: not over graded ground')
+  T.check(f.groundFit({}, here, fine) and f.groundFit({ rough = true }, here, { cx = 0, cy = 0, rough = true })
+    and f.groundFit({ rough = true }, nil, nil) and f.groundFit({ rough = true }, here, { cx = 128, cy = 0 }),
+    'stand-in: a graded block, or over another stand-in or nothing known: taken')
+  -- a drive, every block a stand-in first, its graded one `late` s after it
+  local function drive(v, hdg, late, rule)
+    local x, y, cx, cy, t, p = 0, 0, 0, 0, 0, nil
+    local rough, blocks, edge = 0, 0, math.huge
+    local used = { cx = 0, cy = 0 }
+    local vx, vy = v * math.cos(hdg), v * math.sin(hdg)
+    while t < 300 do
+      t = t + 0.05
+      x, y = x + vx * 0.05, y + vy * 0.05
+      if p and t >= p.at then p.ready, p.msg = true, { cx = p.cx, cy = p.cy, rough = t < p.at + late or nil } end
+      if used.at and t >= used.at then used.rough = nil end       -- (the refresh of the block in use)
+      local fit = function() return not rule or f.groundFit(p and p.msg, { cx = cx, cy = cy }, used) end
+      local a, tx, ty = f.decide(x, y, vx, vy, cx, cy, p, t, 0, fit, 3, fit)
+      if a == 'prepare' then p = { cx = tx, cy = ty, at = t + 3 }
+      elseif a == 'discard' then p = nil
+      elseif a == 'commit' then
+        blocks = blocks + 1
+        if p.msg.rough and not used.rough then rough = rough + 1 end
+        cx, cy, used = p.cx, p.cy, { cx = p.cx, cy = p.cy, rough = p.msg.rough, at = p.at + late }
+        p = nil
+      end
+      edge = math.min(edge, f.HALF - f.SQUARE_SIZE - f.cheb(x, y, cx, cy))
+    end
+    return rough, blocks, edge
+  end
+  for _, c in ipairs({ { 13.4, 1.8 }, { 33, 1.8 }, { 53.6, 1.8 } }) do
+    local old, new, n, near, near0 = 0, 0, 0, math.huge, math.huge
+    for k = 0, 15 do
+      local a, _, e0 = drive(c[1], k * math.pi / 8 + 0.1, c[2], false)
+      local b, m, e = drive(c[1], k * math.pi / 8 + 0.1, c[2], true)
+      old, new, n, near, near0 = old + a, new + b, n + m, math.min(near, e), math.min(near0, e0)
+    end
+    print(string.format('  stand-ins %.1f s before their graded block at %.0f mph: %d of %d taken over graded ground before, %d now, min edge %.0f m (%.0f)',
+      c[2], c[1] * 2.23694, old, n, new, near, near0))
+    -- (120 mph: the ground to spare is gone in a second or two, and the car's ground comes first)
+    T.check(old > 0 and (c[1] < 50 and new == 0 or new < old / 2), 'stand-in: never under the car up to 74 mph, half as often at 120')
+    T.check(near > eg.STOP_M + c[1], 'stand-in: never near the edge guard\'s stop line')
+  end
+end
 -- a block taken from the server's ready set (preferReady) is never re-checked away for not being the target: the
 -- re-check dropped it and the next frame took it again, every 0.1-0.3 s, never committed (Midtown, 200 mph, 2026-11-02)
 lattice.configure(512, 2.0)

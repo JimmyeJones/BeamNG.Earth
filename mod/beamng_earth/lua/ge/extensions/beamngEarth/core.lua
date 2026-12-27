@@ -2894,11 +2894,14 @@ local function updateWorld(dt)
     local tp = st.terrainPending
     -- (Autodrive stands before the end of the loaded road, short of the hard commit distance: the road comes with this
     -- block, and the car waited 47 s for the far tiles behind it, US 220 at 130 mph, 2026-12-26)
-    return (gps.waitsForRoad() or farfield.uncoverReady(b.cx, b.cy, ncx, ncy)) and M.photoGateOpen(tp and tp.msg, not st.photoMissing and terrain.base() or nil, nearVisual)
+    -- (a stand-in's ungraded ground not under a car that has graded ground to spare: follow.groundFit)
+    return (gps.waitsForRoad() or farfield.uncoverReady(b.cx, b.cy, ncx, ncy) and follow.groundFit(tp and tp.msg, b, st.blockMsg))
+      and M.photoGateOpen(tp and tp.msg, not st.photoMissing and terrain.base() or nil, nearVisual)
   end
   local photo = b and function()
     local tp = st.terrainPending
     local ok = M.photoGateOpen(tp and tp.msg, not st.photoMissing and terrain.base() or nil, nearVisual)
+      and (gps.waitsForRoad() or follow.groundFit(tp and tp.msg, b, st.blockMsg))
     if not ok and tp then tp.photoHeldAt = tp.photoHeldAt or st.clock end    -- (waited for past the hard commit distance)
     return ok
   end
