@@ -670,6 +670,8 @@ _FAVOURED = [0]             # jobs of this process running as favoured() now
 _HELD = {}                  # lock -> its token: the locks this process holds now (take, release), touched by _heartbeat
 _HELD_LOCK = threading.Lock()
 _HEART = [0]                # the pid whose _heartbeat thread runs (a forked child starts its own)
+_TAKEN = {}                 # lock -> [the thread that took it, when (monotonic), said yet]: the held locks' (_say_long)
+HELD_LONG_S = 75.0          # s a lock is held before the log says once what its thread is doing (_say_long)
 _PENDING = {}               # lock -> token: this process's releases still to do (their guard was busy: _retry_pending)
 _MINE = threading.local()   # .held: the locks this thread took and holds (once's live_s: a waiter holding none)
 
@@ -682,10 +684,12 @@ def _hold(lock, token):
     with _HELD_LOCK:
         if _HEART[0] != os.getpid():
             _HELD.clear()
+            _TAKEN.clear()
             _PENDING.clear()
             _HEART[0] = os.getpid()
             threading.Thread(target=_heartbeat, name="xproc-heartbeat", daemon=True).start()
         _HELD[lock] = token
+        _TAKEN[lock] = [threading.get_ident(), time.monotonic(), False]
     _MINE.__dict__.setdefault("held", set()).add(lock)
 
 
@@ -749,6 +753,25 @@ def _touch_held():
             os.utime(lock)
         except OSError:             # (released meanwhile; a file system without times: STALE_S as before)
             pass
+        _say_long(lock)
+
+
+def _say_long(lock):
+    """Once a hold: where the thread that took lock stands when it has held it for HELD_LONG_S. The processes waiting
+    for it only see that it is kept fresh: a road tile waited 240 s for a cell's plans whose process was idle, and no
+    log said why (I-695, 2026-12-27, #174). Diagnostics only: nothing is released here."""
+    try:
+        with _HELD_LOCK:
+            got = _TAKEN.get(lock)
+            if got is None or got[2] or time.monotonic() - got[1] < HELD_LONG_S:
+                return
+            got[2] = True
+            ident, since = got[0], got[1]
+        import stackdump
+        log.warning("%s: held for %.0f s by process %d; the thread that took it:\n%s", os.path.basename(lock),
+                    time.monotonic() - since, os.getpid(), stackdump.thread_stack(ident) or "  it has ended")
+    except Exception:
+        pass
 
 
 GUARD_SHARDS = 256          # guard files (_guard): a lock's is one of these by its path, in the temporary folder (not
@@ -1094,7 +1117,11 @@ def _once_polled(waits_for, lock, ready, wait_s, kind, on_wait, live_s, live_not
     warned = False
     while True:
         if _take(lock, kind):
-            got = ready()                   # (written by the process whose lock we just followed)
+            try:
+                got = ready()               # (written by the process whose lock we just followed)
+            except BaseException:           # (given back: nobody else would, and the heartbeat kept it fresh for as
+                release(lock)               # long as this process lived, everyone else waiting live_s for it, #174)
+                raise
             if got is not None:
                 release(lock)
                 return got, False
@@ -1178,6 +1205,7 @@ def release(lock):
     lock = where(lock)
     with _HELD_LOCK:
         token = _HELD.pop(lock, None)
+        _TAKEN.pop(lock, None)
     getattr(_MINE, "held", set()).discard(lock)
     if token is None:
         return
