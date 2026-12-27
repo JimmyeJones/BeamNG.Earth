@@ -55,6 +55,9 @@ TIE_EASE_M = 8.0        # m the lowering is eased over
 TIE_GRADE = 0.06        # the most the lower floor's way down adds to its slope
 TIE_ROUNDS = 12
 MIN_AREA = 1e-5
+ONTO_CELLS = 1 << 18    # points x segments looked at in one go (_onto): a block's squares against a long tunnel at once
+                        # took 30 GB in each of three workers (Hampton Roads, 2026-12-27)
+TILE_N = 16             # squares a side of the tiles curtain leaves out whole where they are too far from the road
 
 
 def _arc(p):
@@ -78,6 +81,15 @@ def _left(p):
 def _onto(q, line):
     """Per point q (k, 2): (m to the polyline line (n, 3), its height there, whether that is beside it (not past an
     end))."""
+    c = max(ONTO_CELLS // max(len(line), 1), 1)
+    if len(q) <= c:
+        return _onto_some(q, line)
+    parts = [_onto_some(q[s:s + c], line) for s in range(0, len(q), c)]
+    return tuple(np.concatenate(v) for v in zip(*parts))
+
+
+def _onto_some(q, line):
+    """_onto of a few points: every one against every segment."""
     a, d = line[:-1, :2], np.diff(line[:, :2], axis=0)
     L2 = np.maximum((d * d).sum(1), 1e-12)
     t = ((q[:, None] - a[None]) * d[None]).sum(2) / L2
@@ -508,7 +520,21 @@ def curtain(u, line, half, tube, reach, x0, y0, square):
     none = np.zeros(0, np.int64), np.zeros(0, np.int64)
     if (i1 < i0).any():
         return none
+    room = half + OPEN_SIDE_M + reach + FILL_REACH_M        # (every road is asked against every tube: most are far apart)
+    if (tube[:, :2].min(0) > line[:, :2].max(0) + room).any() or (tube[:, :2].max(0) < line[:, :2].min(0) - room).any():
+        return none
     ix, iy = (v.ravel() for v in np.meshgrid(np.arange(i0[0], i1[0] + 1), np.arange(i0[1], i1[1] + 1)))
+    # (whole tiles first: a square is at most half a tile's diagonal nearer to the road than its tile's middle)
+    ty, tx = (v.ravel() for v in np.meshgrid(np.arange(i0[1] // TILE_N, i1[1] // TILE_N + 1),
+                                             np.arange(i0[0] // TILE_N, i1[0] // TILE_N + 1), indexing="ij"))
+    side = TILE_N * square
+    far = _onto(np.c_[x0 + (tx + 0.5) * side, y0 + (ty + 0.5) * side], line)[0] > half + OPEN_SIDE_M + 0.71 * side
+    near = np.zeros((i1[1] // TILE_N + 1, i1[0] // TILE_N + 1), bool)
+    near[ty[~far], tx[~far]] = True
+    k = near[iy // TILE_N, ix // TILE_N]
+    iy, ix = iy[k], ix[k]
+    if not len(iy):
+        return none
     q = np.c_[x0 + (ix + 0.5) * square, y0 + (iy + 0.5) * square]
     d, z, beside = _onto(q, line)
     k = np.flatnonzero(beside & (d < half + OPEN_SIDE_M - 0.71 * square))
