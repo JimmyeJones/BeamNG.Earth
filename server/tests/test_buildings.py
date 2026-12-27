@@ -1679,6 +1679,19 @@ class UnclassedOutsideTownsTest(unittest.TestCase):
         office = bld.plan(rect(0, 0, 27.3, 22.4), dict(ML, height=8.0, subtype="commercial"), 0, *SML, town=True)
         self.assertGreater(office.floors, 1)        # (only the religious subtype)
 
+    def test_white_stone_seat_of_government_has_tall_storeys(self):
+        # #49: the White House's parts, 18-23 m mapped white, class government: six 3 m storeys of a brick band's small
+        # windows, "looks like a school"
+        r = rect(0, 0, 52, 26)
+        at = {"class": "government", "height": 18.0, "roof_shape": "flat", "building_height": 23.0, "_part_min": 0.0,
+              "facade_color": "#FFFFFF"}
+        sp = bld.plan(r, at, 0, 38.8977, -77.0365, town=False, dense=True)
+        self.assertLessEqual(sp.floors, 4)
+        self.assertEqual(sp.band, bld.BAND_TALL)
+        self.assertFalse(sp.shop)
+        school = bld.plan(r, dict(at, **{"class": "school"}), 0, 38.8977, -77.0365, town=False, dense=True)
+        self.assertGreaterEqual(school.floors, 5)   # (a school keeps its storeys)
+
     def test_visitor_center_is_a_hall(self):
         # #95: an unclassed "Visitor Center", a ragged 777 m² Z (box fill 0.44), ML 3.8 m: a flat dark brick block
         ring = np.array([(0, 0), (30, 0), (30, 10), (42, 10), (42, 41), (12, 41), (12, 31), (0, 31), (0, 20),

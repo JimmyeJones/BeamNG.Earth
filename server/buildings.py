@@ -1001,6 +1001,10 @@ MOBILE_PITCH = 12.0         # degrees
 FIT_WALL_M = 2.7
 CHURCH_WALL_M = 5.0
 HALL_MAX_M2 = 1500.0        # an unclassed religious building to this size alone: one storey under a gable (#84)
+GRAND_CLASSES = {"government", "civic", "public", "courthouse", "townhall", "museum", "palace", "parliament",
+                 "capitol"}
+GRAND_STOREY_M = 5.0        # a pale stone seat of government's storey (plan's grand, #49) ...
+GRAND_MAX_H = 40.0          # ... to this height (above it a tower's rules)
 HALL_WALL_M = 3.2           # ... its walls no lower under its gable (a visitor center's ML 3.8 m mean: 2.5 m walls, #95)
 HALL_HF_MIN_FILL = 0.4      # ... its roof over its own outline down to this box fill (a visitor center's, 0.44, #95)
 HISTORIC_CABIN_M2 = 150.0   # an unclassed building to this size on a historic site: a timber cabin (#92)
@@ -1601,6 +1605,15 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         shop = True
     if church:
         shop = False                                # (no shopfronts on a church, Cluj 2026-10-15)
+    # a seat of government, a court or a museum in pale stone (mapped so, its material or its colour), low: its storeys
+    # tall ones behind tall windows, no shopfronts (the White House, parts of 18-23 m mapped white: six 3 m storeys of
+    # a brick band's small windows, "looks like a school", #49)
+    fm_ = str(attrs.get("facade_material") or "").lower()
+    grand = cls in GRAND_CLASSES and not (church or industrial or garage or terminal) and not nf_mapped \
+        and (fm_ in STONE_FACADES or (not fm_ and masonry_colour(source_rgb(attrs.get("facade_color"))))) \
+        and max(float(h or 0.0), float(attrs.get("building_height") or 0.0)) <= GRAND_MAX_H
+    if grand:
+        shop = False
     if h is None:
         if nf_mapped and roof == "flat" and floor_h == FLOOR_M and not (garage or shed or barn or terminal):
             floor_h = MAPPED_STOREY_M
@@ -1636,6 +1649,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             # a church: one tall storey (Cluj's St. Michael's, 25 m, came out as three 8 m floors)
             # (a low shop's storeys are tall ones: SHOP_STOREY_M)
             fh_ = SHOP_STOREY_M if shop and floor_h == FLOOR_M and h < SHOP_STOREY_MAX_H else floor_h
+            fh_ = GRAND_STOREY_M if grand else fh_
             nf = 1 if church else max(1, int(h / fh_ + STOREY_ROUND))
     nf = max(1, min(nf, 120))
     floor_h = h / nf
@@ -1702,6 +1716,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                     band = BAND_SASH if seed < 0.7 else BAND_PANEL
                 else:
                     band = (BAND_SASH, BAND_TALL, BAND_PANEL)[int(seed * 104729) % 3]
+        if grand:                   # (its tall windows; its stone or its mapped colour below)
+            band = BAND_TALL
+            if facade in BRICK_TINTS:
+                tints = REGION_FACADE_TINTS.get(style.name, FACADE_TINTS)
+                facade = tints[int(seed * 7919) % len(tints)]
         plain = False
     wall = None
     house = (cls in HOUSE_CLASSES or (area < 260 and not shop and not industrial)) and not row and not shed \
