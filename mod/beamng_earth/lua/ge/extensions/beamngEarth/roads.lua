@@ -1962,6 +1962,7 @@ function M.replace(a, aid)
         local xf = sk.anchorObj:worldTransformTo(a, pv[1], pv[2], pv[3])
         local qx, qy, qz, qw = xf:beamngQuat()
         local lift = (sk.q or 0) / 2 + M.SKIN_LIFT_M
+        sk.at = { xf = xf, q = { qx, qy, qz, qw }, lift = lift }       -- (its parts still queued: keep, below)
         for _, w in ipairs(M.SKIN_WHATS) do
           local e = sk[w]
           local o = e and t[w] and scenetree.findObjectById(t[w])
@@ -2000,11 +2001,22 @@ function M.replace(a, aid)
       M.geoStats.farReplaced = (M.geoStats.farReplaced or 0) + 1
     end
   end
-  -- queued entries of the skins of other anchors go (their positions are those anchors')
+  -- Queued entries of the skins of other anchors: a drawn part not made yet goes where its made ones went. Dropped, the
+  -- tiles that had just come had no road at all until the new anchor's skin was built, seconds later: a tester at 102 mph
+  -- went off a bend he could not see (2026-12-26, bug 87). The rest goes: a colliding part would be judged against the
+  -- car by its old place (playerIn), a DecalRoad cannot turn, a staged one's swap is that anchor's.
   local function keep(list)
     local out = {}
     for _, q in ipairs(list) do
-      if not (q.skin and q.tile and q.tile.skin and q.tile.skin.anchor ~= aid) then out[#out + 1] = q end
+      local sk = q.skin and q.tile and q.tile.skin
+      if not sk or sk.anchor == aid then out[#out + 1] = q
+      elseif q.renderOnly and not q.stage and q.walk and sk.at and type(sk[q.what]) == 'table' then
+        local e, at = sk[q.what], sk.at
+        local x, y, z = at.xf:apply(e.pos[1], e.pos[2], e.pos[3])
+        q.walk = { shape = e.shape, pos = { x, y, z + at.lift }, rot = at.q }
+        out[#out + 1] = q
+        M.geoStats.skinsCarried = (M.geoStats.skinsCarried or 0) + 1
+      end
     end
     return out
   end

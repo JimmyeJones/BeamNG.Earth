@@ -1109,7 +1109,8 @@ do
   local w = off(gt.placement(tf, A, 0, 0, 60))
   T.check(w < 1e-6, 'each item at its row placed into the anchor\'s world: ' .. w)
   local made = trees.made
-  -- a rebase: the new anchor at the tile
+  -- a rebase: the new anchor at the tile (a short shift, GHOST_SHIFT_M: emptied and made again)
+  trees.GHOST_SHIFT_M = 1e9
   local B = gd.newAnchor(cl, cn)
   local xf = A:worldTransformTo(B, px, py, 60)
   trees.transform(xf, gd, B)
@@ -1132,6 +1133,25 @@ do
   T.check(trees.geoFlushed == 1 and count() == 50, 'near: its higher ranks added, no second flush')
   w = off(gt.placement(tf, B, 0, 0, 60))
   T.check(w < 1e-6, 'at the new placement: ' .. w)
+  -- a long shift (bug 87: every tree round the car went at a rebase and came back over seconds): what is made stays, its
+  -- Forest moved, until the tile's items at the new placement are made; never fewer than before in between
+  do
+    trees.GHOST_SHIFT_M = 5000
+    local before, ghosts = count(), trees.geoGhosts or 0
+    local x0, y0 = B:geodeticToWorld(cl, cn, 0)
+    trees.transform(B:worldTransformTo(A, x0, y0, 60), gd, A)
+    T.check(count() == before and trees.geoGhosts == ghosts + 1 and trees.status().tiles == 2, 'a long shift: kept as a ghost')
+    local g
+    for _, o in pairs(S.objects) do if o.class == 'Forest' and o.pos and math.abs(o.pos.x) > 1 then g = o end end
+    T.check(g ~= nil, 'the ghost\'s Forest took the move')
+    local least = math.huge
+    for _ = 1, 40 do trees.update(21, { x = px, y = py }); least = math.min(least, count()) end
+    T.check(least >= before, 'never fewer trees than before: ' .. least)
+    T.check(count() == before and trees.status().tiles == 1, 'then the ghost is gone: ' .. count())
+    local wa = off(gt.placement(tf, A, 0, 0, 60))
+    T.check(wa < 1e-6, 'and every item is at its new placement: ' .. wa)
+    trees.transform(A:worldTransformTo(B, px, py, 60), gd, B)      -- (and its tile dropped: the ghost goes with it)
+  end
   -- its drop by key, whatever the anchor
   trees.onDrop({ anchorId = 99, key = key })
   for _ = 1, 3 do trees.update(21, { x = 0, y = 0 }) end

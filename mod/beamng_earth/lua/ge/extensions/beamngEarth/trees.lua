@@ -1830,10 +1830,17 @@ M.GHOST_MAX_S = 120
 M.GHOST_FAR_M = 1536
 M.GHOST_FAR_WAIT_S = 2
 
+-- (the tiles as they are now: ghostOf adds some meanwhile, which pairs(tiles) does not allow)
+local function tilesNow()
+  local out = {}
+  for i = 1, #tileList do out[i] = tiles[tileList[i]] end
+  return out
+end
+
 function M.transform(xf, geodesy, newAnchor)
   local bx, by, bz, bw = xf:beamngQuat()
   local any = false
-  for _, t in pairs(tiles) do
+  for _, t in ipairs(tilesNow()) do
     if t.geo and not t.drop and newAnchor then
       M.replaceGeo(t, newAnchor)
     elseif t.geo then
@@ -1856,6 +1863,28 @@ function M.transform(xf, geodesy, newAnchor)
   if any then ghostSince = M.clock(); dirty = true end
 end
 
+-- A moved geotile's items (M.replaceGeo) must be made again at their new place. Emptied first, every tree round the car
+-- went at each rebase and came back over many seconds (2026-12-26, a tester at 102 mph: bug 87). So what is made stays, as
+-- a ghost tile of its own (the Forest drawn moved), until the tile's new items are made (releaseGhosts), and the tile
+-- starts empty. Only for a shift of GHOST_SHIFT_M or more: the ghost's collision and its far impostors stay where the
+-- items were made, which after a short shift is near the car.
+M.GHOST_SHIFT_M = 5000
+local ghostN = 0
+local function ghostOf(t)
+  ghostN = ghostN + 1
+  local key = 'ghost:' .. ghostN
+  local m = t.moved
+  setTile(key, { id = key, of = t.id, anchor = 'ghost', sourceKey = t.sourceKey, ghost = true, drop = false, pending = false,
+    f = t.f, s = t.s, n = t.n, groups = t.groups, shapes = {}, scales = {}, variant = t.variant, furn = t.furn,
+    maxCap = t.maxCap, made = t.made, solid = t.solid, madeShape = t.madeShape, shown = t.shown, near = t.near,
+    forestId = t.forestId, cx = t.cx, cy = t.cy, half = t.half, ft = { m[1], m[2], m[3] }, fq = { m[4], m[5], m[6], m[7] } })
+  t.made, t.solid, t.madeShape, t.forestId = {}, {}, {}, nil
+  t.madePl, t.madeYaw, t.moved, t.flush = t.pl, nil, nil, nil
+  t.shown, t.band, t.near, t.scan, t.farScan = 0, nil, nil, nil, nil
+  ghostSince = M.clock()
+  M.geoGhosts = (M.geoGhosts or 0) + 1
+end
+
 -- A geotile into anchor a's world: its Forest takes the move from where its items were made (madePl) to the new
 -- placement (the drawing at once); a tile that must collide is flushed and made again there (update).
 function M.replaceGeo(t, a)
@@ -1871,6 +1900,7 @@ function M.replaceGeo(t, a)
     local x, y, z, w = d:beamngQuat()
     t.moved = { d.t[1], d.t[2], d.t[3], x, y, z, w }
     if f then f:setPosRot(d.t[1], d.t[2], d.t[3], x, y, z, w) end
+    if math.sqrt(d.t[1] * d.t[1] + d.t[2] * d.t[2]) >= M.GHOST_SHIFT_M then ghostOf(t) end
   end
   t.pending = true
   M.geoMoved = M.geoMoved + 1
@@ -1880,7 +1910,7 @@ end
 -- A teleport's new anchor (core.lua commitTeleport): the geotiles here placed into its world (the server drops the far
 -- ones; a teleport near keeps what is around).
 function M.reanchor(a)
-  for _, t in pairs(tiles) do
+  for _, t in ipairs(tilesNow()) do
     if t.geo and not t.drop and a then M.replaceGeo(t, a) end
   end
 end
@@ -1908,12 +1938,16 @@ releaseGhosts = function(anchorId, player)
   for _, t in pairs(tiles) do
     if t.ghost and not t.drop then
       local ok = all
+      if t.of then                    -- (a moved geotile's: until that tile's own items are made, or it is gone)
+        local n = tiles[t.of]
+        ok = ok or not n or n.drop or (not n.pending and not n.scan and (n.shown or 0) > 0)
+      end
       if not ok and player and ghostSince() > M.GHOST_FAR_WAIT_S * 1000 then     -- (roads.lua GHOST_FAR_WAIT_S)
         local dx = math.max(math.abs(player.x - t.cx) - 128, 0)
         local dy = math.max(math.abs(player.y - t.cy) - 128, 0)
         ok = dx * dx + dy * dy > M.GHOST_FAR_M * M.GHOST_FAR_M      -- (a disc, as the server's drop: roads.tiles_near)
       end
-      if not ok then
+      if not ok and not t.of then
         ok = true
         for gx = math.floor((t.cx - 128) / 256), math.floor((t.cx + 128 - 1e-6) / 256) do
           for gy = math.floor((t.cy - 128) / 256), math.floor((t.cy + 128 - 1e-6) / 256) do

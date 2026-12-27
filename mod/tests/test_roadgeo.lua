@@ -243,6 +243,22 @@ do                          -- the kept skin: moved into B, lifted q/2 + 3 mm
   T.near(o.pos.z, z + 0.03125 / 2 + 0.003, 1e-6, 'old skin lifted')
 end
 T.check(not roads.settledFor(2, car.x, car.y), 'not settled on the old skin')
+do  -- bug 87: a skin that had just come, its parts not made yet when the origin moves: its road is made in the new frame
+    -- (dropped, there was no road until the new anchor's skin came); its colliding walk is not (its boxes are the old frame's)
+  roads.onSkin(skinOf(2, B), 2)
+  roads.replace(A, 3)
+  run(3, A)
+  local o = objsWith('rs_2_road')
+  T.check(#o == 1, 'a queued road surface is made after the rebase')
+  local x0, y0 = B:geodeticToWorld(clat, clon, 0)
+  local x, y, z = B:worldTransformTo(A, x0, y0, 10):apply(x0 - 118, y0 - 118, 0)
+  T.near(o[1].pos.x, x, 1e-6, 'queued surface moved: x')
+  T.near(o[1].pos.y, y, 1e-6, 'queued surface moved: y')
+  T.near(o[1].pos.z, z + 0.03125 / 2 + 0.003, 1e-6, 'queued surface lifted')
+  T.check(#objsWith('rs_2_walk.') == 1 and #objsWith('rs_2_walkcol') == 0, 'the drawn sidewalk too, its collision not')
+  roads.replace(B, 2)
+  run(2, B)
+end
 -- the new anchor's skin: made, the old one deleted
 roads.onSkin(skinOf(2, B), 2)
 run(2, B)
