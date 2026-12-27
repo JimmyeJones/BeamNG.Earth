@@ -3949,8 +3949,9 @@ class Server:
     def late_idle(self):
         """Room for the late work: no anchor's first block building, the road processes not all busy (a cold visit's
         36 road tiles round the car took 129 -> 171 s with the late builds beside them, Manhattan 2026-11-13). None
-        while a first block is building: no late build then at all (LateWork._turn)."""
-        if self.anchors_preparing:
+        while a first block is building, or with no game connected (it kept two processes planning for 40 min after
+        both players had left, 2026-12-27): no late build then at all (LateWork._turn)."""
+        if self.anchors_preparing or not getattr(self, "connections", True):
             return None
         rp = self.road_pool
         # (the rebuilds of tiles built short left out: in a road process they come out short again until the late work

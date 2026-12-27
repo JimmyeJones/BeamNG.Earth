@@ -364,6 +364,10 @@ class LateIdleTest(unittest.TestCase):
         self.assertTrue(earthd.Server.late_idle(s), "one of them a short tile's rebuild")
         fut.set_result(None)
         self.assertFalse(earthd.Server.late_idle(s), "it is done: counted no longer")
+        s.connections = set()
+        self.assertIsNone(earthd.Server.late_idle(s), "no game connected: no late build")
+        s.connections.add(object())
+        self.assertFalse(earthd.Server.late_idle(s))
         s.anchors_preparing[1] = object()
         self.assertIsNone(earthd.Server.late_idle(s))
 

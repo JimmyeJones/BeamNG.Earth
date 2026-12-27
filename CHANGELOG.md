@@ -38,6 +38,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- The world server no longer keeps planning roads in the background after everybody has left the game.
+- Every reset of your own car is now written to the log, with whether the game's reset/recover action asked for it.
 - A car that falls out of the world (a tunnel floor, a lake bottom or a piece of ground that is not there) is set back on the last solid place it drove over.
 - Bridges still loading: a car held over the end of one is set back on the road before it instead of being let go in the air; it waits up to two minutes instead of 45 s; a gap found late is braked for harder before the car is stopped at once; in BeamMP the car gets its speed back when the bridge comes.
 - A car held in the air after a jump ("waiting for collision to load") no longer hangs there for good when no ground is found under it, and the map lets you go somewhere else meanwhile.

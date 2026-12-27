@@ -2679,6 +2679,16 @@ function M._fallNet()
   veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), 0, 0, 0, 0)
 end
 
+-- The own car's resets in the log, with what asked for them (resetlog.lua; onVehicleResetted, trackVehReset below).
+M._resetlog = require('beamngEarth/resetlog')
+M._resets = M._resetlog.new()
+function M._resetLine()
+  if M._resets.n == 0 then return end
+  local pl = st.player
+  local text = M._resetlog.line(M._resets, st.clock, pl and pl.lat and string.format('%.5f,%.5f', pl.lat, pl.lon) or '?')
+  if text then log('I', 'beamngEarth', text) end
+end
+
 local function updateWorld(dt)
   if (st.pending and (st.pending.purpose == 'teleport' or st.pending.importAt)) or st.teleportRetry then
     if M._anchorload.expired(st.pending, st.teleportRetry, st.clock) then
@@ -2690,6 +2700,7 @@ local function updateWorld(dt)
   if st.floorZ and not st.placeFrames then M.floorCheck() end
   if st.placedAt and not st.placeFrames then M.fallGuard() end
   M._fallNet()
+  M._resetLine()
   if st.placeFrames then
     st.placeFrames = st.placeFrames - 1
     if st.placeFrames <= 0 then
@@ -5193,6 +5204,10 @@ function M.toggleAutodrive() if st.inOurLevel then return gps.toggleAutodrive() 
 M.onVehicleSpawned = function(id) M._psum.mod.note('spawn'); gps.onVehicleGone(id); M._carplace.spawned(id) end
 M.onVehicleDestroyed = function(id) M._psum.mod.note('despawn'); gps.onVehicleGone(id) end
 M.onVehicleActiveChanged = function(_, active) M._psum.mod.note(active and 'spawn' or 'despawn') end
+M.trackVehReset = function() if st.inOurLevel then M._resetlog.asked(M._resets, st.clock) end end
+M.onVehicleResetted = function(id)
+  if st.inOurLevel and id == M._vehId(require('beamngEarth/simhold').ownVehicle()) then M._resetlog.reset(M._resets, st.clock) end
+end
 M.onClientEndMission = onClientEndMission
 M.onExit = function() notePlayerPos(true); if st.inOurLevel then pcall(trees.saveShapes, true) end end           -- the game closing (a crash or a kill: the last periodic one)
 M.onClientPostStartMission = onClientPostStartMission
