@@ -20332,6 +20332,32 @@ def _cut_ends(ch, line, box):
         ch[f"ct{e}"] = [round(float(nrm[0]), 6), round(float(nrm[1]), 6)]
 
 
+def _off_through(line, on):
+    """The runs of a sidewalk's line (k, 3) off the through roads (on: roadmesh.side_arms' [(line, half width)]) its
+    bridge ends on: a sidewalk stops at the road it comes to, it does not cross half its lanes. Pure."""
+    p = np.asarray(line, np.float64)
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p[:, :2], axis=0).T))]
+    if len(p) < 2 or s[-1] <= 0:
+        return []
+    u = np.unique(np.r_[s, np.arange(0.0, float(s[-1]), 0.25)])
+    q = np.column_stack([dnp.interp(u, s, p[:, k]) for k in range(p.shape[1])])
+    free = np.ones(len(q), bool)
+    for t, half in on:
+        t = np.asarray(t, np.float64)
+        a, d = t[:-1, :2], np.diff(t[:, :2], axis=0)
+        f = np.clip(((q[:, None, :2] - a) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0, 1)
+        free &= dnp.hypot(*np.moveaxis(q[:, None, :2] - a - f[:, :, None] * d, 2, 0)).min(1) >= half
+    if free.all():
+        return [line]
+    at = np.isin(u, s)
+    out = []
+    for a, b in np.flatnonzero(np.diff(np.r_[False, free, False])).reshape(-1, 2):
+        keep = [k for k in range(a, b) if at[k] or k in (a, b - 1)]
+        if u[b - 1] - u[a] >= 0.5:
+            out.append(q[keep])
+    return out
+
+
 def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of=None, width_of=None, context_m=None,
                  marks_of=None, shapes=None, sheet_wide=None, sheet_marks=None, profiled=None, surface_cuts=None,
                  stop_fn=None):
@@ -20423,13 +20449,14 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     arms = {}                   # {deck index: its "side"}: the parts ending on a through deck's side (roadmesh.side_arms)
     if roadmesh.SIDE_ARMS_ON and surface_cuts is None:
         skip = {i for i, (fid, spec, pts, _lon) in enumerate(decks)
-                if counts[fid] != 1 or (fid in joint_profiles and fid not in joint_excluded) or walks.get(fid) or i in sheet
+                if counts[fid] != 1 or (fid in joint_profiles and fid not in joint_excluded) or i in sheet
                 or i in unioned or (shapes is not None and shapes[i] is not None) or len(pts) < 2
                 or dnp.norm(np.diff(np.asarray(pts, np.float64)[:, :2], axis=0), axis=1).sum() > roadmesh.SIDE_ARM_MAX_M}
         arms = {i: {"own": np.round(shifted[i][:, :3], 3).tolist(),
                     "on": [(np.round(line, 3).tolist(), half) for line, half in on]}
                 for i, on in roadmesh.side_arms([(fid, spec, shifted[i], lon)
-                                                 for i, (fid, spec, _pts, lon) in enumerate(decks)], skip).items()}
+                                                 for i, (fid, spec, _pts, lon) in enumerate(decks)], skip,
+                                                {fid: float(w[0]) for fid, w in walks.items() if w}).items()}
     junction_margin = 3 * roadmesh.JUNCTION_MAX_PART_M + DECK_CONTEXT_M
     junction_box = (x0 - junction_margin, y0 - junction_margin, x1 + junction_margin, y1 + junction_margin)
     for i, (fid, spec, pts, lon) in enumerate(decks):
@@ -20499,12 +20526,17 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
         for look, w, line in lines:
             for piece in [q for p0 in clip_polyline(line, *exact)
                           for q in (_sheet_pieces(p0, line, sheet.get(i)) if look.get("deck") else (p0,))]:
-                for c in split((densify(piece) if i in unioned else _deck_rows(piece, shp))
-                               if look.get("deck") else densify(simplify(piece, ztol=SIMPLIFY_Z_M))):
+                runs = split((densify(piece) if i in unioned else _deck_rows(piece, shp))
+                             if look.get("deck") else densify(simplify(piece, ztol=SIMPLIFY_Z_M)))
+                if i in arms and look is DECK_WALK:
+                    runs = [r for c in runs for r in _off_through(c, arms[i]["on"])]
+                for c in runs:
                     if len(c) >= 2:
                         ch = _chunk(look, w, c)
                         ch["fixed"] = True
                         ch['fid'] = fid
+                        if i in arms and look is DECK_WALK:
+                            ch["fl"] = DECK_WALK_LIFT_M     # (its lift over the arm's surface: roadmesh.skin)
                         if shp is not None and look.get("deck"):
                             ch["kr"] = True
                             _deck_shape_ends(ch, line, shp, True)

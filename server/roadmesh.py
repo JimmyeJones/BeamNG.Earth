@@ -747,10 +747,11 @@ class _SideArm(_JunctionSurface):
         return z
 
 
-def side_arms(decks, skip=()):
+def side_arms(decks, skip=(), wider=None):
     """{deck index: [(the through road's line round the joint (k, 3), its half width)]} of the bridge parts [(fid, spec, pts
     (k, 3), _)] that end on the side of a bridge road going through (one part, or two meeting there nearly opposite: the
-    widest such pair). skip: indices left as they are. Pure."""
+    widest such pair). skip: indices left as they are. wider: {fid: m its deck reaches past its carriageway a side
+    (sidewalks), in the half width given back}. Pure."""
     pts = [np.asarray(d[2], np.float64)[:, :3] for d in decks]
     box = [(p[:, :2].min(0) - 1.0, p[:, :2].max(0) + 1.0) if len(p) >= 2 else None for p in pts]
     window = SIDE_ARM_EASE_M + 30.0
@@ -814,7 +815,7 @@ def side_arms(decks, skip=()):
             if abs(float(u[0] * v[1] - u[1] * v[0])) < SIDE_ARM_MIN_SIN:
                 continue
             line = np.vstack([near(arms[m][0])[::-1], near(arms[n][0])[1:]])
-            out.setdefault(i, []).append((line, max(arms[m][1], arms[n][1]) / 2))
+            out.setdefault(i, []).append((line, max(arms[x][1] / 2 + (wider or {}).get(arms[x][2], 0.0) for x in (m, n))))
     return out
 
 
@@ -2610,7 +2611,7 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
         field = junctions.get(c.get('fid')) if fz is not None else None
         if field is not None:
             pp, uu, tt, _src = field.top(P[-1], UV[-1], tri - nverts, LIFT[layer] + DECK_SKIN +
-                                         (NOSLAB_LIFT if c.get("noslab") else 0.0))
+                                         (NOSLAB_LIFT if c.get("noslab") else 0.0) + float(c.get("fl") or 0.0))
             if getattr(field, 'cluster', False) and c.get('deck'):
                 uu = pp[:, :2] / CLUSTER_SKIN_TILE_M
             P[-1], UV[-1], tri = pp, uu, tt + nverts

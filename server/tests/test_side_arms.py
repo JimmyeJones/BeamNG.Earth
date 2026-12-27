@@ -35,19 +35,19 @@ def tee(split=True, side_grade=0.0):
     return main + [("s", spec(6.0, "unclassified"), line((0, 0), (10, 95), z, z + side_grade * 95), 7.0)]
 
 
-def top(decks, xy):
-    chunks = roads._deck_chunks(decks, BOX)
+def top(decks, xy, walks=None):
+    chunks = roads._deck_chunks(decks, BOX, walks=walks)
     mesh = roadmesh.deck([c for c in chunks if not c.get("ctx")], np.zeros(3), context=[c for c in chunks if c.get("ctx")])
     return np.array([h.max() for h in heights(mesh, xy, roadmesh.DECK_TOP)])
 
 
 class SideArmTest(unittest.TestCase):
-    def through(self, decks):
+    def through(self, decks, walks=None):
         """The worst step over 0.25 m along the through road's lanes, its own climb taken off."""
         x = np.arange(-25, 25.01, 0.25)
         worst = 0.0
         for y in (-2.8, -1.8, -0.9, 0.9, 1.8, 2.8):
-            z = top(decks, np.c_[x, np.full(len(x), y)]) - GRADE * x
+            z = top(decks, np.c_[x, np.full(len(x), y)], walks) - GRADE * x
             worst = max(worst, float(np.abs(np.diff(z)).max()))
         return worst
 
@@ -59,6 +59,28 @@ class SideArmTest(unittest.TestCase):
     def test_the_bug_a_kerb_across_the_lanes(self):
         with mock.patch.object(roadmesh, "SIDE_ARMS_ON", False):
             self.assertGreater(self.through(tee()), 0.12)
+
+    # Old Woods Avenue as the game draws it: a sidewalk each side, which left it out (the car hit it again, 2026-12-27)
+    WALKS = ({"s": (2.5, (1, -1))}, {"s": (2.5, (1, -1)), "m1": (2.5, (1, -1)), "m2": (2.5, (1, -1))},
+             {"s": (2.0, (1,)), "m1": (2.5, (-1,)), "m2": (2.5, (-1,))})
+
+    def test_a_side_road_with_sidewalks(self):
+        for walks in self.WALKS:
+            with self.subTest(walks=walks):
+                self.assertLess(self.through(tee(), walks), 0.02)
+                with mock.patch.object(roadmesh, "SIDE_ARMS_ON", False):
+                    self.assertGreater(self.through(tee(), walks), 0.12)
+
+    def test_its_sidewalk_stops_at_the_through_road(self):
+        for walks, reach in zip(self.WALKS, (3.55, 6.05, 6.05)):
+            strips = [c for c in roads._deck_chunks(tee(), BOX, walks=walks)
+                      if c["m"] == roads.DECK_WALK["m"] and c["fid"] == "s" and not c.get("deck")]
+            self.assertEqual(len(strips), len(walks["s"][1]))
+            for c in strips:
+                y = np.asarray(c["n"])[:, 1]
+                self.assertGreaterEqual(y.min(), reach - 0.01)
+                self.assertLess(y.min(), reach + 0.5)
+                self.assertGreater(y.max(), 90.0)
 
     def test_the_side_road_joins_without_a_step(self):
         for off in (-1.5, 0.0, 1.5):

@@ -331,7 +331,8 @@ class BridgeJunctionSurfaceTest(unittest.TestCase):
                  for c in fork()]
         parts.append(('d', parts[0][1], np.array([[0., 0., 20.], [5., 30., 22.]]), 7.72))
         output = roads._deck_chunks(parts, (-50, -40, 50, 40), walks={'d': (1.5, [1])})
-        self.assertFalse(roadmesh._junction_surfaces(output))
+        # (it alone may lie on the road going through, sidewalk and all: test_side_arms; no field shared)
+        self.assertFalse([f for f, g in roadmesh._junction_surfaces(output).items() if not getattr(g, 'side_arm', False)])
 
     def test_shared_fork_keeps_mixed_dirt_strip_fade_attributes(self):
         from test_roadmesh import _strip
