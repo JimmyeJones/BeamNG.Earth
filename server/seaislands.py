@@ -74,6 +74,8 @@ HIGH_MARGIN_M = 60.0    # m round a road its tunnel ends can lie (roads.PORTAL_E
 NEAR_ONLY = os.environ.get("BNE_ISLES_NEAR", "on").strip().lower() not in ("0", "off", "false", "no")    # (_low_near)
 HIGH_TILES = 9          # a road touching more DEM tiles than this is looked at end by end instead (_high)
 LOWS_KEPT = 4096        # DEM tiles whose lowest height is kept
+BATCH = os.environ.get("BNE_ISLES_BATCH", "on").lower() not in ("off", "0", "false", "no")   # (_fetch; off: one by one)
+BATCH_TILES = 64        # ... at once at most (they stay in the DEM's memory until looked at)
 
 
 def _smooth(x):
@@ -246,9 +248,11 @@ class Islands:
             if not specs:
                 specs.append(roadsmod.tunnel_specs(feats))
             return specs[0][i] is not None
-        for i in range(len(feats)):
-            if not any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i)):
-                continue
+        under = [i for i in range(len(feats))
+                 if any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i))]
+        if BATCH and len(under) > 1:
+            self._fetch_round(feats, under)
+        for i in under:
             if self._high(feats, i):
                 continue                    # (no end of it can be on such an island: its parts not asked for)
             for part in roadsmod.tunnel_parts(feats, i):
@@ -256,6 +260,64 @@ class Islands:
                     for a, b in ((part[0], part[1]), (part[-1], part[-2])):
                         out.append((float(a[1]), float(a[0]), float(b[1]), float(b[0]), i))
         return [(*e[:4], lambda i=e[4]: built(i)) for e in sorted(set(out))]
+
+    @staticmethod
+    def _tiles_round(feats, i):
+        """(the DEM tiles (x, y) feature i's tunnel ends can lie in, its lines [(ends, ends, reach)] in tiles), or None:
+        too many, or the polar DEM's (end by end)."""
+        keys, segs = set(), []
+        n = 1 << DEM_ZOOM
+        for part in feats.parts(i):
+            for ring in part:
+                p = np.asarray(ring, np.float64)
+                if not len(p) or not np.isfinite(p).all() or np.abs(p[:, 1]).max() > 80.0:
+                    return None            # (the polar DEM's: end by end)
+                x = (p[:, 0] + 180.0) / 360.0 * n
+                y = (1.0 - dnp.arcsinh(dnp.tan(np.radians(p[:, 1]))) / math.pi) / 2.0 * n
+                pad = HIGH_MARGIN_M * n / (2 * math.pi * 6378137.0 * dmath.cos(math.radians(float(np.abs(p[:, 1]).max()))))
+                p0 = np.column_stack([x, y])
+                a, b = p0[:-1], p0[1:]
+                if not len(a):
+                    a = b = p0
+                lo = np.floor(np.minimum(a, b) - pad).astype(np.int64)
+                hi = np.floor(np.maximum(a, b) + pad).astype(np.int64)
+                if ((hi - lo + 1).prod(axis=1) > HIGH_TILES).any():
+                    return None
+                segs.append((a, b, pad))
+                for (x0, y0), (x1, y1) in zip(lo.tolist(), hi.tolist()):
+                    keys.update((u % n, v) for u in range(x0, x1 + 1) for v in range(y0, y1 + 1))
+                if len(keys) > HIGH_TILES:
+                    return None
+        return keys, segs
+
+    def _fetch_round(self, feats, under):
+        """The DEM tiles round every tunnel road of a cell (features under), asked for at once."""
+        keys = set()
+        for i in under:
+            got = self._tiles_round(feats, i)
+            if got is not None:
+                keys |= got[0]
+        self._fetch(keys)
+
+    def _fetch(self, keys):
+        """DEM tiles keys not looked at yet read side by side, for _high's own reads to find them in memory: asked one
+        after another a first visit's plan stood 80 s on them (2026-12-27). Whatever cannot be had _high says itself."""
+        tiles = getattr(self.carver.dem, "tiles", None)
+        if tiles is None:
+            return
+        import revisit
+        with self._lock:
+            want = [(DEM_ZOOM, *k) for k in sorted(keys) if k not in self._lows]
+        for at in range(0, len(want), BATCH_TILES):
+            part = want[at:at + BATCH_TILES]
+            if len(part) < 2:
+                return
+            try:
+                revisit.unsaid(lambda part=part: tiles(part))
+            except Exception as e:
+                if type(e).__name__ == "Abandoned":
+                    raise
+                return
 
     def _high(self, feats, i):
         """Is the DEM over DEM_MAX_M everywhere feature i's tunnel ends can lie? Then none of them is on such an island
@@ -269,29 +331,13 @@ class Islands:
         tiles = getattr(dem, "tiles", None)
         if tiles is None:
             return False
-        keys, segs = set(), []
+        got = self._tiles_round(feats, i)
+        if got is None:
+            return False
+        keys, segs = got
         n = 1 << DEM_ZOOM
-        for part in feats.parts(i):
-            for ring in part:
-                p = np.asarray(ring, np.float64)
-                if not len(p) or not np.isfinite(p).all() or np.abs(p[:, 1]).max() > 80.0:
-                    return False            # (the polar DEM's: end by end)
-                x = (p[:, 0] + 180.0) / 360.0 * n
-                y = (1.0 - dnp.arcsinh(dnp.tan(np.radians(p[:, 1]))) / math.pi) / 2.0 * n
-                pad = HIGH_MARGIN_M * n / (2 * math.pi * 6378137.0 * dmath.cos(math.radians(float(np.abs(p[:, 1]).max()))))
-                p0 = np.column_stack([x, y])
-                a, b = p0[:-1], p0[1:]
-                if not len(a):
-                    a = b = p0
-                lo = np.floor(np.minimum(a, b) - pad).astype(np.int64)
-                hi = np.floor(np.maximum(a, b) + pad).astype(np.int64)
-                if ((hi - lo + 1).prod(axis=1) > HIGH_TILES).any():
-                    return False
-                segs.append((a, b, pad))
-                for (x0, y0), (x1, y1) in zip(lo.tolist(), hi.tolist()):
-                    keys.update((u % n, v) for u in range(x0, x1 + 1) for v in range(y0, y1 + 1))
-                if len(keys) > HIGH_TILES:
-                    return False
+        if BATCH:
+            self._fetch(keys)
         for k in sorted(keys):
             with self._lock:
                 low = self._lows.get(k)

@@ -39,6 +39,8 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - The first visit to a dense city is planned faster. One area's road plan reads the roads of over a hundred areas round it, and the buildings and structures read in between pushed them out of memory, so each was read and its roads were made again 5 to 9 times (by the White House one plan took about 115 s instead of 234 s on the same PC, with the same memory).
+- On a first visit the heights round a cell's tunnel roads are fetched side by side, not one after another: near Natural
+  Bridge the plan of the first roads stood 80 s on them.
 - On a slow or busy PC, a road plan that takes more than 4 minutes is no longer started again by every process that waits for it, which made it slower still: one of them tries it a second time, the others wait for whichever is ready first.
 - The ground over a road tunnel under an airport is whole again. Where levelling the runways took the ground down below the tunnel's roof, a strip was cut open along the whole tunnel, and a car could fall out of the world on the taxiway (Airport Road at Roanoke-Blacksburg Regional Airport, Virginia: 280 m). The tunnel there is now a lower arch that fits under the runway.
 - Where one bridge ends on the side of another that climbs, there is no kerb across the climbing road any more. The joining bridge's level end stood up to 19 cm above the lane (Walnut Avenue at Old Woods Avenue, Roanoke, Virginia) until measured heights arrived; it now lies in the other road's surface and eases back to its own height over 12 m.

@@ -3,6 +3,7 @@ finds it, the road plans' ground coming down to its tunnels' ends; measured land
 left as they are."""
 import os
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -272,6 +273,32 @@ class IslandsTest(unittest.TestCase):
             self.assertEqual(high, d > seaislands.HIGH_MARGIN_M, (x, y, d))
             seen[high] += 1
         self.assertGreater(min(seen.values()), 10)
+
+    def test_a_cells_tiles_are_asked_for_at_once(self):
+        """The tiles round every tunnel road in one read, each once; one that cannot be had is no fault and stops nothing."""
+        import revisit
+        line = lambda x: types.SimpleNamespace(p=[[-76.6 + x, 39.27], [-76.6 + x + 0.004, 39.272]])
+        lines = [line(0.0), line(0.03), line(0.06)]
+        feats = types.SimpleNamespace(parts=lambda i: [[np.array(lines[i].p)]])
+        for refuse in (False, True):
+            asked = []
+
+            def tiles(keys):
+                asked.append(list(keys))
+                if refuse and len(keys) > 1:
+                    raise OSError("offline")
+                return {k: np.full((8, 8), 40.0, np.float32) for k in keys}
+            carver = FakeCarver()
+            carver.dem.tiles = tiles
+            isl = seaislands.Islands(carver)
+            f0 = revisit.thread_faults()
+            isl._fetch_round(feats, [0, 1, 2])
+            want = set().union(*(isl._tiles_round(feats, i)[0] for i in range(3)))
+            self.assertEqual(len(asked), 1)
+            self.assertEqual({k[1:] for k in asked[0]}, want)
+            self.assertEqual(len(asked[0]), len(want))
+            self.assertTrue(all(isl._high(feats, i) for i in range(3)))
+            self.assertEqual(revisit.thread_faults(), f0)
 
     def test_the_roads_are_made_for_an_island_alone(self):
         # (whether an end's tunnel is built is asked once the end lies on an island, not for every low street tunnel)
