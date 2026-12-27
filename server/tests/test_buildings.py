@@ -1692,6 +1692,25 @@ class UnclassedOutsideTownsTest(unittest.TestCase):
         school = bld.plan(r, dict(at, **{"class": "school"}), 0, 38.8977, -77.0365, town=False, dense=True)
         self.assertGreaterEqual(school.floors, 5)   # (a school keeps its storeys)
 
+    def test_no_front_door_behind_a_drive_through_canopy(self):
+        # #111: a bank's door at the back of its drive-through canopy's lanes, the canopy between it and the road
+        bank = rect(0, 0, 20, 14)
+        canopy = rect(4, -9, 12, 7)
+        roads = [(np.array([(-60.0, -20.0), (80.0, -20.0)]), 4.0, "residential", False),
+                 (np.array([(-26.0, -60.0), (-26.0, 60.0)]), 4.0, "residential", False)]
+
+        def door(with_canopy):
+            sp = bld.plan(bank, dict(ML, height=5.5), 0, *SML, town=True)
+            items = [(sp, 0.0, 0.0)]
+            if with_canopy:
+                items.append((bld.plan(canopy, dict(ML, height=3.0, **{"class": "roof"}), 0, *SML, town=True), 0.0, 0.0))
+            bld.doors(items, roads, 0.0, 0.0, infer_fences=False)
+            return sp.door
+        self.assertEqual(door(False)[0], 0)         # (the south wall, facing the nearer road)
+        got = door(True)
+        self.assertIsNotNone(got)
+        self.assertEqual(got[0], 3)                 # (the west wall, clear of the canopy)
+
     def test_visitor_center_is_a_hall(self):
         # #95: an unclassed "Visitor Center", a ragged 777 m² Z (box fill 0.44), ML 3.8 m: a flat dark brick block
         ring = np.array([(0, 0), (30, 0), (30, 10), (42, 10), (42, 41), (12, 41), (12, 31), (0, 31), (0, 20),

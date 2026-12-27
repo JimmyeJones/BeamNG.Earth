@@ -6989,6 +6989,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     AN, DN, LN = (np.ascontiguousarray(A[mn]), np.ascontiguousarray(D[mn]), L2[mn]) if len(mn) else (None,) * 3
     rows = []
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
+    canopies = _canopy_paths(items, x0, y0)
     for spec, gmin, gmax in items:
         if (spec.min_h or 0.0) > 0.5:
             continue            # (off the ground: a bridge's building over the street, a passage's part over its way; its
@@ -7037,6 +7038,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
                 cos = float(dnp.dot(to, out)) / max(float(dnp.hypot(*to)), 1e-6)
                 if cos <= DOOR_HOUSE_MIN_COS:
                     continue
+                if canopies and _under_canopy(MID[i], out, QKJ[i], canopies):
+                    continue
                 rank = float(DKJ[i]) / cos
                 if best is None or rank < best[0]:
                     k = int(mj[int(KJ[i])])
@@ -7066,6 +7069,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             out = np.array([e[1], -e[0]]) / Le
             if float(dnp.dot(QK[i] - mid, out)) <= 0:
                 continue                                 # the wall faces away from that road
+            if canopies and not (no_door or spec.shop) and _under_canopy(mid, out, QK[i], canopies):
+                continue                                 # (under or behind a drive-through canopy: not the front)
             rank = (bool(SMINOR[k]) if storefront else False, float(dk))
             if best is None or rank < best[0]:
                 best = (rank, a, e / Le, Le, out, i, bool(SMAIN[k]) and dk < SHALF[k] + MAIN_STREET_SETBACK_M,
@@ -7140,6 +7145,51 @@ WALL_SIGNS = {"logistics": ("wallsign_logistics", 10.8, 5.8, True), "rentabox": 
               "lemon": ("wallsign_lemon", 11.5, 3.6, True), "burger": ("wallsign_turboburger", 5.8, 2.4, False)}
 WALL_SIGN_SHARE = 0.6
 RESTAURANT_CLASSES = {"restaurant", "fast_food", "cafe"}
+
+
+# A drive-through canopy (OSM building=roof / carport beside a bank, a pharmacy, a fuel station: Overture class roof):
+# no front door on a wall under it or behind it from the road (a bank, 37.1201,-79.7178, way 1238705964, had its
+# door at the back of its canopy's lanes, way 1479052051, #111). A wall is under or behind one when a point on the line
+# from its middle straight out, or toward its road, within CANOPY_LOOK_M lies in the canopy grown by CANOPY_GROW_M.
+DRIVE_CANOPY_CLASSES = {"roof", "carport"}     # (not a shelter or a pavilion, CANOPY_CLASSES' others)
+CANOPY_LOOK_M = 15.0
+CANOPY_GROW_M = 1.0
+CANOPY_STEP_M = 1.0
+
+
+def _canopy_paths(items, x0, y0):
+    """[(Path, box (4,))] of the canopies (DRIVE_CANOPY_CLASSES) among items, in the anchor frame, grown by
+    CANOPY_GROW_M."""
+    out = []
+    for spec, _, _ in items:
+        if str(spec.cls or "").lower() not in DRIVE_CANOPY_CLASSES:
+            continue
+        from polygon import Path
+        r = np.asarray(spec.ring, np.float64)[:, :2] + np.array([x0, y0])
+        c = r.mean(0)
+        v = r - c
+        n = np.hypot(v[:, 0], v[:, 1])[:, None]
+        g = r + v / np.maximum(n, 1e-6) * CANOPY_GROW_M          # (grown out from its centre: a canopy is convex)
+        out.append((Path(g), np.concatenate([g.min(0), g.max(0)])))
+    return out
+
+
+def _under_canopy(mid, out, q, canopies):
+    """Whether the wall with middle mid, facing out, is under or behind a canopy from its road's nearest point q."""
+    to = np.asarray(q, np.float64) - mid
+    dl = float(dnp.hypot(*to))
+    dirs = [out] + ([to / dl] if dl > 1e-6 else [])
+    ts = np.arange(0.5, CANOPY_LOOK_M + 1e-9, CANOPY_STEP_M)
+    for dv in dirs:
+        lim = min(CANOPY_LOOK_M, dl) if dv is not out else CANOPY_LOOK_M
+        pts = mid[None, :] + ts[ts <= lim][:, None] * np.asarray(dv)[None, :]
+        if not len(pts):
+            continue
+        for path, bx in canopies:
+            sel = (pts[:, 0] >= bx[0]) & (pts[:, 0] <= bx[2]) & (pts[:, 1] >= bx[1]) & (pts[:, 1] <= bx[3])
+            if sel.any() and path.contains_points(pts[sel]).any():
+                return True
+    return False
 
 
 def _drive_clear(p0, p1, spec, others, step=2.0):
