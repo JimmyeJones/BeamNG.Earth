@@ -2697,7 +2697,7 @@ local function updateWorld(dt)
       sessions = M._terrainFiles.sessions(roads.allHeldSessions()),
       slotsGone = slotsGoneNow(), -- pooled shape slots let go (server/matslots.py)
       foci = poseFoci(),          -- other vehicles' collision islands (collisionfoci.lua; earthd parse_foci)
-      -- the edge guard holds the car for its ground: the server takes every core meanwhile (earthd hold_boost)
+      -- the edge guard holds the car for its ground: the server takes more cores meanwhile (earthd catch_up)
       -- (and while the deck guard holds the car, or has it at rest, before a bridge whose road tile is late: that tile
       -- built first, deckWait)
       guardHold = (st.guard.mode == 'hold' or M._deckguard.waiting(st.deck)) or nil,

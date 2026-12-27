@@ -1099,6 +1099,27 @@ def boosted(server_cpus, game_cpus, share=LEND_SHARE):
 
 
 
+def waiting(server_cpus, game_cpus):
+    """The server's CPU set while the player waits for something (earthd Connection.catch_up): its own plus the game's
+    physical cores but for a floor that stays the game's alone: a quarter of all cores, at least FULL_GAME_CORES (of 8
+    cores 2: on a Ryzen 7 5800X the server on threads 4-15 left the game at 52-63 fps, 2026-12-27; on every core the
+    game fell to 12-24, Las Vegas, and a 6-core laptop's to 17-20: never again), and GAME_MIN_FAST fast ones on a CPU
+    of two classes. Never less than boosted (the lend after a teleport as it always was: on 4 and 6 cores the same
+    set). None when there is nothing to lend."""
+    half = boosted(server_cpus, game_cpus)
+    if half is None:
+        return None
+    every = _groups_of(set(server_cpus) | set(game_cpus))
+    cores = [cpus for cpus in every if set(cpus) <= set(game_cpus)]
+    n = len(cores) - max(FULL_GAME_CORES, (len(every) + 2) // 4)
+    fast = FAST.get("cpus")
+    if fast:                # (as boosted: the slow cores first, the fast ones past GAME_MIN_FAST)
+        quick = [cpus for cpus in cores if set(cpus) <= fast]
+        cores = list(quick) + [cpus for cpus in cores if cpus not in quick]
+        n = min(n, len(cores) - min(len(quick), GAME_MIN_FAST))
+    return half | {c for cpus in cores[len(cores) - max(0, n):] for c in cpus}
+
+
 def _children():
     kids = {}
     for d in os.listdir("/proc"):

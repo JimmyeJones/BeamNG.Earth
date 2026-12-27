@@ -3118,11 +3118,54 @@ class Server:
 
     boost_full = False
 
+    lent_cpus = None            # the set in force while boost_on (lend; None: boost_cpus)
+    wait_cpus = None            # the server's set while the player waits (cpupin.waiting; wait_lend)
+
+    def player_waits(self):
+        """Does a connected player wait for something now (Connection.catch_up: wait_now)?"""
+        return any(getattr(c, "wait_now", -1) >= 0 for c in list(getattr(self, "connections", None) or ()))
+
+    def lend(self, cpus, why):
+        """The boost in force on another set of CPUs (Connection.catch_up: as much as the player's wait needs). Nothing
+        without a boost; under full priority loading or a split (split_boost) only kept for when that ends."""
+        if not cpus or not self.boost_on or self.boost_full:
+            return
+        if set(cpus) == set(self.lent_cpus or ()):
+            return
+        if not getattr(self, "split_on", False):
+            try:
+                cpupin.pin_tree(cpus)
+            except OSError as e:
+                log.warning("load boost: %s", e)
+                return
+        self.lent_cpus = set(cpus)
+        log.info("load boost: now on CPUs %s (%s)", ",".join(map(str, sorted(cpus))), why)
+
+    def boost_check(self, now=None):
+        """(once a minute, main_async's net_log) A boost nobody's game reports to any more ends: the game closed, or
+        in its main menu. The poses drive every other end."""
+        now = time.monotonic() if now is None else now
+        if not self.boost_on:
+            return
+        for c in list(self.connections):
+            if now - getattr(c, "pose_seen", 0.0) < BOOST_NO_POSE_S or Connection.arriving(c, now):
+                return
+        for c in list(self.connections):
+            c.wait_now = -1
+            if getattr(c, "catchup", False):
+                c.catchup = False
+                _catchup_note(c, False)
+        self.load_boost(False, "no game")
+
     def load_boost(self, on, why="", full_only=False, half_only=False):
         """The loading boost (cpupin.boosted): the server's processes also on half of the game's cores while the
         player waits after a teleport, back on their own when it moves or the far field is done. With the settings
         page's teleportPriority (cpupin.full_split): the server on every core and the game on two, until the far field
-        and the roads round the car are done (moving does not end it); full_only: that alone (joining the world)."""
+        and the roads round the car are done (moving does not end it); full_only: that alone. An end by one of
+        BOOST_ENDS (host/pose.rs, _stream) is not taken while a player still waits (player_waits): a teleport's boost
+        ended by its 120 s with the place not there, three times in one evening (2026-12-26)."""
+        if not on and why in BOOST_ENDS and Server.player_waits(self):
+            return
         if on and not self.boost_on:
             full = cpupin.full_split(self.server_cpus, getattr(self, "game_cpus", None)) \
                 if not half_only and cpupin.player_settings(self.user_dir).get("teleport_full") else None
@@ -3158,8 +3201,9 @@ class Server:
         if on == self.boost_on:
             return
         if getattr(self, "split_on", False):
-            self.boost_on = on          # (an edge hold's split in force: its end pins by this, split_boost)
-            log.info("load boost %s (%s) after the edge hold", "on" if on else "off", why)
+            self.boost_on = on          # (a split in force, the 3D map's: its end pins by this, split_boost)
+            self.lent_cpus = None
+            log.info("load boost %s (%s) after the split", "on" if on else "off", why)
             return
         cpus = ((getattr(self, "catchup_cpus", None) or self.boost_cpus) if half_only else self.boost_cpus) if on \
             else self.server_cpus
@@ -3171,6 +3215,7 @@ class Server:
             log.warning("load boost: %s", e)
             return
         self.boost_on = on
+        self.lent_cpus = set(cpus) if on else None
         log.info("load boost %s (%s): %d threads on CPUs %s", "on" if on else "off", why, n,
                  ",".join(map(str, sorted(cpus))))
 
@@ -3200,7 +3245,8 @@ class Server:
         if self.boost_full:
             return False                # (full priority loading came meanwhile: its split stays)
         try:
-            cpupin.pin_tree(self.boost_cpus if self.boost_on and self.boost_cpus else self.server_cpus)
+            cpupin.pin_tree((getattr(self, "lent_cpus", None) or self.boost_cpus)
+                            if self.boost_on and self.boost_cpus else self.server_cpus)
             if FULL_PIN_GAME:
                 cpupin.pin_game(getattr(self, "game_cpus", None))
         except OSError as e:
@@ -9952,7 +9998,9 @@ NAV_WAIT_S = 30.0           # s an anchor's first AI graph waits at most for the
 TELEPORT_PAUSE_M = 20000.0  # an anchor asked this far from the player is a teleport: the old place's work pauses
 TELEPORT_PAUSE_MAX_S = 120.0  # ... at most this long (the mod may never commit it)
 BOOST_MOVE_MS = 3.0         # the loading boost ends when the player moves faster than this (m/s) ...
-BOOST_MAX_S = 120.0         # ... or this long after the teleport
+BOOST_MAX_S = 120.0         # ... or this long after the player last waited for something (Connection.catch_up)
+BOOST_ENDS = ("moving", "timeout", "loaded", "far field done")      # ends not taken while a player waits (load_boost)
+BOOST_NO_POSE_S = 60.0      # s without a pose from any game: its boost ends (Server.boost_check)
 BOOST_GRACE_S = 5.0         # (the car dropped into place moves a little at first)
 # While driving: the loading boost again when the world falls behind (the user's Manhattan drive 2026-11-01: the server
 # saturated its 2 cores (4 CPUs) with the PC half idle, blocks queued 5-16 s and the edge guard held the car): the next
@@ -9965,11 +10013,27 @@ CATCHUP_ROADS_M = 300.0
 CATCHUP_CALM_S = 3.0
 BAKE_FETCH = os.environ.get("BNGE_BAKE_FETCH", "off") == "on"   # the data repo's packs (Server.bake_sync): off until
 # there are any (the user, 2026-11-02: no cloud baking while world gen changes daily; local packs, BeamMP servers, later)
-CATCHUP_MORE_S = 10.0       # s behind all along before the catch-up boost lends half the game's cores
+# What the player waits for decides how much is lent, never a clock (bug 136, 2026-12-26: threads 12-15 of 16 at 100 %,
+# the rest idle, the car held for 10 minutes): the car held, a teleport on its way, or the car standing with ground or
+# roads missing: the wait set (cpupin.waiting) at once. Driving with them missing: the quarter lend, half after
+# CATCHUP_STEP_S[0] s behind, the wait set after [1], as long as the game's frames bear it (Connection.frame_cap)
+CATCHUP_STEP_S = (2.0, 6.0)
+CATCHUP_PARKED_S = 1.5      # s something is missing round a standing car before cores are lent
+CATCHUP_AHEAD_S = 8.0       # s of driving: the road tiles counted reach that far at speed (CATCHUP_ROADS_M at least) ...
+CATCHUP_AHEAD_M = 600.0     # ... and at most this (SEND_M: 640)
+ARRIVE_COMMIT_S = 30.0      # s after a teleport's ground was sent that the mod's switch to it still counts as waiting
+# The frame guard while driving: the game's mean frame time over FRAME_SLOW_K times its own with nothing lent, and over
+# FRAME_SLOW_MS, for FRAME_SLOW_S: one step less, down to the quarter lend; tried again after FRAME_BACK_S, doubling
+FRAME_SLOW_K = 1.4
+FRAME_SLOW_MS = 25.0
+FRAME_BASE_MS = 25.0        # (its own frame time while not known yet)
+FRAME_MAX_MS = 100.0        # (one freeze is no slow game: a window's mean counts as this at most)
+FRAME_SLOW_S = 2.0
+FRAME_BACK_S = 15.0
+FRAME_BACK_MAX_S = 60.0
 # The catch-up boost also lets the far tiles take every far process (Server.far_limit): off since 2026-12-20, the near
 # world's boost only (BNGE_CATCHUP_FAR=on: as before, for A/B runs)
 CATCHUP_FAR = os.environ.get("BNGE_CATCHUP_FAR", "off") == "on"
-HOLD_BOOST_CALM_S = 2.0     # s after an edge hold ends before its boost does (Connection.hold_boost)
 
 
 def _catchup_lend_share(environ):
@@ -10122,6 +10186,7 @@ class Connection:
         self.pending_answered = False   # ... and whether its terrain_ready went (then the wait is the mod's, not ours)
         self.catchup = False            # the loading boost is on to catch up while driving (CATCHUP_*)
         self.caught_up_at = None
+        self.wait_now = -1              # what the player waits for asks for this step of the lend (catch_up; -1: nothing)
         self.predicted_block = None     # the terrain the prefetch expects next
         self.predicted_chain = []       # ... and after it, a fast player's (PREFETCH_CHAIN; blocks)
         self.focus = (0.0, 0.0)         # player x, y in the active frame
@@ -12632,6 +12697,11 @@ class Connection:
         newest request (then it goes at the commit, at the next request or at the disconnect)."""
         seq = progress.get("seq")
         self.__dict__.setdefault("_prep_running", set()).discard(seq)
+        if seq is not None and seq == self.__dict__.get("arrive_seq"):     # (Connection.arriving: the mod's part now)
+            if progress["done"]:
+                self.arrive_until = time.monotonic() + ARRIVE_COMMIT_S
+            else:
+                self.arrive_seq = None
         aid = progress.get("aid")
         pins = self.__dict__.setdefault("anchor_pins", {})
         if aid is not None and (not progress["done"] or seq != getattr(self, "_prep_seq", 0)) and pins.get(aid) == seq:
@@ -12703,11 +12773,10 @@ class Connection:
         pl = self.s.__dict__.get("_preloader")
         if teleport and pl is not None:     # (a preload of another place stops: preload.Preloader.teleport)
             pl.teleport(lat, lon)
-        if old is None and not self.s.boost_on:
-            # (joining the world: full priority loading as after a teleport, when the player chose it; the user,
-            # 2026-10-31: "setting should trigger on joining the world too")
-            self.boost_t0 = time.monotonic()
-            self.s.load_boost(True, "joining", full_only=True)
+        if old is None:
+            # (joining the world: as after a teleport, the player waits; the user, 2026-10-31: "setting should trigger
+            # on joining the world too")
+            Connection.teleport_boost(self, "joining", progress.get("seq"))
         if old is not None:
             la, lo, _ = old.frame.enu_to_geodetic(*self.focus, 0.0)
             if declared or geodesy.haversine_m(float(la), float(lo), lat, lon) > TELEPORT_PAUSE_M:
@@ -12717,8 +12786,7 @@ class Connection:
                 self.abandon_old(old.id, progress.get("seq"))
                 # the cores lent from the request on, not from the first block's arrival: that block is most of
                 # the wait (16.9 s in Baltimore on a Steam Deck, the server on its own 4 CPUs, 2026-10-20)
-                self.boost_t0 = time.monotonic()
-                self.s.load_boost(True, "teleport")
+                Connection.teleport_boost(self, "teleport", progress.get("seq"))
         # (and a place this connection was still preparing, never committed: a teleport on before the last one came
         # left Wichita Falls's graded first block building 67 s on, Abilene's waiting 61 s behind it, 2026-11-11)
         prev = getattr(self, "preparing_aid", None)
@@ -13055,6 +13123,7 @@ class Connection:
         self.abandoned_from = None          # (committed: the places left stay left)
         if getattr(self, "preparing_aid", None) == aid:
             self.preparing_aid = None
+            self.arrive_seq = None          # (arrived: from here what is missing round the car counts, catch_up)
         anchor = self.s.anchors.get(aid)
         if anchor is None:
             log.warning("commit of unknown anchor %r ignored", aid)
@@ -13083,8 +13152,7 @@ class Connection:
                     # anchor's first terrain, and its next pose may come only after that.
                     self.focus, self.vel = (float(anchor.first_terrain[0]), float(anchor.first_terrain[1])), (0.0, 0.0)
                     self.view_at = None
-                    self.boost_t0 = time.monotonic()
-                    self.s.load_boost(True, "teleport")
+                    Connection.teleport_boost(self, "teleport")
                     self.anchor_at = time.monotonic()   # (a new place's first far field: far_first_pending)
         else:
             self.anchor_at = time.monotonic()           # (the session's first place: far_first_pending)
@@ -13152,74 +13220,174 @@ class Connection:
                 and time.monotonic() - self.pending_at > CATCHUP_AFTER_S:
             return True
         if self.s.mapdata is not None:
+            vx, vy = getattr(self, "vel", None) or (0.0, 0.0)
+            ahead = min(CATCHUP_AHEAD_M, max(CATCHUP_ROADS_M, CATCHUP_AHEAD_S * (vx * vx + vy * vy) ** 0.5))
             try:
-                done, want = self.roads.progress(near_m=CATCHUP_ROADS_M)
+                done, want = self.roads.progress(near_m=ahead)
             except TypeError:           # (a tracker without the radius)
                 done, want = self.roads.progress()
             return done < want
         return False
 
     def hold_boost(self, holding):
-        """While the edge guard holds the car for its ground (pose.guardHold), the server on every core and the game on
-        its few (Server.split_boost, the full priority split): the game is paused then, and the block it waits for
-        came 36 s after a first visit's start at 100 mph with the server's own cores, ~8 s with every core
-        (nyc_speed.py --cold 2026-11-02). Back as before HOLD_BOOST_CALM_S after the hold ends."""
-        now = time.monotonic()
-        if holding:
-            self.hold_seen = now
-            if not getattr(self, "hold_split", False):
-                self.hold_split = self.s.split_boost(True, "edge hold")
-        elif getattr(self, "hold_split", False) and now - getattr(self, "hold_seen", 0.0) > HOLD_BOOST_CALM_S:
-            self.s.split_boost(False, "hold over")
-            self.hold_split = False
+        """The edge or deck guard holds the car for its ground or bridge (pose.guardHold; host/pose.rs calls this right
+        before catch_up): the player waits. It took every core until 2026-12-27, the game's last two included, and was
+        over with the hold; now it is one of catch_up's waits."""
+        self.held_now = bool(holding)
 
-    def catch_up(self, speed):
-        """The loading boost (Server.load_boost: half of the game's cores lent) while the world is behind a driving
-        player, off CATCHUP_CALM_S after it caught up. Not over a teleport's own boost."""
-        if CATCHUP_LEND_SHARE <= 0:         # (BNGE_CATCHUP_LEND=0: none)
+    def teleport_boost(self, why, seq=None):
+        """A teleport (or joining the world) asked for or committed: the loading boost at once, its wait set. seq: the
+        prepare request it waits for (arriving). A catch-up boost under way becomes the teleport's (kept as the
+        catch-up's, its end was the first pose of the new place)."""
+        s = self.s
+        self.boost_t0 = time.monotonic()
+        if seq is not None:
+            self.arrive_seq, self.arrive_until = seq, None
+        if getattr(self, "catchup", False):
+            self.catchup = False
+            _catchup_note(self, False)
+            s.load_boost(False, "teleport asked")
+        s.load_boost(True, why)
+        if s.boost_on:
+            self.wait_now, self.caught_up_at = 2, None
+            sets = Connection.lend_steps(self)
+            s.lend(sets[2], why)
+
+    def arriving(self, now):
+        """Is a teleport on its way: its first ground being built here, or sent less than ARRIVE_COMMIT_S ago and not
+        switched to by the mod yet? No limit of time on our own part."""
+        seq = getattr(self, "arrive_seq", None)
+        if seq is None:
+            return False
+        if seq in getattr(self, "_prep_running", ()):
+            return True
+        until = getattr(self, "arrive_until", None)
+        return until is not None and now < until
+
+    def ground_rough(self):
+        """Is the ground block in use still a provisional one, its graded one being built (refine_first,
+        refine_follow)?"""
+        b = getattr(self, "block", None)
+        if b is None or not hasattr(b, "cx"):
+            return False
+        key = (self.active, b.cx, b.cy)
+        return key in getattr(self, "refining", ()) or key in getattr(self.s, "prov_info", ())
+
+    def lend_steps(self):
+        """The server's CPU sets by step: the quarter lend, half of the game's cores (the teleport's boost), the wait
+        set. At the game's own priority ("World server priority: normal") never more than half."""
+        s = self.s
+        half = getattr(s, "boost_cpus", None)
+        below = getattr(s, "below_game", BELOW_GAME) or CATCHUP_LEND_AT_NORMAL
+        return (getattr(s, "catchup_cpus", None) or half, half,
+                (getattr(s, "wait_cpus", None) if below else None) or half)
+
+    def frame_note(self, ms, now=None):
+        """The game's mean frame time since the last pose (pose.frameMs): smoothed, and its own with nothing lent."""
+        now = time.monotonic() if now is None else now
+        self.pose_seen = now
+        if type(ms) not in (int, float) or not 0.0 < ms < 10000.0:
             return
+        ms = min(ms, FRAME_MAX_MS)
+        last = getattr(self, "frame_ms", None)
+        self.frame_ms = float(ms) if last is None else last + 0.4 * (ms - last)
+        if getattr(self, "wait_now", -1) < 0 and not getattr(self.s, "boost_on", False) and not getattr(self.s, "split_on", False):
+            base = getattr(self, "frame_base", None)
+            self.frame_base = self.frame_ms if base is None else base + 0.1 * (self.frame_ms - base)
+
+    def frame_cap(self, step, now):
+        """The step of the lend a driving player's frames bear (FRAME_SLOW_*): never under the quarter lend, which was
+        always lent. A PC that is slow by itself is measured against itself."""
+        if now >= getattr(self, "cap_until", 0.0):
+            self.cap = 2
+        ms = getattr(self, "frame_ms", None)
+        slow = max(FRAME_SLOW_MS, FRAME_SLOW_K * (getattr(self, "frame_base", None) or FRAME_BASE_MS))
+        if ms is None or ms <= slow or min(step, self.cap) <= 0:
+            self.slow_since = None
+        elif getattr(self, "slow_since", None) is None:
+            self.slow_since = now
+        elif now - self.slow_since >= FRAME_SLOW_S:
+            self.slow_since = now + FRAME_SLOW_S    # (the next step down only once this one had time to show)
+            self.cap = min(step, self.cap) - 1
+            back = self.cap_back = min(FRAME_BACK_MAX_S, 2.0 * getattr(self, "cap_back", FRAME_BACK_S / 2.0))
+            self.cap_until = now + back
+            log.info("catch-up boost: the game at %.0f ms a frame (%.0f by itself): fewer cores for %.0f s", ms,
+                     getattr(self, "frame_base", None) or FRAME_BASE_MS, back)
+        return min(step, self.cap)
+
+    def wait_step(self, speed, now):
+        """(the step of lend_steps, why) for what the player waits for now, (-1, "") when nothing."""
+        if getattr(self, "held_now", False):
+            return 2, "the car is held"
+        if Connection.arriving(self, now):
+            return 2, "a teleport on its way"
+        if CATCHUP_LEND_SHARE <= 0:         # (BNGE_CATCHUP_LEND=0: none)
+            return -1, ""
         if not getattr(self.s, "below_game", BELOW_GAME) and not CATCHUP_LEND_AT_NORMAL:
             # (the server at the game's own priority, "World server priority: normal": its workers on lent game cores
             # took the game's own time; a 6-core player's logs, 1% lows 30-38 fps, 37-44 with "low", Discord
             # 2026-11-06; the user, 2026-11-11: consistency over speed)
-            return
-        if self.catchup and not self.s.boost_on:
+            return -1, ""
+        missing = self.behind()
+        if not missing and not Connection.ground_rough(self):
+            if getattr(self, "wait_now", -1) < 0:
+                self.missing_since = None   # (a tile there and the next one missing: the steps go on, catch_up's calm)
+            return -1, ""
+        if getattr(self, "missing_since", None) is None:
+            self.missing_since = now
+        since = now - self.missing_since
+        if speed <= CATCHUP_MIN_MS:
+            # (a standing car too: one stopped at a missing bridge counted as caught up, and its roads were built on
+            # the server's own four threads, 2026-12-26)
+            return (2, "ground or roads missing round the standing car") if since >= CATCHUP_PARKED_S else (-1, "")
+        if not missing:
+            return 0, "rough ground under the car"      # (a stand-in is there: no more than the quarter)
+        step = 0 if since < CATCHUP_STEP_S[0] else 1 if since < CATCHUP_STEP_S[1] else 2
+        return Connection.frame_cap(self, step, now), "behind the driving car"
+
+    def catch_up(self, speed):
+        """The server's share of the CPU by what the player waits for (every pose): the loading boost
+        (Server.load_boost) on while something is missing, its set by wait_step, with no limit of time; off, or back to
+        the teleport's boost for the far field's rest, CATCHUP_CALM_S after the last wait."""
+        s = self.s
+        now = time.monotonic()
+        if self.catchup and not s.boost_on:
             self.catchup = False            # (ended elsewhere: free to start again)
             _catchup_note(self, False)
-        if self.s.boost_on and not self.catchup:
-            return
-        behind = speed > CATCHUP_MIN_MS and self.behind()
-        now = time.monotonic()
-        if behind:
+        step, why = Connection.wait_step(self, speed, now)
+        others = [getattr(c, "wait_now", -1) for c in list(getattr(s, "connections", None) or ()) if c is not self]
+        if step >= 0:
             self.caught_up_at = None
-            if not self.catchup:
-                self.s.load_boost(True, "catching up", half_only=True)
-                self.catchup = self.s.boost_on
-                self.catchup_since, self.catchup_more = now, False
-                if self.catchup:
+            self.wait_now = step
+            self.boost_t0 = now             # (host/pose.rs: BOOST_MAX_S and "moving" count from the last wait)
+            if not s.boost_on:
+                s.load_boost(True, "catching up", half_only=True)
+                if s.boost_on:
+                    self.catchup = True
                     _catchup_note(self, True)
-                    log.info("catch-up boost on (%.0f mph; next block asked %.1f s ago)", speed * 2.237,
+                    log.info("catch-up boost on (%s; %.0f mph; next block asked %.1f s ago)", why, speed * 2.237,
                              now - self.pending_at if self.pending_at else -1)
-            elif not getattr(self, "catchup_more", False) and now - getattr(self, "catchup_since", now) > CATCHUP_MORE_S \
-                    and self.s.boost_cpus and not getattr(self.s, "split_on", False):
-                # (behind all along: the larger lend, cpupin.boosted's half. A first visit at 100 mph on one core more:
-                # the road tiles were never ahead of the car, 216 of 232 polls, nyc_speed.py 2026-11-02)
-                try:
-                    cpupin.pin_tree(self.s.boost_cpus)
-                    self.catchup_more = True
-                    log.info("catch-up boost: more cores (behind for %.0f s): CPUs %s", now - self.catchup_since,
-                             ",".join(map(str, sorted(self.s.boost_cpus))))
-                except OSError as e:
-                    log.warning("catch-up boost: %s", e)
-                    self.catchup_more = True
-        elif self.catchup:
-            if self.caught_up_at is None:
-                self.caught_up_at = now
-            elif now - self.caught_up_at > CATCHUP_CALM_S:
-                self.s.load_boost(False, "caught up")
-                self.catchup, self.catchup_more = False, False
+            if s.boost_on:
+                s.lend(Connection.lend_steps(self)[max([step] + others)], why)
+            return
+        if getattr(self, "wait_now", -1) < 0 and not self.catchup:
+            return
+        if self.caught_up_at is None:
+            self.caught_up_at = now
+        elif now - self.caught_up_at > CATCHUP_CALM_S:
+            self.wait_now, self.missing_since, self.caught_up_at = -1, None, None
+            self.cap_back = FRAME_BACK_S / 2.0
+            if max(others, default=-1) >= 0:
+                self.catchup = False        # (another player still waits: the boost is theirs now)
+            elif self.catchup:
+                s.load_boost(False, "caught up")
+                self.catchup = False
                 _catchup_note(self, False)
                 log.info("catch-up boost off (caught up)")
+            elif s.boost_on and not Connection.far_loading(self) and not s.boost_full:
+                s.load_boost(False, "loaded")       # (the far field was done while something near was waited for)
+            elif s.boost_on:
+                s.lend(getattr(s, "boost_cpus", None), "the far field's rest")
 
     def release_legacy_terrain(self, current=None):
         lease = getattr(self, "lease", None)
@@ -13268,6 +13436,7 @@ class Connection:
 
     def on_pose(self, msg):
         fast.require(557, "connection_pose")
+        Connection.frame_note(self, msg.get("frameMs"))
         fast._ef.connection_pose(self, msg, globals())
 
     def wet_packs_due(self):
@@ -15091,9 +15260,12 @@ async def main_async(args, restart=None):
     server.boost_cpus, server.catchup_cpus = lend_sets(getattr(args, "load_boost", "on"), server.server_cpus,
                                                        server.game_cpus)
 
+    server.wait_cpus = wait_lend(server.boost_cpus, server.server_cpus, server.game_cpus)
+
     async def net_log():
         while True:
             await asyncio.sleep(NET_TICK_S)
+            server.boost_check()
             line = await asyncio.get_running_loop().run_in_executor(None, net.tick)
             if line:
                 rate = net.throughput()     # (a slow connection shows here: GitHub #241's stuck-looking roads)
@@ -15661,6 +15833,14 @@ def lend_sets(load_boost, server_cpus, game_cpus):
     boost = cpupin.boosted(server_cpus, game_cpus) if load_boost == "on" else None
     catchup = (cpupin.boosted(server_cpus, game_cpus, CATCHUP_LEND_SHARE) if boost else None) or boost
     return boost, catchup
+
+
+def wait_lend(boost, server_cpus, game_cpus):
+    """The server's CPU set while the player waits (cpupin.waiting); no more than the teleport's boost set where the
+    player chose the server's cores (serverCores / BNGE_SERVER_CORES); None where nothing may be lent (lend_sets)."""
+    if not boost:
+        return None
+    return boost if _chosen_cores() > 0 else cpupin.waiting(server_cpus, game_cpus) or boost
 
 
 def START_GUARD():

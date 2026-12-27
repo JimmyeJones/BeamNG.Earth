@@ -11,74 +11,279 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import earthd  # noqa: E402
 
 
-def conn(behind=True):
-    s = types.SimpleNamespace(boost_on=False, calls=[], below_game=True)
+OWN, QUARTER, HALF, WAIT = {12, 13, 14, 15}, set(range(10, 16)), set(range(6, 16)), set(range(4, 16))
 
-    def load_boost(on, why, half_only=False):
-        s.calls.append((on, why))
-        s.boost_on = on
-    s.load_boost = load_boost
-    c = types.SimpleNamespace(s=s, catchup=False, caught_up_at=None, pending_at=time.monotonic() - 5)
+
+def conn(behind=True, **server):
+    """A bare connection on a real Server's boost (load_boost, lend, split_boost) of a 16-thread CPU; c.pins: every
+    set the server's processes were put on."""
+    s = types.SimpleNamespace(**{**dict(
+        boost_on=False, boost_full=False, below_game=True, server_cpus=OWN, game_cpus=set(range(12)),
+        catchup_cpus=QUARTER, boost_cpus=HALF, wait_cpus=WAIT, lent_cpus=None, user_dir=None), **server})
+    for name in ("load_boost", "lend", "split_boost", "boost_check"):
+        setattr(s, name, types.MethodType(getattr(earthd.Server, name), s))
+    c = types.SimpleNamespace(s=s, catchup=False, caught_up_at=None, pending_at=time.monotonic() - 5, active=1,
+                              far=types.SimpleNamespace(dirty=True, has_inflight=lambda: False))
     c.behind = lambda: behind
+    s.connections = {1: c}.values()
     return c
 
 
+class Clock:
+    """earthd's time.monotonic for a test, the poses 0.5 s apart."""
+
+    def __init__(self, case):
+        self.t = 1000.0
+        self.pins = []
+        for p in (mock.patch.object(earthd.time, "monotonic", lambda: self.t),
+                  mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: self.pins.append(set(cpus)) or 1),
+                  mock.patch.object(earthd, "CATCHUP_LEND_SHARE", 0.25),
+                  mock.patch.object(earthd, "_catchup_note", lambda *a: None)):
+            p.start()
+            case.addCleanup(p.stop)
+
+    def drive(self, c, speed, seconds, ms=None, held=False):
+        for _ in range(int(seconds * 2)):
+            self.t += 0.5
+            earthd.Connection.frame_note(c, ms)
+            earthd.Connection.hold_boost(c, held)
+            earthd.Connection.catch_up(c, speed)
+            # (host/pose.rs, motion: the teleport's boost ends)
+            if c.s.boost_on and not c.catchup and self.t - getattr(c, "boost_t0", 0.0) > earthd.BOOST_MAX_S:
+                c.s.load_boost(False, "timeout")
+
+    @property
+    def now_on(self):
+        return self.pins[-1] if self.pins else None
+
+
 class CatchUpTest(unittest.TestCase):
+    def setUp(self):
+        self.k = Clock(self)
+
     def test_on_while_behind_and_again_after_another_ended_it(self):
         c = conn()
-        earthd.Connection.catch_up(c, 40.0)
+        self.k.drive(c, 40.0, 1)
         self.assertTrue(c.catchup and c.s.boost_on)
-        c.s.boost_on = False                # (ended elsewhere: a far field done, a teleport's own rule)
-        earthd.Connection.catch_up(c, 40.0)
+        c.s.boost_on = False                # (ended elsewhere)
+        self.k.drive(c, 40.0, 1)
         self.assertTrue(c.catchup and c.s.boost_on, "on again while still behind")
-        self.assertEqual([on for on, _ in c.s.calls], [True, True])
 
     def test_no_game_cores_lent_at_the_games_priority(self):
         # ("World server priority: normal": its workers would take the game's own time on the lent cores)
-        c = conn()
-        c.s.below_game = False
-        earthd.Connection.catch_up(c, 40.0)
-        self.assertFalse(c.catchup or c.s.boost_on)
-        self.assertEqual(c.s.calls, [])
+        c = conn(below_game=False)
+        self.k.drive(c, 40.0, 20)
+        self.k.drive(c, 0.0, 20)
+        self.assertEqual(self.k.pins, [])
+        self.k.drive(c, 0.0, 1, held=True)
+        self.assertEqual(self.k.now_on, HALF, "held: the teleport's half, never the wait set")
+        c = conn(below_game=False)
         with mock.patch.object(earthd, "CATCHUP_LEND_AT_NORMAL", True):
-            earthd.Connection.catch_up(c, 40.0)
+            self.k.drive(c, 40.0, 1)
         self.assertTrue(c.catchup and c.s.boost_on, "BNGE_CATCHUP_LEND_NORMAL=1: as before")
 
-    def test_more_cores_when_behind_all_along(self):
-        from unittest import mock
+    def test_more_cores_the_longer_it_is_behind(self):
         c = conn()
-        c.s.boost_cpus = {3, 4, 5, 6, 7}
-        pins = []
-        with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(set(cpus)) or 1):
-            earthd.Connection.catch_up(c, 40.0)
-            earthd.Connection.catch_up(c, 40.0)
-            self.assertEqual(pins, [], "not yet")
-            c.catchup_since -= earthd.CATCHUP_MORE_S + 0.1
-            earthd.Connection.catch_up(c, 40.0)
-            self.assertEqual(pins, [c.s.boost_cpus])
-            earthd.Connection.catch_up(c, 40.0)
-            self.assertEqual(len(pins), 1, "once")
+        self.k.drive(c, 40.0, 20)
+        self.assertEqual(self.k.pins, [QUARTER, HALF, WAIT], "each once")
 
-    def test_not_over_a_teleports_boost(self):
+    def test_no_time_limit_while_behind(self):
         c = conn()
-        c.s.boost_on = True                 # (a teleport's own)
-        earthd.Connection.catch_up(c, 40.0)
-        self.assertFalse(c.catchup)
-        self.assertEqual(c.s.calls, [])
+        self.k.drive(c, 40.0, 1200)
+        self.assertEqual(self.k.now_on, WAIT)
+        self.assertTrue(c.s.boost_on)
 
     def test_off_once_caught_up(self):
         c = conn()
-        earthd.Connection.catch_up(c, 40.0)
+        self.k.drive(c, 40.0, 20)
         c.behind = lambda: False
-        earthd.Connection.catch_up(c, 40.0)
-        c.caught_up_at -= earthd.CATCHUP_CALM_S + 0.1
-        earthd.Connection.catch_up(c, 40.0)
+        self.k.drive(c, 40.0, 2)
+        self.assertEqual(self.k.now_on, WAIT, "not at the first tile")
+        self.k.drive(c, 40.0, 3)
+        self.assertEqual(self.k.now_on, OWN)
         self.assertFalse(c.catchup or c.s.boost_on)
+        n = len(self.k.pins)
+        self.k.drive(c, 0.0, 600)
+        self.assertEqual(len(self.k.pins), n, "nothing urgent: the game keeps its cores")
 
-    def test_parked_never(self):
+    def test_the_standing_car_waits_too(self):
+        # (bug 136, 23:54:04: the car stopped at the missing bridge, "caught up", four threads for ten minutes)
         c = conn()
-        earthd.Connection.catch_up(c, 1.0)
+        self.k.drive(c, 40.0, 3)
+        self.k.drive(c, 0.0, 600)
+        self.assertEqual(self.k.now_on, WAIT)
+        c = conn()
+        self.k.drive(c, 0.0, 600)
+        self.assertEqual(self.k.now_on, WAIT, "parked from the start")
+        c = conn(behind=False)
+        n = len(self.k.pins)
+        self.k.drive(c, 0.0, 600)
+        self.assertEqual(len(self.k.pins), n, "parked, all there: nothing")
+
+    def test_the_held_car_until_it_is_let_go(self):
+        c = conn(behind=False)
+        self.k.drive(c, 0.0, 0.5, held=True)
+        self.assertEqual(self.k.now_on, WAIT, "at once")
+        self.k.drive(c, 0.0, 600, held=True)
+        self.assertEqual(self.k.now_on, WAIT, "no limit")
+        self.assertFalse([p for p in self.k.pins if 0 in p], "never every core")
+        self.k.drive(c, 0.0, 5)
+        self.assertEqual(self.k.now_on, OWN)
+
+    def test_rough_ground_under_the_car(self):
+        c = conn(behind=False)
+        c.block, c.refining = types.SimpleNamespace(cx=0.0, cy=128.0), {(1, 0.0, 128.0)}
+        self.k.drive(c, 40.0, 60)
+        self.assertEqual(self.k.now_on, QUARTER, "driving on a stand-in: no more")
+        self.k.drive(c, 0.0, 3)
+        self.assertEqual(self.k.now_on, WAIT)
+        c.refining = set()
+        self.k.drive(c, 0.0, 5)
+        self.assertEqual(self.k.now_on, OWN)
+
+    def test_a_borrow_setting_off_holds_for_the_guards_too(self):
+        c = conn(boost_cpus=None, catchup_cpus=None, wait_cpus=None)
+        with mock.patch.object(earthd, "CATCHUP_LEND_SHARE", 0.0):
+            self.k.drive(c, 40.0, 20)
+            self.k.drive(c, 0.0, 20, held=True)
+        self.assertEqual(self.k.pins, [])
+
+    def test_two_players_the_most_waiting_one_counts(self):
+        a, b = conn(), conn(behind=False)
+        b.s = a.s
+        a.s.connections = {1: a, 2: b}.values()
+        self.k.drive(a, 0.0, 3)
+        self.k.drive(b, 0.0, 20)
+        self.assertEqual(self.k.now_on, WAIT)
+        b.behind = lambda: True
+        self.k.drive(b, 40.0, 1)
+        self.assertEqual(self.k.now_on, WAIT, "the other one drives: not less for the first")
+
+
+class FrameGuardTest(unittest.TestCase):
+    """Connection.frame_cap: the lend while driving follows the game's frame time (the game fell to 12-24 fps with the
+    server on every core, Las Vegas 2026-10-15)."""
+
+    def setUp(self):
+        self.k = Clock(self)
+
+    def test_slow_frames_take_cores_back(self):
+        c = conn(behind=False)
+        self.k.drive(c, 40.0, 30, ms=18.0)
+        c.behind = lambda: True
+        self.k.drive(c, 40.0, 10, ms=19.0)
+        self.assertEqual(self.k.now_on, WAIT, "smooth: all of it")
+        self.k.drive(c, 40.0, 4, ms=50.0)
+        self.assertEqual(self.k.now_on, HALF)
+        self.k.drive(c, 40.0, 8, ms=50.0)
+        self.assertEqual(self.k.now_on, QUARTER)
+        self.k.drive(c, 40.0, 20, ms=50.0)
+        self.assertNotIn(OWN, self.k.pins, "never under the quarter lend")
+
+    def test_tried_again(self):
+        c = conn()
+        self.k.drive(c, 40.0, 10, ms=20.0)
+        self.k.drive(c, 40.0, 4, ms=50.0)
+        self.assertEqual(self.k.now_on, HALF)
+        self.k.drive(c, 40.0, 20, ms=20.0)
+        self.assertEqual(self.k.now_on, WAIT)
+
+    def test_a_slow_pc_is_measured_against_itself(self):
+        c = conn(behind=False)
+        self.k.drive(c, 40.0, 60, ms=40.0)
+        c.behind = lambda: True
+        self.k.drive(c, 40.0, 60, ms=44.0)
+        self.assertEqual(self.k.now_on, WAIT)
+
+    def test_one_freeze_is_no_slow_game(self):
+        c = conn()
+        self.k.drive(c, 40.0, 10, ms=20.0)
+        self.k.drive(c, 40.0, 0.5, ms=3700.0)
+        self.k.drive(c, 40.0, 10, ms=20.0)
+        self.assertEqual(self.k.pins, [QUARTER, HALF, WAIT])
+
+    def test_not_while_the_player_waits(self):
+        c = conn()
+        self.k.drive(c, 0.0, 60, ms=60.0)
+        self.assertEqual(self.k.now_on, WAIT)
+
+
+class TeleportBoostTest(unittest.TestCase):
+    """The loading boost lasts until the place is there (bugs 136, 137: over by its 120 s three times in one evening,
+    the ground still missing)."""
+
+    def setUp(self):
+        self.k = Clock(self)
+
+    def ask(self, c, seq=1):
+        c._prep_running = {seq}
+        earthd.Connection.teleport_boost(c, "teleport", seq)
+
+    def test_until_the_place_is_there(self):
+        c = conn(behind=False)
+        self.ask(c)
+        self.assertEqual(self.k.now_on, WAIT, "at the request, no pose needed")
+        self.k.drive(c, 0.0, 900)
+        self.assertEqual(self.k.now_on, WAIT, "its first ground still being built after 15 minutes")
+        c.s.load_boost(False, "far field done")     # (the old place's far field)
+        self.assertTrue(c.s.boost_on)
+        c._prep_running, c.arrive_seq, c.behind = set(), None, lambda: True     # (committed; its roads missing)
+        self.k.drive(c, 0.0, 900)
+        self.assertEqual(self.k.now_on, WAIT)
+        c.behind = lambda: False
+        self.k.drive(c, 0.0, 5)
+        self.assertEqual(self.k.now_on, HALF, "the far field's rest: the boost as it was")
+        self.k.drive(c, 0.0, earthd.BOOST_MAX_S + 5)
+        self.assertEqual(self.k.now_on, OWN, "that with its limit")
+
+    def test_over_when_the_far_field_was_done_meanwhile(self):
+        c = conn()
+        self.ask(c)
+        c._prep_running, c.arrive_seq = set(), None
+        self.k.drive(c, 0.0, 10)
+        c.behind, c.far.dirty = (lambda: False), False
+        self.k.drive(c, 0.0, 5)
+        self.assertEqual(self.k.now_on, OWN)
+
+    def test_a_failed_or_ignored_teleport(self):
+        c = conn(behind=False)
+        self.ask(c)
+        earthd.Connection._prep_end(c, {"seq": 1, "done": False})
+        self.assertFalse(earthd.Connection.arriving(c, self.k.t))
+        self.ask(c, 2)
+        c._prep_seq = 2
+        earthd.Connection._prep_end(c, {"seq": 2, "done": True})
+        self.assertTrue(earthd.Connection.arriving(c, self.k.t))
+        self.k.t += earthd.ARRIVE_COMMIT_S + 1
+        self.assertFalse(earthd.Connection.arriving(c, self.k.t), "sent, never switched to: the mod's wait")
+
+    def test_a_catch_up_becomes_the_teleports(self):
+        c = conn()
+        self.k.drive(c, 40.0, 1)
+        self.assertTrue(c.catchup)
+        self.ask(c)
         self.assertFalse(c.catchup)
+        self.assertTrue(c.s.boost_on)
+        self.assertEqual(self.k.now_on, WAIT)
+
+    def test_a_split_keeps_its_cores_and_gives_back_the_boosts(self):
+        c = conn()
+        with mock.patch.object(earthd.cpupin, "full_split", lambda s, g: (set(range(16)), {0, 1, 2, 3})):
+            self.assertTrue(c.s.split_boost(True, "3D map"))
+        self.k.drive(c, 0.0, 10)
+        self.assertEqual(self.k.now_on, set(range(16)))
+        c.s.split_boost(False, "3D map closed")
+        self.assertEqual(self.k.now_on, WAIT)
+
+    def test_no_game_left(self):
+        c = conn()
+        self.k.drive(c, 0.0, 10)
+        c.s.boost_check()
+        self.assertTrue(c.s.boost_on)
+        self.k.t += earthd.BOOST_NO_POSE_S + 1
+        c.s.boost_check()
+        self.assertFalse(c.s.boost_on or c.catchup)
+        self.assertEqual(self.k.now_on, OWN)
 
 
 class BehindTest(unittest.TestCase):
@@ -99,6 +304,14 @@ class BehindTest(unittest.TestCase):
 
     def test_roads_still_count(self):
         self.assertTrue(self.make(True, roads=(3, 5)))
+
+    def test_the_roads_reach_further_at_speed(self):
+        asked = []
+        for v in (0.0, 30.0, 54.0, 90.0):
+            c = types.SimpleNamespace(pending_block=None, vel=(0.0, v), s=types.SimpleNamespace(mapdata=object()),
+                                      roads=types.SimpleNamespace(progress=lambda near_m: asked.append(near_m) or (1, 1)))
+            earthd.Connection.behind(c)
+        self.assertEqual(asked, [300.0, 300.0, 432.0, 600.0])
 
     def test_only_the_road_tiles_near_the_car(self):
         self.assertFalse(self.make(True, roads=(5, 5)), "the radius asked: SEND_M's far edge (0 of 9) not counted")
@@ -169,56 +382,31 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class HoldBoostTest(unittest.TestCase):
-    """Connection.hold_boost / Server.split_boost: every core while the edge guard holds the car, the cores as before
-    after (2026-11-02)."""
+class SplitBoostTest(unittest.TestCase):
+    """Server.split_boost: every core for the paused game's 3D map and the fast pre-cache."""
 
     def server(self):
-        s = types.SimpleNamespace(boost_full=False, boost_on=False, server_cpus={6, 7, 14, 15},
-                                  game_cpus={0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13}, boost_cpus={3, 4, 5, 6, 7, 11, 12, 13, 14, 15})
-        s.split_boost = lambda on, why: earthd.Server.split_boost(s, on, why)
-        return s
+        return types.SimpleNamespace(boost_full=False, boost_on=False, server_cpus={6, 7, 14, 15},
+                                     game_cpus={0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13},
+                                     boost_cpus={3, 4, 5, 6, 7, 11, 12, 13, 14, 15})
 
-    def test_split_while_held_then_back(self):
-        from unittest import mock
-        s = self.server()
-        c = types.SimpleNamespace(s=s)
-        pins = []
-        with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(("server", set(cpus))) or 1), \
-                mock.patch.object(earthd.cpupin, "pin_game", lambda cpus: pins.append(("game", set(cpus) if cpus else None)) or 1), \
-                mock.patch.object(earthd, "FULL_PIN_GAME", True):
-            earthd.Connection.hold_boost(c, True)
-            self.assertTrue(c.hold_split and s.split_on)
-            self.assertEqual(pins[0], ("server", s.server_cpus | s.game_cpus))
-            self.assertEqual(pins[1][0], "game")
-            self.assertLess(len(pins[1][1]), len(s.game_cpus))
-            earthd.Connection.hold_boost(c, True)       # (still held: nothing more)
-            self.assertEqual(len(pins), 2)
-            earthd.Connection.hold_boost(c, False)      # (just ended: kept HOLD_BOOST_CALM_S)
-            self.assertTrue(c.hold_split)
-            c.hold_seen -= earthd.HOLD_BOOST_CALM_S + 0.1
-            earthd.Connection.hold_boost(c, False)
-            self.assertFalse(c.hold_split or s.split_on)
-            self.assertEqual(pins[2:], [("server", s.server_cpus), ("game", s.game_cpus)])
-
-    def test_the_game_left_on_its_cores_by_default(self):
-        # (BNGE_FULL_PIN_GAME off: the game's threads squeezed onto two cores and spread back froze it in its
-        # TextureCooker, 2026-11-11; the server still gets every core)
-        from unittest import mock
-        s = self.server()
-        c = types.SimpleNamespace(s=s)
-        pins = []
-        with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(("server", set(cpus))) or 1), \
-                mock.patch.object(earthd.cpupin, "pin_game", lambda cpus: pins.append(("game", cpus)) or 1):
-            earthd.Connection.hold_boost(c, True)
-            c.hold_seen -= earthd.HOLD_BOOST_CALM_S + 0.1
-            earthd.Connection.hold_boost(c, False)
-        self.assertEqual(pins, [("server", s.server_cpus | s.game_cpus), ("server", s.server_cpus)])
+    def test_split_then_back(self):
+        for pin in (False, True):   # (BNGE_FULL_PIN_GAME, off: the game's threads squeezed onto two cores and spread
+            s, pins = self.server(), []             # back froze it in its TextureCooker, 2026-11-11)
+            with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(("server", set(cpus))) or 1), \
+                    mock.patch.object(earthd.cpupin, "pin_game", lambda cpus: pins.append(("game", set(cpus))) or 1), \
+                    mock.patch.object(earthd, "FULL_PIN_GAME", pin):
+                self.assertTrue(earthd.Server.split_boost(s, True, "3D map"))
+                self.assertFalse(earthd.Server.split_boost(s, True, "3D map"), "on already")
+                earthd.Server.split_boost(s, False, "3D map closed")
+            self.assertEqual([p for p in pins if p[0] == "server"],
+                             [("server", s.server_cpus | s.game_cpus), ("server", s.server_cpus)])
+            self.assertEqual(len([p for p in pins if p[0] == "game"]), 2 if pin else 0)
 
     def test_not_over_full_priority(self):
         s = self.server()
         s.boost_full = True
-        self.assertFalse(earthd.Server.split_boost(s, True, "edge hold"))
+        self.assertFalse(earthd.Server.split_boost(s, True, "3D map"))
 
 
 class BorrowSettingTest(unittest.TestCase):
@@ -247,11 +435,12 @@ class BorrowSettingTest(unittest.TestCase):
         with mock.patch.object(earthd.cpupin, "boosted", lambda *a, **k: {0, 1, 2, 3, 4, 5, 6, 7}):
             self.assertEqual(earthd.lend_sets(args.load_boost, {6, 7}, {0, 1, 2, 3, 4, 5}), (None, None),
                              "no cores to lend: the teleport's boost and the catch-up's")
-        c = conn()
-        c.s.boost_cpus = None
-        with mock.patch.object(earthd, "CATCHUP_LEND_SHARE", share):
+        c, pins = conn(boost_cpus=None), []
+        with mock.patch.object(earthd, "CATCHUP_LEND_SHARE", share), \
+                mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(cpus) or 1):
             earthd.Connection.catch_up(c, 40.0)
-        self.assertEqual(c.s.calls, [], "catch_up returns at once: no per-tick work")
+        self.assertEqual(pins, [])
+        self.assertIsNone(earthd.wait_lend(None, {6, 7}, {0, 1, 2, 3, 4, 5}))
 
     def test_on_or_absent_as_before(self):
         for d in ({}, {self.KEY: True}, {self.KEY: "no"}, {self.KEY: 2}, {"version": 1}):
@@ -265,6 +454,10 @@ class BorrowSettingTest(unittest.TestCase):
             self.assertEqual(earthd.lend_sets("on", {6, 7}, {0, 1, 2, 3, 4, 5}), ({3, 4, 5, 6, 7}, {5, 6, 7}),
                              "both lends as before")
             self.assertEqual(earthd.lend_sets("off", {6, 7}, {0, 1, 2, 3, 4, 5}), (None, None))
+
+    def test_the_players_core_count_keeps_the_smaller_lend(self):
+        with mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "2"}):
+            self.assertEqual(earthd.wait_lend(HALF, OWN, set(range(12))), HALF)
 
     def test_set_by_hand_wins(self):
         # (Codex r1 P2-1 / P2-2: any lend set by hand, --load-boost on or off or BNGE_CATCHUP_LEND of any value, beats
