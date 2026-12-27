@@ -24,7 +24,11 @@
 -- The tile comes (roads.deckAt 'ready': its content in; making its collider solid in time is roads.lua's own job, its
 -- NEED / URGENT rebuilds): the guard lets go at once. A car stopped at the line GIVE_UP_S: let go for that span (the
 -- player's choice). While it waits the pose names the tile (pose.deckWait): the server builds it first.
--- No collision object, no ray, no engine call but the velocity scale while braking. The pure parts (look, brake, fell)
+-- Tunnels (2026-12-27, Fort McHenry: a car with its front wheels over the open ground at the mouth): the message's
+-- tunnels are spans with sp.tunnel. Their gap is a missing road tile where the block's ground is OPEN (ctx.openAt, a ray;
+-- a short "tunnel" with ground is driven on), looked for within MOUTH_M of the end the car enters, or, for a car already
+-- under the ground, any missing tile ahead. Their depth is not their ends' line: no rescue by height (fallnet.lua's).
+-- No collision object, no ray but that one, no engine call but the velocity scale while braking. The pure parts (look, brake, fell)
 -- are tested under luajit: mod/tests/test_deckguard.lua.
 local M = {}
 
@@ -120,6 +124,11 @@ function M.onSpans(g, msg, currentAnchor)
   for i, flat in ipairs(msg.spans) do
     local sp = makeSpan(flat, abut[i])
     if sp then out[#out + 1] = sp end
+  end
+  local tabut = type(msg.tunnelAbut) == 'table' and msg.tunnelAbut or {}
+  for i, flat in ipairs(type(msg.tunnels) == 'table' and msg.tunnels or {}) do
+    local sp = makeSpan(flat, tabut[i])
+    if sp then sp.tunnel, sp.id = true, 't' .. sp.id; out[#out + 1] = sp end
   end
   g.spans, g.aid = out, msg.anchorId
   g.stats.spans = #out
@@ -219,6 +228,8 @@ entersAt = function(g, sp, k, d, u, x, y, z, groundAt, px, py)
   return lz ~= nil and z >= lz - M.LEVEL_M and z <= lz + M.LEVEL_M + M.LEVEL_UP_M
 end
 
+M.MOUTH_M = 80              -- m from a tunnel's end its open ground is looked for
+M.UNDER_M = 3               -- m under the block's ground: the car is in the tunnel
 M.SCAN_M = 2                -- m between the span's points looked at for a drop
 M.PIECE_M = 64              -- m: a span's segments cut into pieces at most this long for the tile grid's walk
 
@@ -251,7 +262,12 @@ M._cellsAlong = cellsAlong
 -- tile is missing, the block's ground at its entry, every SCAN_M and at its exit, DROP_M or more under the deck's level
 -- there (or either unknown). Codex review rounds 4 / 5: the path's 8 m samples skipped an 8 m bridge, and 32 m probes a
 -- missing tile's corner clipped between two ready ones. { u, x, y, key, level } or nil.
-scanSpan = function(sp, dir, a, b, grid, groundAt)
+-- A tunnel (sp.tunnel): under (the car is in it): a missing tile is a gap; else where openAt(x, y, ground) says so.
+scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under)
+  if sp.tunnel and not under then
+    if not openAt then return nil end
+    if dir > 0 then b = min(b, M.MOUTH_M) else b = max(b, sp.len - M.MOUTH_M) end
+  end
   if (b - a) * dir < 0 then return nil end
   -- the stretch's points: its ends and the span's points between them, pieces at most PIECE_M long
   local us = { a }
@@ -273,7 +289,10 @@ scanSpan = function(sp, dir, a, b, grid, groundAt)
       local qx, qy = pointAt(sp, u)
       local lz = levelAt(sp, u, groundAt)
       local gz = lz and groundAt(qx, qy)
-      if not (lz and gz) or gz < lz - M.DROP_M then
+      local gap
+      if not sp.tunnel then gap = not (lz and gz) or gz < lz - M.DROP_M
+      else gap = under or (gz ~= nil and openAt(qx, qy, gz)) end
+      if gap then
         found = { u = u, x = qx, y = qy, key = key, level = lz }
         return true
       end
@@ -355,6 +374,8 @@ function M.look(g, inp)
   -- abutment's height decides: Codex review 2026-11-15, a road under a bridge once taken far off kept for good)
   local riding, onPath, best = {}, {}, nil
   local groundAt, grid = inp.groundAt, inp.grid or M.pointGrid(inp.deckAt)
+  local gcar = groundAt(x, y)
+  local under = gcar ~= nil and z < gcar - M.UNDER_M
   -- where the path drives onto span sp: its sample kin, direction, along-span m there; nil if it does not
   local function enter(sp)
     for k = 1, n do
@@ -403,7 +424,7 @@ function M.look(g, inp)
       local a = (kin > 1 and fromEnd <= M.END_M) and (dir > 0 and 0 or sp.len) or uin
       local rem = max(0, L - (kin - 1) * step)
       local b = dir > 0 and min(sp.len, uin + rem) or max(0, uin - rem)
-      local gap = scanSpan(sp, dir, a, b, grid, groundAt)
+      local gap = scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, under and e.kin == 1)
       if gap then
         local sd = max(0, (kin - 1) * step + (gap.u - uin) * dir)
         if not best or sd < best.d then
@@ -498,6 +519,7 @@ function M.fell(g, inp)
   if not ep.confirmed then return nil end           -- (never on the span at its level: only predicted)
   if inp.clock - (g.lastRescue or -math.huge) < M.RESCUE_GAP_S then return nil end
   local sp = ep.span
+  if sp.tunnel then return nil end
   if not inBox(sp.box, inp.x, inp.y, M.LAT_M + 4) then return nil end
   local dist, u, sx, sy = nearest(sp, inp.x, inp.y)
   if dist > M.LAT_M + 4 then return nil end
@@ -585,7 +607,7 @@ function M._diagLook(g, clock, pl, ctx)
   for i = 1, #spans do
     local sp = spans[i]
     local a, b = sp.z0, sp.z1
-    if a and b and g.riding[sp.id] and g.released[sp.id] == nil and inBox(sp.box, x, y, M.LAT_M) then
+    if a and b and not sp.tunnel and g.riding[sp.id] and g.released[sp.id] == nil and inBox(sp.box, x, y, M.LAT_M) then
       local dist, u = nearest(sp, x, y)
       if dist <= M.LAT_M then
         local rel = z - (a + (b - a) * (sp.len > 1e-6 and min(1, max(0, u / sp.len)) or 0))
@@ -643,7 +665,7 @@ function M.update(g, ctx)
   if clock >= g.nextLook then
     g.nextLook = clock + M.LOOK_S
     M.look(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = pl.vx or 0, vy = pl.vy or 0, vehId = pl.vehicleId,
-      grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt })
+      grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt })
     if M.DIAG then pcall(M._diagLook, g, clock, pl, ctx) end
   end
   -- (nothing ahead and no gap just passed: no engine call at all)

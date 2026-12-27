@@ -3093,6 +3093,13 @@ M._deckCtx = {
     if type(h) ~= 'number' or h ~= h then return nil end
     return h
   end,
+  -- is the block's ground open there (a tunnel's mouth: a hole)? Asked only where no road tile is in
+  openAt = function(x, y, gz)
+    local ray = rawget(_G, 'castRayStatic')
+    if not ray then return false end
+    local d = ray(vec3(x, y, gz + 2), vec3(0, 0, -1), 6)
+    return type(d) ~= 'number' or d >= 6
+  end,
   hold = require('beamngEarth/simhold'),
 }
 function M._deckGuardStep(dtReal, dtSim)

@@ -60,6 +60,14 @@ class CellPiecesTest(unittest.TestCase):
         self.assertAlmostEqual(float(xy[-1][0]), 500.0, delta=1.0)
         self.assertLess(float(np.max(np.abs(xy[:, 1]))), 1.0)
 
+    def test_tunnels_asked_for_by_kind(self):
+        f = features([[(0, 0), (1000, 0)], [(0, 150), (200, 150)]], ["primary", "primary"],
+                     flags=[(0, "is_tunnel", 0.4, 0.5), (1, "is_tunnel")], subtypes=["road", "rail"])
+        self.assertEqual(deckspans.cell_pieces(f, FRAME), [])
+        got = deckspans.cell_pieces(f, FRAME, "tunnel")
+        self.assertEqual([fid for fid, _xy in got], ["id000"])
+        self.assertAlmostEqual(float(got[0][1][0][0]), 400.0, delta=1.0)
+
     def test_a_level_rule_alone_is_a_bridge(self):
         f = features([[(0, 0), (300, 0)]], ["secondary"], levels=[(0, 1.0, 0.2, 0.6)])
         got = deckspans.cell_pieces(f, FRAME)
@@ -129,6 +137,14 @@ class SpansTest(unittest.TestCase):
         self.assertTrue(s.due(2, 10.0, 0.0))        # (another anchor)
         self.assertIsNotNone(s.make(2, FRAME, 10.0, 0.0))
         self.assertGreater(md.reads, reads)         # (read again in the new anchor's world)
+
+    def test_tunnels_beside_the_bridges(self):
+        f = features([[(0, 0), (1000, 0)]], ["primary"], flags=[(0, "is_bridge", 0.4, 0.5), (0, "is_tunnel", 0.6, 0.8)])
+        s = deckspans.Spans(FakeMapdata(f))
+        m = s.make(1, FRAME, 0.0, 0.0)
+        self.assertEqual((len(m["spans"]), len(m["tunnels"]), m["tunnelAbut"]), (1, 1, [3]))
+        self.assertAlmostEqual(m["tunnels"][0][0], 600.0, delta=1.0)
+        self.assertIsNone(s.make(1, FRAME, 10.0, 0.0))
 
     def test_no_map_data_never_due(self):
         self.assertFalse(deckspans.Spans(None).due(1, 0.0, 0.0))

@@ -56,6 +56,51 @@ do
   T.check(look(g, w, 120, 0, 10.5, 30, 0, 0.25) == nil and G.waitKeys(g) == nil, 'the tile came: no gap')
 end
 
+-- tunnels: a tunnel along y = 0 from x = 300 to x = 900, its mouth (open ground) from 298 to 330; the block's ground 10 m
+-- before it, a hill over it; the road tiles from 296 on missing unless `ready`
+do
+  local function tun(open)
+    local w = { ready = false }
+    w.deckAt = function(x) if w.ready or x < 296 or (w.till and x < w.till) then return 'ready' end return 'missing', 'g17_7_7' end
+    w.groundAt = function(x) if x > 330 and x < 870 then return 30 end return 10 end
+    w.rays = 0
+    w.openAt = function(x) w.rays = w.rays + 1; return open and ((x >= 298 and x <= 330) or (x >= 870 and x <= 902)) end
+    return w
+  end
+  local function tguard()
+    local g = G.new()
+    G.onSpans(g, { anchorId = 1, spans = {}, abut = {}, tunnels = { { 300, 0, 600, 0, 900, 0 } }, tunnelAbut = { 3 } }, 1)
+    return g
+  end
+  local function tl(g, w, x, z, vx, clock)
+    return G.look(g, { clock = clock or 0, x = x, y = 0, z = z, vx = vx, vy = 0, deckAt = w.deckAt, groundAt = w.groundAt,
+      openAt = w.openAt, vehId = 1 })
+  end
+  local w, g = tun(true), tguard()
+  T.check(#g.spans == 1 and g.spans[1].tunnel, 'a tunnel from the message')
+  local d = tl(g, w, 120, 10.5, 30)
+  T.check(d and d.d >= 175 and d.d <= 185 and d.key == 'g17_7_7', 'an open mouth, its tile missing: a gap at the mouth')
+  T.check(G.waitKeys(g) and G.waitKeys(g)[1] == 'g17_7_7', 'its tile asked for first')
+  w.ready = true
+  T.check(tl(g, w, 120, 10.5, 30, 0.25) == nil, 'the tube is there: driven on')
+  w, g = tun(false), tguard()
+  T.check(tl(g, w, 120, 10.5, 30) == nil and w.rays > 0 and w.rays < 60, 'a tunnel with ground at its mouth: driven on')
+  w = tun(true); w.openAt = nil
+  T.check(tl(tguard(), w, 120, 10.5, 30) == nil, 'no ray in this game: as before')
+  T.check(tl(tguard(), tun(true), 120, 10.5, -30) == nil, 'driving away from it: none')
+  -- over the hill on another road along it
+  T.check(tl(tguard(), tun(true), 500, 30.5, 30) == nil, 'on the ground over the tunnel: none')
+  -- in the tube, deep under the ends' line: the next tile missing is a gap; never a rescue by height
+  w, g = tun(true), tguard()
+  w.till = 520
+  tl(g, w, 299, 10.5, 30, 0)
+  d = tl(g, w, 400, -15, 30, 0.25)
+  T.check(d and d.x >= 518 and d.x <= 524, 'in the tube, the next piece missing: a gap there: ' .. tostring(d and d.x))
+  g.ep.safe, g.ep.confirmed = { 290, 0, 10.5, 0 }, true
+  T.check(G.fell(g, { clock = 0.3, x = 400, y = 0, z = -15, vx = 30, vy = 0, groundAt = w.groundAt, vehId = 1 }) == nil,
+    'a car deep in its tube is not set back')
+end
+
 -- nothing to guard
 do
   local w = world({ deckGround = 9 })
