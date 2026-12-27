@@ -2493,7 +2493,8 @@ local function updateDropHold(dt)
   -- (the road tiles round the car still coming in, fewer missing: hold on, drophold.NEAR_CAP_S at most)
   local missing = (net.isConnected() and roads.missingAround) and roads.missingAround(st.anchorId, h.x, h.y,
     drophold.NEAR_M) or nil
-  if st.clock - (h.saidAt or h.t0 or st.clock) > 10 then
+  h.t0 = h.t0 or st.clock               -- (drophold.step sets it too, but only further down, and clears it with the hold)
+  if st.clock - (h.saidAt or h.t0) > 10 then
     h.saidAt = st.clock
     log('I', 'beamngEarth', string.format('drop hold: %.0f s, waiting for: %s (block %s, request out %s, road tiles missing %s)',
       st.clock - h.t0, not (box and drophold.inside(box, h.x, h.y, drophold.EDGE_MARGIN)) and 'the ground block'

@@ -67,6 +67,7 @@ function M.observe(h, x, y, z, speed, dt, anchorId, box, busy, nearReady)
   -- dropped onto the block (up to its edge): its ground is there, and the bridges and buildings too unless nearReady says
   if inside(box, x, y, 0) and (not nearReady or nearReady(x, y)) then return nil end
   h.active, h.x, h.y, h.z, h.since, h.settle, h.nearSince, h.base, h.t0 = true, x, y, z, nil, nil, nil, nil, nil
+  h.blind, h.saidAt = nil, nil         -- (core.lua's, of this hold)
   h.fewest, h.progressAt = nil, nil
   return 'start'
 end
