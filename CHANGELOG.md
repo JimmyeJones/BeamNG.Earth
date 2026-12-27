@@ -38,6 +38,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- No more knock where a road goes onto a bridge whose heights are not measured: the bridge now begins at the slope the road arrives with and bends gently to its own (the approaches of I-695 at the Key Bridge, I-581 in Roanoke).
 - A road no longer ends above or below the bridge it leads to when the measured heights of a place arrive while you are already driving there. The ground and the bridge could be built from different heights, a step of 1.6 m hit at motorway speed (I-64 in Hampton Roads). A place now keeps the heights it started with until the server is started again; the measured ones are prepared meanwhile and used from the next start.
 - On a first visit, the road up to a bridge could already be at its exact height while the bridge itself was still about 2 m too high, and the car drove in under it. Such a bridge is now built again at once, kept ready until the road under it arrives, and shown together with it even while you drive up to it.
 - A bridge that is built again while you drive up to it (its exact heights arrived, say) stays solid the whole time: the old deck is taken away only in the moment the new one can carry the car. Before, a car could fall through a bridge it could see.
