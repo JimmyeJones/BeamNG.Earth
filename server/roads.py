@@ -22264,6 +22264,7 @@ class GeoTracker:
             self.shorts = {}            # (a new anchor: new inputs, its short tiles' waits from SHORT_RETRY_S again)
             self.short_due = {}
             self.ground_held = {}
+            self.ground_built = {}      # (gx, gy) in ground_held -> (its own ground, send()): _keep_ground
             if "ident" in self.__dict__:
                 self.ident = {}
             self.need = {}
@@ -22364,11 +22365,12 @@ class GeoTracker:
         self.retry[k] = self.short_due[k] = 0.0
         return True
 
-    def _keep_ground(self, key, off, short=False, seen=None):
+    def _keep_ground(self, key, off, short=False, seen=None, again=None):
         """Tile key, short in the game, was built again for a ground off m from the block the game has (or its decks lie
         off m from where its neighbours' go on): the one there stays, on the ground it was made for. Whole now, it is
         not built again until the ground under it is another (ground_changed; seen: Server.tile_ground when it was
-        measured) or the player has left it; short again (its skin's inputs, say), after a short one's wait."""
+        measured) or the player has left it; short again (its skin's inputs, say), after a short one's wait.
+        again: (its own ground, send(): this very build to the game), when only the ground kept it back."""
         self.redo.add(key)
         self.reskinning.add(key)
         self.skins.discard(key)
@@ -22379,6 +22381,10 @@ class GeoTracker:
             wait = short_retry_s(n)
         else:
             self.__dict__.setdefault("ground_held", {})[key] = seen
+            held = self.__dict__.setdefault("ground_built", {})
+            held.pop(key, None)
+            if again is not None:
+                held[key] = again
         self.retry[key] = self.__dict__.setdefault("short_due", {})[key] = time.monotonic() + wait
         if short:
             return
@@ -22460,6 +22466,15 @@ class GeoTracker:
                     continue
             del held[k]
             self.end_short_wait(aid, k)
+            # (the build kept back is for this very ground: it goes now. Made again it came 5-6 s after the ground, the
+            # deck shown 2 m over the road that led to it meanwhile; I-64 at Hampton Roads, 2026-12-27, bug 168)
+            own, send = self.__dict__.get("ground_built", {}).pop(k, None) or (None, None)
+            if own is None or g is None or own.shape != g.shape or k in self.building:
+                continue
+            on = np.isfinite(g)
+            if on.any() and np.abs(own - g)[on].max() <= GROUND_FIT_M:
+                log.info("road geotile %s: the ground its whole build is for is there: sent", k)
+                send()
 
     def _forget_left_shorts(self, now):
         """The short-build state (shorts, short_due) of a tile left without a drop: the native scheduler drops only sent
@@ -22551,6 +22566,7 @@ class GeoTracker:
         self.redo.discard(k)
         self.info.pop(k, None)
         self.__dict__.get("ground_held", {}).pop(k, None)
+        self.__dict__.get("ground_built", {}).pop(k, None)
         self.shown.pop(k, None)
         self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
         # (its short builds in a row go with it: a later visit's first short build waits SHORT_RETRY_S, not the
@@ -22641,9 +22657,16 @@ class GeoTracker:
             self.__dict__.get("ground_held", {}).pop(key, None)
         if (res.get("ground_off", 0.0) > GROUND_FIT_M and aid == self.aid and key in self.sent and self.swap is None
                 and not mends):
+            again = None
+            if res.get("ground_own") is not None and res.get("edges_off", math.inf) <= GROUND_FIT_M:
+                def send():
+                    res["ground_off"] = 0.0
+                    self._built(conn, aid, key, fut, content, skin, make, gen, epoch)
+                again = res["ground_own"], send
             self._keep_ground(key, res["ground_off"], bool(
                 res.get("exact_short") or any((res[w][i] or {}).get("complete") is False
-                                              for w, i in (("content", 2), ("skin", 1)) if res.get(w) is not None)), res.get("ground_seen"))
+                                              for w, i in (("content", 2), ("skin", 1)) if res.get(w) is not None)),
+                              res.get("ground_seen"), again)
             if hasattr(s, "tile_ground"):       # (the block may have changed while this one was built)
                 self.ground_changed(aid, functools.partial(s.tile_ground, aid))
             return

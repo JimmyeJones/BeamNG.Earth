@@ -3774,7 +3774,8 @@ class Server:
                 late.note(gx, gy)
         if res is not None and "ground_off" in res:     # (does it go on from its neighbours' decks as they are shown?)
             had = getattr(anchor, "deck_edges", {}).get((gx, gy))
-            res["ground_off"] = max(res["ground_off"], blockworker.edges_off(had, res["deck_edges"]))
+            res["edges_off"] = blockworker.edges_off(had, res["deck_edges"])
+            res["ground_off"] = max(res["ground_off"], res["edges_off"])
             res["ground_seen"] = seen if fit else None
         if res is not None:
             short = (res.get("exact_short") or (res.get("content") and (res["content"][2] or {}).get("complete") is False) or

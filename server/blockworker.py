@@ -3416,6 +3416,35 @@ def ground_off(aid, lat, lon, zoom, gx, gy, q, blocks, out_dir):
         return math.inf
 
 
+def ground_own(aid, lat, lon, zoom, gx, gy, q):
+    """The ground geotile (gx, gy) is built for here, on the blocks' lattice under it and GROUND_FIT_PAD_M round it (the
+    shape of Server.tile_ground: held against the next block's there); None when it cannot be told."""
+    import geotiles
+    import heightmap
+    import revisit
+    s = heightmap.SQUARE
+    xy = np.asarray(geotiles.quad(geodesy.EnuFrame(lat, lon), gx, gy), np.float64)
+    a = np.floor((xy.min(0) - GROUND_FIT_PAD_M) / s).astype(int)
+    b = np.ceil((xy.max(0) + GROUND_FIT_PAD_M) / s).astype(int)
+    try:
+        with revisit.scope() as reads:
+            xs, ys = heightmap.lattice_coords(int(a[0]), int(b[0] - a[0]) + 1), heightmap.lattice_coords(
+                int(a[1]), int(b[1] - a[1]) + 1)
+            box = (float(xs[0]), float(ys[0]), float(xs[-1]), float(ys[-1]))
+            frame, drawn, cell_fn, pre, tunnels = _anchor_drawn(aid, lat, lon, zoom, box)
+            seat = _seat_for(frame, cell_fn, tunnels, pre.elev, box, q)
+            X, Y = np.meshgrid(xs, ys)
+            la, lo, _ = frame.enu_to_geodetic(X.ravel(), Y.ravel(), 0.0)
+            u = np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(drawn(la, lo), np.float64))[2],
+                           np.float64).reshape(X.shape).copy()
+            if seat is not None:
+                u = seat.apply_grid(u, int(a[0]), int(a[1]), box)
+        return u if reads.inputs_complete and np.isfinite(u).all() else None
+    except (OSError, ValueError, KeyError) as e:
+        log.info("road geotile %d_%d: its own ground cannot be read (%s: %s)", gx, gy, type(e).__name__, e)
+        return None
+
+
 def _met_bridges(bridges, tile, cells, meet):
     """deckmeet.view_of for geotile tile (its own frame), meet: [(lat, lon, h)]. The decks as they are where it fails."""
     import deckmeet
@@ -4700,6 +4729,9 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
             out["deck_edges"] = deck_edges(aid, lat, lon, zoom, gx, gy, out.get("deck_meets"))     # (where a neighbour goes on from it)
         if fit:                         # (short again or whole: its plans may be whole before its skin is)
             out["ground_off"] = ground_off(aid, lat, lon, zoom, gx, gy, q, fit, os.path.abspath(out_dir))
+            import roads
+            if out["ground_off"] > roads.GROUND_FIT_M:      # (kept until a block has this ground: GeoTracker._keep_ground)
+                out["ground_own"] = ground_own(aid, lat, lon, zoom, gx, gy, q)
         out["time"]["fit_cpu"] = time.process_time() - c3
         return out
     finally:
