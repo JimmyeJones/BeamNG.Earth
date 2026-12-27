@@ -114,12 +114,14 @@ class HpmsTest(unittest.TestCase):
     def test_an_outage_costs_three_tries(self):
         s = self.src([], netfetch.FetchFailed("503"))
         f = lambda: roads([ll((0, 0), (300, 0))])
-        self.assertFalse(hpms.apply(s, f(), {}))
-        self.assertFalse(hpms.apply(s, f(), {}))
+        self.assertEqual(s.identity(), hpms.VERSION)
+        for _ in range(3):
+            self.assertFalse(hpms.apply(s, f(), {}))            # (found down by the third: made again)
         for _ in range(3):
             with revisit.scope() as b:
-                self.assertTrue(hpms.apply(s, f(), {}))         # (down: the map alone, kept for DOWN_S)
-            self.assertAlmostEqual(b.until, time.time() + hpms.DOWN_S, delta=30)
+                self.assertTrue(hpms.apply(s, f(), {}))         # (down: the map alone, whole under keys of its own)
+            self.assertTrue(b.complete, "what is made of it is kept")
+        self.assertNotEqual(s.identity(), hpms.VERSION)
         self.assertEqual(len(s.fetcher.urls), 3)
         other = self.src([])                                    # (another process: does not ask)
         self.assertTrue(other.down())
@@ -129,10 +131,48 @@ class HpmsTest(unittest.TestCase):
         self.assertEqual(other.fetcher.urls, [])
         os.remove(os.path.join(s.root, hpms.DOWN_FILE))
         s._looked = -1e9
+        out = s.identity()
         s.fetcher.err, s.fetcher.rows = None, [row(ll((-50, 0), (350, 0)), 4)]
         g = f()
         self.assertTrue(hpms.apply(s, g, {}))
+        self.assertNotIn("osm_lanes", g.attrs, "one process's roads: all made alike, back or not")
+        self.assertEqual((s.identity(), len(s.fetcher.urls)), (out, 3))
+        new = self.src([row(ll((-50, 0), (350, 0)), 4)])        # (the next start)
+        g = f()
+        self.assertTrue(hpms.apply(new, g, {}))
         self.assertEqual(g.attrs["osm_lanes"].tolist(), [4.0])
+        self.assertEqual(new.identity(), hpms.VERSION, "none of the outage's items is read")
+
+    def test_one_run_settles_an_outage_once(self):
+        with tempfile.TemporaryDirectory() as run:
+            a, b, late = (self.src([]) for _ in range(3))
+            a.session = b.session = late.session = run
+            self.assertEqual(b.identity(), hpms.VERSION)
+            a._say_down()
+            out = a.identity()
+            self.assertNotEqual(out, hpms.VERSION)
+            open(os.path.join(a.root, "12_1_1.bin"), "wb").close()      # (a block that came between)
+            b._out_looked = -1e9
+            self.assertEqual(b.identity(), out)
+            os.remove(os.path.join(a.root, hpms.DOWN_FILE))             # (the service is back)
+            self.assertEqual(late.identity(), out, "a worker started later makes them alike")
+            self.assertEqual(os.listdir(run), [hpms.OUT_FILE])
+            self.assertEqual(self.src([]).identity(), hpms.VERSION, "another run")
+
+    def test_an_outage_uses_the_blocks_on_the_disk(self):
+        line = ll((-50, 0), (350, 0))
+        self.assertTrue(hpms.apply(self.src([row(line, 4)]), roads([ll((0, 0), (300, 0))]), {}))
+        s = self.src([], netfetch.FetchFailed("503"))
+        s._say_down()
+        g = roads([ll((0, 0), (300, 0))])
+        with revisit.scope() as b:
+            self.assertTrue(hpms.apply(s, g, {}))
+        self.assertTrue(b.complete)
+        self.assertEqual(g.attrs["osm_lanes"].tolist(), [4.0])
+        bare = self.src([])
+        bare.root = os.path.join(bare.root, "empty")
+        bare._say_down()
+        self.assertNotEqual(bare.identity(), s.identity(), "other blocks, other keys")
 
     def test_one_asks_after_an_outage(self):
         line = ll((-50, 0), (350, 0))
@@ -178,8 +218,9 @@ class HpmsTest(unittest.TestCase):
         for s in several:
             s._looked = -1e9
             self.assertFalse(s.down(), "back for all of them")
-            self.assertEqual(len(s.tile(key).seg), 1)
-        self.assertEqual(asked(), 2, "the probe's block is kept")
+            self.assertIsNone(s.tile(key), "a process that found it out makes its roads alike to its end")
+        self.assertEqual(asked(), 2)
+        self.assertEqual(len(self.src([]).tile(key).seg), 1, "the next start reads the probe's block")
 
     def test_an_old_outage_is_forgotten(self):
         s = self.src([])

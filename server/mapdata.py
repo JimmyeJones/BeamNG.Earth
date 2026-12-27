@@ -695,7 +695,9 @@ class MapData:
         import germanroads              # (Germany's surveyed road widths, lanes and surfaces, fetched on demand)
         germanroads.configure(cache_dir, self.fetcher)
         import hpms                     # (US lane counts and limits where the map has none, joined with the OSM tags)
-        self.hpms = hpms.Source(self.raw_dir, self.fetcher) if hpms.ON and self.fetcher is not None else None
+        import pagesdata
+        self.hpms = (hpms.Source(self.raw_dir, self.fetcher, pagesdata.session_dir(self.cache_dir))
+                     if hpms.ON and self.fetcher is not None else None)
         import roadz                    # (real road / deck / tunnel heights where a source has them: BNE_ROADZ)
         roadz.install(cache_dir, self.fetcher, self)
         self.lane_tags = railtags.LaneTags(cache_dir, self.fetcher) if railtags.LANES_ON else None   # (markings.py)
@@ -841,7 +843,7 @@ class MapData:
         # (the OSM road tags' build the decode joins: every roads layer, an empty file's too, gets the join's columns)
         vers["osm_tags"] = self.osm_tags_build()
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
-                    roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON, hpms.ON and hpms.VERSION, roadjogs.ON]
+                    roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON, hpms.identity(self), roadjogs.ON]
         try:
             return roadlayercache.key(revisit.code_key(), stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
                                       switches, vers["osm_tags"]), vers
@@ -1136,7 +1138,7 @@ class MapData:
         if levelways.ON:
             v["levelways"] = levelways.VERSION
         import hpms
-        v["hpms"] = hpms.ON and hpms.VERSION    # (the US lane counts)
+        v["hpms"] = hpms.identity(self)             # (the US lane counts; an outage's are keyed apart)
         if lotfill.KEEP:                        # (the filler roads across parking lots kept: keyed only then)
             v["lot_fill"] = True
         if not roadjogs.ON:                     # (the jogs at driveways kept: the same)
@@ -2164,6 +2166,8 @@ class MapData:
         wc = None           # (the builder's witness context of a roads decode, joinwit: closed below or on a raise)
         try:
             t0 = time.perf_counter()
+            import hpms
+            lanes0 = hpms.identity(self) if layer == "roads" else None
             read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
             st0 = self.layer_stamp(key, layer) if layer in STAMPED_LAYERS else None
             arrays, hit = self.layer_arrays(key, layer, kind)
@@ -2205,7 +2209,6 @@ class MapData:
                     self._rails(key, layer, f, **({"built": vers["rail_tags"]} if "rail_tags" in vers else {}))
                     self._lanes(key, layer, f, **({"built": vers["lane_tags"]} if "lane_tags" in vers else {}))
                     if layer == "roads" and hpms_lanes:     # (the map's own lane tags win over the US inventory's)
-                        import hpms
                         hpms.yield_to(f, hpms_lanes)
                 if made and layer == "roads":
                     f = levelways.promote(f, frame)         # (a street mapped as a footway over a level crossing: a road)
@@ -2213,7 +2216,8 @@ class MapData:
                     # lanesections.py, from PR #880)
                     ctx, bad = [], []
                     f = self._lane_sections(key, layer, kind, frame, f, ctx, bad)
-                    osm_ok = osm_ok and not bad
+                    # (an outage of the lane counts found meanwhile: its key was taken before, never stored under it)
+                    osm_ok = osm_ok and not bad and hpms.identity(self) == lanes0
                     f = roadjogs.apply(f, frame, _key(key).bounds())    # (no jogs at driveways: roadjogs.py)
                     f = roadsmooth.smooth(f, frame)         # (bends as arcs, not corners: roadsmooth.py)
                     f.__dict__["_bnge_ctx"] = tuple(ctx)    # (tq557 D3 S4: the lane-section context read, for the archive)

@@ -89,6 +89,72 @@ class AbandonOldTest(unittest.TestCase):
         self.assertEqual(s.abandoned, set())
 
 
+class StillHereTest(unittest.TestCase):
+    """The player drives on in the old place while the teleport is prepared: the ground they need there is built (a car
+    at 144 mph was held at a road tile refused for two minutes, I-695 2026-12-27)."""
+
+    def server(self, d, active=9):
+        B = lambda x, y: SimpleNamespace(cx=x, cy=y)       # noqa: E731
+        c = conn(active, (0.0, 0.0), (60.0, 0.0), block=B(-1024.0, -512.0), pending_block=B(-1152.0, -640.0))
+        return SimpleNamespace(abandoned={9}, connections=[c], out_dir=d, layout=SimpleNamespace(block=1024))
+
+    def test_only_the_block_under_and_ahead_is_needed(self):
+        s = self.server("")
+        need = lambda x, y, a=9: earthd.Server.needed_here(s, a, x, y)      # noqa: E731
+        self.assertTrue(need(-1152.0, -640.0), "the one asked for")
+        self.assertTrue(need(-1024.0, -512.0), "the one under the car")
+        self.assertFalse(need(-1280.0, -896.0))
+        self.assertFalse(need(-1152.0, -640.0, 10), "another place's block of the same numbers")
+
+    def test_a_needed_block_is_built_and_others_are_not(self):
+        s = self.server("")
+        s.anchor_q = lambda _a: (_ for _ in ()).throw(KeyError("building"))    # (past the give-up: the build begins)
+        a = SimpleNamespace(id=9)
+        with self.assertRaises(KeyError):
+            earthd.Server.make_heightmap(s, a, -1152.0, -640.0, None)
+        with self.assertRaises(pools.Abandoned):
+            earthd.Server.make_heightmap(s, a, -1280.0, -896.0, None)
+        with self.assertRaises(pools.Abandoned):
+            earthd.Server.make_heightmap(s, a, -1152.0, -640.0, None, earthd.LANE_PREFETCH)
+        s.connections[0].active = 13        # (arrived in the new place)
+        with self.assertRaises(pools.Abandoned):
+            earthd.Server.make_heightmap(s, a, -1152.0, -640.0, None)
+
+    def test_near_road_tiles_are_needed(self):
+        import geodesy
+        import geotiles
+        s = self.server("")
+        s.anchors = {9: SimpleNamespace(frame=geodesy.EnuFrame(39.24, -76.49))}
+        gx, gy = 37682, 49982
+        x, y, _ = s.anchors[9].frame.geodetic_to_enu(*geotiles.centre(gx, gy), 0.0)
+        s.connections[0].focus = (float(x) + 500.0, float(y))
+        self.assertTrue(earthd.Server.needed_geo(s, 9, gx, gy))
+        self.assertFalse(earthd.Server.needed_geo(s, 9, gx + 40, gy))
+        s.connections[0].active = 13
+        self.assertFalse(earthd.Server.needed_geo(s, 9, gx, gy))
+
+    def test_the_worker_goes_on_until_the_player_has_left(self):
+        import pickle
+        import tempfile
+        import blockworker
+        import xproc
+        with tempfile.TemporaryDirectory() as d:
+            def look(*_a):
+                with blockworker._abandon_check(d, 9):
+                    return xproc._cancelled()
+            still = blockworker.StillHere(look)
+            s = self.server(d)
+            earthd.Server.write_abandoned(s)
+            self.assertTrue(look(), "the place's other work stops")
+            self.assertFalse(still(), "what the player needs goes on")
+            self.assertTrue(look(), "the mark ends with its job")
+            s.connections[0].active = 13
+            earthd.Server.write_abandoned(s)
+            os.utime(os.path.join(d, blockworker.ABANDONED_FILE), ns=(1, 1))
+            self.assertTrue(still(), "the player has left: it stops too")
+        self.assertIs(pickle.loads(pickle.dumps(blockworker.StillHere(blockworker.build))).fn, blockworker.build)
+
+
 class RunningJobGivesUpTest(unittest.TestCase):
     """A running block or road tile of an abandoned anchor gives up at its next road-plan wait or stage."""
 

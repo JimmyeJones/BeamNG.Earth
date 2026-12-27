@@ -458,6 +458,7 @@ PROVISIONAL_BASE_WAIT_S = 0.3
 # "use this to improve loading during driving as well"): a spot this far from every player on its anchor and behind
 # each (against their velocity), or LEFT_FAR_M from all of them whatever the way. The mod drops road tiles past
 # roads.DROP_M (960 m) anyway.
+NEEDED_GEO_M = 1200.0           # m: the road tiles this near a player whose teleport is being prepared are still built
 LEFT_BEHIND_M = 2000.0
 LEFT_FAR_M = 8000.0
 LEFT_MIN_V = 3.0                # m/s: slower, "behind" means nothing (only LEFT_FAR_M counts)
@@ -3655,7 +3656,8 @@ class Server:
         rebases), anchor aid's skin and exact variants. Its gas station pads kept for the ground's painters. None
         when the anchor is gone. Worker threads (roads.GeoTracker)."""
         anchor = self.anchors.get(aid)
-        if anchor is None or self.mapdata is None or self.road_pool is None or Server.is_abandoned(self, aid):
+        left = lambda: Server.is_abandoned(self, aid) and not Server.needed_geo(self, aid, gx, gy)      # noqa: E731
+        if anchor is None or self.mapdata is None or self.road_pool is None or left():
             return None
         # (an anchor shown from an older version: that version's content and skin, or nothing yet (None: asked again),
         # never the current one's beside it: Connection.stale_run)
@@ -3681,6 +3683,8 @@ class Server:
             pool = Server.late_finish(self, gx, gy, pool)
         if pool is not None:
             job = functools.partial(blockworker.retry_live, job)
+        elif Server.needed_geo(self, aid, gx, gy):
+            job = blockworker.StillHere(job)    # (goes on through the wait for a teleport)
         pool = pool or self.road_pool
         again = pool is self.road_pool and (gx, gy) in pending     # (a short tile's rebuild: late_idle)
         try:
@@ -3701,7 +3705,7 @@ class Server:
             fut.add_done_callback(lambda _f: Server.late_finished(self, anchor, (gx, gy)))
         t0, waited = time.perf_counter(), []
         try:
-            res = poolsmod.result_running(fut, ROAD_TILE_TIMEOUT_S, waited, abandon=lambda: Server.is_abandoned(self, aid)
+            res = poolsmod.result_running(fut, ROAD_TILE_TIMEOUT_S, waited, abandon=lambda: left()
                                           or Server.geo_cancel_queued(self, aid, gx, gy),
                                           pool=pool, what=f"road geotile {gx}_{gy}")
             took = time.perf_counter() - t0
@@ -3718,7 +3722,7 @@ class Server:
                          tm.get("content_cpu", 0.0), tm.get("skin_s", 0.0), tm.get("skin_cpu", 0.0),
                          tm.get("exact_s", 0.0), top)
         except poolsmod.Abandoned:
-            if not Server.is_abandoned(self, aid):
+            if not left():
                 log.info("road geotile %d_%d not built: left behind or no longer wanted", gx, gy)
             return None                         # (a teleport left its anchor, or geo_cancel_queued: not built)
         except concurrent.futures.TimeoutError as e:
@@ -5287,7 +5291,9 @@ class Server:
         tmp = f"{p}.{os.getpid()}-{threading.get_ident()}-{next(_ABANDON_SEQ)}.tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(sorted(int(a) for a in self.abandoned), f)
+                here = {getattr(c, "active", None) for c in list(getattr(self, "connections", ()))}
+                # (-id: nobody is there any more either, blockworker.StillHere's jobs stop too)
+                json.dump(sorted([int(a) for a in self.abandoned] + [-int(a) for a in self.abandoned if a not in here]), f)
             os.replace(tmp, p)
             return True
         except OSError as e:
@@ -5325,6 +5331,24 @@ class Server:
     def is_abandoned(self, aid):
         """Did a teleport leave anchor aid (abandoned: its queued work is not wanted)?"""
         return aid in getattr(self, "abandoned", ())
+
+    def needed_here(self, aid, cx, cy):
+        """Does a player still on anchor aid stand on block (cx, cy), or wait for it (the one they asked for last)? Built
+        though their teleport is being prepared (is_abandoned): they drive on here until the new place is ready."""
+        return any(b is not None and (b.cx, b.cy) == (cx, cy)
+                   for c in list(getattr(self, "connections", ())) if getattr(c, "active", None) == aid
+                   for b in (getattr(c, "block", None), getattr(c, "pending_block", None)))
+
+    def needed_geo(self, aid, gx, gy):
+        """Is road geotile (gx, gy) within NEEDED_GEO_M of a player still on anchor aid (needed_here's roads)?"""
+        frame = getattr(getattr(self, "anchors", {}).get(aid), "frame", None)
+        on = [c.focus for c in list(getattr(self, "connections", ()))
+              if getattr(c, "active", None) == aid and getattr(c, "focus", None) is not None]
+        if frame is None or not on:
+            return False
+        import geotiles
+        x, y, _ = frame.geodetic_to_enu(*geotiles.centre(gx, gy), 0.0)
+        return any(math.hypot(float(x) - f[0], float(y) - f[1]) <= NEEDED_GEO_M for f in on)
 
     def left_behind(self, aid, x, y, margin=0.0):
         """Is (x, y) of anchor aid's frame left behind by every player on it (LEFT_BEHIND_M + margin away and behind
@@ -5465,13 +5489,18 @@ class Server:
         # (a teleport left its place while it waited: is_abandoned; or a prefetched block the car has passed: left_behind,
         # or one its time-to-reach tree no longer leads to: block_unwanted; or a requested one the mod has since
         # replaced by another request and nobody predicts: request_unwanted)
-        gone = lambda: Server.is_abandoned(self, anchor.id) or (     # noqa: E731
+        # (the teleport not there yet, and this the block the player drives onto meanwhile: built, needed_here)
+        here = lambda: (lane == LANE_REQUEST and progress is None       # noqa: E731
+                        and Server.needed_here(self, anchor.id, cx, cy))
+        gone = lambda: (Server.is_abandoned(self, anchor.id) and not here()) or (     # noqa: E731
             lane == LANE_PREFETCH and progress is None and (Server.left_behind(self, anchor.id, cx, cy, half)
                                                             or Server.block_unwanted(self, anchor.id, cx, cy))) or (
             lane == LANE_REQUEST and progress is None and Server.request_unwanted(self, anchor.id, cx, cy))
         if gone():
             if lane == LANE_REQUEST:
-                log.info("terrain %s not built: asked for, then replaced by another request", (anchor.id, cx, cy))
+                log.info("terrain %s not built: %s", (anchor.id, cx, cy),
+                         "a teleport left its place" if Server.is_abandoned(self, anchor.id)
+                         else "asked for, then replaced by another request")
             raise poolsmod.Abandoned()
         q = self.anchor_q(anchor)
         fb, base, kept = anchor.first_base, None, False
@@ -5532,6 +5561,8 @@ class Server:
                     for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
                         if late:
                             job = functools.partial(blockworker.retry_live, job)
+                        elif here():
+                            job = blockworker.StillHere(job)
                         with self.writing_block(key) as names:
                             pfut = self.hm_proc[key] = submit(
                                 job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
@@ -5794,7 +5825,8 @@ class Server:
                     idx = surfacemod.paint_natural(idx, keep["lat"], keep["lon"], land)
             lots = (self.surface.lots(keep["lat"], keep["lon"]) if hasattr(self.surface, "lots") else None)
             if hasattr(self.surface, "aprons"):
-                more, keep["surface_until"], keep["lots_short"] = self.surface.aprons(keep["lat"], keep["lon"])
+                more, keep["surface_until"], keep["lots_short"] = self.surface.aprons(keep["lat"], keep["lon"],
+                    **({"made_only": True} if provisional else {}))
                 lots = list(lots or ()) + more
             if lots:                    # farmland under the carriageways (a field does not cover the asphalt)
                 idx = surfacemod.paint_fields(idx, keep["lat"], keep["lon"], lots)
@@ -9997,7 +10029,8 @@ PADS_REFRESH_MS = 5.0       # the block in use built again with its gas station 
 PADS_SETTLE_S = 3.0         # ... and this long after the last new pad (Connection.pads_refresh)
 NAV_WAIT_S = 30.0           # s an anchor's first AI graph waits at most for the road tiles round the car (nav_may_start)
 TELEPORT_PAUSE_M = 20000.0  # an anchor asked this far from the player is a teleport: the old place's work pauses
-TELEPORT_PAUSE_MAX_S = 120.0  # ... at most this long (the mod may never commit it)
+TELEPORT_PAUSE_MAX_S = 30.0   # ... at most this long (the mod may never commit it; the player drives on meanwhile, with
+#                              no new road asked for: at 120 s the road ended under a car at 144 mph, 2026-12-27)
 BOOST_MOVE_MS = 3.0         # the loading boost ends when the player moves faster than this (m/s) ...
 BOOST_MAX_S = 120.0         # ... or this long after the player last waited for something (Connection.catch_up)
 BOOST_ENDS = ("moving", "timeout", "loaded", "far field done")      # ends not taken while a player waits (load_boost)
@@ -13121,6 +13154,7 @@ class Connection:
         if self.teleport_pending:
             self.teleport_pending = False
             self.wake.set()
+        left = bool(self.__dict__.get("abandoned_from"))
         self.abandoned_from = None          # (committed: the places left stay left)
         if getattr(self, "preparing_aid", None) == aid:
             self.preparing_aid = None
@@ -13168,6 +13202,8 @@ class Connection:
         # anchor's: the mod keeps them loading, placed into the new anchor; not after a resync, old is None)
         self.far.commit(self.active, old is not None)
         self.active = aid
+        if left:                            # (nobody there now: needed_here's jobs of the place stop too)
+            Server.set_abandoned(self.s)
         self._commit_unpin(aid)             # (after `active`: a raise before it left the anchor neither pinned nor active)
         self.desired = {}
         old_grid = self.s.horizon_grids.get(old.id) if old is not None else None
