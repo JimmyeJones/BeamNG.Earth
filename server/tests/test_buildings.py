@@ -2799,6 +2799,42 @@ class BridgePassageTest(unittest.TestCase):
         self.assertEqual(bld._portal_lift(frame, ring, 0.0, 0.0, line, hill, [(floor[0], np.zeros(2), 9.6)]),
                          bld._portal_lift(frame, ring, 0.0, 0.0, line, hill))
 
+    def test_a_portal_building_has_walls_down_to_the_tube_and_the_cut(self):
+        """#118 (2026-12-26): the building over the I-64 tunnel's north mouth floated over the tube and the cut beside it.
+        Its walls go down to the tube's roof along the tube and to the cut's floor beside the road; none across the
+        road at the mouth."""
+        frame = geodesy.EnuFrame(37.0, -76.0)
+
+        def elev(la, lo):
+            e, n, _u = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            e, n = np.asarray(e), np.asarray(n)
+            return np.where((e < 20.0) & (np.abs(n) < 16.0), -5.0, 4.0)
+        tube = (np.array([[0.0, 0.0], [300.0, 0.0]]), 4.0, True)
+        road = (np.array([[-50.0, 0.0], [0.0, 0.0]]), 4.0, False)
+        z0 = -5.0 + bld.OVER_TUNNEL_CLEAR_M
+        wide = np.array([[0.0, -15.0], [40.0, -15.0], [40.0, 15.0], [0.0, 15.0]])
+        walls = bld._portal_skirt(frame, wide, 0.0, 0.0, elev, z0, [tube, road])
+        self.assertTrue(walls)
+        for a, b, zb in walls:
+            p = a + np.linspace(0.0, 1.0, 21)[:, None] * (b - a)
+            self.assertFalse(((np.abs(p[:, 0]) < 0.1) & (np.abs(p[:, 1]) < 5.4)).any())     # (the road stays free)
+            self.assertAlmostEqual(zb, -5.0 - bld.SKIRT_M, places=3)                          # (the cut's floor)
+        self.assertTrue(any(abs(a[1]) > 14.9 and abs(b[1]) > 14.9 for a, b, _ in walls))     # (beside the tube)
+        self.assertTrue(any(abs(a[0]) < 0.1 and abs(b[0]) < 0.1 for a, b, _ in walls))       # (its face beside the road)
+        narrow = np.array([[0.0, -3.0], [40.0, -3.0], [40.0, 3.0], [0.0, 3.0]])
+        walls = bld._portal_skirt(frame, narrow, 0.0, 0.0, elev, z0, [tube, road])
+        self.assertEqual(len(walls), 2)
+        for a, b, zb in walls:
+            self.assertAlmostEqual(abs(a[1]), 3.0)
+            self.assertAlmostEqual(abs(b[1]), 3.0)
+            self.assertAlmostEqual(zb, z0 - bld.TUBE_ROOF_UNDER_M)
+        spec = bld.Spec(ring=narrow, floors=2, floor_h=3.0, height=6.0, roof="flat", roof_mat=bld.ROOF_FLAT,
+                        facade=bld.FACADE, band=bld.BAND_PANEL, shop=False, plain=True, min_h=bld.OVER_TUNNEL_CLEAR_M,
+                        seed=0.5, portal=True, skirt=walls)
+        got = bld.build([(spec, -5.0, 4.0)])
+        P = np.asarray(got[0], float).reshape(-1, 3)
+        self.assertAlmostEqual(P[:, 2].min(), z0 - bld.TUBE_ROOF_UNDER_M, places=3)
+
     def test_the_open_sections_floors_reach_the_portal_buildings(self):
         """(2026-12-23) The first metres of a tunnel are open to the sky, and no floor of the closed tube: three of the
         Chesapeake Bay Bridge-Tunnel's portal buildings stand over them. Their floors are in no list of the ways cut."""

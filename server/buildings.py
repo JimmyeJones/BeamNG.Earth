@@ -919,7 +919,7 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp", "skirt")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -2202,6 +2202,96 @@ def _portal_lift(frame, ring, x0, y0, tunnels_xy, elev, floors=()):
     if floor is not None:
         road = max(road, floor)
     return max(0.0, road + OVER_TUNNEL_CLEAR_M - float(np.nanmin(ground)))
+
+
+PORTAL_SKIRT_ON = True      # a portal building's walls down to its ground beside the road (_portal_skirt)
+PORTAL_SKIRT_STEP_M = 1.0   # m between _portal_skirt's ground samples along a wall
+PORTAL_SKIRT_FREE_M = 1.5   # m past a road's drawn half-width kept free of a portal building's skirt walls
+PORTAL_SKIRT_MIN_M = 1.0    # m: a shorter run of skirt wall left out
+PORTAL_SKIRT_GAP_M = 0.3    # m of ground under a lifted wall drawn as it is
+PORTAL_SKIRT_T_M = 0.3      # m: a skirt wall's thickness (inside the building's outline)
+PORTAL_SKIRT_LOOK = "bne_precast"   # its look: the portal's plain concrete
+PORTAL_SKIRT_ALONG_COS = 0.7    # a wall over a tube this near its line's direction: a side (cos), else across it
+TUBE_ROOF_UNDER_M = 0.7     # m from a portal building's lifted foot down to the tube's roof under it (OVER_TUNNEL_CLEAR_M
+                            # less roadmesh.TUNNEL_H, the vault's top over the floor)
+
+
+def _portal_skirt(frame, ring, x0, y0, elev, z0, lines):
+    """The walls under a building lifted over a tunnel's mouth (tile_buildings' portal lift): [(a, b, z bottom)] in the
+    ring's frame (a wall's bottom: the tube's roof, or SKIRT_M into the ground). lines: [(polyline, drawn half-width, covered)]: over a covered tunnel's tube (its half-width plus
+    PORTAL_SKIRT_FREE_M: the tube's shoulders and walls) a side wall down to the tube's roof (TUBE_ROOF_UNDER_M under
+    z0, the lifted walls' foot), none across it (the mouth's face); over an open road's none (the road stays free); elsewhere down to the ground where that is
+    more than PORTAL_SKIRT_GAP_M under z0 (the cut beside the tube). Runs shorter than PORTAL_SKIRT_MIN_M are left out.
+    (#118, the tester 2026-12-26: the building over the I-64 tunnel's north mouth floated over the tube and the cut
+    on the Hampton Roads north island.)"""
+    ring = np.asarray(ring, np.float64)[:, :2]
+    pts, edge = [], []
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        n = max(2, int(np.ceil(float(dnp.hypot(*(b - a))) / PORTAL_SKIRT_STEP_M)) + 1)
+        t = np.linspace(0.0, 1.0, n)
+        pts.append(a + t[:, None] * (b - a))
+        edge.append(np.full(n, i))
+    p, e = np.concatenate(pts), np.concatenate(edge)
+    road = np.zeros(len(p), bool)
+    tube = np.zeros(len(p), bool)
+    across = np.zeros(len(p), bool)     # (a wall across the tube: its mouth's face, no lip under the lifted floor)
+    ed = np.concatenate([np.repeat([ring[(i + 1) % len(ring)] - ring[i]], len(q), 0) for i, q in enumerate(pts)])
+    ed /= np.maximum(dnp.hypot(*ed.T), 1e-9)[:, None]
+    for ln, half, covered in lines:
+        ln = np.asarray(ln, np.float64)[:, :2]
+        if len(ln) >= 2:
+            near = _seg_dist(p, ln)[0] <= float(half) + PORTAL_SKIRT_FREE_M
+            if covered:
+                tube |= near
+                if near.any():
+                    a_, v_ = ln[:-1], np.diff(ln, axis=0)
+                    t_ = np.clip(((p[near][:, None] - a_) * v_).sum(2) / np.maximum((v_ * v_).sum(1), 1e-12), 0.0, 1.0)
+                    k_ = dnp.hypot(*np.moveaxis(p[near][:, None] - a_ - t_[..., None] * v_, 2, 0)).argmin(1)
+                    d_ = v_[k_] / np.maximum(dnp.hypot(*v_[k_].T), 1e-9)[:, None]
+                    across[np.flatnonzero(near)] |= np.abs((d_ * ed[near]).sum(1)) < PORTAL_SKIRT_ALONG_COS
+            else:
+                road |= near
+    road &= ~tube               # (a tunnel's own approach drawn as a road too: the tube's roof wins over it)
+    road |= tube & across
+    la, lo, _ = frame.enu_to_geodetic(p[:, 0] + x0, p[:, 1] + y0, np.zeros(len(p)))
+    la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+    g = np.asarray(elev(la, lo), np.float64)
+    ok = np.isfinite(g)
+    z = np.full(len(p), np.nan)
+    if ok.any():
+        z[ok] = np.asarray(frame.geodetic_to_enu(la[ok], lo[ok], g[ok])[2], np.float64)
+    roof = z0 - TUBE_ROOF_UNDER_M
+    z = np.where(tube, roof, z)
+    kind = np.where(road | ~np.isfinite(z), 0, np.where(tube, 1, 2))
+    out = []
+    for i in range(len(ring)):
+        k = np.flatnonzero(e == i)
+        run = []
+        for j in list(k) + [None]:
+            if j is not None and kind[j] and (not run or kind[run[-1]] == kind[j]):
+                run.append(j)
+                continue
+            if len(run) >= 2:
+                a, b = p[run[0]], p[j if j is not None and kind[j] else run[-1]]      # (to the next run's start)
+                zb = float(np.min(z[run]))
+                if float(dnp.hypot(*(b - a))) >= PORTAL_SKIRT_MIN_M and zb < z0 - PORTAL_SKIRT_GAP_M:
+                    out.append((a, b, zb if kind[run[0]] == 1 else zb - SKIRT_M))    # (into the ground: SKIRT_M)
+            run = [j] if j is not None and kind[j] else []
+    return out
+
+
+def _skirt_walls(m, ring, skirt, z0, mat):
+    """_portal_skirt's walls as thin boxes from their bottoms to z0, inside the outline."""
+    inside = 1.0 if _area2(np.asarray(ring, np.float64)[:, :2]) > 0 else -1.0     # (counter-clockwise: left is in)
+    for a, b, zb in skirt:
+        d = np.asarray(b, np.float64) - np.asarray(a, np.float64)
+        ln = float(dnp.hypot(*d))
+        if ln < 1e-6:
+            continue
+        u = d / ln
+        c = (np.asarray(a) + np.asarray(b)) / 2 + inside * np.array([-u[1], u[0]]) * PORTAL_SKIRT_T_M / 2
+        _box(m, c, u, ln / 2, PORTAL_SKIRT_T_M / 2, zb, z0, mat)
 
 
 TWIN_SHARE = 0.85           # a ground footprint this much inside another one, and it inside this one: the same building
@@ -3963,6 +4053,8 @@ def build(specs_and_ground, lite=False):
             _walls(m, spec, hole, z0, z_eave, mat_idx, lite, hole=True)
         if mh > 0.5:                                  # a part standing on another / over a street: its underside
             _bld.bld_lid(m, np.asarray(ring, np.float64), float(z0), None, True, mat_idx[spec.facade])
+        if spec.skirt:                                # a tunnel's portal building: down to its ground beside the road
+            _skirt_walls(m, spec.ring, spec.skirt, float(z0), mat_idx[PORTAL_SKIRT_LOOK])
         _roof(m, spec, ring, z_eave, mat_idx, lite)
         if spec.roof == "flat" and not spec.plain and spec.floors <= 6 and not lite:
             _cornice(m, spec, ring, z_eave, mat_idx)
@@ -4084,6 +4176,8 @@ def collision_mesh(specs_and_ground):
             m.poly([(p[0], p[1], z1) for p in ring], [zero] * len(ring), tok)
         if mh > 0.5:                # over a street: its underside
             m.poly([(p[0], p[1], z0) for p in ring[::-1]], [zero] * len(ring), tok)
+        if spec.skirt:              # (a portal building's walls down to its ground: _portal_skirt)
+            _skirt_walls(m, spec.ring, spec.skirt, float(z0), tok)
     if m.n == 0:
         return None
     P, UV, T, M, C = m.arrays()
@@ -4839,7 +4933,8 @@ def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None)
                     low_ = float(ground_at(ring, True))
                     lift = z_hi + OVER_TUNNEL_CLEAR_M - low_
                     if lift > 0.5 and g_ + top > low_ + lift:
-                        at = dict(at, portal=True, height=g_ + top - low_ - (lift if own else 0.0))
+                        at = dict(at, portal=True, _tunnel_portal=True,
+                                  height=g_ + top - low_ - (lift if own else 0.0))
                         mh = lift
                 R.append(ring), A.append(at), L.append(look), M.append(mh)
                 continue                            # under the decks, or over their way
@@ -6454,7 +6549,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                             [*(decks or ()), *(open_floors or ())])
                     if lift > 0.5:
                         mh = lift
-                        at = dict(at, portal=True)
+                        at = dict(at, portal=True, _tunnel_portal=True)
                         h = at.get("height")
                         if h is None or not np.isfinite(h) or h < mh + 3.0:
                             at = dict(at, height=mh + 3.0)
@@ -6673,6 +6768,18 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             # (the lidar's height counts from the median of the ground round it: bldlidar.Points.height)
             _settle(spec, float(g.max() - dg.min()),
                     float(g.max() - np.median(dg)) if str(at.get("height_src") or "") == "3DEP lidar" else None)
+        if PORTAL_SKIRT_ON and at.get("_tunnel_portal") and mh > 0.5:
+            lines_ = []
+            if tun_covered is None and tunnels_xy:     # (lifted by _passages over the tunnel's floor: not asked yet)
+                tun_covered = [ln_ for ln_, o_ in zip(tunnels_xy, _open_tunnels(frame, tunnels_xy, x0, y0, elev))
+                               if not o_]
+            cov_ = {id(ln_) for ln_ in (tun_covered or ())}
+            for ls_ in (tunnels_xy, roads_xy):
+                hf_ = getattr(ls_, "half", None)
+                for j_, ln_ in enumerate(ls_ or ()):
+                    lines_.append((ln_, hf_[j_] if hf_ and j_ < len(hf_) and hf_[j_] is not None else ROAD_PASSAGE_W / 2,
+                                   ls_ is tunnels_xy and id(ln_) in cov_))
+            spec.skirt = _portal_skirt(frame, spec.ring, x0, y0, elev, float(g.min()) + mh, lines_) or None
         out.append((spec, float(g.min()), float(g.max())))
     if tanks:
         out += _tank_items(frame, x0, y0, x1, y1, elev, tanks, tank_used, own)
