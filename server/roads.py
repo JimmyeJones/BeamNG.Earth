@@ -9570,13 +9570,13 @@ def _arterial(spec):
 def walk_sides(spec, left_hand=False):
     """The sides (+1 left of the geometry, -1 right) of a road with sidewalks that get one: both, or a
     divided trunk carriageway's outer side only (the curb on the driver's right, left where they drive on
-    the left; the other side is the median). Where OpenStreetMap's sidewalk tag says which: those (_osm_sidewalks)."""
+    the left; the other side is the median, or the other carriageway right beside it: against_twin). Where OpenStreetMap's sidewalk tag says which: those (_osm_sidewalks)."""
     street = getattr(spec, "street", None)
     if street is not None:
         return tuple(side for side, walk in street.walks() if walk.setback == 0.)
     if getattr(spec, "sides", None):
         return tuple(spec.sides)
-    if (spec.cls == "trunk" or has_median(spec)) and spec.oneway:     # (a divided road's median: its curbed band)
+    if (spec.cls == "trunk" or has_median(spec) or against_twin(spec)) and spec.oneway:     # (a divided road's median: its curbed band)
         right = -1 if spec.dir >= 0 else 1
         return (-right,) if left_hand else (right,)
     return (1, -1)
@@ -9593,6 +9593,17 @@ MEDIAN_MAX_M = 16.0     # ... and no wider (two one-way streets a block apart ar
 def has_median(spec):
     """A divided road's carriageway with a median of MEDIAN_MIN_M..MEDIAN_MAX_M of ground beside it."""
     return bool(spec.median) and spec.oneway and MEDIAN_MIN_M <= median_width(spec) <= MEDIAN_MAX_M
+
+
+# A carriageway whose other half lies closer than a median's least width has no sidewalk toward it: both halves got a whole one
+# there, each 2 m into the other's inner lane (Orange Avenue at Williamson Road, Roanoke, 0.6 m apart: a car in its lane ran
+# into its end, 37.2828 N 79.9332 W, #179). BNE_TWIN_WALKS=off: as before.
+TWIN_WALKS_ON = os.environ.get("BNE_TWIN_WALKS", "on") != "off"
+
+
+def against_twin(spec):
+    """A divided road's carriageway with less than MEDIAN_MIN_M between it and the other one (or their widths overlap)."""
+    return TWIN_WALKS_ON and bool(spec.median) and bool(spec.oneway) and median_width(spec) < MEDIAN_MIN_M
 
 
 def median_side(spec, left_hand=False):
@@ -20328,6 +20339,16 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
         if any(dnp.norm(p[:2] - q[:2]) <= roadmesh.JUNCTION_JOIN_M and
                abs(p[2] - q[2]) <= roadmesh.JUNCTION_JOIN_Z_M for p in ends for q in blocked_ends):
             joint_excluded.add(fid)
+    arms = {}                   # {deck index: its "side"}: the parts ending on a through deck's side (roadmesh.side_arms)
+    if roadmesh.SIDE_ARMS_ON and surface_cuts is None:
+        skip = {i for i, (fid, spec, pts, _lon) in enumerate(decks)
+                if counts[fid] != 1 or (fid in joint_profiles and fid not in joint_excluded) or walks.get(fid) or i in sheet
+                or i in unioned or (shapes is not None and shapes[i] is not None) or len(pts) < 2
+                or dnp.norm(np.diff(np.asarray(pts, np.float64)[:, :2], axis=0), axis=1).sum() > roadmesh.SIDE_ARM_MAX_M}
+        arms = {i: {"own": np.round(shifted[i][:, :3], 3).tolist(),
+                    "on": [(np.round(line, 3).tolist(), half) for line, half in on]}
+                for i, on in roadmesh.side_arms([(fid, spec, shifted[i], lon)
+                                                 for i, (fid, spec, _pts, lon) in enumerate(decks)], skip).items()}
     junction_margin = 3 * roadmesh.JUNCTION_MAX_PART_M + DECK_CONTEXT_M
     junction_box = (x0 - junction_margin, y0 - junction_margin, x1 + junction_margin, y1 + junction_margin)
     for i, (fid, spec, pts, lon) in enumerate(decks):
@@ -20351,6 +20372,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                     if fid in joint_profiles:
                         ch['jn'] = joint_profiles[fid]
                         ch['jskip'] = fid in joint_excluded
+                    if i in arms:
+                        ch['side'] = arms[i]
                     ws = width_of(fid, c) if width_of else None
                     if ws is not None:          # (tapering into another deck: roadmesh.ribbons' "ws")
                         ch["ws"] = [round(float(x + dw - spec.width), 3) for x in ws]
@@ -20413,6 +20436,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                             if fid in joint_profiles:
                                 ch['jn'] = joint_profiles[fid]
                                 ch['jskip'] = fid in joint_excluded
+                            if i in arms:
+                                ch['side'] = arms[i]
                             ch["fid"] = fid             # (roadmesh.deck: no parapet between parts side by side)
                             ws = width_of(fid, c) if width_of else None
                             if ws is not None:          # (tapering into another deck: roadmesh.ribbons' "ws")
@@ -23622,7 +23647,7 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
     # (from PR #41, Madderose) with a road mesh the mod makes no DecalRoads: their chunks were ~36 % of the file it
     # parses on its main thread
     data = {"v": VERSION, "chunks": [] if road_mesh is not None or not decals else
-            [{k: v for k, v in c.items() if k != "waterguard"} for c in chunks
+            [{k: v for k, v in c.items() if k not in ("waterguard", "side")} for c in chunks
              if not c.get("tube_only") and not c.get("wear")]}     # (road wear: a mesh's only, roadwear.py)
     if cliff_mesh is not None:
         import cliffscene

@@ -267,8 +267,11 @@ class BridgeJunctionSurfaceTest(unittest.TestCase):
             for box in [(-50, -30, 20, 30), (-15, -30, 50, 30)]:
                 with self.subTest(case=name, box=box):
                     output = roads._deck_chunks(parts + extra, box)
-                    self.assertFalse(roadmesh._junction_surfaces(
-                        [c for c in output if not c.get('ctx')], [c for c in output if c.get('ctx')]))
+                    fields = roadmesh._junction_surfaces(
+                        [c for c in output if not c.get('ctx')], [c for c in output if c.get('ctx')])
+                    # (the long arm alone may lie on the road going through: test_side_arms; no field of the fork's own)
+                    self.assertEqual([f for f, g in fields.items() if not getattr(g, 'side_arm', False)], [])
+                    self.assertLessEqual(set(fields), {'d'})
 
     def test_exclusion_preserves_stacked_fork_and_duplicate_order(self):
         parts = [(c['fid'], roads.Spec(c['w'], 'paved', True, 'primary', False), np.array(c['n']), 7.72)

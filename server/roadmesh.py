@@ -655,8 +655,12 @@ def _junction_surfaces(chunks, context=()):
     import fast
     fast.require(241, "junction_groups")
     kept = [(c, p) for _fid, (key, c, p) in sorted(by_fid.items()) if key[0] <= JUNCTION_MAX_PART_M]
+    arms = {}
+    for c in list(context) + list(chunks) if SIDE_ARMS_ON else ():
+        if c.get('side') and c.get('fid') not in arms and c.get('deck') and c.get('fixed') and not c.get('tunnel'):
+            arms[c['fid']] = _SideArm(c['fid'], c['side']['own'], c['w'], c['side']['on'])
     if not kept:
-        return {}
+        return arms
     ends, plen, half, skip, bbox = [], [], [], [], []
     for c, p in kept:
         for q, r in ((p[0], p[1]), (p[-1], p[-2])):
@@ -690,6 +694,127 @@ def _junction_surfaces(chunks, context=()):
                 continue
             field.cluster = True
         out.update({c['fid']: field for c, _p in ent})
+    return {**arms, **out}
+
+
+# A bridge that ends on another bridge's side (a T on a viaduct whose arms are too long for a shared field above): its last
+# rows lay level at the joint's height across the through road's lanes, whose own surface climbs under them: a kerb of half
+# its width times the grade, 15-19 cm at Walnut Avenue and Old Woods Avenue in Roanoke (37.2592 N 79.9386 W, #179: a car hit
+# it at 29 mph). The arm takes the through road's surface over its carriageway, SIDE_ARM_DROP_M under it, and goes back to
+# its own over SIDE_ARM_EASE_M. The through road is left as it is. BNE_SIDE_ARMS=off: as before.
+SIDE_ARMS_ON = os.environ.get("BNE_SIDE_ARMS", "on") != "off"
+SIDE_ARM_DROP_M = 0.04
+SIDE_ARM_EASE_M = 12.0
+SIDE_ARM_MAX_M = 400.0      # m: a longer arm is left as it is (its own field covers its whole line)
+SIDE_ARM_MIN_SIN = 0.5      # an arm leaving nearer along the through road is a gore (trim_overlaps)
+SIDE_ARM_THROUGH_COS = 0.87     # two arms this nearly opposite are one road going through
+
+
+class _SideArm(_JunctionSurface):
+    """One arm's surface: its own profile, the through roads' (joins: [(line (k, 3), half width)]) where it ends on them."""
+    side_arm = True
+
+    def __init__(self, fid, profile, width, joins):
+        self.fids = frozenset((fid,))
+        p = np.asarray(profile, np.float64)
+        p = p[np.r_[True, dnp.norm(np.diff(p[:, :2], axis=0), axis=1) > 1e-6]]
+        self.joint = p[0].copy()
+        d = p[1, :2] - p[0, :2]
+        u = d / dnp.norm(d)
+        self.basis = np.array([u, [-u[1], u[0]]])
+        self.lines = [(np.c_[self.local(p), p[:, 2]], float(width) / 2)]
+        self.joins = [(np.c_[self.local(np.asarray(q, np.float64)), np.asarray(q, np.float64)[:, 2]], float(h))
+                      for q, h in joins]
+        self.pin_xy, self.pin_w = None, None
+        self.i0 = self.j0 = -2          # (grown to what is asked: _ensure_grid)
+        x, y = np.meshgrid(np.arange(-2, 3) * JUNCTION_CELL_M, np.arange(-2, 3) * JUNCTION_CELL_M)
+        self.grid = np.ascontiguousarray(self._height(np.c_[x.ravel(), y.ravel()]).reshape(x.shape))
+
+    def _height(self, xy):
+        z = super()._height(xy)
+        for q, half in self.joins:
+            a, d = q[:-1, :2], np.diff(q[:, :2], axis=0)
+            raw = ((xy[:, None] - a) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12)
+            t = np.clip(raw, 0, 1)
+            dist2 = dnp.sq(xy[:, None] - a - t[:, :, None] * d).sum(2)
+            j = np.argmin(dist2, axis=1)
+            at = np.arange(len(xy))
+            ds = np.sqrt(dist2[at, j])
+            h = q[j, 2] + t[at, j] * (q[j + 1, 2] - q[j, 2])
+            f = np.clip((half + SIDE_ARM_EASE_M - ds) / SIDE_ARM_EASE_M, 0, 1)
+            f = f * f * (3 - 2 * f)
+            z = z + f * (h - SIDE_ARM_DROP_M * np.clip(half + JUNCTION_CELL_M - ds, 0, 1) - z)
+        return z
+
+
+def side_arms(decks, skip=()):
+    """{deck index: [(the through road's line round the joint (k, 3), its half width)]} of the bridge parts [(fid, spec, pts
+    (k, 3), _)] that end on the side of a bridge road going through (one part, or two meeting there nearly opposite: the
+    widest such pair). skip: indices left as they are. Pure."""
+    pts = [np.asarray(d[2], np.float64)[:, :3] for d in decks]
+    box = [(p[:, :2].min(0) - 1.0, p[:, :2].max(0) + 1.0) if len(p) >= 2 else None for p in pts]
+    window = SIDE_ARM_EASE_M + 30.0
+
+    def leave(p):
+        """The way line p leaves its first point, over its first metres."""
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p[:, :2], axis=0).T))]
+        a = min(5.0, float(s[-1]))
+        q = np.array([dnp.interp(a, s, p[:, 0]), dnp.interp(a, s, p[:, 1])]) - p[0, :2]
+        return q / max(float(dnp.hypot(*q)), 1e-9)
+
+    def near(p):
+        """p's first stretch, as long as the window."""
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p[:, :2], axis=0).T))]
+        return p[:max(2, int(np.searchsorted(s, window)) + 1)]
+    out = {}
+    for i, p in enumerate(pts):
+        if i in skip or box[i] is None:
+            continue
+        for e in (0, -1):
+            q = p[e]
+            arms, best = [], None
+            for j, o in enumerate(pts):
+                if j == i or box[j] is None or (q[:2] < box[j][0]).any() or (q[:2] > box[j][1]).any():
+                    continue
+                w = float(decks[j][1].width)
+                ended = False
+                for oe in (0, -1):
+                    if float(dnp.hypot(*(o[oe, :2] - q[:2]))) <= JUNCTION_JOIN_M:
+                        ended = True
+                        if abs(o[oe, 2] - q[2]) <= JUNCTION_JOIN_Z_M:
+                            arms.append((o if oe == 0 else o[::-1], w, str(decks[j][0])))
+                if ended:
+                    continue
+                a, d = o[:-1, :2], np.diff(o[:, :2], axis=0)
+                t = np.clip(((q[:2] - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0, 1)
+                dd = dnp.hypot(*(q[:2] - a - t[:, None] * d).T)
+                k = int(np.argmin(dd))
+                z = float(o[k, 2] + t[k] * (o[k + 1, 2] - o[k, 2]))
+                if dd[k] > JUNCTION_JOIN_M or abs(z - q[2]) > JUNCTION_JOIN_Z_M:
+                    continue
+                m = np.r_[a[k] + t[k] * d[k], z]
+                back, on = np.vstack([m, o[:k + 1][::-1]]), np.vstack([m, o[k + 1:]])
+                arms += [(r[np.r_[True, dnp.norm(np.diff(r[:, :2], axis=0), axis=1) > 1e-6]], w, str(decks[j][0]))
+                         for r in (back, on)]
+            arms = [a for a in arms if len(a[0]) >= 2]
+            u = leave(p if e == 0 else p[::-1])
+            ways = [leave(a[0]) for a in arms]
+            for m in range(len(arms)):
+                for n in range(m + 1, len(arms)):
+                    if float(ways[m] @ ways[n]) > -SIDE_ARM_THROUGH_COS:
+                        continue
+                    key = (min(arms[m][1], arms[n][1]), max(arms[m][1], arms[n][1]), *sorted((arms[m][2], arms[n][2])))
+                    if best is None or key > best[0]:
+                        best = (key, m, n)
+            if best is None or best[0][0] < float(decks[i][1].width) - 0.5:
+                continue
+            _key, m, n = best
+            v = ways[m] - ways[n]
+            v = v / max(float(dnp.hypot(*v)), 1e-9)
+            if abs(float(u[0] * v[1] - u[1] * v[0])) < SIDE_ARM_MIN_SIN:
+                continue
+            line = np.vstack([near(arms[m][0])[::-1], near(arms[n][0])[1:]])
+            out.setdefault(i, []).append((line, max(arms[m][1], arms[n][1]) / 2))
     return out
 
 
@@ -701,7 +826,7 @@ class _PadSurface(_JunctionSurface):
         self.centre = np.asarray(centre, np.float64)
         self.ribbons = []
         for (left, right, _v, _m, _layer, z), c in ribbons_:
-            if c.get('fid') not in junctions:
+            if c.get('fid') not in junctions or c.get('jn') is None:
                 continue
             mid = (left + right) / 2
             profile = np.asarray(c['jn'], np.float64)
@@ -1139,6 +1264,8 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False, ground=()):
     TRIM_ALONG_DEG) trims it: one crossing it at another height is an overpass, not a gore. Pure."""
     if not rb:
         return rb
+    if shared:                  # (an arm on its through road's surface shares no field with it: its cuts as without one)
+        shared = {f: g for f, g in shared.items() if not getattr(g, "side_arm", False)}
     import fast
     fast.require(910 if TRIM_TWO_WAY_ON else 905 if TRIM_LANES_ON or TRIM_SAME_DZ is not None else 870 if TRIM_TO_EDGE_ON else 790 if TRIM_CLEAR_ON else 536 if coplanar else (709 if TRIM_PAST_END_ON else 373),
                  "deck_trim_coplanar" if coplanar else "deck_trim_overlaps")
@@ -3092,7 +3219,8 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
         start_p, start_t, start_uv, start_m, start_nv = len(P), len(T), len(UV), len(M), nv
         ring, centre = pad[0], pad[1]
         joints = np.asarray(pad[3], np.float64) if len(pad) > 3 else np.asarray([centre], np.float64)
-        incident = [(r, c) for r, c in rb if c.get('fid') in junctions and any(
+        incident = [(r, c) for r, c in rb if c.get('fid') in junctions and c.get('jn') is not None and
+                    not getattr(junctions[c['fid']], 'side_arm', False) and any(
             dnp.norm(np.asarray(c['jn'])[at, :2] - q[:2]) <= JUNCTION_JOIN_M and
             abs(c['jn'][at][2] - q[2]) <= JUNCTION_JOIN_Z_M for at in (0, -1) for q in joints)]
         field = _PadSurface(ring, centre, incident, junctions) if incident else None

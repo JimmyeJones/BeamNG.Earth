@@ -1980,6 +1980,22 @@ class MedianTest(unittest.TestCase):
         self.assertFalse(roads.has_median(far))
         self.assertEqual(roads.walk_sides(far), (1, -1))
 
+    def test_no_sidewalk_between_carriageways_side_by_side(self):
+        # #179 (Orange Avenue, Roanoke, 0.6 m apart): each half's inner sidewalk lay 2 m into the other's inner lane
+        sp = roads.Spec(8.7, "paved", True, "primary", True, 2.5, 1, None, None, 9.3)
+        pts = np.c_[np.arange(0.0, 50.1, 5.0), np.zeros(11), np.zeros(11)]
+        for median in (9.3, 8.0):                   # (0.6 m apart; the widths overlapping)
+            for way, outer in ((1, -1), (-1, 1)):
+                s = sp._replace(median=median, dir=way)
+                self.assertEqual(roads.walk_sides(s), (outer,))
+                self.assertEqual(roads.walk_sides(s, True), (-outer,))
+                self.assertIsNone(roads.median_side(s))
+                y = [q[0, 1] for lk, _w, q in roads.extras(s, pts, -79.9) if lk["m"] == roads.SIDEWALK["m"]]
+                self.assertEqual([np.sign(v) for v in y], [outer])
+        with mock.patch.object(roads, "TWIN_WALKS_ON", False):
+            self.assertEqual(roads.walk_sides(sp), (1, -1))
+        self.assertEqual(roads.walk_sides(sp._replace(median=None)), (1, -1))       # (a lone one-way street)
+
     def test_median_painted_lawn(self):
         import surface as sf
         n = 128
