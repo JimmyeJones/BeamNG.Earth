@@ -139,6 +139,7 @@ import roadwear  # noqa: E402
 import roadwidth as roadwidthmod  # noqa: E402
 import revisit as revisitmod  # noqa: E402
 import latework  # noqa: E402
+import oneheight  # noqa: E402
 import farrestore as farrestoremod  # noqa: E402
 import farowner  # noqa: E402
 import signstream  # noqa: E402
@@ -796,6 +797,7 @@ ROAD_TILE_TIMEOUT_S = float(os.environ.get("BNGE_ROAD_TILE_TIMEOUT", "") or 300.
 # there (blockworker._geo_content reads the revisit cache first), and a short result is never kept, so which pool runs
 # it enters no key and no kept byte.
 LIVE_LATE = os.environ.get("BNGE_LIVE_LATE") == "1"
+ROUGH_TRIES = 3         # builds of a tile or block short in a cell that stays on its rough heights (oneheight)
 _SHORT_REBUILDS_LOCK = threading.Lock()     # (Server.short_rebuilds: the pool's threads end jobs, the tiles' start them)
 # s past ROAD_TILE_TIMEOUT_S a road process's job may run before its pool's watchdog restarts the processes (pools
 # hung_s): the road tiles' own wait recycles first; this catches jobs whose waiters have no timeout (GitHub #1058)
@@ -3702,7 +3704,10 @@ class Server:
         pending = getattr(anchor, "short_geo", None)
         if pending is None:
             pending = anchor.short_geo = OrderedDict()
+        # (a cell this run keeps on the heights it has without its lidar: never the late pool, which has it)
+        rough = oneheight.tile_rough(getattr(self, "cache_dir", None), gx, gy)
         pool = getattr(self, "late_pool", None) if (gx, gy) in pending and not st else None
+        pool = None if rough else pool
         if not LIVE_LATE and getattr(anchor, "swap_gate", None) is None:
             # (tq294: never waits behind the late work; LIVE_LATE. Inside a swap (swap_gate: set before the barrier
             # clears anchor.stale, cleared once the mod committed or the swap was given up) 1.11.0's route: a road
@@ -3777,6 +3782,8 @@ class Server:
             res["edges_off"] = blockworker.edges_off(had, res["deck_edges"])
             res["ground_off"] = max(res["ground_off"], res["edges_off"])
             res["ground_seen"] = seen if fit else None
+        if res is not None and rough:
+            Server.rough_done(self, anchor, (gx, gy), res)
         if res is not None:
             short = (res.get("exact_short") or (res.get("content") and (res["content"][2] or {}).get("complete") is False) or
                      (res.get("skin") and res["skin"][1].get("complete") is False) or
@@ -3793,6 +3800,32 @@ class Server:
                              queue=waited[0] if waited else 0.0, wall=time.perf_counter() - t0,
                              vfs_dir=self.vfs_dir, out_dir=self.out_dir)
         return res
+
+    def rough_done(self, anchor, key, res):
+        """Road tile key's build res in a cell that stays on its rough heights (oneheight): short of them at every
+        try, so taken as whole after ROUGH_TRIES builds (the first ones may lack something else that comes)."""
+        parts = [i for i in ((res.get("content") or (0, 0, None))[2], (res.get("skin") or (0, None))[1]) if i]
+        if not (res.get("exact_short") or any(i.get("complete") is False for i in parts)):
+            return
+        tries = anchor.__dict__.setdefault("rough_tries", {})
+        tries[key] = tries.get(key, 0) + 1
+        if tries[key] >= ROUGH_TRIES:
+            res.pop("exact_short", None)
+            for i in parts:
+                i.pop("complete", None)
+
+    def block_rough(self, key):
+        """Does terrain block key reach a cell this run keeps on its rough heights (oneheight)?"""
+        anchor = (getattr(self, "anchors", None) or {}).get(key[0])
+        if anchor is None or getattr(self, "cache_dir", None) is None:
+            return False
+        half = self.layout.block * heightmap.SQUARE / 2.0
+        try:
+            cells = mapcells.cells_for_frame_box(anchor.frame, (key[1] - half, key[2] - half, key[1] + half,
+                                                                key[2] + half), 0.0)
+        except mapcells.CellBudgetExceeded:
+            return False
+        return any(oneheight.rough(self.cache_dir, k) for k in cells)
 
     def geo_content_key(self, gx, gy):
         """The revisit key geotile (gx, gy)'s road content has with this server's settings (blockworker._geo_content_key,
@@ -4002,7 +4035,8 @@ class Server:
         woken = anchor.__dict__.setdefault("late_woken", set())
         for k in list(getattr(anchor, "short_geo", None) or ()):
             if k != but and k not in woken and ("g", *k) in made and any([
-                    c.roads.end_short_wait(anchor.id, k) for c in list(self.connections)
+                    not oneheight.tile_rough(getattr(self, "cache_dir", None), *k)
+                    and c.roads.end_short_wait(anchor.id, k) for c in list(self.connections)
                     if hasattr(getattr(c, "roads", None), "end_short_wait")]):
                 woken.add(k)
                 return
@@ -5636,7 +5670,7 @@ class Server:
         went to the late pool, and a request for it then waited there (Codex r294-livelate P2 #2)."""
         cached = getattr(self, "hm", {}).get(key) if lane != LANE_REQUEST and progress is None else None
         if (cached is not None and cached.get("seatComplete") is False
-                and getattr(self, "late_pool", None) is not None):
+                and getattr(self, "late_pool", None) is not None and not Server.block_rough(self, key)):
             return self.late_pool
         return self.block_pools[lane][0] if self.block_pools and progress is None else None
 
@@ -7519,7 +7553,9 @@ class Server:
             n = tries[key][0] + 1 if key in tries else 1
             tries[key] = [n, now if started is None else started, now]
             info["seatRetryAt"] = now + seat_retry_s(n)
-            if n > 1:
+            if n >= ROUGH_TRIES and Server.block_rough(self, key):
+                info.pop("seatComplete")        # (its decks stay as they are for the run: nothing to build it for)
+            elif n > 1:
                 log.info("block %s: its deck seat still short after %d builds, built again in %.0f s at the latest",
                          key, n, seat_retry_s(n))
         else:

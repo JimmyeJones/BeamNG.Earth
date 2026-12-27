@@ -3613,7 +3613,8 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
     names = geo_names(tile.key)
     k = _geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                          pole_profile=pole_profile, models_dir=os.path.dirname(out_dir), de_junctions=de_junctions, towns_on=towns_on, wear=wear)
-    got = revisit.load(_s.cache_dir, "roadsg", k)
+    import oneheight
+    got = None if oneheight.tile_rough(_s.cache_dir, gx, gy) else revisit.load(_s.cache_dir, "roadsg", k)
     if got is not None and meet:
         import deckmeet
         if ll_step(_edges_ll(gx, gy, (got[1].get("info") or {}).get("edges")), meet) > deckmeet.TOL_M:
@@ -3931,7 +3932,8 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
     got = None
     if use_cache:
         k = _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear, seat)
-        got = revisit.load(_s.cache_dir, "rskin", k)
+        import oneheight
+        got = None if oneheight.tile_rough(_s.cache_dir, gx, gy) else revisit.load(_s.cache_dir, "rskin", k)
     elif revisit.stale_only():
         raise revisit.StaleMiss("rskin")
     if got is not None:

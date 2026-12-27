@@ -290,12 +290,19 @@ class PlanCache:
                 src = self._kept(key)
                 if src is None:
                     src = self._baked(key)
+                if src is not None and self.persist is not None:
+                    import oneheight    # (whole plans made while this run plans the cell without its lidar: not here)
+                    if oneheight.settle(self.persist[0], key, oneheight.ruled(key)):
+                        return None
                 if src is None:
                     return None
             elif os.path.exists(src + ".short"):
                 # (made short in this run, and complete since in the revisit cache (latework.py: planned again once
                 # its lidar was in, in a process of the late pool): that copy, read as complete, is_short)
-                got = self._kept(key)
+                # (not where the run has shown the cell on its short plans' heights: oneheight.py)
+                import oneheight
+                held = self.persist is not None and oneheight.rough(self.persist[0], key)
+                got = None if held else self._kept(key)
                 if got is not None:
                     src = got
                 elif self.fresh:
@@ -563,6 +570,9 @@ class PlanCache:
             # before them, complete plans remove it only after their replace: a reader between the two, or a replace
             # that failed, reads the old short plans short, never complete; tq431)
             if not persist:
+                if self.persist is not None:
+                    import oneheight
+                    oneheight.settle(self.persist[0], key, oneheight.ruled(key))
                 with open(p + ".short", "wb"):
                     pass
             os.replace(tmp, p)

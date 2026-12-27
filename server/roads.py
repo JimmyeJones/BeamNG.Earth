@@ -1165,6 +1165,10 @@ def _facts_load(feats, kind, extra):
     if k is None:
         return None
     import revisit
+    import oneheight
+    cell = _fact_cell(feats.__dict__)[0]
+    if oneheight.rough(revisit.CACHE_DIR, cell) or oneheight.ruled(cell, 0):
+        return None                     # (made with a lidar this run goes without: oneheight.py)
     got = revisit.load(revisit.CACHE_DIR, "cellfacts", k)
     data = got[0].get("facts.json") if got is not None else None
     if data is None:

@@ -2115,8 +2115,11 @@ class RoadZ:
                 if got is None:
                     # Seated terrain and skins are retried within this session. Once the cell's
                     # measurement arrives, even a tier without a late process can use it.
+                    # (not in a server run: there each process went over at a moment of its own, and a block and the
+                    # bridge it leads to lay 1.6 m apart: oneheight.py)
                     import deckseat
-                    if deckseat.active():
+                    import oneheight
+                    if deckseat.active() and oneheight._run() is None:
                         path = self._path(src, key, network=False)
                         if path and os.path.isfile(path):
                             try:
