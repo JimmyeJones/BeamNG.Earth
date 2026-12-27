@@ -1160,7 +1160,9 @@ def _once_polled(waits_for, lock, ready, wait_s, kind, on_wait, live_s, live_not
             if on_wait is not None:
                 on_wait()
         if time.monotonic() - t0 > wait_s:
-            if not (live_s is not None and time.monotonic() - t0 <= live_s and _works(lock, pid) and holds_none()):
+            waits = time.monotonic() - t0
+            if not (live_s is not None and _works(lock, pid) and holds_none()
+                    and (waits <= live_s or (waits <= live_s * SPARE_WAITS and not _spare(lock, live_s)))):
                 # (a holder writes its result before it releases: one that finished since the last look has no lock
                 # left to look fresh, and its result is there: read it, not build it again here. Windows CI,
                 # 2026-11-19: LockTest's waiter returned (None, False) in that gap)
@@ -1186,7 +1188,35 @@ def _once_polled(waits_for, lock, ready, wait_s, kind, on_wait, live_s, live_not
 
 RELEASE_S = 2.0         # s a release keeps trying to remove its lock file
 LIVE_FRESH_S = 3 * HEARTBEAT_S      # s: a lock touched within this long has a holder at work (once's live_s)
+ONE_SPARE = os.environ.get("BNE_ONE_SPARE", "on").strip().lower() not in ("0", "off", "false", "no")
+SPARE_WAITS = 3         # live_s's a waiter waits in all while another one's second try goes on (_spare)
 LIVE_WARN_S = 120.0                 # s: a live wait this long is logged (with the holder's pid: a holder stuck alive)
+
+
+def _spare(lock, every_s):
+    """Does this waiter do the work of lock's holder, still at work after every_s, a second time (in case it hangs)? One
+    waiter of all processes' in every_s; the others go on waiting for either's result (once). Before, every one of them
+    began it: at the White House two cells' plans were being made in seven processes at once on four CPUs, and the first
+    block's finished ground was not there after 15 minutes. BNE_ONE_SPARE=off: as before."""
+    if not ONE_SPARE:
+        return True
+    spare = f"{lock}.spare"
+    with _guard(lock) as g:
+        if g.missing:
+            return True                     # (no guard to be had: as before)
+        if not g.ok:
+            return False                    # (its guard busy: asked again at the next poll)
+        try:
+            if time.time() - os.path.getmtime(spare) <= every_s:
+                return False
+        except OSError:
+            pass
+        try:
+            with open(spare, "w", encoding="utf-8") as fh:
+                fh.write(str(os.getpid()))
+        except OSError:
+            pass
+        return True
 
 
 def _works(lock, pid):

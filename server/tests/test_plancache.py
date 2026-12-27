@@ -2184,6 +2184,62 @@ class LockTest(unittest.TestCase):
             h.wait()
         self.assertEqual((got, mine), ("done", False))
 
+    def waiters(self, ready, n, live_s):
+        """n threads waiting for the lock: [(got, mine, s it took)] in the order they ended."""
+        out, t0 = [], time.monotonic()
+
+        def wait():
+            got, mine = xproc.once(self.lock, ready, 0.1, "demand", live_s=live_s)
+            out.append((got, mine, time.monotonic() - t0))
+        ts = [threading.Thread(target=wait) for _ in range(n)]
+        for t in ts:
+            t.start()
+        return out, ts
+
+    def test_one_waiter_alone_does_a_slow_holders_work_again(self):
+        # (the White House, 2026-12-27: past live_s every waiter began the same two plans, seven processes at once)
+        h, ready = self.holder(None)
+        try:
+            out, ts = self.waiters(ready, 5, 1.5)
+            end = time.monotonic() + 30
+            while not out and time.monotonic() < end:
+                time.sleep(0.02)
+            time.sleep(0.4)
+            self.assertEqual([o[:2] for o in out], [(None, False)], "one second try, the others wait on")
+            h.go()                              # (the result, whoever's)
+            for t in ts:
+                t.join(30)
+            self.assertEqual([o[:2] for o in out[1:]], [("done", False)] * 4)
+        finally:
+            h.go()
+            h.wait()
+
+    def test_the_waiters_of_a_stuck_holder_end(self):
+        # (alive, its heartbeat going, never done: another second try every live_s, no wait past SPARE_WAITS of them)
+        h, ready = self.holder(None)
+        try:
+            out, ts = self.waiters(ready, 5, 0.6)
+            for t in ts:
+                t.join(30)
+            self.assertEqual([o[:2] for o in out], [(None, False)] * 5)
+            self.assertGreater(out[1][2] - out[0][2], 0.3, "not all at once")
+        finally:
+            h.go()
+            h.wait()
+
+    def test_one_spare_off_is_as_before(self):
+        h, ready = self.holder(None)
+        try:
+            with mock.patch.object(xproc, "ONE_SPARE", False):
+                out, ts = self.waiters(ready, 3, 0.6)
+                for t in ts:
+                    t.join(30)
+            self.assertEqual([o[:2] for o in out], [(None, False)] * 3)
+            self.assertLess(out[-1][2] - out[0][2], 1.0)
+        finally:
+            h.go()
+            h.wait()
+
     def test_a_waiter_holding_a_lock_keeps_wait_s(self):
         # (a thread holding a lock of its own could close a circle of waits: wait_s as before)
         h, ready = self.holder(None)            # (at work until told: never done before the wait ends)
