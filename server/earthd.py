@@ -10153,6 +10153,7 @@ BOOST_GRACE_S = 5.0         # (the car dropped into place moves a little at firs
 # block asked this long ago and not committed yet (still building, or its far tiles not live: the mod's gate), or the
 # roads round the car not built; off once caught up for CATCHUP_CALM_S
 CATCHUP_AFTER_S = 1.5
+HOLD_BOOST_CALM_S = 2.0     # a hold of the edge guard counts this long after its last pose (waits_ground, block_need)
 # ... the road tiles counted: those within this of the car (all of SEND_M's 640 m were never done while driving into
 # new streets: the boost on all drive long at 20-60 mph, Fells Point 2026-11-07)
 CATCHUP_ROADS_M = 300.0
