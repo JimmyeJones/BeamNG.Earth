@@ -203,9 +203,9 @@
         "ambientOcclusionMap": "/assets/materials/terrain/sand/t_sand/t_sand_ao.png",
         "metallicFactor": 0,
         "baseColorFactor": [
-          1.08,
-          0.86,
-          0.7,
+          0.9,
+          0.87,
+          0.82,
           1
         ]
       },
