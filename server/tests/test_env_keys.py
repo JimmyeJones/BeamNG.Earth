@@ -311,6 +311,9 @@ ENV_INVENTORY = {
     "BNGE_XPROC_ROOT": (ROUTE, "xproc: the cache folder whose locks go to that folder, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_HPMS_ONE_FOLDER": (ROUTE, "plancache._folder_versions (set by no start, default on; off = two folders, as before 163/175): folds a lane-service outage's hpms identity to the steady one in the WORKING plan folder's name, so one run keeps one plan folder and plans each cell once (163/175). The run's block answer is frozen uniform WITHOUT this switch (hpms._absent / _absent_after_fetch, applied unconditionally), so it changes only which folder a cell's plan/lock/stage file is in and which redundant cross-identity copies are skipped, never the bytes of a kept plan under its key (persist/_revisit_key read the full versions with hpms.identity() unchanged)"),
     "BNGE_AHEAD_JOBS": (ROUTE, "earthd Server.warm_roads (set by no start, default off): the ahead (warm) cells go to the plan lane as their own low-priority jobs, nearest first and capped (AheadPlanner), instead of a block process's inline warm loop. Which process plans a cell and when (scheduling), never what: the plan is the same bytes under the same key whoever makes it, single-flighted by the start-time claim; a job cancelled before it starts never claimed (163 B)"),
+    "BNGE_FAR_HOLD": (ROUTE, "earthd Server.far_limit (set by no start, default off): while a player waits for near work (near_waiting) on a server short of cores (far_cores), the far-tile pool is held to BNGE_FAR_HOLD_N jobs at once (held_far_limit) so near plans and blocks get the cores. When far tiles are built, never what: a far tile is the same bytes whenever it is made, and the far_gate holds only the START of new far jobs (a running one finishes) and never below one (DynGate). Only make_tile is behind far_gate; road tiles, signs, the nav graph and blocks are not held (163)"),
+    "BNGE_FAR_HOLD_N": (ROUTE, "earthd far_limit (set by no start, default 2): far tiles built at once while BNGE_FAR_HOLD holds; scheduling only, as BNGE_FAR_HOLD"),
+    "BNGE_FAR_HOLD_CORES": (ROUTE, "earthd far_limit (set by no start, default 8): the far hold applies only when the server's effective cores (far_cores) are this many or fewer, so a PC with cores to spare holds nothing; scheduling only, as BNGE_FAR_HOLD"),
     # --- keyed ---
     "BNGE_ROAD_ORDER": (KEYED, "earthd (tq528 D6, set by no start, default off): the default tier's road pool order (roads first, trees after a grace); not shown to change no kept byte (trees batch composition, who plans), and ROUTE would need blockcache._ENV_IGNORED, inside the closure"),
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
@@ -449,7 +452,7 @@ NEW_ROUTE = frozenset({"BNGE_START_WORKERS", "BNGE_WARM_SPARE", "BNGE_LAG_LOG_MS
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
                        "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS", "BNGE_NEED_FIRST", "BNGE_SHED_PROBE",
-                       "BNGE_HPMS_ONE_FOLDER", "BNGE_AHEAD_JOBS"})
+                       "BNGE_HPMS_ONE_FOLDER", "BNGE_AHEAD_JOBS", "BNGE_FAR_HOLD", "BNGE_FAR_HOLD_N", "BNGE_FAR_HOLD_CORES"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",

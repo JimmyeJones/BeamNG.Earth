@@ -806,6 +806,32 @@ ROAD_HUNG_EXTRA_S = 60.0
 WORKERS = 3                     # far-tile workers (--workers): while driving (FAR_DRIVE)
 FAR_DRIVE = 3
 FAR_MAX_DESKTOP = 10            # ... up to this many with the 3D map open / the loading boost (desktops, budget.py)
+# BNGE_FAR_HOLD (163): while a player waits for near work (a plan or block it needs now is in flight, or it is behind:
+# Server.near_waiting) on a server whose cores are scarce (FAR_HOLD_CORES or fewer the server really has:
+# Server.far_cores), hold the far-tile pool to FAR_HOLD_N jobs at once instead of its drive/boost limit -- the far
+# burst's 7 extra processes (ElasticPool, want=far_limit) never start, and far runs FAR_HOLD_N at a time through the
+# far_gate. Scheduling only: the far tiles built are the same bytes, only later. A far job already running finishes
+# (the gate holds new starts, not running ones); the far_gate never admits below one (DynGate max(1, ...)), so far
+# never stops and completes in a long drive (far tiles per minute stays well above zero: the A/B). The hold follows
+# whoever waits and lifts the moment no one does (then far is as today), so a PC with cores to spare, which does not
+# leave a player waiting, holds nothing. road tiles, signs, the nav graph and blocks are not behind far_gate, so none
+# of them is held. Off by default; its own switch, no plan or fact changes (route-only).
+FAR_HOLD = os.environ.get("BNGE_FAR_HOLD", "off").lower() not in ("off", "0", "false", "no")
+FAR_HOLD_N = max(1, int(os.environ.get("BNGE_FAR_HOLD_N", "") or 2))        # far tiles at once while the hold is on
+FAR_HOLD_CORES = int(os.environ.get("BNGE_FAR_HOLD_CORES", "") or 8)        # hold only at this many effective cores or fewer
+
+
+def held_far_limit(base_limit, waits, cores, on=None, hold_n=None, hold_cores=None):
+    """The far-tile concurrency the far_gate should allow now: base_limit (far_limit's drive/boost value, as today),
+    or FAR_HOLD_N while the switch is on, a player waits (waits) and the server's cores are scarce (cores <=
+    FAR_HOLD_CORES). Never zero and never above base_limit (the hold only ever lowers; the gate's own max(1, ...)
+    keeps at least one far job running regardless). Pure, for the unit tests (no Server)."""
+    on = FAR_HOLD if on is None else on
+    hold_n = FAR_HOLD_N if hold_n is None else hold_n
+    hold_cores = FAR_HOLD_CORES if hold_cores is None else hold_cores
+    if on and waits and cores <= hold_cores:
+        return max(1, min(hold_n, base_limit))
+    return base_limit
 # The lean memory tiers (budget.tier: an 8 GB machine, a 4-6 GB one): their pools by LEAN_PROCS (main_async), the far
 # buildings in the road-tile process, the process counts machine_profile sets. BNGE_LEAN_POOLS=off: the small
 # profile's pools (a process per block lane, the far tiles' and the far buildings' own) with the lean caches and counts
@@ -8464,13 +8490,44 @@ class Server:
         (Connection.catch_up: the player drives and the ground or the roads near the car are behind): with it on, the
         far tiles took every far process, a burst of 6 more started at once (pools.ElasticPool) and kept for the
         drive, at ~0.65 GB each; far tiles took 546 CPU-s of a 200 km/h, 20 km drive to the road tiles' 202 and the
-        blocks' 182, and the burst 5.4 GB of a 10.6 GB peak at a 12 GB Max RAM (tools/routeprobe.py, I-81 2026-12-20)."""
+        blocks' 182, and the burst 5.4 GB of a 10.6 GB peak at a 12 GB Max RAM (tools/routeprobe.py, I-81 2026-12-20).
+
+        BNGE_FAR_HOLD lowers this to FAR_HOLD_N while a player waits for near work on a server short of cores
+        (held_far_limit): the far burst never starts and far runs FAR_HOLD_N at a time, so the near plans and blocks
+        the player is parked on get the cores. Scheduling only; off by default (then this is exactly as before)."""
         if any(getattr(c, "map_view", False) or getattr(c, "map_open", False) for c in self.connections):
-            return self.far_max
-        if getattr(self, "boost_on", False) and (CATCHUP_FAR or not any(getattr(c, "catchup", False)
-                                                                        for c in list(self.connections))):
-            return self.far_max
-        return self.far_drive
+            base = self.far_max
+        elif getattr(self, "boost_on", False) and (CATCHUP_FAR or not any(getattr(c, "catchup", False)
+                                                                          for c in list(self.connections))):
+            base = self.far_max
+        else:
+            base = self.far_drive
+        if not FAR_HOLD:
+            return base
+        return held_far_limit(base, self.near_waiting(), self.far_cores())
+
+    def far_cores(self):
+        """The CPU threads the server really has for its work now: the set it is pinned to while a player waits or the
+        boost is on (cpupin: wait_cpus, then lent_cpus, then server_cpus; these track the pin on Windows too, where
+        server_threads cannot), else the machine's threads (unpinned, e.g. offline). The far hold's core test reads
+        this, so a boost that widens the set (more cores while loading in the game) can lift the hold, and a big PC is
+        never held for nothing."""
+        for s in (getattr(self, "wait_cpus", None), getattr(self, "lent_cpus", None), getattr(self, "server_cpus", None)):
+            if s:
+                return len(s)
+        return server_threads()
+
+    def near_waiting(self):
+        """A plan or block a player needs now is queued or being made, or a player is behind (player_waits): the
+        signal the far hold follows (something the server already knows). The road pool is left out on purpose -- it
+        also runs the far buildings and the nav graph, so its inflight is not a clean near-work signal; the block
+        pools (the plan and request lanes) and player_waits are."""
+        if self.player_waits():
+            return True
+        for bp in self.block_pools:
+            if bp and getattr(bp[0], "inflight", 0):
+                return True
+        return False
 
     def coarse_imagery(self):
         """The coarse cover's photos (FIRST_RAMP_CHAIN alone: one host, the whole world, raw), or None (not in this
