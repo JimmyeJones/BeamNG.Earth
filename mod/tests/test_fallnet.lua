@@ -44,6 +44,13 @@ T.check(F.step(s, inp(6 + F.AGE_S + 5, 200, -40, -30, tunnel)) == nil, 'long aft
 s = drive(tunnel)
 T.check(F.step(s, inp(20, 120, -100, -5, tunnel)) == nil, 'sinking: not yet')
 T.check(F.step(s, inp(25, 125, -140, -30, tunnel)) ~= nil, '... falling out of the world: set back')
+-- the lake itself: 274 mph over it, the last road 3 km behind; through the bed (z -4) at the landing, sinking, falling
+local lake = world(function(x) return x <= 100 and 0 or -4 end)
+s = drive(lake)
+for i = 0, 25 do T.check(F.step(s, inp(6 + i, 110 + 122 * i, 40, 0, function() return nil end)) == nil, 'flying on') end
+T.check(F.step(s, inp(32, 3200, -7, -2, lake)) == nil and F.step(s, inp(50, 3210, -100, -5, lake)) == nil, 'sinking under the bed')
+p = F.step(s, inp(56, 3215, -150, -40, lake))
+T.check(p and p.z == -3.5 and math.abs(p.x - 3200) < 11, 'falling: on the bed beside where it went through')
 -- another car, another frame: the old places are not its own
 s = drive(tunnel)
 T.check(F.step(s, inp(8, 125, -40, -25, tunnel, { v = 8 })) == nil, 'another car')

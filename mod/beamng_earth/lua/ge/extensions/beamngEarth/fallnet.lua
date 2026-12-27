@@ -10,7 +10,8 @@
 --
 -- A car that never stood here (a jump that set it down right over a hole: beside the Hampton Roads tunnel's mouth it fell
 -- for 70 s, to -7525 m, 2026-12-27) has no such place: it goes on the nearest solid ground round where it began to fall
--- (RINGS), at that height or near it (LEVEL_M). Pure (mod/tests/test_fallnet.lua); core.lua M._fallNet does the engine calls.
+-- (RINGS), at that height or near it (LEVEL_M). So does one whose last such place is too far or too long ago (a landing
+-- on Smith Mountain Lake at 274 mph went through the bed, sank and fell for good, 2026-12-26). Pure (mod/tests/test_fallnet.lua); core.lua M._fallNet does the engine calls.
 local M = {}
 
 M.LOOK_S = 0.5
@@ -61,7 +62,7 @@ function M.step(s, inp)
   local spots = s.spots
   local last = spots[#spots]
   local x, y, z = inp.x, inp.y, inp.z
-  if not last and (not s.from or inp.vz > -M.REST_MS) then s.from = { x = x, y = y, z = z, hx = inp.hx, hy = inp.hy, t = inp.t } end
+  if not s.from or inp.vz > -M.REST_MS then s.from = { x = x, y = y, z = z, hx = inp.hx, hy = inp.hy, t = inp.t } end
   if inp.under(x, y, z + 1, M.NEAR_M + 1) then
     s.at, s.tries = inp.t, 0
     if not last or (x - last.x) ^ 2 + (y - last.y) ^ 2 >= M.SPACE_M ^ 2 then
@@ -72,7 +73,7 @@ function M.step(s, inp)
     end
     return nil
   end
-  if not last then
+  if not last or inp.t - (s.at or -math.huge) > M.AGE_S or (x - last.x) ^ 2 + (y - last.y) ^ 2 > M.REACH_M ^ 2 then
     local f = s.from
     if inp.vz > -M.FALL_MS or z > f.z - M.DROP_M or inp.t - f.t > M.AGE_S or s.tries >= M.TRIES
       or (x - f.x) ^ 2 + (y - f.y) ^ 2 > M.REACH_M ^ 2 or inp.under(x, y, z + 1, M.FAR_RAY_M) then
@@ -81,8 +82,7 @@ function M.step(s, inp)
     s.tries = s.tries + 1
     return groundNear(s, inp)
   end
-  if inp.vz > -M.FALL_MS or z > last.z - M.DROP_M or inp.t - (s.at or -math.huge) > M.AGE_S
-    or (x - last.x) ^ 2 + (y - last.y) ^ 2 > M.REACH_M ^ 2 or inp.under(x, y, z + 1, M.FAR_RAY_M) then
+  if inp.vz > -M.FALL_MS or z > last.z - M.DROP_M or inp.under(x, y, z + 1, M.FAR_RAY_M) then
     return nil
   end
   -- the newest place BACK_M from the last one that is still solid; else the newest solid one. One it was set back to
