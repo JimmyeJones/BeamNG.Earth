@@ -1000,6 +1000,7 @@ MOBILE_PITCH = 12.0         # degrees
 # the roof shallower to fit, FIT_PITCH_MIN at least
 FIT_WALL_M = 2.7
 CHURCH_WALL_M = 5.0
+HALL_MAX_M2 = 1500.0        # an unclassed religious building to this size alone: one storey under a gable (#84)
 CHURCH_STEEPLE_MAX_M2 = 6000.0  # a church this big or less gets its tower (was 2500: a country church with its hall and
                                 # wings, Haleford Church's 2620 m², had none and read as a block, #97)
 FIT_PITCH_MIN = 12.0
@@ -1259,6 +1260,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # in vinyl siding, the Chrysler Building's 185 m wings on under 100 m² windowless steel masts)
     part = attrs.get("building_height") is not None
     church = cls in CHURCH_CLASSES or any(w in name for w in ("church", "chapel", "cathedral"))
+    # a hall of worship the map gives no class, only Overture's religious subtype, standing alone (a Kingdom Hall,
+    # 27 x 22 m, ML 8 m: three storeys of windows under a flat roof, #84): one tall storey under a gable, no steeple
+    hall = not church and cls in ("", "yes") and str(attrs.get("subtype") or "").lower() == "religious" \
+        and neighbours == 0 and not part and area <= HALL_MAX_M2
     if "hangar" in name:
         cls = "hangar"
     # a parking structure (a small "parking" building is a carport or a booth: a shed); "parking" is also a
@@ -1318,6 +1323,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         h, nf = 12.0, 1
     if church and (h is None or not np.isfinite(h)) and (nf is None or not np.isfinite(nf)) and area < 2500:
         nf = 1                                          # a nave: one tall storey under a steep gable
+    if hall and not (nf is not None and np.isfinite(nf) and nf > 0):
+        nf = 1
     h = None if h is None or not np.isfinite(h) or h <= 0 else float(h)
     nf = None if nf is None or not np.isfinite(nf) or nf <= 0 else int(round(nf))
     if h is not None and nf is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
@@ -1501,7 +1508,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             # under tiled pitched roofs, predicted flat as a block before)
             roof = "flat" if measured_rise < RISE_FLAT_M else \
                 ("gabled" if seed < 1.0 - style.hipped else "hipped")
-        elif church and neighbours == 0:
+        elif (church or hall) and neighbours == 0:
             roof = "gabled"
         elif home:                  # (pitched, joined to a neighbour too: a house with its garage)
             roof = "flat" if _hash01(seed, "flat roof") < style.flat else \

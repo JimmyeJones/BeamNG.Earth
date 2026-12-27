@@ -1670,6 +1670,15 @@ class UnclassedOutsideTownsTest(unittest.TestCase):
         joined = bld.plan(rect(0, 0, 20, 12), dict(ML, height=3.98, _pois=1, **{"class": "restaurant"}), 1, *SML, town=True)
         self.assertTrue(joined.shop)                # (a unit of a row: its shopfront)
 
+    def test_lone_religious_hall_is_one_storey(self):
+        # #84: a Kingdom Hall, 27 x 22 m, no class, Overture's religious subtype, ML 8 m: three storeys, flat roof
+        sp = bld.plan(rect(0, 0, 27.3, 22.4), dict(ML, height=8.0, subtype="religious"), 0, *SML, town=True)
+        self.assertEqual(sp.floors, 1)
+        self.assertNotEqual(sp.roof, "flat")
+        self.assertFalse(sp.steeple)
+        office = bld.plan(rect(0, 0, 27.3, 22.4), dict(ML, height=8.0, subtype="commercial"), 0, *SML, town=True)
+        self.assertGreater(office.floors, 1)        # (only the religious subtype)
+
     def test_big_ragged_church_keeps_a_church_look(self):
         # #97 Haleford Church: 2620 m², a 71 x 58 m box, ML 5.6 m: a flat block with no tower before
         ring = np.array([(0, 0), (71, 0), (71, 30), (40, 30), (40, 58), (0, 58)], float)
