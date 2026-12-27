@@ -186,6 +186,7 @@
   "hud.loading.progress": "Carregamento {percent}%",
   "hud.loading.rateLimited": ", com limite de downloads",
   "hud.loading.roads": "vias e construções",
+  "hud.loading.stalled": "sem avanço há {seconds} s",
   "hud.loading.terrain": "Criando o terreno",
   "hud.loading.tiles": "Carregando {done}/{total}",
   "hud.loading.trees": "árvores",

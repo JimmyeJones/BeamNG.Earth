@@ -1276,7 +1276,7 @@ class ReviewTest(unittest.TestCase):
         # while every build slot is taken, it is not started, and keeps its count for when it is)
         tracker.retry[key] = time.monotonic() - 1.0
         tracker.deck_first = (key,)
-        busy = {(10 ** 6 + i, 0) for i in range(roads.BUILD_PER_POSE)}
+        busy = {(10 ** 6 + i, 0) for i in range(roads.BUILD_PER_POSE + roads.DECK_EXTRA)}     # (bug 125: its own two)
         tracker.building.update(busy)
         loop = Loop()
         tracker.on_pose(conn, 1, far, 0.0, loop, None, frame=self.frame)

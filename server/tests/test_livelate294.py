@@ -415,14 +415,16 @@ class NeverAnsweringLatePoolTest(unittest.TestCase):
             h = Harness().run(4)
         self.assertTrue(h.lacking <= h.tr.sent, (h.lacking - h.tr.sent, h.road_builds))
 
-    def test_on_reproduces_the_1_11_0_stall(self):
+    def test_on_the_late_waits_hold_no_slot_of_a_missing_tile(self):
+        """(1.11.0's stall: 4 rebuilds waiting for a late pool that never answers held every build slot, and tiles the
+        mod lacked never started. A rebuild has no build slot of theirs since bug 125: roads.REBUILD_WAIT_S)"""
         with mock.patch.object(earthd, "LIVE_LATE", True):
             h = Harness().run(self.POSES)
-        self.assertEqual(len(h.tr.building), roads.BUILD_PER_POSE)
-        self.assertTrue(h.tr.building <= h.always_short)        # (every slot held by a late wait)
-        self.assertFalse((h.lacking - h.revisit) <= h.tr.sent)  # (tiles the mod lacks never started)
+        self.assertTrue(h.tr.building <= h.always_short)        # (late waits, never answered)
+        self.assertGreaterEqual(len(h.tr.rebuilding), 1)
+        self.assertTrue((h.lacking - h.revisit) <= h.tr.sent)   # (every tile the mod lacked is there all the same)
         done, wanted = h.tr.progress()
-        self.assertLess(done, wanted)
+        self.assertLess(done, wanted)                           # (the revisited one waits for the late pool itself)
 
     def test_cpu_cost_short_rebuilds_bounded_by_the_backoff(self):
         """The price on a weak PC: tiles that stay short are rebuilt on the road pool under the unchanged back-off

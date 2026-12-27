@@ -8,11 +8,16 @@
 -- placing what came; "ground" while the block under the car is still to be replaced (the graded first block, its full
 -- photo with the roads painted in: the user saw the road texture change after the loading line had gone); before the
 -- car is on the ground: "Loading the ground". Pure but for the clock the caller passes.
+-- It never says 100% and never goes away while the ground or a road tile near the car (the server's near count) is
+-- missing, however long that takes; it says what the car is held for (info.wait), and once no count has moved for
+-- STALL_S for how long (2026-12-26: "roads & buildings 0/33 ... 209/500" stood still for minutes, then the line went
+-- after MAX_S with no road there).
 local i18n = require('beamngEarth/i18n')
 local M = {}
 
 M.QUIET_S = 3           -- everything in this long: the load is over
-M.MAX_S = 600           -- a load never shows longer than this (a tile that cannot be built)
+M.MAX_S = 600           -- trees and distant land alone never keep it on longer than this (a tile that cannot be built)
+M.STALL_S = 30          -- no count moved for this long: said, with the time
 M.SEP = '  ·  '
 
 -- The parts in the order shown: key in the progress / the caller's info, the label.
@@ -22,7 +27,7 @@ local partKeys = {
   ground = 'hud.loading.ground', roads = 'hud.loading.roads', trees = 'hud.loading.trees', far = 'hud.loading.far',
 }
 
-local load = nil        -- { since, quietSince }
+local load = nil        -- { since, quietSince, kind, seen = the counts last seen, seenAt = when they last changed }
 
 -- A load begins (a teleport asked for, the first place of a session); a load already on keeps its start. kind
 -- 'driving': the world fell behind a driving player (core: the server's catch-up boost or the edge guard's warning;
@@ -65,19 +70,30 @@ local function pair(p)
   return math.min(d, n), n
 end
 
+-- Is the ground under the car or ahead of it, or a road tile near it, still missing (the server's counts)?
+function M.nearMissing(prog)
+  if type(prog) ~= 'table' then return false end
+  local d, n = pair(prog.ground)
+  if d and d < n then return true end
+  d, n = pair(prog.near)
+  return d ~= nil and d < n
+end
+
 -- The line now (nil: no load on, or it just ended). info: { placed = the car is on its ground (the teleport's
 -- anchor in, not held for its ground), progress = the server's last load_progress for this anchor ({ roads = {d, n},
--- trees = ..., far = ... } or nil), pending = { roads = n, trees = n, far = n } what the mod still has to place }.
+-- trees = ..., far = ... } or nil), pending = { roads = n, trees = n, far = n } what the mod still has to place,
+-- wait = what the car is held for, as text (nil: not held) }.
 function M.line(now, info)
   if not load then return nil end
   info = info or {}
   if info.failure then return info.failure end
-  if now - load.since > M.MAX_S then load = nil; return nil end
   if not info.placed then
     load.quietSince = nil
     return info.groundLine or i18n.t('hud.loading.groundPending', nil, 'Loading the ground')
   end
   local prog, pend = info.progress or {}, info.pending or {}
+  local nearMissing = M.nearMissing(info.progress) or info.wait ~= nil
+  if now - load.since > M.MAX_S and not nearMissing then load = nil; return nil end
   local parts, sumD, sumN, busy = {}, 0, 0, false
   if not pair(prog.ground) then sumD, sumN = 1, 1 end   -- (no ground count from the server: the car is on it)
   for _, p in ipairs(M.PARTS) do
@@ -96,12 +112,26 @@ function M.line(now, info)
   end
   if not info.progress then busy = true end           -- (no counts from the server yet)
   if load.kind == 'driving' and not info.behind then busy = false end   -- (caught up: the line ends after QUIET_S)
+  busy = busy or nearMissing
   if not busy then
     load.quietSince = load.quietSince or now
     if now - load.quietSince >= M.QUIET_S then load = nil; return nil end
     return i18n.t('hud.loading.complete', nil, 'Loading 100%')
   end
   load.quietSince = nil
+  if #parts == 0 and not info.wait and nearMissing then parts[1] = i18n.t(partKeys.roads, nil, M.PARTS[2][2]) end
+  local seen = {}
+  for _, p in ipairs(M.PARTS) do
+    local d, n = pair(prog[p[1]])
+    seen[#seen + 1] = string.format('%s/%s+%s', d or '', n or '', tonumber(pend[p[1]]) or 0)
+  end
+  seen = table.concat(seen, ' ')
+  if seen ~= load.seen then load.seen, load.seenAt = seen, now end
+  if now - load.seenAt >= M.STALL_S then
+    local s = math.floor((now - load.seenAt) / 5) * 5
+    parts[#parts + 1] = i18n.t('hud.loading.stalled', { seconds = s }, string.format('no progress for %d s', s))
+  end
+  if info.wait then table.insert(parts, 1, info.wait) end
   local dl = M.downloadText(prog.net)
   if dl then table.insert(parts, 1, dl) end      -- (first, the user, 2026-11-04; it does not keep a load on by itself)
   local pct = math.min(99, math.floor(100 * sumD / sumN))

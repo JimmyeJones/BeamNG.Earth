@@ -287,6 +287,7 @@ ENV_INVENTORY = {
     "BNGE_STANDIN_AHEAD": (ROUTE, "earthd standin_ahead: when stand-in photos are made (a session's files, never kept)"),
     "BNGE_LIVE_LATE": (ROUTE, "earthd build_roads_geo: which pool runs a live road rebuild (same job, same args)"),
     "BNGE_LATE_PROCS": (ROUTE, "latework.processes: the late pool's process count (which process runs a job)"),
+    "BNGE_NEED_FIRST": (ROUTE, "needfirst: which waiting job a free thread or process takes next (same jobs, same args)"),
     "BNGE_ROAD_SLOTS": (ROUTE, "earthd: the road pool as n 1-process pools or one n-process executor (same jobs)"),
     "BNGE_BRIDGE_LANE": (ROUTE, "deckspans.LANE_ON (set by no start): earthd Connection.bridge_lane's pose deckWait (deck_first rank) and warm_roads' first= order of the same cells; no job argument or key reads it (argued, not proven, for block bytes)"),
     "BNGE_JOBTRACE": (ROUTE, "jobtrace.py (tq384 stage 0, set by no start): the opt-in job trace's directory; records only, no job argument, order or output reads it; stripped from BNGE_SERVER_ENV's key too"),
@@ -432,7 +433,7 @@ IGNORED_UNREAD = {
 NEW_ROUTE = frozenset({"BNGE_START_WORKERS", "BNGE_WARM_SPARE", "BNGE_LAG_LOG_MS", "BNGE_STANDIN_AHEAD", "BNGE_BLOCK_RAISE", "BNGE_SEG_HITS_MEMO", "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
-                       "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS"})
+                       "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS", "BNGE_NEED_FIRST"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",

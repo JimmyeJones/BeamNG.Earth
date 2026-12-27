@@ -187,6 +187,7 @@
   "hud.loading.progress": "Загрузка {percent} %",
   "hud.loading.rateLimited": ", действует ограничение скорости",
   "hud.loading.roads": "дороги и здания",
+  "hud.loading.stalled": "нет прогресса уже {seconds} с",
   "hud.loading.terrain": "Создание рельефа",
   "hud.loading.tiles": "Загрузка {done}/{total}",
   "hud.loading.trees": "деревья",

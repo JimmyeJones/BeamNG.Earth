@@ -128,6 +128,7 @@ import streamleases
 import pools as poolsmod  # noqa: E402
 import v2host  # noqa: E402
 import smallorder as smallordermod  # noqa: E402
+import needfirst  # noqa: E402
 import memwatch as memwatchmod  # noqa: E402
 import serverlog  # noqa: E402
 import srvrestart as srvrestartmod  # noqa: E402
@@ -999,7 +1000,10 @@ def v2_pool(name, n, cls, lane=None, slots=False, classed=False, **kwargs):
     its jobs in order; classed too: smallorder.ClassedSlotPool, its jobs by class; classed smallorder.ROADS_FIRST:
     smallorder.RoadsFirstSlotPool), or with BNE_V2_HOST (v2host.py) a pools.SlotPool whose jobs the Rust scheduler
     starts by class and deadline (cls: its lane's own class; lane: the lane's name)."""
+    need, low_max = kwargs.pop("need", None), kwargs.pop("low_max", None)
     if not v2host.ON:
+        if need is not None and needfirst.ON and not classed and (slots or slots is None):
+            return needfirst.NeedSlotPool(name, n, need, low_max=low_max, **kwargs)
         if slots:
             if not classed:
                 return poolsmod.SlotPool(None, name, n, **kwargs)
@@ -1681,12 +1685,15 @@ class Server:
             self.net.on_circuit_closed = self._on_circuit_closed
         # Heightmap workers: with the block processes they mostly wait on a process, and with two a
         # request queued behind a prefetch and an earlier request (3.5 s at 90 m/s, 2026-10-12)
-        self.hm_pool = ThreadPoolExecutor(HM_THREADS, thread_name_prefix="heightmap")
+        # (needfirst.py: a free thread takes the block a car waits for, not the one asked for first)
+        need_threads = (functools.partial(needfirst.NeedThreads, need=self.thread_need) if needfirst.ON
+                        else ThreadPoolExecutor)
+        self.hm_pool = need_threads(HM_THREADS, thread_name_prefix="heightmap")
         self.hm_proc = {}               # (aid, cx, cy) -> its build's future in a block process (provisional_follow)
         # the blocks the mod asks for (the request lane): their own threads, never behind the prefetch's and the
         # rebuilds' (a first visit's requested blocks waited 20-38 s for a heightmap thread, nyc_speed.py --cold
         # down Uptown at 100 mph, 2026-11-02)
-        self.hm_req_pool = ThreadPoolExecutor(HM_REQUEST_THREADS, thread_name_prefix="heightmap-req")
+        self.hm_req_pool = need_threads(HM_REQUEST_THREADS, thread_name_prefix="heightmap-req")
         self.hm_here, self.hm_here_lock = 0, threading.Lock()  # blocks building in this process (far tiles wait)
         # a block's base photo rendered beside its heights (they do not depend on each other): after them it added
         # 2.3 s to a 12 s Baltimore block on a Steam Deck (2026-10-20)
@@ -1696,7 +1703,7 @@ class Server:
         # ~20 s behind the old place's on a Deck, 2026-10-23)
         self.urgent_base_pool = ThreadPoolExecutor(2, thread_name_prefix="base-urgent")
         self.geo_list_pool = None           # (geo_dropped: the session folder listed off the event loop)
-        self.prov_pool = ThreadPoolExecutor(2, thread_name_prefix="provisional")    # follow blocks sent provisional
+        self.prov_pool = need_threads(2, thread_name_prefix="provisional")    # follow blocks sent provisional
         self.prov_info = {}             # (aid, cx, cy) -> a provisional follow block's info (until the graded one)
         self.base_shown = OrderedDict()  # (aid, cx, cy) -> the base photo name last sent for that block (note_base)
         self.ground_bases = {}          # (aid, cx, cy) -> its ground stand-in photos (write_ground_base), until graded
@@ -5358,6 +5365,100 @@ class Server:
                 return False
         return True
 
+    def block_need(self, aid, cx, cy):
+        """How much the cars need block (aid, cx, cy) now (needfirst: smaller first): HELD, one asked for it and has no
+        ground there yet (the edge guard holds the car for it), or nobody is on aid yet (a teleport's own block); NEXT,
+        the block in use built again or the next predicted one; AHEAD, predicted further on; UNWANTED, none of these
+        (request_unwanted's rule) or its place was left."""
+        if Server.is_abandoned(self, aid):
+            return needfirst.UNWANTED
+        on = [c for c in list(getattr(self, "connections", ())) if getattr(c, "active", None) == aid]
+        if not on:
+            return needfirst.HELD
+        best, at = needfirst.UNWANTED, (cx, cy)
+        now = time.monotonic()
+        for c in on:
+            b = getattr(c, "pending_block", None)
+            if b is not None and (b.cx, b.cy) == at:
+                if not getattr(c, "pending_answered", False):
+                    return needfirst.HELD
+                best = needfirst.NEXT
+            elif getattr(c, "focus", None) is None or any(
+                    b is not None and (b.cx, b.cy) == at for b in (getattr(c, "block", None),
+                                                                   getattr(c, "predicted_block", None))):
+                best = needfirst.NEXT
+            else:
+                # (held, the car stands and predicts nothing: what it was heading for when the hold began still counts)
+                ref = getattr(c, "hold_began", now) if now - getattr(c, "hold_seen", -1e9) < HOLD_BOOST_CALM_S else now
+                if ref - getattr(c, "chain_wanted_at", {}).get(at, -1e9) <= reachmod.UNWANTED_GRACE_S:
+                    best = min(best, needfirst.AHEAD)
+        return best
+
+    def thread_need(self, anchor, cx=None, cy=None, progress=None, *_):
+        """block_need of a job of the block threads (make_heightmap, make_provisional_follow, block_planned: their
+        arguments); an anchor's first block (progress) is waited for."""
+        return needfirst.HELD if callable(progress) else Server.block_need(self, anchor.id, cx, cy)
+
+    def process_need(self, fn, args):
+        """The need of a worker process's job: a block by its place, a road geotile the mod's deck guard waits for (or a
+        bridge's just ahead: deck_first) before the others, one the game has already (its short build made again) after
+        them until it has waited REBUILD_WAIT_S; everything else NEXT, in its order."""
+        kind = jobtrace.kind_of(fn)
+        if kind == "build":
+            return Server.block_need(self, args[0], args[5], args[6])
+        if kind != "roads_geo":
+            return needfirst.NEXT
+        key, again = (args[4], args[5]), False
+        for c in list(getattr(self, "connections", ())):
+            tr = getattr(c, "roads", None)
+            if getattr(c, "active", None) != args[0] or tr is None:
+                continue
+            if key in (getattr(tr, "deck_first", None) or ()):
+                return needfirst.HELD
+            if key in getattr(tr, "rebuilding", ()):
+                t0 = getattr(tr, "started", {}).get(key)
+                again = t0 is not None and time.monotonic() - t0 < roadsmod.REBUILD_WAIT_S
+        return needfirst.AHEAD if again else needfirst.NEXT
+
+    def low_roads(self):
+        """How many road processes the trees and prebuilds may take at once (needfirst low_max): all but one while a car
+        drives or is held, so that a bridge's tile never waits for a trees batch to end (105-153 s, 2026-12-26)."""
+        n = int(getattr(self.road_pool, "workers", 1) or 1)
+        if n < 2:
+            return None
+        now = time.monotonic()
+        busy = any(math.hypot(*(getattr(c, "vel", None) or (0.0, 0.0))) > deckspansmod.LANE_MIN_V
+                   or now - getattr(c, "hold_seen", -1e9) < HOLD_BOOST_CALM_S for c in list(self.connections))
+        return n - 1 if busy else None
+
+    def poke_need(self):
+        """What a car waits for changed: the worker processes look at their queues again (needfirst)."""
+        for p in {id(p): p for p in [bp[0] for bp in getattr(self, "block_pools", None) or ()]
+                  + [getattr(self, "photo_pool", None)]}.values():
+            if isinstance(p, needfirst.NeedSlotPool):
+                p.poke()
+
+    def give_way(self):
+        """While a car waits for its ground (Connection.waits_ground), the running blocks no player needs are given up
+        by their workers at their next check (needfirst.Unwanted, blockworker.UNWANTED_FILE); none otherwise. Never a
+        block kept already (its rebuild) or one of a place nobody is on yet. The blocks listed."""
+        if not (needfirst.ON and DROP_STALE_REQUESTS and getattr(self, "block_pools", None)):
+            return frozenset()
+        gone = frozenset()
+        if any(Connection.waits_ground(c) for c in list(self.connections)):
+            gone = frozenset(k for k in set(self.hm_inflight) | set(self.hm_proc)
+                             if k not in self.hm and not Server.is_abandoned(self, k[0])
+                             and Server.block_need(self, *k) >= needfirst.UNWANTED)
+        out = self.__dict__.get("unwanted_out")
+        if out is None:
+            if not gone:
+                return gone
+            out = self.unwanted_out = needfirst.Unwanted(os.path.join(self.out_dir, blockworker.UNWANTED_FILE))
+        new = gone - out.keys
+        if out.set(gone) and new:
+            log.info("blocks given up for the ground a car waits for: %s", sorted(new))
+        return gone
+
     def geo_cancel_queued(self, aid, gx, gy):
         key = (gx, gy)
         if any(getattr(c, "active", None) == aid and key in getattr(getattr(c, "roads", None), "swap_required", ())
@@ -7189,7 +7290,7 @@ class Server:
     def terrain_cached(self, key):
         return key in self.hm or key in self.hm_inflight
 
-    async def terrain(self, anchor, cx, cy, progress=None, lane=LANE_REQUEST, force=False):
+    async def terrain(self, anchor, cx, cy, progress=None, lane=LANE_REQUEST, force=False, again=2):
         """Info of the (anchorId, cx, cy) terrain, generating it once (deduplicated). lane: the block
         process that builds it (LANE_PREFETCH for the prefetch). force: built again even when cached (repaint_terrain:
         the cached revision stays for every other caller until the new one replaces it in _hm_done)."""
@@ -7223,7 +7324,18 @@ class Server:
             fut = self.hm_inflight[key] = loop.run_in_executor(
                 pool, make, anchor, cx, cy, progress, lane, time.perf_counter())
             fut.add_done_callback(lambda f, t=time.monotonic(): self._hm_done(key, f, t))
-        return await asyncio.shield(fut)
+        try:
+            return await asyncio.shield(fut)
+        except poolsmod.Abandoned:
+            # (given up while nobody needed it (give_way, request_unwanted), and asked for again meanwhile: a request
+            # that joined it must not be answered with that)
+            if not needfirst.ON or progress is not None or again <= 0 \
+                    or Server.block_need(self, *key) > needfirst.HELD:
+                raise
+            log.info("terrain %s given up on and needed again: built", key)
+            if self.hm_inflight.get(key) is fut:
+                self.hm_inflight.pop(key)
+            return await self.terrain(anchor, cx, cy, progress, lane, force, again - 1)
 
     def seat_retry_due(self, key, info=None, now=None):
         """May block key, built with a short deck seat (seatComplete False), be built again now? Once its backoff is
@@ -11367,6 +11479,11 @@ class Connection:
         """The loading line's counts (the mod's loadprogress.lua): (done, wanted) of the road tiles, the tree tiles and
         the far tiles round the player, sent when they change, at most every PROGRESS_S."""
         roads = self.roads.progress() if self.s.mapdata is not None else (0, 0)
+        # (a tile near the car that is missing and waits for its retry is missing: it counted as done, and the line went
+        # away with no road under the car; bug 134)
+        near = self.near_roads()
+        if near[2]:
+            roads = (max(0, roads[0] - near[2]), roads[1])
         trees = self.veg.progress() if self.s.veg is not None else (0, 0)
         want = len(self.desired)
         far = (want - self.backlog(), want)
@@ -11381,17 +11498,24 @@ class Connection:
         net = [int(act), round(mb, 1), round(rate, 2), what, bool(getattr(meter, "waiting", 0))]
         counts = (self.ground_progress(aid), roads, trees, far, tuple(net))
         now = time.monotonic()
-        if counts == getattr(self, "progress_sent", None) or now - getattr(self, "progress_at", 0.0) < PROGRESS_S:
+        if (counts, near) == (getattr(self, "progress_sent", None), getattr(self, "near_sent", None)) or now - getattr(self, "progress_at", 0.0) < PROGRESS_S:
             return
-        self.progress_sent, self.progress_at = counts, now
-        self.send(msgs.msg_load_progress(aid, *counts))
+        self.progress_sent, self.near_sent, self.progress_at = counts, near, now
+        # near: the road tiles within CATCHUP_ROADS_M of the car the game has, of those there: the line stays while any is
+        # missing, whatever the time (loadprogress.lua)
+        self.send(dict(msgs.msg_load_progress(aid, *counts), near=[near[0], near[1]]))
+
+    def near_roads(self):
+        """(there, wanted, of the missing ones: waiting for a retry) of the road tiles within CATCHUP_ROADS_M."""
+        get = getattr(self.roads, "near_tiles", None)
+        return get(CATCHUP_ROADS_M) if get is not None and self.s.mapdata is not None else (0, 0, 0)
 
     def ground_progress(self, aid):
         """(1, 1) once the ground under the player is final, else (0, 1): a teleport's graded first block still on its
         way (refine_first), or the block in use waiting to be drawn again with its full photo (a quick one without the
         painted roads, or one without all its imagery: base_refresh), for GROUND_WAIT_S at most (an imagery source
         that does not come back must not hold the loading line)."""
-        if any(k[0] == aid for k in self.refining):
+        if any(k[0] == aid for k in self.refining) or Connection.waits_ground(self):
             return 0, 1
         s = self.s
         key = next((k for k in reversed(s.hm_committed) if k[0] == aid), None)
@@ -11404,6 +11528,9 @@ class Connection:
         """Re-send the last status when the network note changed (a host went down or came back);
         --status-interval: also when the backlog changed, at most every status_interval seconds
         (off by default: v1.3.1 sends status on events only)."""
+        if getattr(self, "teleport_pending", False) and self.active is not None:
+            # (a pose stops here while a teleport is pending: the counts stood still for as long, bug 134)
+            self.send_progress(self.active)
         if self.s.net_note() != self.note_sent:
             self.status(self.last_status)
             return
@@ -12925,6 +13052,8 @@ class Connection:
             await gate.wait()
         t0 = time.perf_counter()
         self.terrain_wait += 1
+        if needfirst.ON:                # (it may be queued already, as a prefetch: now a car waits for it)
+            Server.poke_need(self.s)
         try:
             job = asyncio.ensure_future(self.s.terrain(anchor, cx, cy))
             prov = await self.provisional_follow(anchor, cx, cy, job)
@@ -13007,6 +13136,8 @@ class Connection:
                 return None if job in done else s.prov_info[key]
             try:
                 info = prov.result()
+            except poolsmod.Abandoned:      # (no longer wanted: Server.give_way)
+                return None
             except Exception:
                 log.exception("provisional block %s failed (the graded one is waited for)", key)
                 return None
@@ -13141,6 +13272,15 @@ class Connection:
         if hasattr(getattr(self, "roads", None), "ground_changed"):
             self.roads.ground_changed(aid, functools.partial(Server.tile_ground, self.s, aid))
 
+    def waits_ground(self):
+        """Does this car wait for its next block: the edge guard holds it, or the block was asked for CATCHUP_AFTER_S ago
+        and is not answered (not for one that is parked with nothing asked for)?"""
+        now = time.monotonic()
+        at = getattr(self, "pending_at", None)
+        if getattr(self, "pending_block", None) is None or getattr(self, "pending_answered", False) or at is None:
+            return False
+        return now - getattr(self, "hold_seen", -1e9) < HOLD_BOOST_CALM_S or now - at > CATCHUP_AFTER_S
+
     def behind(self):
         """Is the world behind the driving player? The next block asked CATCHUP_AFTER_S ago and not answered yet (still
         building here), or the road tiles round the car not all built. A block answered but not committed is not:
@@ -13166,6 +13306,8 @@ class Connection:
         (nyc_speed.py --cold 2026-11-02). Back as before HOLD_BOOST_CALM_S after the hold ends."""
         now = time.monotonic()
         if holding:
+            if now - getattr(self, "hold_seen", -1e9) >= HOLD_BOOST_CALM_S:
+                self.hold_began = now
             self.hold_seen = now
             if not getattr(self, "hold_split", False):
                 self.hold_split = self.s.split_boost(True, "edge hold")
@@ -13284,6 +13426,8 @@ class Connection:
     def _pose_ground(self, aid, x, y, vx, vy, msg):
         self._lane_msg = msg            # (this pose's message: bridge_lane, in _pose_refresh of the same pose)
         self.wet_packs_due()
+        if needfirst.ON:
+            Server.give_way(self.s)
         self.gravity.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
         if self.s.snow is not None:         # (BNE_WINTER only)
             self.snow.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0), aid)
@@ -14900,6 +15044,13 @@ async def main_async(args, restart=None):
                   2: "one for the road tiles; the blocks and the far tiles in the server's own"}.get(
                       procs, "none: everything in the server's own process"))
     ctx = multiprocessing.get_context("spawn") if args.block_process == "on" and procs > 1 else None
+    served = []                     # (the server, made after its pools: their jobs' needs, needfirst.py)
+
+    def need(fn, a):
+        return served[0].process_need(fn, a) if served else needfirst.NEXT
+
+    def low_max():
+        return served[0].low_roads() if served else None
     if ctx is not None and procs > 2:
         for lane in (LANE_REQUEST, LANE_PREFETCH):
             if compact and block_pools:
@@ -14918,7 +15069,7 @@ async def main_async(args, restart=None):
             block_pools.append((v2_pool(
                 "block", prefetch_procs() if lane == LANE_PREFETCH else 1,
                 v2host.P1 if lane == LANE_PREFETCH else v2host.P0, "block-ahead" if lane == LANE_PREFETCH else "block-req",
-                mp_context=ctx, initializer=blockworker.init,
+                slots=None, need=need, mp_context=ctx, initializer=blockworker.init,
                 initargs=(args.cache_dir, args.offline, args.roads == "on",
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on",
@@ -14928,13 +15079,21 @@ async def main_async(args, restart=None):
                           args.regional_poles)), warm_q))
         if args.near_visual == "detail" and photo_process():
             # requested blocks' photos and stand-ins in a process of their own (Server._base_process / _stand_in)
-            photo_pool = poolsmod.RespawningPool(
+            photo_pool = (poolsmod.RespawningPool if v2host.ON or not needfirst.ON
+                          else functools.partial(needfirst.NeedSlotPool, need=need))(
                 "photo", 1, mp_context=ctx, initializer=blockworker.init,
                 initargs=(args.cache_dir, args.offline, args.roads == "on",
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on", None,
                           logging.getLogger().level, airports_run, args.sea == "on", 0,
                           roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on"))
+        # (an idle block process takes the block a car waits for from the other lane, and its stand-in from the photos')
+        lanes = list({id(p): p for p, _q in block_pools}.values())
+        if all(isinstance(p, needfirst.NeedSlotPool) for p in lanes):
+            for p in lanes:
+                for other in lanes + ([photo_pool] if photo_pool is not None else []):
+                    if other is not p:
+                        other.lend_to(p)
         far_n = max(args.workers, getattr(args, "far_max", args.workers))
         far_base = min(args.workers, FAR_DRIVE)
         # (over_limit_gate, here and for the far buildings: the background pools take one job at a time while the
@@ -14962,7 +15121,8 @@ async def main_async(args, restart=None):
             log.info("road processes: road tiles first, then trees batches after a %.1f s grace (roads-first order)",
                      smallordermod.GRACE_S)
         road_pool = v2_pool(      # road tiles (blockworker.roads_tile)
-            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, classed=small_order, mp_context=ctx,
+            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, classed=small_order,
+            need=need, low_max=low_max, mp_context=ctx,
             initializer=blockworker.init,
             hung_s=ROAD_TILE_TIMEOUT_S + ROAD_HUNG_EXTRA_S,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
@@ -15081,6 +15241,7 @@ async def main_async(args, restart=None):
             log.warning("restart: the restart key could not be written in %s: the settings page cannot restart this "
                         "server", server.root)
     server.photo_pool = photo_pool
+    served.append(server)
     # the whole server held to its RAM limit (memwatch.py: caches dropped, a pool's processes replaced)
     memwatchmod.register(*[m for p in [p for p, _q in block_pools] + [photo_pool, far_pool, road_pool, far_bld_pool,
                                                                       late_pool]

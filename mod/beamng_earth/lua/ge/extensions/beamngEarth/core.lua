@@ -3135,7 +3135,9 @@ local function loadLine()
   -- BEHIND_SHOW_S (2 s) of it before the line comes back. (Inside: core.lua's main chunk is at Lua's 200 locals.)
   local function worldBehind()
     local m = st.guard and st.guard.mode
-    return st.catchupOn == true or m == 'warn' or m == 'hold'
+    local near = st.loadProgress and st.loadProgress.anchorId == st.anchorId and st.loadProgress.near
+    return st.catchupOn == true or m == 'warn' or m == 'hold' or M._deckguard.waiting(st.deck)
+      or (type(near) == 'table' and (tonumber(near[1]) or 0) < (tonumber(near[2]) or 0))  -- (a road tile by the car missing)
   end
   if not loadprogress.active() then
     -- (driving: the line comes back while the world is behind the car; the user, 2026-11-11: "the loading bar never
@@ -3163,7 +3165,14 @@ local function loadLine()
   if okT and ts then pend.trees = ts.pending or 0 end
   local okF, fs = pcall(farfield.brief)
   if okF and fs then pend.far = fs.queued or 0 end
-  loadLineText = loadprogress.line(st.clock, { placed = placed,
+  -- (what the car is held for: the line says it, not only the banner)
+  local wait
+  if st.guard and st.guard.mode == 'hold' then
+    wait = require('beamngEarth/i18n').t('hud.banner.groundBuilding', nil, 'Next ground is still building')
+  elseif M._deckguard.waiting(st.deck) then
+    wait = require('beamngEarth/i18n').t('hud.banner.bridgeWait', nil, 'Waiting for the bridge ahead to load')
+  end
+  loadLineText = loadprogress.line(st.clock, { placed = placed, wait = wait,
     failure = st.loadingFault and M._anchorload.failure(st.loadingFault),
     groundLine = M._anchorload.text(st.clock, st.pending, st.teleportRetry),
     progress = lp and lp.anchorId == st.anchorId and lp or nil, pending = pend, behind = worldBehind() }) or false
