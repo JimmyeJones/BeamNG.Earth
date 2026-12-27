@@ -232,17 +232,56 @@ class IslandsTest(unittest.TestCase):
         self.assertEqual(len(asked), len(set(asked)))              # (each tile read once, its lowest kept)
         for z, x, y in asked:
             self.assertEqual(z, seaislands.DEM_ZOOM)
-        self.assertEqual(self.high_of(lambda *_k: low)[:2], (False, False))       # (one low pixel anywhere: end by end)
+        with mock.patch.object(seaislands, "NEAR_ONLY", False):
+            self.assertEqual(self.high_of(lambda *_k: low)[:2], (False, False))   # (one low pixel anywhere: end by end)
         at = np.full((512, 512), seaislands.DEM_MAX_M, np.float32)
         self.assertFalse(self.high_of(lambda *_k: at)[0])
-        nan = high.copy()
-        nan[0, 0] = np.nan
+        nan = np.full((512, 512), np.nan, np.float32)
         self.assertFalse(self.high_of(lambda *_k: nan)[0])
         self.assertFalse(self.high_of(lambda *_k: high, [(0.0, 0.0), (0.0, 9000.0)])[0])      # (too long a road)
 
         def gone(*_k):
             raise OSError("offline")
         self.assertFalse(self.high_of(gone)[0])
+
+    def test_only_the_ground_near_the_road_counts(self):
+        # (Washington's street tunnels, 5-18 m over the sea in the same tiles as the Potomac's bank)
+        line = [(-130.0, 40.0), (15.0, 160.0), (90.0, 420.0)]
+        n = 1 << seaislands.DEM_ZOOM
+
+        def one_low(x, y):
+            la, lo = _ll(x, y)
+            u = (float(lo) + 180.0) / 360.0 * n
+            v = (1.0 - np.arcsinh(np.tan(np.radians(float(la)))) / np.pi) / 2.0 * n
+
+            def tile(_z, tx, ty):
+                a = np.full((512, 512), 30.0, np.float32)
+                if (tx, ty) == (int(u), int(v)):
+                    a[int((v - int(v)) * 512), int((u - int(u)) * 512)] = 0.5
+                return a
+            return tile
+        rng = np.random.default_rng(1)
+        seen = {True: 0, False: 0}
+        for x, y in rng.uniform((-300.0, -150.0), (300.0, 600.0), (150, 2)):
+            d = min(np.hypot(*(np.array([x, y]) - (np.array(p) + np.clip(np.dot(np.array([x, y]) - p, np.subtract(q, p))
+                                                                         / np.sum(np.subtract(q, p) ** 2.0), 0, 1)
+                                                   * np.subtract(q, p)))) for p, q in zip(line, line[1:]))
+            if seaislands.HIGH_MARGIN_M - 2.0 < d < seaislands.HIGH_MARGIN_M + 8.0:
+                continue                        # (the reach's own edge: a bilinear height's pixels)
+            high = self.high_of(one_low(x, y), line)[0]
+            self.assertEqual(high, d > seaislands.HIGH_MARGIN_M, (x, y, d))
+            seen[high] += 1
+        self.assertGreater(min(seen.values()), 10)
+
+    def test_the_roads_are_made_for_an_island_alone(self):
+        # (whether an end's tunnel is built is asked once the end lies on an island, not for every low street tunnel)
+        end, inner = _ll(0.0, 240.0), _ll(0.0, 200.0)
+        for dem_h, want in ((seaislands.DEM_MAX_M + 2.0, 0), (0.0, 1)):
+            asked = []
+            i = seaislands.Islands(FakeCarver(dem_h=dem_h))
+            self.assertTrue(i._seed(float(end[0]), float(end[1]), float(inner[0]), float(inner[1]),
+                                    lambda: asked.append(1) or True))
+            self.assertEqual((len(asked), len(i.islands)), (want, want))
 
     def test_a_tile_read_short_is_no_fault_of_the_build_round_it(self):
         import revisit

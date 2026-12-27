@@ -326,6 +326,9 @@ MIRROR_SMALL = 65536    # bytes: an array this small is read into memory (no map
 # read that one instead of each publishing a second, bit-identical copy over it — xproc.once, as the build itself, bug
 # 155. MIRROR_WAIT_S: waited for another to publish; MIRROR_LIVE_S: longer, but only while it is alive and no lock held)
 MIRROR_WAIT_S, MIRROR_LIVE_S = 5.0, 30.0
+KEEP_ROADS = os.environ.get("BNE_KEEP_ROADS", "on").strip().lower() not in ("0", "off", "false", "no")
+OTHER_SHARE = 0.25  # of MEM_MB: what the big layers that are not roads keep of it when it is full (_least_worth)
+OTHER_MIN_MB = 0.5  # MB of such a layer (the water's and the land cover's are a hundredth of a roads layer: kept as those)
 MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3x3 build still reads ~97 roads layers,
                     # ~341 MB: 256 cut cold road tiles' instructions 3.7 / 2.5 / 1.7 % at Manhattan / Munich / Fells Point
                     # for +45-57 MB peak RSS; budget.py's small machines of 14 GB or more keep SMALL_MAPDATA_MB, the smaller ones SMALL_LOW_MAPDATA_MB / TINY / LEAN)
@@ -1782,7 +1785,7 @@ class MapData:
                 t = self._osm_tile(nk, kind)
                 if t is False:
                     return "none"
-                more = osmtags.from_tile(t, nk.bounds())[0]
+                more = osmtags.tags_of_ways(t, nk.bounds(), want)
             for w in sorted(want):
                 if w in more and w not in tags:
                     tags[w] = more[w]
@@ -2565,8 +2568,23 @@ class MapData:
             self._mem[k] = entry
             self._mem_bytes += entry[2]
             while self._mem_bytes > MEM_MB * 1e6 and len(self._mem) > 1:
-                _, (_, _, n) = self._mem.popitem(last=False)
-                self._mem_bytes -= n
+                self._mem_bytes -= self._mem.pop(self._least_worth(k))[2]
+
+    def _least_worth(self, new):
+        """The layer _remember lets go: the least recently used of the big ones that are not roads while these hold more
+        than OTHER_SHARE of MEM_MB, else the least recently used of all; never new, the one just kept. A roads layer carries
+        what was made on it (its specs, ranges and joins, from the cells round it too) and is asked for again and again
+        by one plan; a buildings or infrastructure layer several times its size is read once and decoded in
+        milliseconds. One city cell's plan reads ~114 roads layers (360 MB at the White House) and 700 MB of others: at
+        384 MB each roads layer went before it was asked for again, was decoded 5 to 9 times and its roads made again
+        each time. BNE_KEEP_ROADS=off: the least recently used, whatever it is. (Under _mem_lock.)"""
+        if KEEP_ROADS:
+            other = [k for k, e in self._mem.items() if k[1] != "roads" and e[2] >= OTHER_MIN_MB * 1e6]
+            if sum(self._mem[k][2] for k in other) > OTHER_SHARE * MEM_MB * 1e6:
+                for k in other:
+                    if k != new:
+                        return k
+        return next(k for k in self._mem if k != new)
 
     def warm(self, needs, kind="demand"):
         """Build the (cell, layer)s of needs into the cache ahead of the cell() calls that will ask for them, in their

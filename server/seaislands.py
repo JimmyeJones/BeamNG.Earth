@@ -71,6 +71,7 @@ SHORT_KEPT = 4096       # such looks kept
 DEM_ZOOM = 16           # the DEM's zoom read for "measured or not"
 HIGH_MARGIN_M = 60.0    # m round a road its tunnel ends can lie (roads.PORTAL_EXTEND_MAX_M past a mapped end, a grid node,
                         # the datum shift): _high's tiles
+NEAR_ONLY = os.environ.get("BNE_ISLES_NEAR", "on").strip().lower() not in ("0", "off", "false", "no")    # (_low_near)
 HIGH_TILES = 9          # a road touching more DEM tiles than this is looked at end by end instead (_high)
 LOWS_KEPT = 4096        # DEM tiles whose lowest height is kept
 
@@ -222,7 +223,7 @@ class Islands:
             self._was_short(("cell", key))
 
     def _seeds(self, key):
-        """[(lat, lon, lat, lon of the part's next point, is it a road tunnel that is built)] of the ends of the tunnel
+        """[(lat, lon, lat, lon of the part's next point, built() -> is it a road tunnel that is built)] of the ends of the tunnel
         parts in z14 cell key (x, y), or None when its roads failed."""
         import mapcells
         import roads as roadsmod
@@ -237,19 +238,24 @@ class Islands:
             return None
         if feats is None or not len(feats):
             return []
-        out, specs = [], None
+        out, specs = [], []
+
+        def built(i):
+            """Is feature i a road tunnel that is built? Asked only once an end of it lies on an island: the specs are
+            made from every road of the cell and of the cells round it."""
+            if not specs:
+                specs.append(roadsmod.tunnel_specs(feats))
+            return specs[0][i] is not None
         for i in range(len(feats)):
             if not any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i)):
                 continue
             if self._high(feats, i):
                 continue                    # (no end of it can be on such an island: its parts not asked for)
-            if specs is None:
-                specs = roadsmod.tunnel_specs(feats)
             for part in roadsmod.tunnel_parts(feats, i):
                 if len(part) >= 2:
                     for a, b in ((part[0], part[1]), (part[-1], part[-2])):
-                        out.append((float(a[1]), float(a[0]), float(b[1]), float(b[0]), specs[i] is not None))
-        return sorted(set(out))
+                        out.append((float(a[1]), float(a[0]), float(b[1]), float(b[0]), i))
+        return [(*e[:4], lambda i=e[4]: built(i)) for e in sorted(set(out))]
 
     def _high(self, feats, i):
         """Is the DEM over DEM_MAX_M everywhere feature i's tunnel ends can lie? Then none of them is on such an island
@@ -263,7 +269,7 @@ class Islands:
         tiles = getattr(dem, "tiles", None)
         if tiles is None:
             return False
-        keys = set()
+        keys, segs = set(), []
         n = 1 << DEM_ZOOM
         for part in feats.parts(i):
             for ring in part:
@@ -281,6 +287,7 @@ class Islands:
                 hi = np.floor(np.maximum(a, b) + pad).astype(np.int64)
                 if ((hi - lo + 1).prod(axis=1) > HIGH_TILES).any():
                     return False
+                segs.append((a, b, pad))
                 for (x0, y0), (x1, y1) in zip(lo.tolist(), hi.tolist()):
                     keys.update((u % n, v) for u in range(x0, x1 + 1) for v in range(y0, y1 + 1))
                 if len(keys) > HIGH_TILES:
@@ -303,9 +310,46 @@ class Islands:
                     self._lows[k] = low
                     while len(self._lows) > LOWS_KEPT:
                         self._lows.popitem(last=False)
-            if not low > DEM_MAX_M + 1e-3:      # (the bilinear's own rounding)
-                return False
+            if not low > DEM_MAX_M + 1e-3 and (not NEAR_ONLY or self._low_near(tiles, k, segs, n)):
+                return False                    # (1e-3: the bilinear's own rounding)
         return bool(keys)
+
+    @staticmethod
+    def _low_near(tiles, k, segs, n):
+        """Has DEM tile k a pixel no higher than DEM_MAX_M within reach of a road's lines segs ([(ends, ends, reach)], z16
+        tiles)? The tile's lowest pixel says nothing of the road's own ground: half a kilometre of a river's bank kept
+        every street tunnel of Washington's middle, and their cells' roads and those of the cells round them were made
+        for each plan, by the White House at 5-18 m over the sea. BNE_ISLES_NEAR=off: the whole tile's lowest."""
+        import revisit
+        try:
+            a, whole = revisit.unsaid(lambda: tiles([(DEM_ZOOM, *k)])[(DEM_ZOOM, *k)])
+        except Exception as e:
+            if type(e).__name__ == "Abandoned":
+                raise
+            return True
+        a = np.asarray(a, np.float32)
+        if not whole or a.ndim != 2:
+            return True
+        h, w = a.shape
+        r, c = np.nonzero(~(a > DEM_MAX_M + 1e-3))      # (a hole in the data counts as low)
+        px, py = k[0] + (c + 0.5) / w, k[1] + (r + 0.5) / h
+        for p, q, pad in segs:
+            reach = pad + 2.0 / min(h, w)               # (a bilinear height's own pixels, either pixel convention)
+            for (ax, ay), (bx, by) in zip(p.tolist(), q.tolist()):
+                # (the road's x is not wrapped, a tile's is: the turn that brings it nearest)
+                x = px + n * round((ax - k[0]) / n)
+                near = (x >= min(ax, bx) - reach) & (x <= max(ax, bx) + reach) \
+                    & (py >= min(ay, by) - reach) & (py <= max(ay, by) + reach)
+                if not near.any():
+                    continue
+                x, y = x[near] - ax, py[near] - ay
+                dx, dy = bx - ax, by - ay
+                ll = dx * dx + dy * dy
+                t = np.clip((x * dx + y * dy) / ll, 0.0, 1.0) if ll > 0 else 0.0
+                x, y = x - t * dx, y - t * dy
+                if (x * x + y * y <= reach * reach).any():
+                    return True
+        return False
 
     def _surface(self, la, lo):
         """(wet, level) at the points, without the sea's bathymetry (SeaCarver.surface): asked with it, every read of
@@ -352,16 +396,18 @@ class Islands:
             way = (dx / n_, dy / n_) if n_ > 0 else None
         mx, my = seacarve._merc(np.array([lat]), np.array([lon]))
         ni, nj = int(math.floor(float(mx[0]) / NODE_PX + 0.5)), int(math.floor(float(my[0]) / NODE_PX + 0.5))
+        found = None
         with self._lock:
             for key, (r0, c0, grid, ramped) in list(self.islands.items()):
                 h, w = grid.shape
                 # (on the island itself, not only in its box: an end under the water beside it, or on a second island
                 # inside its box, counted or not by which end was looked at first)
                 if r0 <= nj <= r0 + h - 3 and c0 <= ni <= c0 + w - 3 and grid[nj - r0 + 1, ni - c0 + 1] > 0:
-                    if built:
-                        self.islands[key] = (r0, c0, grid, _portal(ramped, r0, c0, ni, nj, way))
-                    return True             # (on one found already: its portal here too)
+                    found = key
+                    break
         f0 = revisit.thread_faults()
+        if found is not None:               # (on one found already: its portal here too)
+            return self._ramp(found, ni, nj, way, built, f0)
         # (a cheap look first: the end on low land at all)
         la1, lo1 = seacarve._lonlat(np.array([ni * NODE_PX], np.float64), np.array([nj * NODE_PX], np.float64))
         # (the DEM before the water: an end over DEM_MAX_M is on no such island whatever the water there, and the water
@@ -405,9 +451,21 @@ class Islands:
         grid = np.where(dd > 0, ABOVE_M * _smooth(dd * node_m / EDGE_M), 0.0)
         key = (r0 + b0, c0 + b1)
         with self._lock:
-            got = self.islands.setdefault(key, (key[0], key[1], grid, grid))
-            if built:
-                self.islands[key] = (key[0], key[1], got[2], _portal(got[3], key[0], key[1], ni, nj, way))
+            self.islands.setdefault(key, (key[0], key[1], grid, grid))
+        return self._ramp(key, ni, nj, way, built, f0)
+
+    def _ramp(self, key, ni, nj, way, built, f0):
+        """The approach to the tunnel end at node (ni, nj) on island key, where the tunnel is built (a bool, or asked for
+        it: _seeds). False when that was read short."""
+        import revisit
+        if callable(built):
+            built = built()                 # (not under the lock: it makes the cell's roads)
+            if revisit.thread_faults() != f0:
+                return False
+        if built:
+            with self._lock:
+                r0, c0, grid, ramped = self.islands[key]
+                self.islands[key] = (r0, c0, grid, _portal(ramped, r0, c0, ni, nj, way))
         return True
 
 

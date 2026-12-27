@@ -463,10 +463,10 @@ def _tags_of(rows):
     return fast._ef.osm_tags(rows if type(rows) is list else list(rows), list(COLUMNS))
 
 
-def cell_rows(t, bounds):
+def cell_rows(t, bounds, ids=None):
     """The rows (_rows tuples) of decoded table t (a Layercake row group's, or a tag shard tile's) whose bbox touches
     bounds (lon0, lat0, lon1, lat1): in float32, as the file's bbox and DuckDB's comparison with it (a way whose box
-    ends on the cell's edge)."""
+    ends on the cell's edge). ids: only the ways of these ids (an int64 array)."""
     if t is None or not len(t["id"]):
         return []
     gone = [c for c in OPTIONAL_TEXT if c + "_ok" not in t]
@@ -477,9 +477,21 @@ def cell_rows(t, bounds):
             t[c + "_ok"], t[c + "_off"], t[c] = np.zeros(n, bool), np.zeros(n + 1, np.int32), np.zeros(0, np.uint8)
     lon0, lat0, lon1, lat1 = bounds
     b = np.float32
-    m = np.flatnonzero((t["bx0"].astype(b) <= b(lon1)) & (t["bx1"].astype(b) >= b(lon0))
-                       & (t["by0"].astype(b) <= b(lat1)) & (t["by1"].astype(b) >= b(lat0)))
+    if ids is not None:
+        at = np.flatnonzero(np.isin(t["id"], ids))
+        x0, x1, y0, y1 = (t[c][at].astype(b) for c in ("bx0", "bx1", "by0", "by1"))
+        return _rows(t, at[(x0 <= b(lon1)) & (x1 >= b(lon0)) & (y0 <= b(lat1)) & (y1 >= b(lat0))])
+    m = np.flatnonzero((t["bx0"].astype(b, copy=False) <= b(lon1)) & (t["bx1"].astype(b, copy=False) >= b(lon0))
+                       & (t["by0"].astype(b, copy=False) <= b(lat1)) & (t["by1"].astype(b, copy=False) >= b(lat0)))
     return _rows(t, m)
+
+
+def tags_of_ways(t, bounds, ways):
+    """from_tile(t, bounds)[0] of the ways (ids) alone: a cell looks a few of its ways up in the cells round it, and all
+    their thousands of rows were made for that (mapdata._osm_reach: a quarter of the neighbours' reading at the White
+    House)."""
+    rows = cell_rows(t, bounds, np.array(sorted(int(w) for w in ways), np.int64))
+    return _tags_of(rows) if rows else {}
 
 
 def tags_and_ways(rows, extra, inside, lines):

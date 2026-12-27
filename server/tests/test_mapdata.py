@@ -1316,7 +1316,8 @@ class OsmReachTest(unittest.TestCase):
 
             def _osm_cell(self, k, kind):
                 raise AssertionError("the shards' build: never the Layercake file")
-        with mock.patch.object(osmtags, "from_tile", lambda t, bounds: (t, [])):
+        with mock.patch.object(osmtags, "tags_of_ways",
+                               lambda t, bounds, ways: {w: v for w, v in t.items() if w in ways}):
             got = mapdata.MapData._osm_reach(Fake(), key, "demand", _Len(f), tags, src)
         return got, asked
 

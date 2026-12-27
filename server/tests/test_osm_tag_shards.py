@@ -262,6 +262,9 @@ class ShardsMatchLayercakeTest(unittest.TestCase):
             got = osmtags.from_tile(t, k.bounds())
             want = store._cell(SimpleNamespace(cache_dir=os.path.join(self.tmp, "lc1", "rg")), k.bounds(), "demand")
             self.assertEqual(list(got[0].items()), list(want[0].items()), k)     # (the same order and types too)
+            some = set(list(want[0])[::3]) | {1, 2}         # (a few ways alone, two of them not there: the same)
+            self.assertEqual(list(osmtags.tags_of_ways(t, k.bounds(), some).items()),
+                             [(w, v) for w, v in want[0].items() if w in some], k)
             for a, b in zip(got[0].values(), want[0].values()):
                 self.assertEqual([type(v) for v in a.values()], [type(v) for v in b.values()])
             self.assertEqual(len(got[1]), len(want[1]), k)
