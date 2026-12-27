@@ -3690,7 +3690,12 @@ class Server:
         st = Server.stale_of(self, anchor)
         jst = jobtrace.ON and bool(st)      # (BNGE_JOBTRACE: st is the stage sums past a slow tile, below)
         job = revisitmod.StaleJob(blockworker.roads_geo, st, only=True) if st else blockworker.roads_geo
+        # (a cell this run keeps on the heights it has without its lidar: its ground and decks are of one kind, so its
+        # rebuilds are not held against the ground, which never can be told there and kept them back; nor the late
+        # pool's, which has the lidar: oneheight.py)
+        rough = oneheight.tile_rough(getattr(self, "cache_dir", None), gx, gy)
         fit = Server.blocks_shown(self, aid) if not st and (gx, gy) in (getattr(anchor, "short_geo", None) or ()) else None
+        fit = None if rough else fit
         if fit:                         # (the game has it short: is the ground its whole one needs there?)
             job = functools.partial(job, fit=fit)
             seen = Server.tile_ground(self, aid, [(gx, gy)]).get((gx, gy))
@@ -3704,8 +3709,6 @@ class Server:
         pending = getattr(anchor, "short_geo", None)
         if pending is None:
             pending = anchor.short_geo = OrderedDict()
-        # (a cell this run keeps on the heights it has without its lidar: never the late pool, which has it)
-        rough = oneheight.tile_rough(getattr(self, "cache_dir", None), gx, gy)
         pool = getattr(self, "late_pool", None) if (gx, gy) in pending and not st else None
         pool = None if rough else pool
         if not LIVE_LATE and getattr(anchor, "swap_gate", None) is None:

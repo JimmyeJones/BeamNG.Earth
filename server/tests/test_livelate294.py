@@ -117,6 +117,21 @@ class RoutingTableTest(unittest.TestCase):
                 else:
                     self.assertIs(fn, blockworker.roads_geo)    # (exactly a first build's job)
 
+    def test_a_rough_cells_tile_stays_in_the_road_pool_and_is_never_held_back(self):
+        """A cell kept on its rough heights for the run (oneheight): its short tile is not the late pool's, and not
+        measured against the ground (that cannot be told there, and kept back a tile whose skin came later)."""
+        with mock.patch.object(earthd.Server, "blocks_shown", lambda *a: [{"ter": "a.ter"}]), \
+                mock.patch.object(earthd.Server, "tile_ground", lambda *a: {}), \
+                mock.patch.object(earthd, "LIVE_LATE", True):
+            for rough in (False, True):
+                with mock.patch.object(earthd.oneheight, "tile_rough", lambda *a: rough):
+                    s = _server(late_pool=_Pool("late"), short=[KEY])
+                    used = _run(s)
+                self.assertIs(used, s.road_pool if rough else s.late_pool)
+                fn = used.calls[0][0]
+                fits = "fit" in str(getattr(fn, "args", "")) or "fit" in (getattr(fn, "keywords", None) or {})
+                self.assertEqual(fits, not rough)
+
     def test_a_tile_the_late_work_made_whole_finishes_there(self):
         """Its content kept, a short tile's rebuild goes to the late pool (a road process replays its short plans for
         the skin for its whole life), one at a time; ended, the next such tile's wait is ended, once each."""
