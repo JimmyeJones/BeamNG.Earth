@@ -5969,6 +5969,8 @@ class Server:
                                     self.surface, None if provisional else self.sea, bc, g, keep, self.out_dir,
                                     name, ter_name, heightmap.SQUARE, blockworker.WATER_BED_M,
                                     False)
+        if provisional:
+            info["rough"] = True        # (no tunnel mouths in it: terrain_msg)
         if seat is not None and seat.key is None:
             info["seatComplete"] = False
         if keep.get("lots_short") is not None:
@@ -12643,6 +12645,8 @@ class Connection:
         cover = self.far_cover(key, info)
         if cover:
             out["cover"] = cover
+        if info.get("rough"):           # (the mod's car stops before a tunnel whose mouth is still ground: deckguard.lua)
+            out["rough"] = True
 
         lease = getattr(self, "lease", None)
         if lease is not None and not self.closing and not getattr(self, "terrain_unloaded", False) and lease.connection is self:

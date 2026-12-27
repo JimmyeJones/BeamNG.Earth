@@ -1411,6 +1411,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
     if keep.get("lots_short") is not None:
         info["lotsComplete"] = False
     info["started"], info["finished"] = started, time.time()
+    if provisional:
+        info["rough"] = True            # (no tunnel mouths in it: earthd.Connection.terrain_msg)
     return info
 
 
