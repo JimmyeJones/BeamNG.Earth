@@ -25,13 +25,14 @@ function M.put(name, ...)
   if f then return f(...) end
 end
 -- The speed and its mode the AI is to drive with. A speed without a mode picked: up to that speed, slower where the road
--- asks for it ("limit"). fallback: the tools' own speed (gps.lua speedOverride).
+-- asks for it ("limit"). fallback: the tools' own speed (gps.lua speedOverride), a ceiling too: "set" is held through any
+-- bend (stock ai.lua), a test drive took the end of a motorway ramp at 63 mph (13th View Street, Norfolk, 2026-12-27).
 function M.speedPolicy(fallback)
   local p = ai and panel() or {}
   local speed, mode = p.speed, p.mode
   if not mode then
     if speed and speed > 0 then mode = 'limit'
-    elseif fallback then speed, mode = fallback, 'set'
+    elseif fallback then speed, mode = fallback, 'limit'
     else speed, mode = nil, 'legal' end
   end
   return speed, mode

@@ -564,7 +564,7 @@ def main():
                     # the AI's speed alone (its path kept; the override for the paths given later): restarted, the
                     # AI got a fresh path and cut across a motorway median to it (deck_fast9, 2026-10-20)
                     lua("require('beamngEarth/gps').speedOverride = %s getPlayerVehicle(0):queueLuaCommand("
-                        "'ai.setSpeedMode(\"set\") ai.setSpeed(%s)') return 1" % (fast, fast))
+                        "'ai.setSpeedMode(\"limit\") ai.setSpeed(%s)') return 1" % (fast, fast))
                     print("now at %.0f mph" % a.ai_mph, flush=True)
                 try:
                     r = lua_json(LUA_POLL)
