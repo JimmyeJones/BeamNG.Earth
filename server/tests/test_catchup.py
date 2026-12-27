@@ -286,6 +286,45 @@ class TeleportBoostTest(unittest.TestCase):
         self.assertEqual(self.k.now_on, OWN)
 
 
+class PoseBoostTest(unittest.TestCase):
+    """The same through the native pose (host/pose.rs, motion), which holds the boost's own ends."""
+
+    class Stop(Exception):
+        pass
+
+    def pose(self, c, held=None):
+        def stop(*a):
+            raise self.Stop
+        c.__dict__.update(slots_gone=lambda *a: None, weather=types.SimpleNamespace(on_pose=lambda *a: None),
+                          intent=types.SimpleNamespace(feed=lambda *a: None), intent_aid=1, focus=(0.0, 0.0),
+                          teleport_pending=False, focus_hint=None, _pose_ground=stop)
+        c.s.__dict__.update(claim_sessions=lambda *a: None, anchors={1: None}, mapdata=None, horizon=False)
+        for name in ("hold_boost", "catch_up"):
+            setattr(c, name, types.MethodType(getattr(earthd.Connection, name), c))
+        msg = {"type": "pose", "anchorId": 1, "x": 0.0, "y": 0.0, "z": 0.0, "vx": 0.0, "vy": 0.0, "guardHold": held}
+        with self.assertRaises(self.Stop):
+            earthd.Connection.on_pose(c, msg)
+
+    def test_no_timeout_while_waiting(self):
+        k = Clock(self)
+        c = conn()
+        c.pz = 0.0
+        earthd.Connection.teleport_boost(c, "teleport")
+        for _ in range(600):
+            k.t += 0.5
+            self.pose(c)
+        self.assertTrue(c.s.boost_on, "five minutes, the roads still missing")
+        self.assertEqual(k.now_on, WAIT)
+        c.behind = lambda: False
+        for _ in range(int(2 * earthd.BOOST_MAX_S) + 20):
+            k.t += 0.5
+            self.pose(c)
+        self.assertFalse(c.s.boost_on, "all there: the boost's own end")
+        self.assertEqual(k.now_on, OWN)
+        self.pose(c, held=True)
+        self.assertEqual(k.now_on, WAIT, "guardHold")
+
+
 class BehindTest(unittest.TestCase):
     """Connection.behind: a pending block counts while it is not answered yet; answered, the commit is the mod's
     (Fells Point 2026-11-07: answered in 0-4 s, the boost on 13-22 s after the request, at 20-60 mph)."""
