@@ -8193,6 +8193,117 @@ def _ease(lines, zs, ground_fn, lift=None):
     return out
 
 
+# A deck not measured leaves its abutment at the grade its ground road arrives with (#131: the I-695 Key Bridge
+# approach at 39.2377,-76.4923 arrived at 1.6 %, the solved deck left at 5.7 % from its first metre: a knock at 60
+# mph). The curve profile starts each part at its own grade and the merges and easing after it steepen the start, so
+# the solved deck is bent at each abutment where the grades differ by more than DECK_END_EASE_MIN (d: arriving minus
+# leaving grade): the end keeps its height and leaves at the arriving grade, a vertical curve of the comfort length for
+# the road's speed (L = 100 |d| V^2 / 395, V km/h) takes it to the deck's own grade, and the height that curve gave up
+# (d L / 2) is won back on a smooth tail along the deck adding DECK_END_EASE_TAIL grade (DECK_END_EASE_TAIL_MAX at
+# most, where the part is short). Shortened where it would put the deck under a clearance or the ground it kept
+# before; roads slower than DECK_END_EASE_MIN_KMH as before. BNE_DECK_END_EASE=off: as before.
+DECK_END_EASE_ON = os.environ.get("BNE_DECK_END_EASE", "on") != "off"
+DECK_END_EASE_MIN = 0.02        # grade change at an abutment eased (smaller: as before)
+DECK_END_EASE_MIN_KMH = 50.0    # km/h: a slower road's deck as before
+DECK_END_EASE_LOOK_M = 12.0     # m of ground road the arriving grade is read over (_path_curve's)
+DECK_END_EASE_DECK_M = 4.0      # m of deck its leaving grade is read over (DECK_STEP)
+DECK_END_EASE_MAX_M = 150.0     # m of curve at most
+DECK_END_EASE_SHORT_M = 8.0     # m: a curve that only fits shorter than this is left out
+DECK_END_EASE_TAIL = 0.005      # grade the tail adds at its steepest ...
+DECK_END_EASE_TAIL_MAX = 0.01   # ... and at most, on a short part
+_DECK_EASE_KMH = (110.0, 100.0, 80.0, 70.0, 60.0, 50.0, 30.0)     # (by _SPEED_RANK, where the road has no limit)
+
+
+def deck_end_speed(spec):
+    """km/h of a deck part's road (spec: kmh, cls, link) for DECK_END_EASE: its limit, else its class's; a link's
+    60 at most. Pure."""
+    v = getattr(spec, "kmh", None)
+    v = float(v) if isinstance(v, (int, float, np.integer, np.floating)) and np.isfinite(v) and v > 0 else \
+        _DECK_EASE_KMH[min(_SPEED_RANK.get(str(getattr(spec, "cls", "")), 5), len(_DECK_EASE_KMH) - 1)]
+    return min(v, 60.0) if getattr(spec, "link", False) else v
+
+
+def deck_end_bend(t, d, L, T):
+    """m added to a deck at arcs t (m from its abutment) by DECK_END_EASE: its grade d more at the end, back to none
+    at L (a vertical curve: d (t - t^2 / 2L)), then the d L / 2 that left won back over T on a sin^2 grade (peak
+    |d| L / T); 0 from L + T on. Pure."""
+    t = np.asarray(t, np.float64)
+    a = np.clip(t, 0.0, L)
+    out = d * (a - a * a / (2.0 * L))
+    u = np.clip((t - L) / T, 0.0, 1.0)
+    return out - 0.5 * d * L * (u - dnp.sin(2.0 * dmath.pi * u) / (2.0 * dmath.pi))
+
+
+def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pins=None, speeds=None):
+    """zs (one height array per part of a bridge chain) with each abutment's start bent to the arriving ground grade
+    (DECK_END_EASE). An abutment: a chain end, or a joint a ground road goes on from (pins). crossings as
+    deck_profile's (part, arc m, height under[, own clearance]): their clearance is kept wherever the deck had it, as
+    is the ground + lift under it, wherever the deck met them. Pure given ground_fn."""
+    if not DECK_END_EASE_ON or not lines or speeds is None or zs is None or len(zs) != len(lines):
+        return zs
+    clear = DECK_ROAD_CLEAR if clear is None else clear
+    lift = DECK_CLEAR if lift is None else lift
+    nodes, edges, _ = _chain_graph(lines)
+    deg = np.zeros(len(nodes), int)
+    for a, b, _s in edges:
+        deg[a] += 1
+        deg[b] += 1
+    deg = _pin(nodes, deg, pins)
+    out = list(zs)
+    for k, (a, b, s) in enumerate(edges):
+        z = out[k]
+        v = float(speeds[k]) if k < len(speeds) and speeds[k] is not None else np.nan
+        if z is None or not np.isfinite(v) or v < DECK_END_EASE_MIN_KMH:
+            continue
+        z = np.array(z, np.float64)
+        ln = np.asarray(lines[k], np.float64)[:, :2]
+        if len(z) < 3 or len(z) != len(ln) or not np.isfinite(z).all() or s[-1] < 2.0 * DECK_END_EASE_DECK_M:
+            continue
+        floor = np.asarray(ground_fn(ln), np.float64).reshape(len(ln)) + lift
+        for cr in crossings:
+            if cr[0] != k or cr[2] is None or not np.isfinite(cr[2]):
+                continue
+            cl = cr[3] if len(cr) > 3 and cr[3] is not None else clear
+            reach = max(DECK_ROAD_HALF, DECK_CLEAR_REACH_M if _road_crossing(cr) else 0.0)
+            floor = np.where(np.abs(s - float(cr[1])) <= reach, np.maximum(floor, float(cr[2]) + float(cl)), floor)
+        held = z >= floor - 1e-6                    # (where the deck met its floor it still must)
+        for end, node in ((0, a), (1, b)):
+            if deg[node] != 1:
+                continue
+            o = np.arange(len(z)) if end == 0 else np.arange(len(z))[::-1]
+            P, zz, t = ln[o], z[o], (s if end == 0 else s[-1] - s)[o]
+            u = P[0] - P[1]
+            n = float(dnp.hypot(*u))
+            if n < 1e-9:
+                continue
+            g_out = float(np.asarray(ground_fn((P[0] + u / n * DECK_END_EASE_LOOK_M)[None]), np.float64).ravel()[0])
+            if not np.isfinite(g_out):
+                continue
+            g_in = float(np.clip((zz[0] - g_out) / DECK_END_EASE_LOOK_M, -APPROACH_GRADE, APPROACH_GRADE))
+            g_deck = (float(dnp.interp(DECK_END_EASE_DECK_M, t, zz)) - float(zz[0])) / DECK_END_EASE_DECK_M
+            d = g_in - g_deck
+            if abs(d) <= DECK_END_EASE_MIN:
+                continue
+            other = b if end == 0 else a
+            room = float(t[-1]) * (0.5 if deg[other] == 1 else 1.0)     # (an abutment at the other end: half each)
+            L = min(DECK_END_EASE_MAX_M, 100.0 * abs(d) * v * v / 395.0)
+            done = False
+            while L >= DECK_END_EASE_SHORT_M and not done:
+                # (the gentle tail, else the shortest one: a clearance past the curve may leave no room for the long)
+                for T in sorted({min(max(abs(d) * L / DECK_END_EASE_TAIL, L), room - L),
+                                 max(abs(d) * L / DECK_END_EASE_TAIL_MAX, L)}, reverse=True):
+                    if T <= 0.0 or L + T > room + 1e-9 or abs(d) * L / T > DECK_END_EASE_TAIL_MAX + 1e-12:
+                        continue
+                    new = zz + deck_end_bend(t, d, L, T)
+                    if not (held[o] & (new < floor[o] - 1e-6)).any():   # (no clearance it met given up)
+                        z[o] = new
+                        done = True
+                        break
+                L *= 0.75
+        out[k] = z
+    return out
+
+
 LIFT_GRADE = 0.03       # _lift_smooth: a lift over the ground is run out along the deck at this grade ...
 LIFT_EASE_M = 40.0      # ... and rounded over this many m
 LIFT_END_GRADE = 0.01   # by an abutment the floor rises from the abutment no faster than this
@@ -12200,10 +12311,14 @@ class BridgeProfiles:
         fast = FAST_DECK_ENDS and any(str(getattr(pool[k][0], "cls", "")) in FAST_DECK_CLASSES
                                       and not getattr(pool[k][0], "link", False) for k in comp)
 
+        speeds = [deck_end_speed(pool[k][0]) for k in comp] if DECK_END_EASE_ON else None
+
         def solve(ground_fn):
-            return deck_profile(lines, ground_fn, required + rails + water, clear=deck_road_clear(depth),
-                                levels=levels, widths=[pool[k][0].width for k in comp], pins=pins, crest=crest,
-                                fast=fast, level_clear=level_clear)
+            zs_ = deck_profile(lines, ground_fn, required + rails + water, clear=deck_road_clear(depth),
+                               levels=levels, widths=[pool[k][0].width for k in comp], pins=pins, crest=crest,
+                               fast=fast, level_clear=level_clear)
+            return deck_end_ease(lines, zs_, ground_fn, required + rails + water, deck_road_clear(depth), None, pins,
+                                 speeds)
         base = self._portal_ground(self._landing_ground(lines, gl), lines)
         if crest is not None:
             base = _profile_ground_cache(base)

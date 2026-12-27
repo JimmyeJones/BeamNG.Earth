@@ -1,0 +1,85 @@
+"""DECK_END_EASE (#131): a deck not measured leaves its abutment at the grade its ground road arrives with."""
+import os
+import sys
+import unittest
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import roads  # noqa: E402
+
+
+def grade_at(line, z, a, b):
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(np.asarray(line, float)[:, :2], axis=0).T))]
+    return (np.interp(b, s, z) - np.interp(a, s, z)) / (b - a)
+
+
+class DeckEndBendTest(unittest.TestCase):
+
+    def test_bend_keeps_the_end_and_comes_back_to_nothing(self):
+        t = np.arange(0.0, 300.0, 1.0)
+        c = roads.deck_end_bend(t, -0.04, 40.0, 200.0)
+        self.assertAlmostEqual(c[0], 0.0, places=9)
+        self.assertAlmostEqual((c[1] - c[0]) / 1.0, -0.04, places=2)        # (the grade d more at the end)
+        self.assertTrue(np.allclose(c[t >= 240.0], 0.0, atol=1e-9))
+        self.assertAlmostEqual(float(c.min()), -0.8, places=2)              # (d L / 2 at L)
+        self.assertLessEqual(float(np.diff(c).max()), 0.04 * 40.0 / 200.0 + 1e-9)   # (the tail's peak, |d| L / T)
+
+
+class DeckEndEaseTest(unittest.TestCase):
+    """A 300 m deck from an abutment at x = 0 up to a joint at x = 300: the road arrives level from the west, the deck
+    climbs 5.7 % from its first metre (I-695's Key Bridge approach)."""
+
+    LINE = np.c_[np.arange(0.0, 301.0, 4.0), np.zeros(76)]
+
+    @staticmethod
+    def ground(xy):
+        xy = np.asarray(xy, np.float64).reshape(-1, 2)
+        # (the road west of the end, water under the deck, the road going on east of x = 300 at the deck's grade)
+        return np.where(xy[:, 0] <= 0.0, 7.8, np.where(xy[:, 0] >= 300.0, 7.8 + 0.057 * xy[:, 0], 0.0))
+
+    def deck(self):
+        return [7.8 + 0.057 * self.LINE[:, 0]]
+
+    def test_the_deck_leaves_at_the_arriving_grade(self):
+        got = roads.deck_end_ease([self.LINE], self.deck(), self.ground, speeds=[110.0])[0]
+        self.assertAlmostEqual(float(got[0]), 7.8, places=9)               # (the end's height kept)
+        self.assertLess(abs(grade_at(self.LINE, got, 0.0, 4.0)), 0.012)    # (was 5.7 %)
+        self.assertLessEqual(np.abs(np.diff(got) / 4.0).max(), 0.057 + roads.DECK_END_EASE_TAIL_MAX + 1e-9)
+        self.assertAlmostEqual(float(got[-1]), float(self.deck()[0][-1]), places=9)   # (the far end's height kept)
+
+    def test_off_switch_slow_road_and_small_change_keep_the_deck(self):
+        with mock.patch.object(roads, "DECK_END_EASE_ON", False):
+            self.assertTrue(np.array_equal(roads.deck_end_ease([self.LINE], self.deck(), self.ground,
+                                                               speeds=[110.0])[0], self.deck()[0]))
+        self.assertTrue(np.array_equal(roads.deck_end_ease([self.LINE], self.deck(), self.ground, speeds=[40.0])[0],
+                                       self.deck()[0]))
+        gentle = [7.8 + 0.015 * self.LINE[:, 0]]           # (1.5 % from a level road: as before)
+
+        def ground(xy):
+            xy = np.asarray(xy, np.float64).reshape(-1, 2)
+            return np.where(xy[:, 0] <= 0.0, 7.8, np.where(xy[:, 0] >= 300.0, 7.8 + 0.015 * xy[:, 0], 0.0))
+        self.assertTrue(np.array_equal(roads.deck_end_ease([self.LINE], gentle, ground, speeds=[110.0])[0],
+                                       gentle[0]))
+
+    def test_a_clearance_it_met_is_kept(self):
+        # water under the deck 100 m from the end, held 5.3 m clear (+- DECK_ROAD_HALF): the deck met it, and still does
+        deck = self.deck()
+        zc = float(np.interp(100.0 - roads.DECK_ROAD_HALF, self.LINE[:, 0], deck[0])) - 5.3
+        got = roads.deck_end_ease([self.LINE], deck, self.ground, [(0, 100.0, zc, 5.3)], speeds=[110.0])[0]
+        near = np.abs(self.LINE[:, 0] - 100.0) <= roads.DECK_ROAD_HALF + 1e-9
+        self.assertTrue((got[near] >= zc + 5.3 - 1e-6).all())
+        self.assertLess(grade_at(self.LINE, got, 0.0, 4.0), 0.057 - 0.01)      # (eased all the same, shorter)
+
+    def test_a_joint_is_not_an_abutment(self):
+        # the same part with another deck going on from its west end: no ground road arrives there
+        west = np.c_[np.arange(-100.0, 1.0, 4.0), np.zeros(26)]
+        lines = [west, self.LINE]
+        zs = [7.8 + 0.0 * west[:, 0], self.deck()[0]]
+        got = roads.deck_end_ease(lines, zs, self.ground, speeds=[110.0, 110.0])
+        self.assertTrue(np.array_equal(got[1], zs[1]))
+
+
+if __name__ == "__main__":
+    unittest.main()
