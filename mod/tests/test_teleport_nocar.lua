@@ -313,6 +313,21 @@ local d = math.sqrt((put.x - (req.px or 0)) ^ 2 + (put.y - (req.py or 0)) ^ 2)
 T.check(d >= 15 and d <= 15 + core.SAFE_RING_M and near(put.z, 300 + 1 + core.CAM_ABOVE_M),
   string.format('a hole: the camera over the nearest ground (%.0f m away, z %.1f)', d, put.z))
 
+-- 4a. the same with a tunnel's floor to come (floorZ: the open cut at a mouth before its tube is in): the nearest ground
+-- too, the floor still waited for (bug 153: the car fell through the open cut)
+core.teleport(36.98446, -76.30256)
+groundAt = function(x, y) local o = last('prepare_anchor'); local dx, dy = x - (o.px or 0), y - (o.py or 0)
+  if dx * dx + dy * dy < 15 * 15 then return nil end return 300 end
+req = answer(320, { floorZ = 290 })
+commits = #received('commit_anchor')
+T.check(pumpUntil(function() return #received('commit_anchor') == commits + 1 end), 'commit (an open cut)')
+T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed')
+put = cam.puts[#cam.puts]
+d = math.sqrt((put.x - (req.px or 0)) ^ 2 + (put.y - (req.py or 0)) ^ 2)
+T.check(d >= 15 and d <= 15 + core.SAFE_RING_M and near(put.z, 300 + 1 + core.CAM_ABOVE_M),
+  string.format('an open cut: beside it on the ground (%.0f m away, z %.1f)', d, put.z))
+T.check(st.floorZ == 290, '... the floor still waited for')
+
 -- 4b. a teleport into a tunnel (floorZ): set down over the hill first; once the tube's floor collides, down onto it
 -- if the camera is still where it was put; a free camera flown away meanwhile is left alone (the user flew off)
 local roadsMod = require('beamngEarth/roads')

@@ -1276,8 +1276,9 @@ local function placePlayer(z, again)
     if g then z = g + 1.0 end
   end
   -- nothing under the spot (a hole in the terrain: a tunnel's portal before its road tile): the nearest spot that has
-  -- some (safeSpot); a tunnel's tube (floorZ) is left to floorCheck
-  if not st.floorZ and rawget(_G, 'castRayStatic') and not M.groundRay(z)(x, y) then
+  -- some (safeSpot). A tunnel's too (floorZ), whose tube is not in yet: over an open cut at its mouth the car fell out of
+  -- the world before floorCheck had a floor to set it on (Hampton Roads, bug 153, 2026-12-27)
+  if rawget(_G, 'castRayStatic') and not M.groundRay(z)(x, y) then
     local sx, sy, sz = M.safeSpot(x, y, M.groundRay(z))
     if sx then
       log('I', 'beamngEarth', string.format('teleport: no ground at (%.0f, %.0f), set down %.0f m away', x, y,
