@@ -1373,6 +1373,14 @@ ROUTE_AHEAD_MAX_M = 3000.0  # ... and this far
 ROUTE_BUILD_N = 2
 ROUTE_BUILD_MIN_V = 4.0     # m/s: moving along it
 ROUTE_BUILD_MAX_M = 2500.0  # m along the route
+# A parked car (bug 152, 2026-12-27): nothing was predicted for it before it had driven some 100 m (FollowRule's
+# prefetch_start), so the first block it drove into was always built on demand, minutes on a first visit. After
+# PARK_AFTER_S the block it would ask for first, driving off the way the camera looks (along the GPS route when that
+# leads the same way), is built like the route's blocks: with the live world idle only. At most PARK_BUILD_N of them for
+# the block it stands on: looking round does not build every neighbour. 0: none.
+PARK_BUILD_N = 2
+PARK_AFTER_S = 2.0          # s standing (slower than ROUTE_BUILD_MIN_V)
+PARK_V = 30.0               # m/s: the speed it is taken to drive off at
 
 
 def predict_route_chain(xy, px, py, vx, vy, cx, cy, rule, n, at=None):
@@ -13806,7 +13814,10 @@ class Connection:
             return False
         vx, vy = self.vel
         speed = math.hypot(vx, vy)
-        if not ROUTE_BUILD_MIN_V <= speed <= FAST_BASE_V:
+        if speed < ROUTE_BUILD_MIN_V:
+            return Connection.park_build_ahead(self, aid)
+        self.park = None
+        if speed > FAST_BASE_V:
             return False
         base = self.pending_block or self.block
         if base is None:
@@ -13835,6 +13846,52 @@ class Connection:
         else:
             self.predicted_at = at
         self.predicted_chain = blocks
+        return True
+
+    def park_build_ahead(self, aid):
+        """A standing car's first block ahead (PARK_BUILD_N's note) as the predicted one. Whether it did."""
+        base, cam = self.block, getattr(self, "cam", None)
+        if not PARK_BUILD_N or base is None or self.pending_block is not None or not isinstance(cam, dict) \
+                or getattr(self, "map_open", False) or getattr(self, "map_view", False):
+            return False
+        now, at = time.monotonic(), (aid, base.cx, base.cy)
+        park = self.__dict__.get("park")
+        if park is None or park[0] != at:
+            park = self.park = (at, now, [])
+        made = park[2]
+        wat = self.__dict__.setdefault("chain_wanted_at", {})
+        for c in made:                  # (still wanted while it stands here: Server.block_unwanted)
+            wat[c] = now
+        if now - park[1] < PARK_AFTER_S:
+            return False
+        try:
+            fx, fy = float(cam["fx"]), float(cam["fy"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        f = math.hypot(fx, fy)
+        if not 0.1 < f < 10.0:          # (looking straight down, or no number: no way to go by)
+            return False
+        live_busy = getattr(self.s, "live_busy", None)
+        if live_busy is None or live_busy():
+            return False
+        v, p, where = (fx / f * PARK_V, fy / f * PARK_V), self.focus, {}
+        xy = self.route_xy(aid)
+        cs = None
+        if xy is not None:
+            cs = fast._ef.follow_route(self.s.follow, np.asarray(xy, np.float64), p, v, (base.cx, base.cy), 1, FRAME_S,
+                                       (ROUTE_NEAR_M, ROUTE_ALIGN, ROUTE_STEP_M, ROUTE_BUILD_MAX_M / PARK_V,
+                                        ROUTE_BUILD_MAX_M), where)
+        if not cs:
+            cs = predict_chain(*p, *v, base.cx, base.cy, self.s.follow, 1, where)
+        if not cs:
+            return False
+        b = self.s.layout.block_at(*cs[0])
+        c = (b.cx, b.cy)
+        if c not in made:
+            if len(made) >= PARK_BUILD_N:
+                return False
+            made.append(c)
+        self.predicted_block, self.predicted_chain, self.predicted_at = b, [], where
         return True
 
     def route_xy(self, aid):

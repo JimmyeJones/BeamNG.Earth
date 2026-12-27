@@ -85,6 +85,61 @@ class PrefetchChainTest(unittest.TestCase):
         c.active = 2
         self.assertFalse(earthd.Connection.route_build_ahead(c, 1), "another anchor's pose")
 
+    def test_park_build_ahead(self):
+        """Bug 152: a standing car gets the block it would ask for first the way it looks: after PARK_AFTER_S, with the
+        world idle, at most PARK_BUILD_N for the block it stands on; along the route when that leads the same way."""
+        import types
+        from unittest import mock
+        import numpy as np
+        rule, busy, now = earthd.FOLLOW_RULES[1024.0], [False], [100.0]
+        layout = types.SimpleNamespace(block_at=lambda cx, cy: types.SimpleNamespace(cx=cx, cy=cy))
+        s = types.SimpleNamespace(follow=rule, layout=layout, live_busy=lambda: busy[0])
+        c = types.SimpleNamespace(s=s, active=1, following=True, vel=(0.0, 0.0), focus=(0.0, 0.0), predicted_chain=[],
+                                  predicted_block=None, predicted_at={}, pending_block=None, cam={"fx": 0.9, "fy": 0.0},
+                                  block=types.SimpleNamespace(cx=0.0, cy=0.0))
+        c.route_xy = lambda aid: None
+        go = lambda: earthd.Connection.route_build_ahead(c, 1)
+        at = lambda: (c.predicted_block.cx, c.predicted_block.cy)
+
+        def look(fx, fy):
+            c.cam, c.predicted_block = {"fx": fx, "fy": fy}, None
+        with mock.patch.object(earthd.time, "monotonic", lambda: now[0]):
+            self.assertFalse(go(), "just stopped")
+            now[0] += earthd.PARK_AFTER_S + 0.1
+            busy[0] = True
+            self.assertFalse(go(), "anything in flight")
+            busy[0] = False
+            self.assertTrue(go())
+            east = at()
+            v = earthd.PARK_V
+            self.assertEqual(east, tuple(earthd.predict_request(0.0, 0.0, v, 0.0, 0.0, 0.0, rule)), "what the mod asks for")
+            self.assertIn(east, c.predicted_at, "where it is asked (ready_will_do)")
+            busy[0] = True
+            now[0] += 60.0
+            self.assertFalse(go())
+            self.assertEqual(c.chain_wanted_at[east], now[0], "still wanted while it builds")
+            busy[0] = False
+            look(0.0, 1.0)
+            self.assertTrue(go())
+            self.assertGreater(at()[1], 0.0, "north")
+            look(-1.0, 0.0)
+            self.assertFalse(go(), "looking round: PARK_BUILD_N at most")
+            look(1.0, 0.0)
+            self.assertTrue(go(), "one it chose already")
+            look(0.0, 0.01)
+            self.assertFalse(go(), "looking straight down")
+            c.vel = (20.0, 0.0)
+            self.assertFalse(go())
+            c.vel = (0.0, 0.0)
+            look(1.0, 0.0)
+            self.assertFalse(go(), "stopped again: counted from now")
+            now[0] += earthd.PARK_AFTER_S + 0.1
+            c.route_xy = lambda aid: np.array([[-200.0, 0.0], [60.0, 0.0], [60.0, 4000.0]])
+            self.assertTrue(go())
+            self.assertGreater(at()[1], 0.0, "the route's own turn north")
+            c.map_open = True
+            self.assertFalse(go(), "the 3D map open")
+
 
 if __name__ == "__main__":
     unittest.main()
