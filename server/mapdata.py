@@ -2114,8 +2114,8 @@ class MapData:
         'mapdata mirror ... not replaced' lines on a cold coast build, bug 155). The wait is xproc.once's, the cell
         file's own build (layer_arrays) over again for its decoded form: a holder that dies is found and its lock
         broken so exactly one other remakes it; a live but slow holder is waited for only while this thread holds no
-        lock, so no circle of waits forms when cells ask for cells. _mirrored is always called with no build lock held
-        (layer_arrays released it first), so that wait cannot close a circle either."""
+        lock, so no circle of waits forms when cells ask for cells. The fallback's call (layer_arrays, the
+        parquet cell) holds the cell's build lock: there the wait ends after MIRROR_WAIT_S, whoever holds the mirror's."""
         if MIRROR_MB <= 0 or "provenance" not in arrays:
             return arrays
         d = self._mirror_dir(path)
