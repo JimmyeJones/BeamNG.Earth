@@ -185,10 +185,11 @@ def _in_lanes(x, y, skip, shoulder):
     return False
 
 
-def plan(tubes, parts, shoulder):
+def plan(tubes, parts, shoulder, apart=()):
     """[(joined, (start is a junction, end is one))] of each tube: joined the indices into tubes it is opened to. tubes:
     [{"line" (k, 3), "w" (its road's), "h", "of" (the parts it is round, indices into parts), "open" (an open section:
-    a road between banks, no tube)}]; parts: [(k, 3)] the parts' own lines. Pure."""
+    a road between banks, no tube)}]; parts: [(k, 3)] the parts' own lines; apart: the pairs (i < j) side by side with a
+    wall between them (tubewalls). Pure."""
     n = len(tubes)
     joined = [set() for _ in range(n)]
     caps = [[False, False] for _ in range(n)]
@@ -211,7 +212,7 @@ def plan(tubes, parts, shoulder):
     for i in range(n):
         for j in range(i + 1, n):
             x, y = tubes[i], tubes[j]
-            if (x["open"] and y["open"]) or (lo[i] > hi[j]).any() or (lo[j] > hi[i]).any():
+            if (i, j) in apart or (x["open"] and y["open"]) or (lo[i] > hi[j]).any() or (lo[j] > hi[i]).any():
                 continue
             if set(x["of"]) & set(y["of"]):
                 continue                    # (a pair's shared tube and what one of them has past it)

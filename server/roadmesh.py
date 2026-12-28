@@ -4401,6 +4401,15 @@ def tunnel(chunks, origin, walls=(), sandy=False):
             along = v * float(c["tl"])
             rows[:2, :, 2] += dnp.interp(along, stations, offsets[:, 0])
             rows[-2:, :, 2] += dnp.interp(along, stations, offsets[:, 1])
+        if c.get("edge") is not None and len(c["edge"]) == len(c["n"]):
+            # (tubewalls: its shoulders from the wall to the road's edge, none where the wall stands at it)
+            cn = np.asarray(c["n"], np.float64)
+            st = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(cn[:, :2], axis=0).T))]
+            along, ed = np.asarray(v, np.float64) * float(c.get("tl") or 10.0), np.asarray(c["edge"], np.float64)
+            for j, sg, q in ((0, 1.0, 0), (m - 1, -1.0, 1)):
+                off = np.minimum(dnp.interp(along, st, ed[:, q]), hw * scale - 1e-3)
+                rows[j, :, :2] = mid + u * (sg * off)[:, None]
+        held = _held_sides(c, v, hw, scale)
         rows -= origin
         # inward: towards the tube's axis (a point th / 2 over the floor's centre)
         axis = np.c_[mid, z + th / 2] - origin
@@ -4447,12 +4456,13 @@ def tunnel(chunks, origin, walls=(), sandy=False):
                     d_ = sm if e_ == 0 else sm[-1] - sm
                     sb_ = portals.setback(f_)
                     gr = np.where(d_ <= sb_ + 0.5 if sb_ > 0 else False, np.inf, gr)
-            nv = _add_blocks(P, T, UV, M, nv, portals.cover(mid - np.asarray(origin, np.float64)[:2], u, z - origin[2],
+            outside = portals.cover(mid - np.asarray(origin, np.float64)[:2], u, z - origin[2],
                                                              gr - origin[2], hw * float(scale.max()), th, (False, False), CONCRETE_UV_M,
                                                              SOIL_UV_M, sec,
                                                              over=portals.COVER_OVER_BOX if c.get("uw_cover")
                                                              else portals.COVER_OVER,
-                                                             others=[t for t, cc in tubes if cc is not c]), 0)
+                                                             others=[t for t, cc in tubes if cc is not c])
+            nv = _add_blocks(P, T, UV, M, nv, _held(outside, held, mid - np.asarray(origin, np.float64)[:2], u), 0)
         pups = c.get("portal_up") or (None, None)
         caps = c.get("cap_m") or (None, None)       # (a road over the mouth: its stone top shorter, TunnelProfiles.caps)
         for end, at, pup, cap_m in zip(c.get("portal") or (False, False), (0, k - 1), pups, caps):
@@ -4473,10 +4483,11 @@ def tunnel(chunks, origin, walls=(), sandy=False):
                 stone_p = stone if low else False     # (a full tube's mouth: concrete, its hood or box; stone only
                                                       # on a park's low arch)
                 sec_at = sec * np.array([scale[at], 1.0])
-                nv = _add_blocks(P, T, UV, M, nv, portals.structure(
+                mouth = portals.structure(
                     fitd, np.r_[mid[at], z[at]] - origin, ul, outv, sec_at, th, hw * float(scale[at]),
                     STONE_UV_M if stone_p else CONCRETE_UV_M,
-                    near, low), 2 if stone_p else 0, 2 if (low and stone_p) else 7)
+                    near, low)
+                nv = _add_blocks(P, T, UV, M, nv, _held(mouth, held, mid - np.asarray(origin, np.float64)[:2], u), 2 if stone_p else 0, 2 if (low and stone_p) else 7)
                 if low and (cap_m is None or cap_m >= LOW_CAP_MIN):
                     # a low arch's top over its mouth (the terrain is cut away there): at the ground behind the
                     # headwall, as wide as the headwall
@@ -4621,6 +4632,45 @@ def _taper_scale(c, v, hw, k):
     st = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(n[:, :2], axis=0).T))]
     want = dnp.interp(np.asarray(v, np.float64) * float(c.get("tl") or 10.0), st, np.asarray(ws, np.float64))
     return np.maximum(want / 2 + TUNNEL_SHOULDER, 1e-3) / hw
+
+
+def _held_sides(c, v, hw, scale):
+    """(tubewalls) Per row of a tube chunk c the m (left, right) from its axis its outside and its mouth may reach: to its
+    wall where the tube beside it leaves it no whole shoulder, HELD_FREE_M past it elsewhere. None for a tube with room."""
+    n = np.asarray(c["n"], np.float64)
+    if c.get("edge") is None or len(c["edge"]) != len(n):
+        return None
+    st = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(n[:, :2], axis=0).T))]
+    along, ed = np.asarray(v, np.float64) * float(c.get("tl") or 10.0), np.asarray(c["edge"], np.float64)
+    half = (hw * scale)[:, None]
+    own = half - np.c_[dnp.interp(along, st, ed[:, 0]), dnp.interp(along, st, ed[:, 1])]     # (its shoulders)
+    return half + np.where(own < TUNNEL_SHOULDER - 0.01, 0.02, HELD_FREE_M)
+
+
+HELD_FREE_M = 50.0
+
+
+def _held(mesh, held, mid, left):
+    """A portal kernel's mesh with its points no further out from the tube's line mid (k, 2; its left normals left) than
+    held (_held_sides; None: as it is): the outside box of a tube takes its widest half width for all of it, and a mouth's
+    frame is half a metre thick, both in the next tube's lanes where only a wall fits between the two (bugs 304, 336)."""
+    if held is None or mesh is None or not len(mesh[0]):
+        return mesh
+    p = np.asarray(mesh[0])
+    xy = p[:, :2].astype(np.float64)
+    a, d = mid[:-1], np.diff(mid, axis=0)
+    t = ((xy[:, None] - a) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12)
+    w = a + np.clip(t, 0.0, 1.0)[..., None] * d - xy[:, None]
+    j = (w * w).sum(2).argmin(1)
+    i = np.arange(len(xy))
+    t = np.clip(t[i, j], 0.0, 1.0)
+    u = left[j] + t[:, None] * (left[j + 1] - left[j])
+    u /= np.maximum(dnp.hypot(*u.T), 1e-9)[:, None]
+    o = ((xy - (a[j] + t[:, None] * d[j])) * u).sum(1)
+    lim = held[j] + t[:, None] * (held[j + 1] - held[j])
+    out = p.copy()
+    out[:, :2] = xy + u * (np.clip(o, -lim[:, 1], lim[:, 0]) - o)[:, None]
+    return (out, *mesh[1:])
 
 
 def _add_blocks(P, T, UV, M, nv, mesh, face_mat, collar_mat=7):
