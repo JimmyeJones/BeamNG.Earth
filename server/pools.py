@@ -807,7 +807,8 @@ class RespawningPool:
     _THREAD = True      # (tests: False, no queue thread; they run _pump themselves)
     _burst = False      # (an ElasticPool's extras: once stopped no executor is made in it any more, _fixed)
 
-    def __init__(self, name, *args, hung_s=None, tasks_per_child=0, over_limit_gate=False, burst=False, **kwargs):
+    def __init__(self, name, *args, hung_s=None, tasks_per_child=0, over_limit_gate=False, paced=False, burst=False,
+                 **kwargs):
         # (made outside _L, rule 7; burst: an ElasticPool's extras, _fixed once stopped)
         kwargs = dict(kwargs, initializer=functools.partial(_named_init, name, kwargs.get("initializer")),
                       initargs=tuple(kwargs.get("initargs", ())))         # (its processes named: proc_name)
@@ -840,8 +841,12 @@ class RespawningPool:
         # pool's seat rebuilds and live geotile retries). Bounded: a job
         # handed over GATE_SLOT_S ago no longer holds the next one back. Without it (the default) every job goes
         # straight to the executor, as before. A held job is never moved to another pool: it runs in this one
-        self.over_limit_gate = bool(over_limit_gate)
+        self.over_limit_gate = bool(over_limit_gate or paced)
+        # paced: its jobs always wait here but one more than its processes: a queue in the executor no hold_for reaches
+        self.paced = bool(paced)
         self._held = collections.deque()        # _Job not let through yet
+        self._hold = (-float("inf"), 0.0)       # hold_for: (until, s between two starts), one tuple, read under _L
+        self._let_at = -float("inf")            # the last job let through the gate
         self._handed = {}                       # token -> when let through (time.monotonic()), not done
         self._handed_n = 0
         # tasks_per_child (tasks_per_child_kw; 0: off): the pool's own queue. A "generation" is one executor's
@@ -1126,12 +1131,25 @@ class RespawningPool:
             return None
         return max(1, (self.workers + 1) // 2) if budget.GATE_RELAXED else 1
 
+    def hold_for(self, seconds, gap_s):
+        """(a paced pool) A car waits for what other pools make: for `seconds` from now this pool's jobs are let through
+        one at a time and gap_s apart. Asked for again while it lasts, over by itself; no lock (any thread, the event
+        loop's too), the queue thread looks every GATE_POLL_S while jobs are held."""
+        self._hold = (time.monotonic() + seconds, gap_s)
+
     def _open(self, now):
         """(under _L) May one more job be let through the gate at now? Jobs let through GATE_SLOT_S ago or more are
         not counted (the bounded wait). Always once the pool is being shut down."""
         if self._state != RUNNING:
             return True
         cap = self._cap()
+        until, gap = self._hold
+        if now < until:
+            if now - self._let_at < gap:
+                return False
+            cap = 1
+        elif cap is None and self.paced:
+            cap = self.workers + 1
         if cap is None:
             return True
         return sum(1 for t in self._handed.values() if now - t < GATE_SLOT_S) < cap
@@ -1139,6 +1157,7 @@ class RespawningPool:
     def _hand(self, now):
         """(under _L) A job counted as let through the gate at now: its token (_unhand)."""
         self._handed_n += 1
+        self._let_at = now
         self._handed[self._handed_n] = now
         return self._handed_n
 

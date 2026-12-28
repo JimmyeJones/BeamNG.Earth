@@ -141,7 +141,8 @@ class FarLimitWiring(unittest.TestCase):
     """far_limit end to end: off it is exactly the old base; on it applies the hold through near_waiting / far_cores."""
 
     def _hold(self, on=True, n=2, cores=8):
-        for name, val in (("FAR_HOLD", on), ("FAR_HOLD_N", n), ("FAR_HOLD_CORES", cores)):
+        for name, val in (("FAR_HOLD", on), ("FAR_HOLD_N", n), ("FAR_HOLD_CORES", cores),
+                          ("NEAR_FIRST", False)):      # (its own switch, test_near_first.py)
             old = getattr(earthd, name)
             setattr(earthd, name, val)
             self.addCleanup(setattr, earthd, name, old)
