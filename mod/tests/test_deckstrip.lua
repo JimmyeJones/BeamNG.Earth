@@ -189,6 +189,29 @@ do
   T.check(#S.list == 0 and live() == 0, 'the tile in time: no strip any more')
 end
 
+-- the log tells solidity relative to the car's distance, and flags a car driven on before the strip was solid (the harm
+-- the guard is meant to prevent; a diagnostic for a strip that turns solid too late)
+do
+  reset()
+  local w, g = world(valley), guard(FLAT)
+  w.look(g, 120, 0, 10.2, 40, 0)                               -- lays a strip; no rebuild, so it never turns solid
+  T.check(#S.list == 1 and not S.solid(S.list[1].id), 'a strip, not solid')
+  for x = 280, 420, 5 do E.t = E.t + 0.1; S.step({ x = x, y = 0, z = 10.2, vx = 40, vy = 0 }, w.h) end   -- crosses it, not solid
+  E.t = E.t + 2; S.step({ x = 1200, y = 0, z = 10.2, vx = 40, vy = 0 }, w.h)  -- far away: removed and logged
+  local lg = E.logs[#E.logs] or ''
+  T.check(lg:find('never solid', 1, true) and lg:find('BEFORE it was solid', 1, true),
+    'driven on before solid is flagged: ' .. lg)
+  reset()
+  w, g = world(valley), guard(FLAT)
+  w.look(g, 120, 0, 10.2, 40, 0)
+  E.t = E.t + 0.1; S.step({ x = 150, y = 0, z = 10.2, vx = 40, vy = 0 }, w.h)
+  rebuilt()
+  E.t = E.t + 0.1; S.step({ x = 170, y = 0, z = 10.2, vx = 40, vy = 0 }, w.h)   -- now solid, the car still well short of it
+  E.t = E.t + 2; S.step({ x = 1200, y = 0, z = 10.2, vx = 40, vy = 0 }, w.h)  -- far away: removed and logged
+  local lg2 = E.logs[#E.logs] or ''
+  T.check(lg2:find('m ahead of the car', 1, true), 'the distance at which it turned solid is logged: ' .. lg2)
+end
+
 -- where none is laid: the guard brakes as before
 do
   local function none(what, w, g, x, v)

@@ -287,8 +287,10 @@ local function remove(i, why)
   M.engine.log(string.format('deck strip: %.0f m long, %d pieces, ground up to %.1f m under it, road tile %s missing; made '
     .. '%.0f m before the car at %.0f m/s, %s, %s, laid anew %d times, gone after %.1f s (%s)', s.len, #s.objs, s.dip,
     tostring(s.key), s.ahead, s.speed,
-    s.solidS and string.format('solid after %.2f s (collision rebuild %.0f ms)', s.solidS, s.solidMs) or 'never solid',
-    s.driven and string.format('driven on at %.0f m/s', s.driven) or 'not driven on', s.again, t - s.t0, why))
+    s.solidS and string.format('solid after %.2f s, %.0f m ahead of the car (collision rebuild %.0f ms)', s.solidS,
+      s.solidD or -1, s.solidMs) or 'never solid',
+    s.driven and string.format('driven on at %.0f m/s%s', s.driven, s.drivenLate and ' BEFORE it was solid' or '')
+      or 'not driven on', s.again, t - s.t0, why))
 end
 
 -- All of them gone (another frame, the guard off).
@@ -359,11 +361,16 @@ function M.step(pl, h)
   local t = M.engine.now()
   for i = #M.list, 1, -1 do
     local s = M.list[i]
-    if not s.solidS and M.engine.reloads() > s.reloads then s.solidS, s.solidMs = t - s.t0, M.engine.reloadMs() end
     local x, y = pl and pl.x or 0, pl and pl.y or 0
     local d, z = off(s, x, y)
+    -- when it became solid, how far the car still was (the log: solidity relative to the car's distance). solidD < ~0
+    -- would mean the car reached it before it was solid -- it should have been braked for, so that is a bug.
+    if not s.solidS and M.engine.reloads() > s.reloads then
+      s.solidS, s.solidMs, s.solidD = t - s.t0, M.engine.reloadMs(), pl and d or nil
+    end
     if pl and d <= M.WIDTH_M / 2 + M.HOLD_STEP_M and abs(pl.z - z) < 3 and not s.driven then
       s.driven = sqrt((pl.vx or 0) ^ 2 + (pl.vy or 0) ^ 2)
+      s.drivenLate = s.solidS == nil      -- driven onto before it was solid: the guard failed to hold it (a bug if ever seen)
       M.stats.driven = M.stats.driven + 1
     end
     if t >= s.next or t < s.next - 2 * M.CHECK_S then
