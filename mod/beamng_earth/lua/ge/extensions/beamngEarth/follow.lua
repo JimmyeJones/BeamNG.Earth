@@ -66,6 +66,59 @@ M.RECHECK_SLACK_S = 0.5
 M.LATENCY_S = 1                              -- heightmap latency assumed until one is measured, and the
                                              -- re-check's minimum (s)
 
+-- Adaptive look-ahead (227 step 2). The next block's centre is placed |v| * LOOKAHEAD_S ahead of the
+-- player (M.target), clamped to `reach`. For the centre to stay ahead of the car through the whole
+-- build, that lead must exceed |v| * buildTime (the distance the car covers while the block builds). The
+-- fixed 5 s covers builds up to ~5 s; the Florida/Baltimore drives saw ~6 s heightmap builds (191, the
+-- photo wait; the user drove 105-154 mph there), so the centre fell behind and the edge guard stopped
+-- the car. Two parts: (1) the look-ahead time becomes the measured build time + a commit margin, floored
+-- at the fixed LOOKAHEAD_S (today's 5 s / 4 s / 3 s) and capped at LEAD_CAP_S; (2) because MIN_LEAD
+-- already pins the target near the normal reach, the reach itself is widened toward the fast-mode one
+-- (mode()) so the centre can be placed far enough ahead - the car gets nearer the edge (down to the
+-- fast-mode 90 m margin; the user: "you can try letting it get closer to the edge"), never past
+-- REACH_FAST. buildLeadS is a high quantile of this session's real request->committed times (core
+-- measures it at terrain_ready; nil until LEAD_MIN_SAMPLES are in, so this is inert on a cold cache and
+-- in every pure test that does not set it). Above |v| * lead = REACH_FAST (about 134 mph at 6 s builds)
+-- one 1 km block still cannot keep the car on it - the real lever there is a faster build (191) or a
+-- bigger block. ADAPTIVE_LEAD = false = the fixed lead and reach (the A/B baseline).
+M.ADAPTIVE_LEAD = true
+M.LEAD_MARGIN_S = 1.0        -- added to the measured build time (the commit / block-transfer margin)
+M.LEAD_WINDOW = 16           -- recent block times kept
+M.LEAD_QUANTILE = 0.8        -- the high quantile of them taken as the build time to cover
+M.LEAD_MIN_SAMPLES = 4       -- fewer than this: no measured lead yet, the fixed look-ahead only
+M.LEAD_CAP_S_1024 = 10
+M.LEAD_CAP_S_512 = 12
+M.LEAD_CAP_S = M.LEAD_CAP_S_1024
+M.buildLeadS = nil           -- s: the build-time quantile core passes in (nil: use the fixed look-ahead)
+
+-- Push a measured build time onto a ring (newest last, at most LEAD_WINDOW kept). Edits and returns `ring`.
+function M.pushBlockTime(ring, v)
+  if type(v) ~= 'number' or v ~= v or v < 0 then return ring end
+  ring[#ring + 1] = v
+  while #ring > M.LEAD_WINDOW do table.remove(ring, 1) end
+  return ring
+end
+
+-- The q-quantile (0..1, nearest-rank on a sorted copy) of a ring of build times, or nil with fewer than
+-- LEAD_MIN_SAMPLES samples. q < 1 so one slow block does not dominate the lead.
+function M.quantile(ring, q)
+  local n = ring and #ring or 0
+  if n < M.LEAD_MIN_SAMPLES then return nil end
+  local s = {}
+  for i = 1, n do s[i] = ring[i] end
+  table.sort(s)
+  local rank = ceil(max(1e-9, min(1, q)) * n)
+  if rank < 1 then rank = 1 elseif rank > n then rank = n end
+  return s[rank]
+end
+
+-- The look-ahead time at a base (LOOKAHEAD_S / LOOKAHEAD_FAST_S): the measured build quantile + margin,
+-- floored at the base and capped at LEAD_CAP_S. The fixed base when the switch is off or nothing measured.
+function M.leadTime(base)
+  if not M.ADAPTIVE_LEAD or not M.buildLeadS then return base end
+  return min(M.LEAD_CAP_S, max(base, M.buildLeadS + M.LEAD_MARGIN_S))
+end
+
 -- the active table (configure; the 1024² one at load)
 M.SIZE = lattice.N             -- samples per side
 M.SQUARE_SIZE = lattice.SQUARE -- m
@@ -99,6 +152,7 @@ function M.configure()
   M.MIN_LEAD = M['MIN_LEAD' .. t]
   M.HARD_COMMIT_DIST, M.EDGE_MARGIN, M.REACH = M['HARD_COMMIT_DIST' .. t], M['EDGE_MARGIN' .. t], M['REACH' .. t]
   M.LOOKAHEAD_S, M.RECHECK_S, M.FAST_MODE_V = M['LOOKAHEAD_S' .. t], M['RECHECK_S' .. t], M['FAST_V' .. t]
+  M.LEAD_CAP_S = M['LEAD_CAP_S' .. t]
   REACH = M.REACH
   return n
 end
@@ -106,10 +160,23 @@ end
 -- (lookahead s, reach m, prepare-test lead s) at this velocity: the fast mode above FAST_MODE_V.
 local function mode(vx, vy)
   vx, vy = vx or 0, vy or 0
-  if vx * vx + vy * vy > M.FAST_MODE_V * M.FAST_MODE_V then
-    return M.LOOKAHEAD_FAST_S, M.REACH_FAST, M.PREP_AHEAD_FAST_S
+  local sp2 = vx * vx + vy * vy
+  if sp2 > M.FAST_MODE_V * M.FAST_MODE_V then
+    return M.leadTime(M.LOOKAHEAD_FAST_S), M.REACH_FAST, M.PREP_AHEAD_FAST_S
   end
-  return M.LOOKAHEAD_S, REACH, 0
+  local lead = M.leadTime(M.LOOKAHEAD_S)
+  local reach = REACH
+  -- 227 step 2: MIN_LEAD already pins the target near the normal reach, so a longer look-ahead alone
+  -- does nothing - the reach itself is the limit. When a slow measured build needs the centre placed
+  -- further ahead than the normal reach to stay ahead of the car through the build (|v| * lead > reach),
+  -- widen the reach toward the fast-mode one, i.e. let the car get nearer the edge (down to
+  -- EDGE_MARGIN_FAST = 90 m; the user: "you can try letting it get closer to the edge"). Never past
+  -- REACH_FAST: beyond |v| * lead = REACH_FAST one 1 km block cannot keep the car on it (191 / a bigger block).
+  if M.ADAPTIVE_LEAD and M.buildLeadS then
+    local need = math.sqrt(sp2) * lead
+    if need > reach then reach = min(M.REACH_FAST, need) end
+  end
+  return lead, reach, 0
 end
 
 -- The reach at this velocity (REACH; fast mode: REACH_FAST).

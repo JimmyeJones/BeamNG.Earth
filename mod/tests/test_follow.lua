@@ -438,4 +438,98 @@ do
     .. tostring(a) .. ' ' .. tostring(tx) .. ' ' .. tostring(preferred))
   f.setReady({})
 end
+
+-- 227 step 2: the adaptive look-ahead and reach. buildLeadS is nil until core has LEAD_MIN_SAMPLES
+-- samples, so the whole feature is inert on a cold cache and in every test above (none sets buildLeadS).
+lattice.configure(1024, 1.0)
+f.configure()
+do
+  T.check(f.quantile({}, 0.8) == nil and f.quantile({ 1, 2, 3 }, 0.8) == nil, 'quantile: nil below LEAD_MIN_SAMPLES')
+  T.check(f.quantile({ 1, 2, 3, 4 }, 0.8) == 4 and f.quantile({ 5, 1, 3, 2, 4 }, 0.8) == 4, 'quantile: nearest-rank p80')
+  local r = {}
+  for i = 1, 20 do f.pushBlockTime(r, i) end
+  T.check(#r == f.LEAD_WINDOW and r[1] == 5 and r[#r] == 20, 'pushBlockTime: keeps the last LEAD_WINDOW')
+  f.pushBlockTime(r, -1); f.pushBlockTime(r, 0 / 0)
+  T.check(#r == f.LEAD_WINDOW and r[#r] == 20, 'pushBlockTime: ignores a negative or NaN time')
+  local saved = f.buildLeadS
+  f.buildLeadS = nil
+  T.check(f.leadTime(5) == 5, 'leadTime: no measure -> base')
+  f.ADAPTIVE_LEAD, f.buildLeadS = false, 6
+  T.check(f.leadTime(5) == 5, 'leadTime: switch off -> base')
+  T.check(f.reachFor(68, 0) == f.REACH, 'reach: switch off -> the fixed reach')
+  f.ADAPTIVE_LEAD = true
+  T.check(f.leadTime(5) == 7, 'leadTime: build 6 + margin 1')
+  f.buildLeadS = 2
+  T.check(f.leadTime(5) == 5, 'leadTime: floored at the base look-ahead')
+  f.buildLeadS = 100
+  T.check(f.leadTime(5) == f.LEAD_CAP_S, 'leadTime: capped at LEAD_CAP_S')
+  -- the reach widens toward REACH_FAST only when a slow build needs the centre further ahead than the
+  -- normal reach; town / moderate speeds keep the full margin, so no extra blocks and no nearer the edge
+  f.buildLeadS = 6
+  for _, v in ipairs({ 0, 13, 30 }) do
+    T.check(f.reachFor(v, 0) == f.REACH, string.format('reach: %d m/s keeps the normal reach (%d m)', v, f.REACH))
+  end
+  T.check(f.reachFor(62, 0) > f.REACH and f.reachFor(62, 0) <= f.REACH_FAST, 'reach: 62 m/s widened toward REACH_FAST')
+  T.check(f.reachFor(69, 0) == f.REACH_FAST, 'reach: 69 m/s (|v|*lead > REACH_FAST) clamped to REACH_FAST')
+  f.buildLeadS = nil
+  T.check(f.reachFor(69, 0) == f.REACH, 'reach: no measure -> the fixed reach (inert)')
+  f.buildLeadS, f.ADAPTIVE_LEAD = saved, true
+end
+-- the Florida/Baltimore build-timing stops (62/68/69 m/s) with 6 s heightmap builds: a straight run, the
+-- server answering each request after buildS s and those times fed back as core does. With the adaptive
+-- look-ahead + widened reach the block centre stays ahead of the car; with the fixed lead it runs off.
+do
+  local function run(v, buildS, adaptive)
+    f.ADAPTIVE_LEAD = adaptive
+    local ring = { buildS, buildS, buildS, buildS }        -- a car already at speed, build times in hand
+    f.buildLeadS = f.quantile(ring, f.LEAD_QUANTILE)
+    local edge = f.HALF - f.SQUARE_SIZE
+    local px, cx, cy, pending, t, reqs, minEdge = 0, 0, 0, nil, 0, 0, math.huge
+    local dt = 1 / 30
+    while px < 4000 do
+      t = t + dt; px = px + v * dt
+      if pending and not pending.ready and t >= pending.at then pending.ready = true end
+      local a, nx, ny = f.decide(px, 0, v, 0, cx, cy, pending, t, 0, nil, f.LATENCY_S)
+      if a == 'prepare' then pending = { cx = nx, cy = ny, at = t + buildS, sentAt = t }; reqs = reqs + 1
+      elseif a == 'commit' then
+        f.pushBlockTime(ring, t - pending.sentAt); f.buildLeadS = f.quantile(ring, f.LEAD_QUANTILE)
+        cx, cy, pending = pending.cx, pending.cy, nil
+      elseif a == 'discard' then pending = nil end
+      minEdge = math.min(minEdge, edge - f.cheb(px, 0, cx, cy))
+    end
+    return reqs, minEdge
+  end
+  for _, v in ipairs({ 62, 68, 69 }) do
+    local rOff, eOff = run(v, 6, false)
+    local rOn, eOn = run(v, 6, true)
+    print(string.format('  227 step2 @ %d m/s, 6 s builds: edge margin %.0f -> %.0f m, requests %d -> %d', v, eOff, eOn, rOff, rOn))
+    T.check(eOn > eOff and rOn <= rOff,
+      string.format('%d m/s: the adaptive lead keeps the car further inside (%.0f -> %.0f m) and asks no more often (%d -> %d)', v, eOff, eOn, rOff, rOn))
+    -- the car stays within the edge guard's hold (a brief wait at the edge), not hundreds of m off the
+    -- block as with the fixed lead; the widened reach is capped at REACH_FAST (90 m margin), so 150 mph
+    -- with 6 s builds still leaves a small gap that only a faster build (191) closes
+    T.check(eOn > -40, string.format('%d m/s: within the edge guard, not far off the block (%.0f m)', v, eOn))
+    if v >= 68 then
+      T.check(eOn - eOff > 300, string.format('%d m/s: far less overshoot than the fixed lead (%.0f m better)', v, eOn - eOff))
+    end
+  end
+  -- a town drive asks no more often with the feature on than off (the reach is not widened at town speed)
+  local function townReqs(v, adaptive)
+    f.ADAPTIVE_LEAD = adaptive
+    f.buildLeadS = adaptive and 6 or nil
+    local px, cx, cy, pending, t, reqs = 0, 0, 0, nil, 0, 0
+    local dt = 1 / 30
+    while px < 4000 do
+      t = t + dt; px = px + v * dt
+      if pending and not pending.ready and t >= pending.at then pending.ready = true end
+      local a, nx, ny = f.decide(px, 0, v, 0, cx, cy, pending, t, 0, nil, f.LATENCY_S)
+      if a == 'prepare' then pending = { cx = nx, cy = ny, at = t + 2 }; reqs = reqs + 1
+      elseif a == 'commit' then cx, cy, pending = pending.cx, pending.cy, nil
+      elseif a == 'discard' then pending = nil end
+    end
+    return reqs
+  end
+  T.check(townReqs(13, true) == townReqs(13, false), 'town drive (29 mph): the same number of requests on and off')
+  f.buildLeadS, f.ADAPTIVE_LEAD = nil, true
+end
 T.done('test_follow')
