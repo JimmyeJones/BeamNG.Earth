@@ -1461,6 +1461,7 @@ local function placePlayer(z, again)
   if hx then dir = vec3(hx, hy, 0) end
   if dir:length() < 1e-3 then dir = vec3(0, 1, 0) end
   dir = dir:normalized()
+  M._resetlog.because(M._resets, st.clock, 'placement')
   spawn.safeTeleport(veh, vec3(x, y, z), quatFromDir(dir, vec3(0, 0, 1)), nil, nil, false, nil, true)
   st.placedAt = { x = x, y = y, z = z, t = st.clock }
   -- (once its roads are in: is it a spot to drive off from? carplace.lua. Not in a tunnel's tube, nor a tool's)
@@ -1504,6 +1505,7 @@ function M.fallGuard()
       local dir = veh:getDirectionVector()
       dir = vec3(dir.x, dir.y, 0)
       if dir:length() < 1e-3 then dir = vec3(0, 1, 0) end
+      M._resetlog.because(M._resets, st.clock, 'fall guard')
       spawn.safeTeleport(veh, vec3(sx, sy, sz + 1.0), quatFromDir(dir:normalized(), vec3(0, 0, 1)), nil, nil, false, nil, true)
       st.placedAt = { x = sx, y = sy, z = sz + 1.0, t = st.clock }
     end
@@ -2763,6 +2765,7 @@ function M._carPlace(dt)
     return { group = group, gps = gps, nodes = map.getMap().nodes, rightHandDrive = (navgraph.rules or {}).rightHandDrive, wetAt = gps.wetAt,
       ray = function(x, y, z, dx, dy, dz, len) return castRayStatic(vec3(x, y, z), vec3(dx, dy, dz), len) end }
   end, function(s, half)
+    M._resetlog.because(M._resets, st.clock, 'car placement')
     spawn.safeTeleport(veh, vec3(s.x, s.y, s.z + math.abs(half.z) + 0.3), quatFromDir(vec3(s.dx, s.dy, 0), vec3(0, 0, 1)),
       nil, nil, false, true, true)
     st.placedAt = { x = s.x, y = s.y, z = s.z + 1.0, t = st.clock }
@@ -2805,6 +2808,7 @@ function M._deckPlace(dt)
       end }
   end, function(s)
     if not veh then M.moveCamera(s.x, s.y, s.z + 1.0 + M.CAM_ABOVE_M); return end      -- (no car: the free camera)
+    M._resetlog.because(M._resets, st.clock, 'deck placement')
     spawn.safeTeleport(veh, vec3(s.x, s.y, s.z + math.abs(half.z) + 0.3),
       quatFromDir(vec3(s.dx or hx, s.dy or hy, 0), vec3(0, 0, 1)), nil, nil, false, true, true)
     st.placedAt = { x = s.x, y = s.y, z = s.z + 1.0, t = st.clock }
@@ -2838,6 +2842,7 @@ function M._fallNet()
     p.y, p.z, back.x, back.y))
   local d = vec3(back.hx, back.hy, 0)
   if d:length() < 1e-3 then d = vec3(0, 1, 0) end
+  M._resetlog.because(M._resets, st.clock, 'fall net')
   spawn.safeTeleport(veh, vec3(back.x, back.y, back.z + 0.5), quatFromDir(d:normalized(), vec3(0, 0, 1)), nil, nil, nil, nil,
     false)
   veh:applyClusterVelocityScaleAdd(veh:getRefNodeId(), 0, 0, 0, 0)
