@@ -568,6 +568,10 @@ def water_classes(frame, x0, y0, size, px, md):
                         draw.polygon(to_px(pts[a:b]), fill=0)
                     drew = True
                 elif cls == WATER_MOVING:
+                    # a seasonal or underground stream is no open water: the water code draws none (riverlines,
+                    # seacarve), so the snow lies on it (it took the snow off a dry ditch and darkened it: #204)
+                    if _seasonal(f, i):
+                        continue
                     width = max(1, int(round(max(LINE_WIDTH_M.get(v, 0.0) for v in vals | {""}) * k))) \
                         if any(v in LINE_WIDTH_M for v in vals) else 0
                     if not width:
@@ -582,6 +586,19 @@ def water_classes(frame, x0, y0, size, px, md):
     if not drew:
         return None
     return np.asarray(im, np.uint8)
+
+
+def _seasonal(f, i):
+    """Is water line i of feats f intermittent or underground (a culvert, a tunnel): riverlines' rule, never drawn as
+    water there (riverlines.py, seacarve.py)?"""
+    inter = f.attrs.get("is_intermittent")
+    if inter is not None and i < len(inter) and bool(inter[i]):
+        return True
+    import riverlines
+    try:
+        return bool(riverlines.underground(f, i))
+    except Exception:
+        return False
 
 
 def masks(frame, x0, y0, size, px, surface=None, widths=None, md=None, pads=None):
@@ -652,6 +669,29 @@ def apply(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=Non
         return rgb
     out = sl.apply(np.ascontiguousarray(np.asarray(rgb, np.uint8)[..., :3]))
     return rgb if out is None else out
+
+
+STANDIN_GRID = 33      # a stand-in's height grid: 32 m steps on a 1 km block (its texels are 4 m)
+
+
+def standin(spec, rgb, frame, x0, y0, size, height_at):
+    """A block's stand-in photo (rgb over [x0, x0 + size]^2 of frame, the imagery alone) with the snow of spec, or rgb
+    itself (no spec, no heights, an error). height_at(lat, lon): the ground's height (the DEM's sample). No road plowed
+    and no water mask: a stand-in is never kept and its own photo follows. Without it the stand-in was bare while
+    the photos before and after it were white: the ground went white, bare for 10-80 s, white again (#193)."""
+    if spec is None:
+        return rgb
+    try:
+        import heightmap
+        n = STANDIN_GRID
+        xs = x0 + np.arange(n) * (size / (n - 1))
+        ys = y0 + np.arange(n) * (size / (n - 1))
+        _, U = heightmap.surface(frame, height_at, xs, ys)
+        return apply(spec, rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1))
+    except Exception as e:          # (the stand-in without its snow, as before)
+        import logging
+        logging.getLogger("earthd.snowcover").debug("stand-in snow not applied: %s: %s", type(e).__name__, e)
+        return rgb
 
 
 def apply_kept(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):

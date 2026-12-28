@@ -5858,7 +5858,12 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
     rgb = np.asarray(rgb, np.uint8)
     if quick:
         import surface as surfacemod
-        # The stand-in is a single imagery pass. Road painting follows on the full base.
+        # The stand-in is a single imagery pass. Road painting follows on the full base. Winter's snow on it, at its
+        # own size (earthd.Server.write_quick_base: #193)
+        if tex.get("snow") is not None:
+            import snowcover
+            rgb = np.asarray(snowcover.standin(tex["snow"], rgb, frame, x0, y0, size,
+                                               lambda la, lo: _s.dem.sample(la, lo, rock_zoom)), np.uint8)
         rgb = np.array(surfacemod.enlarge(rgb, out_px or px), np.uint8)
         tmp = staging.tmp_for(path)
         with open(tmp, "wb") as f:

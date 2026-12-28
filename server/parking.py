@@ -442,7 +442,53 @@ CAP_HALF_M = 128.0          # the stalls counted against LOT_MAX_PER_TILE: those
                             # round the box's centre, the same for the spots' box and the lines' (a skin margin wider)
 
 
+ISLAND_MIN_RUN = 8          # a run of this many stalls or more: its two end stalls are curbed islands (#114: the
+                            # aerial photo of Kroger, Westlake, shows one at each row's end; the map has none)
+ISLAND_INSET_M = 0.3        # the island this far inside its stall's slot on each side
+ISLAND_H = 0.15             # its curb's height (sidewalks.CURB_H)
+
+
+def _island_slots(keep):
+    """The stall indices of keep that are islands: both ends of each run of ISLAND_MIN_RUN kept stalls or more."""
+    out = []
+    for a, b in _groups(keep):
+        if b - a + 1 >= ISLAND_MIN_RUN:
+            out += [a, b]
+    return out
+
+
 def capped_rows(roads, aisles, box, blockers=(), lots=()):
+    """_capped's rows with their island slots (_island_slots) left out: the spots, the lines and the islands
+    (aisle_islands) all from them, so no car or stall line stands on an island."""
+    out = []
+    for r in _capped(roads, aisles, box, blockers, lots):
+        keep = r[7].copy()
+        keep[_island_slots(keep)] = False
+        out.append(r[:7] + (keep,))
+    return out
+
+
+def aisle_islands(roads, aisles, box, blockers=(), lots=()):
+    """The curbed islands at the ends of the stall rows (_island_slots of _capped's rows) whose centres are in the
+    tile box, as sidewalk runs (sidewalks.py: a centreline across the stall's depth, its width along the row, both
+    ends capped): islands.py's way of a curbed island."""
+    out = []
+    w = LOT_SPOT_W_M - 2 * ISLAND_INSET_M
+    for fid, line, spec, st, P, side, Q, keep in _capped(roads, aisles, box, blockers, lots):
+        for i in _island_slots(keep):
+            if not _owns(box, Q[i][0], Q[i][1]):
+                continue
+            n = np.asarray(Q[i], np.float64) - np.asarray(P[i, :2], np.float64)
+            n = n / max(float(dnp.hypot(n[0], n[1])), 1e-9)
+            a = P[i, :2] + n * (spec.width / 2 + ISLAND_INSET_M)
+            b = P[i, :2] + n * (spec.width / 2 + LOT_SPOT_D_M - ISLAND_INSET_M)
+            z = float(P[i, 2])
+            out.append({"pts": np.array([[a[0], a[1], z], [b[0], b[1], z]], np.float64), "side": 1,
+                        "caps": (True, True), "ramps": [], "w": w, "fid": "lotisland", "h": ISLAND_H})
+    return out
+
+
+def _capped(roads, aisles, box, blockers=(), lots=()):
     """aisle_rows, and when more than LOT_MAX_PER_TILE of their stalls stand in the tile's square (CAP_HALF_M round the
     box's centre), each row's stalls there shortened alike from both ends (Kroger, Westlake: 779; the last aisles had
     lost all their lines, #114). The spots and the lines use the same rows: no car past the last painted stall."""

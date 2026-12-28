@@ -22339,6 +22339,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 park.extend(parking.aisle_spots(roads, aisles, own_box))
         if marks is not None and aisles:            # stall lines along the aisles (parking.aisle_markings)
             marks.extend(parking.aisle_markings(roads, aisles, wexact))
+        if walks is not None and aisles:            # the curbed islands at the rows' ends (#114)
+            walks.extend(parking.aisle_islands(roads, aisles, own_box))
     chunks.extend(rampmerges.chunks(merge_layouts, box))
     if v3_on:                                   # (road surface v3, S2: the ground surface of motorways and trunks)
         import logging

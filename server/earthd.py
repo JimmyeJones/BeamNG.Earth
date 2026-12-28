@@ -7429,7 +7429,7 @@ class Server:
         name = self.quick_base_name(key)
         im = self.imagery
         tex = {"chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-               "season_mode": im.season_mode}
+               "season_mode": im.season_mode, "snow": Server.base_snow(self, anchor, cx, cy)}   # (#193)
         t0 = time.perf_counter()
         Server._record_pack(self, name)        # (the block process writes its pack, or this one: pack_here)
         pack_here = bc7.gpu_ok()        # (this process's GPU, the server's one device: _base_in)
@@ -7551,6 +7551,13 @@ class Server:
                         fill = far
                     else:
                         small = np.asarray(small, np.uint8)
+                        # winter's snow on the imagery pass, at its own size (as the block process's: #193)
+                        snow = Server.base_snow(self, anchor, cx, cy)
+                        if snow is not None:
+                            zoom = anchor.zooms[0]
+                            small = np.asarray(snowcovermod.standin(snow, small, anchor.frame, x0, y0, size,
+                                                                    lambda la, lo: self.dem.sample(la, lo, zoom)),
+                                               np.uint8)
                         fill = surfacemod.enlarge(small, n)
                         tq.append(("enlarge", time.perf_counter()))
                         if far_n:           # (the far textures' texels over the imagery pass where they have them)
