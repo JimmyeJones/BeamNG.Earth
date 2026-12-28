@@ -61,6 +61,9 @@ class MeasuredBesideTest(unittest.TestCase):
         self.assertLess(max(bend(z) for z in new), 1.5)
         self.assertAlmostEqual(float(new[0][-1]), 12.0)
 
+    def test_off_until_mended(self):
+        self.assertFalse(roads.OBS_BESIDE_ON, "(steps in Atlanta's decks: bug 348, part 3)")
+
 
 if __name__ == "__main__":
     unittest.main()

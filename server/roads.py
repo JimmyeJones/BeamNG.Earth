@@ -7401,8 +7401,9 @@ def _measured_apart(lines, zs, seen, ends, levels):
 # the lower to the higher within DUAL_DECK_M, as it does decks whose heights are inferred, and undid the lidar: I-95's
 # ramp at 39.27150, -76.64950 in Baltimore, measured straight up into its road, stood 2.3 m over that with a hump at its
 # end, 25 m/s2 at 105 mph (bug 348, part 3). Where their edges touch they meet half way (_beside_one: no kerb in a fork).
-# BNE_OBS_BESIDE=off: as before.
-OBS_BESIDE_ON = os.environ.get("BNE_OBS_BESIDE", "on") != "off"
+# Off until it is mended: in Atlanta what touches changes from point to point, and the decks step by up to 1 m there (33.75182,
+# -84.37973: 5.9 -> 48.7 m/s2; ends over 1 g 13 -> 22). BNE_OBS_BESIDE=on: with it.
+OBS_BESIDE_ON = os.environ.get("BNE_OBS_BESIDE", "off") == "on"
 OBS_BESIDE_TOUCH_M = 1.0    # m between two decks' edges: nearer is one surface ...
 OBS_BESIDE_ONE_M = 1.5      # ... where the lidar has them within this height of each other (more: two decks)
 OBS_BESIDE_COS = 0.94       # ... and they run along each other (20 degrees)
