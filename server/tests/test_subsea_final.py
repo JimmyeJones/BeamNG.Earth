@@ -116,8 +116,8 @@ def _bore_owner(read, ground, wet):
     return o
 
 
-def _bore(x1):
-    spec = types.SimpleNamespace(width=7.0)
+def _bore(x1, cls=None):
+    spec = types.SimpleNamespace(width=7.0, cls=cls)
     return {("f", 1): (spec, np.array([[0.0, 0.0], [x1, 0.0]]), None, 0, 2)}
 
 
@@ -314,16 +314,19 @@ class SubseaInfeasibleTest(unittest.TestCase):
     def test_a_portal_on_the_wall_of_a_cut_keeps_its_elevation_pin(self):
         # (the elevation over the road at the portal, under it 2 m out: the portal on the wall of the approach's cut, not
         # a structure over the mouth; the raw pin as before)
-        pool = _bore(1000.0)
-        wet = lambda x: (x > 300.0) & (x < 700.0)
-        o = _bore_owner({self.cell}, lambda x: np.where(x > 1001.0, 1.0, 3.0), wet)
-        o.ends = lambda la, lo: np.full(np.size(la), 3.0)
-        o._ends_ground = lambda q: np.where(np.asarray(q)[:, 0] > 999.0, 2.0, 3.0)
-        with mock.patch.object(subsea, "RELAX", False):
-            got, b = self.solve(o, pool)
-        self.assertIsNot(got, subsea.LEFT_OUT)
-        self.assertIsNotNone(got)
-        self.assertAlmostEqual(float(got[0][("f", 1)][-1]), 3.0, places=3)
+        # A street's only: a freeway goes in level, on its road, from a 1 m wall on (bug 350, grading.portal_wall_min).
+        for cls, want in ((None, 3.0), ("primary", 3.0), ("residential", 3.0), ("motorway", 2.0)):
+            with self.subTest(cls=cls):
+                pool = _bore(1000.0, cls)
+                wet = lambda x: (x > 300.0) & (x < 700.0)
+                o = _bore_owner({self.cell}, lambda x: np.where(x > 1001.0, 1.0, 3.0), wet)
+                o.ends = lambda la, lo: np.full(np.size(la), 3.0)
+                o._ends_ground = lambda q: np.where(np.asarray(q)[:, 0] > 999.0, 2.0, 3.0)
+                with mock.patch.object(subsea, "RELAX", False):
+                    got, b = self.solve(o, pool)
+                self.assertIsNot(got, subsea.LEFT_OUT)
+                self.assertIsNotNone(got)
+                self.assertAlmostEqual(float(got[0][("f", 1)][-1]), want, places=3)
 
     def test_a_road_pin_the_floor_cannot_leave_falls_back_to_the_elevation(self):
         # (a road graded 27 m over the elevation at a portal, a deck the floor cannot come down from to its cover at the
