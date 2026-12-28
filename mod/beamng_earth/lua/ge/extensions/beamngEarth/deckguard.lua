@@ -295,7 +295,9 @@ M._cellsAlong = cellsAlong
 -- there (or either unknown). Codex review rounds 4 / 5: the path's 8 m samples skipped an 8 m bridge, and 32 m probes a
 -- missing tile's corner clipped between two ready ones. { u, x, y, key, level } or nil.
 -- A tunnel (sp.tunnel): under (the car is in it): a missing tile is a gap; else where openAt(x, y, ground) says so.
-scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under)
+-- solidAt(x, y) -> false where a present tile's deck collider is not solid yet (bug 325: roads.deckSolidAt); nil (tests,
+-- tools, tunnels, the old callers) keeps the presence-only test, so nothing changes without it.
+scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
   if sp.tunnel and not under then
     if not openAt then return nil end
     if dir > 0 then b = min(b, M.MOUTH_M) else b = max(b, sp.len - M.MOUTH_M) end
@@ -313,20 +315,31 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under)
   local found = nil
   local function cell(u0, u1, ix, iy)
     local st, key = grid.at(ix, iy)
-    if st ~= 'missing' then return false end
+    local missing = st == 'missing'
+    -- bug 325 (I-95, a car riding a long deck at 100 mph): the next tile's content was in (roads.deckAt 'ready') 4 s
+    -- before the car but its deck collider was not solid yet, so the presence-only test found no gap and the car drove
+    -- off the solid end into a parapet. A present 'ready' tile whose deck is not solid (solidAt false) is a gap too, on a
+    -- non-tunnel span -- the car would drop through it to the ground below. The ground-drop test below is unchanged, so a
+    -- not-yet-solid deck over ground at its own level (a shallow dip, driven on) is still no gap, and no stretch roads
+    -- keeps solid ahead of the car is ever braked for.
+    local soft = not missing and solidAt ~= nil and not sp.tunnel and st == 'ready'
+    if not missing and not soft then return false end
     local len = abs(u1 - u0)
     local m = max(1, math.ceil(len / M.SCAN_M))
     for j = 0, m do
       local u = u0 + (u1 - u0) * j / m
       local qx, qy = pointAt(sp, u)
-      local lz = levelAt(sp, u, groundAt)
-      local gz = lz and groundAt(qx, qy)
-      local gap
-      if not sp.tunnel then gap = not (lz and gz) or gz < lz - M.DROP_M
-      else gap = under or (gz ~= nil and openAt(qx, qy, gz)) end
-      if gap then
-        found = { u = u, x = qx, y = qy, key = key, level = lz }
-        return true
+      local here = missing or (soft and solidAt(qx, qy) == false)
+      if here then
+        local lz = levelAt(sp, u, groundAt)
+        local gz = lz and groundAt(qx, qy)
+        local gap
+        if not sp.tunnel then gap = not (lz and gz) or gz < lz - M.DROP_M
+        else gap = under or (gz ~= nil and openAt(qx, qy, gz)) end
+        if gap then
+          found = { u = u, x = qx, y = qy, key = key, level = lz }
+          return true
+        end
       end
     end
     return false
@@ -511,7 +524,7 @@ function M.look(g, inp)
       -- (z ~ ground). Approaching cars (kin > 1) are unchanged: they keep the mouth / openAt entry test.
       local laid = inp.strip and not sp.tunnel and kin > 1
         and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx) or inp.strip and inp.strip.solid(sp.id)
-      local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, inCut and e.kin == 1) or nil
+      local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, inCut and e.kin == 1, inp.solidAt) or nil
       if sp.tunnel and inp.roughAt and not (under and e.kin == 1) then
         local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
         if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
@@ -742,7 +755,7 @@ local function hanging(g, ctx, pl)
 end
 
 -- With the engine. ctx = { clock, dtSim, dtReal, pl (core st.player: x y z vx vy), anchorId, getVeh() (the player's
--- vehicle or nil: called only with a gap ahead), force (guard also with the setting off: Autodrive), grid (roads.deckGrid) or deckAt, groundAt, hold (simhold) }. Returns the mode: 'off' | 'clear' | 'slow' | 'wait' | 'hold'.
+-- vehicle or nil: called only with a gap ahead), force (guard also with the setting off: Autodrive), grid (roads.deckGrid) or deckAt, groundAt, solidAt (roads.deckSolidAt: a present tile not solid yet is still a gap, bug 325), hold (simhold) }. Returns the mode: 'off' | 'clear' | 'slow' | 'wait' | 'hold'.
 function M.update(g, ctx)
   local pl = ctx.pl
   if not (M.ON or ctx.force) or not pl or pl.camera or g.aid == nil or g.aid ~= ctx.anchorId then
@@ -756,7 +769,7 @@ function M.update(g, ctx)
   if clock >= g.nextLook then
     g.nextLook = clock + M.LOOK_S
     M.look(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = pl.vx or 0, vy = pl.vy or 0, vehId = pl.vehicleId,
-      grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt,
+      grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt, solidAt = ctx.solidAt,
       roughAt = ctx.roughAt, strip = ctx.strip, stripCtx = ctx.stripCtx })
     if M.DIAG then pcall(M._diagLook, g, clock, pl, ctx) end
   end

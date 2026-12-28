@@ -4712,6 +4712,33 @@ M.deckGrid = {
   end,
 }
 
+-- bug 325 (2026-12-28, I-95 at 100 mph): deckAt / deckGrid say 'ready' as soon as a tile's content is in, but a deck
+-- collider turns solid only at the next be:reloadCollision (newColliders holds the ones made since the last one). Is the
+-- deck collider of the tile at world (x, y) through a reload (solid to drive on), or only just made and still waiting?
+-- For the deck guard, which treats a present-but-unsolid deck as a gap. Conservative: true (nothing to guard) unless a
+-- deck or bridge-piece collider of this tile is known to be pending, so a missing tile (deckAt's own 'missing' gap), an
+-- unknown anchor, or anything not a freshly-made deck reads solid and nothing new is ever braked for.
+function M.deckSolidAt(x, y)
+  if not M.enabled then return true end
+  local t
+  if M.geo then
+    local k = M.geoKeyAt(x, y)
+    if not k then return true end
+    t = tiles[geoKey(k)]
+  else
+    if not anchorId then return true end
+    t = tiles[tileKey(anchorId, math.floor(x / M.TILE_M) .. '_' .. math.floor(y / M.TILE_M))]
+  end
+  if not t or t.ghost then return true end
+  if #newColliders == 0 or not t.colAt then return true end
+  local pending = {}
+  for _, c in ipairs(newColliders) do pending[c[1]] = true end
+  for what in pairs(t.colAt) do
+    if (what == 'deck' or M.DECK_PIECE_SET[what]) and t[what] and pending[t[what]] then return false end
+  end
+  return true
+end
+
 -- The server's hello: road tiles as geotiles (hello.roadGeo == M.ROAD_GEO) or the anchor's.
 function M.setGeo(on) M.geo = on and true or false end
 
