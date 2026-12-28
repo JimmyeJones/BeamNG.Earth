@@ -646,9 +646,11 @@ local function dropTile(key)
       deleteQ[#deleteQ + 1] = id
     end
   end
-  if t.walk then deleteQ[#deleteQ + 1] = t.walk end
-  if t.road then deleteQ[#deleteQ + 1] = t.road end
-  if t.puddle then deleteQ[#deleteQ + 1] = t.puddle end
+  -- (its skin, every part by the list: the snowbanks were missing here, stayed for good and hung in the sky of the next
+  -- place, bug 201 / 225, 2026-12-28)
+  for _, w in ipairs(M.SKIN_WHATS) do
+    if t[w] then deleteQ[#deleteQ + 1] = t[w]; t[w] = nil end
+  end
   if t.deck then deleteQ[#deleteQ + 1] = t.deck end
   for _, w in ipairs(withStreamParts({ 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'walkcol', 'tunnel', 'barrier', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3', 'buscol' })) do if t[w] then deleteQ[#deleteQ + 1] = t[w] end end
   if t.wire then deleteQ[#deleteQ + 1] = t.wire end

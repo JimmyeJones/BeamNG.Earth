@@ -727,4 +727,27 @@ do
   roads.clear(); roads.reset(); roads.setFoci({})
   getPlayerVehicle = oldVehicle
 end
+do  -- a dropped tile takes every part of its skin along, the snowbanks too (bug 201: they stayed and hung in the sky)
+  roads.clear(); roads.reset(); roads.setFoci({})
+  car.x, car.y = A:geodeticToWorld(clat, clon, 0)
+  roads.onTile({ anchorId = 1, key = key, path = '/s/rg.json', n = 0, frame = { clat, clon }, h = 'abc' }, 1, A)
+  local x, y = A:geodeticToWorld(clat, clon, 0)
+  local parts = {}
+  for _, w in ipairs(roads.SKIN_WHATS) do
+    parts[#parts + 1] = string.format('%s = { shape = "/s/rs_201_%s.cdae", pos = { %f, %f, 0 } }', w, w, x, y)
+  end
+  files['/s/rs_201.json'] = string.format('{ key = "%s", anchorId = 1, q = 0.03125, pivot = { %f, %f, 10 }, %s }',
+    key, x, y, table.concat(parts, ', '))
+  T.check(roads.onSkin({ type = 'roads_skin', anchorId = 1, key = key, path = '/s/rs_201.json' }, 1), 'a snowy skin')
+  run(1, A)
+  T.check(#objsWith('rs_201_bank') == 1 and #objsWith('rs_201_') == #roads.SKIN_WHATS, 'its parts made, a bank too')
+  local del = S.calls['delete_TSStatic'] or 0
+  local all = #objsWith('/s/')
+  roads.onDrop({ anchorId = 1, key = key })
+  run(1, A)
+  T.check(#objsWith('rs_201_bank') == 0, 'the bank goes with its tile')
+  T.check(#objsWith('rs_201_') == 0, 'no part of the skin stays')
+  T.check((S.calls['delete_TSStatic'] or 0) - del == all - #objsWith('/s/'), 'each deleted once')
+  roads.clear(); roads.reset()
+end
 T.done('test_roadgeo')
