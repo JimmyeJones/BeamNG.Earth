@@ -35,6 +35,7 @@ M.SLOW_MS = 3               -- m/s: slower, or stood still by the guard before t
 M.SLOW_AHEAD_M = 9          -- ground came once the car stood), this near is enough (the strip begins OUT_M[1] before the end)
 M.OUT_M = { 6, 16 }         -- m before an end: its road's height and slope are read there, where the block's dip has not
 M.END_RISE_M = 1.0          -- begun yet; the end is taken this much over its own ground at most
+M.RAMP_M = 40               -- m past an end the strip may carry on, following the ground down to it (bug 330)
 M.LIP_M = 0.02              -- m the strip's first edge lies under the ground it starts on
 M.STEP_M = 2                -- m between the points looked at along the span
 M.CHECK_S = 0.25
@@ -96,8 +97,32 @@ function M.endHeights(sp, first, groundAt, outside)
   return min(max(g0, on), g0 + M.END_RISE_M), g1, x1, y1
 end
 
+-- Pure: ramp points { x, y, z, ... } from a span end outward, starting past OUT_M[1] (where M.line's edge already is),
+-- following the ground down at most MAX_GRADE so a car leaves the strip onto the real ground with no step (bug 330: past
+-- the strip's end the next tile was still missing and the ground ~1.2 m lower, so the car dropped off at 88 mph). The
+-- strip never lies under the ground (its top is max(ground - LIP, the capped descent)). Stops where it meets the ground
+-- (no step beyond), where a loaded road tile takes over, where the ground is not loaded, or after RAMP_M. Empty when the
+-- ground at the edge already meets. outside(sp, first, m) and grid/cellsAlong are the guard's; grid may be nil (no tile
+-- check). zEdge is the strip's edge height (ground - LIP at OUT_M[1]).
+function M.rampOut(sp, first, zEdge, groundAt, outside, grid)
+  local out, z = {}, zEdge
+  local m = floor(M.RAMP_M / M.STEP_M)
+  for k = 1, m do
+    local x, y = outside(sp, first, M.OUT_M[1] + k * M.STEP_M)
+    local g = groundAt(x, y)
+    if not g then break end
+    local floorZ = g - M.LIP_M
+    if z <= floorZ + M.LIP_M then break end                 -- the strip already meets the ground here: no ramp needed
+    z = max(floorZ, z - M.MAX_GRADE * M.STEP_M)
+    out[#out + 1] = x; out[#out + 1] = y; out[#out + 1] = z
+    if z <= floorZ + M.LIP_M then break end                 -- reached the ground: no step past here
+    if grid then local fx, fy = grid.xy(x, y); if (grid.at(floor(fx), floor(fy))) == 'ready' then break end end
+  end
+  return out
+end
+
 -- Pure: the strip's line { x, y, z, ... } over span sp, or nil and why there is none.
-function M.line(sp, groundAt, outside)
+function M.line(sp, groundAt, outside, grid)
   if sp.tunnel then return nil, 'a tunnel' end
   if not (sp.abut0 and sp.abut1) then return nil, 'an end on another bridge' end
   if sp.len < M.MIN_LEN_M or sp.len > M.MAX_LEN_M then return nil, 'its length' end
@@ -105,12 +130,18 @@ function M.line(sp, groundAt, outside)
   local zb, gb, bx, by = M.endHeights(sp, false, groundAt, outside)
   if not za or not zb then return nil, 'the ground of an end not loaded' end
   if abs(zb - za) > M.MAX_GRADE * sp.len then return nil, 'its ends too far apart in height' end
-  local pts = { ax, ay, ga - M.LIP_M }
+  local pts = {}
+  local function add(x, y, z) pts[#pts + 1] = x; pts[#pts + 1] = y; pts[#pts + 1] = z end
+  -- (the near end carries on first, from the ground further out inward to the edge: rampOut runs outward, so reversed)
+  local nr = M.rampOut(sp, true, ga - M.LIP_M, groundAt, outside, grid)
+  for k = floor(#nr / 3), 1, -1 do add(nr[3 * k - 2], nr[3 * k - 1], nr[3 * k]) end
+  add(ax, ay, ga - M.LIP_M)
   local p, n = sp.pts, sp.n
-  for k = 1, n do
-    pts[#pts + 1], pts[#pts + 2], pts[#pts + 3] = p[2 * k - 1], p[2 * k], za + (zb - za) * sp.cum[k] / sp.len
-  end
-  pts[#pts + 1], pts[#pts + 2], pts[#pts + 3] = bx, by, gb - M.LIP_M
+  for k = 1, n do add(p[2 * k - 1], p[2 * k], za + (zb - za) * sp.cum[k] / sp.len) end
+  add(bx, by, gb - M.LIP_M)
+  -- (the far end carries on, following the ground down to it: bug 330)
+  local fr = M.rampOut(sp, false, gb - M.LIP_M, groundAt, outside, grid)
+  for k = 1, floor(#fr / 3) do add(fr[3 * k - 2], fr[3 * k - 1], fr[3 * k]) end
   return pts, za, zb
 end
 
@@ -252,7 +283,7 @@ function M.want(sp, ahead, v, h)
   if ahead < (v < M.SLOW_MS and M.SLOW_AHEAD_M or M.AHEAD_M) then return refused(sp, ahead, v, 'too near') end
   if #M.list >= M.MAX then return refused(sp, ahead, v, 'enough strips already') end
   if tiles ~= 'missing' then return refused(sp, ahead, v, 'part of its road is there') end
-  local pts, za, zb = M.line(sp, h.groundAt, h.outside)
+  local pts, za, zb = M.line(sp, h.groundAt, h.outside, h.grid)
   if not pts then return refused(sp, ahead, v, za) end
   local dip = M.dip(sp, za, zb, h.groundAt, h.pointAt)
   if dip < M.DIP_M then return false end
@@ -306,7 +337,7 @@ function M.step(pl, h)
       elseif not on and not soon then
         if M.tiles(s.sp, h.grid, h.cellsAlong) == 'ready' then remove(i, 'its road tile is there')
         else
-          local pts, za, zb = M.line(s.sp, h.groundAt, h.outside)
+          local pts, za, zb = M.line(s.sp, h.groundAt, h.outside, h.grid)
           if pts and (abs(za - s.za) > M.MOVED_M or abs(zb - s.zb) > M.MOVED_M) then
             local old = s.objs
             if lay(s, pts) then
