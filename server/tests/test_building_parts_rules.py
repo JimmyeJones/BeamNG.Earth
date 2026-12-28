@@ -17,6 +17,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import buildings as bld  # noqa: E402
 import geodesy  # noqa: E402
+import openframes  # noqa: E402
 from polygon import Path as PolyPath  # noqa: E402
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "landmark_parts.json"
@@ -86,6 +87,48 @@ def base(look):
 
 def top(spec):
     return float(spec.min_h or 0.0) + float(spec.height)
+
+
+class SlenderFootprintTest(unittest.TestCase):
+    """Whole footprints under MIN_AREA_M2 mapped tall: Launch Complex 39B's water tower (bug 229), a tank from 80.5 m up
+    over a 2.4 m shaft and legs mapped as strips under a skillion of their whole height, each a building of its own."""
+
+    def _tower(self, src="OpenStreetMap", **kw):
+        f, ll = frame_and_lonlat()
+        at = [{"height": 87.9, "min_height": 80.5}, {"height": 80.5},
+              {"class": "roof", "height": 84.25, "min_height": 1.2, "roof_shape": "skillion", "roof_height": 83.05,
+               "roof_direction": 270.0},
+              {"height": 3.0}]
+        rings = [ll(-7, -7, 14, 14), ll(-1.2, -1.2, 2.4, 2.4), ll(-11, -0.2, 4, 0.4), ll(30, 30, 2, 2)]
+        keys = ("class", "height", "min_height", "roof_shape", "roof_height", "roof_direction")
+        b = Feats(["tank", "shaft", "leg", "kiosk"], rings,
+                  {"src_dataset": [src] * 4, "facade_material": ["metal"] * 4,
+                   **{k: [a.get(k) for a in at] for k in keys}})
+        return bld.tile_buildings(f, -256, -256, 256, 256, [b], FLAT.__func__, **kw)
+
+    @staticmethod
+    def _z(item, build):
+        P = build([item])[0]
+        return P, float(P[:, 2].min()), float(P[:, 2].max())
+
+    def test_shaft_and_leg_stand_under_the_tank(self):
+        for kw in ({}, {"min_size": (bld.SKY_SLENDER_H, bld.SKY_MIN_AREA_M2)}):
+            items = self._tower(**kw)
+            self.assertEqual([s.cls for s, _, _ in items][1:], ["mast", openframes.STRUT], "the kiosk still left out")
+            for build in (bld.build, lambda i: bld.build(i, lite=True), bld.collision_mesh,
+                          lambda i: bld._sky_mesh(bld._sky_simplify(i, copy=True))[0]):
+                _, lo, hi = self._z(items[1], build)
+                self.assertLess(lo, 0.0)
+                self.assertAlmostEqual(hi, 80.5, places=1)
+                P, lo, hi = self._z(items[2], build)
+                self.assertLess(lo, 0.0)
+                self.assertAlmostEqual(hi, 84.25, places=1)
+                self.assertLess(P[P[:, 2] < 1.0][:, 0].max() - 256.0, -10.0, "its foot out, where the slope faces")
+                self.assertGreater(P[P[:, 2] > 84.0][:, 0].min() - 256.0, -8.0, "its head in, at the tank")
+        self.assertEqual(len(bld.collider_boxes(items, 0.0, 0.0)), 2, "a leg: passed under")
+
+    def test_only_openstreetmaps(self):
+        self.assertEqual(len(self._tower(src="Microsoft ML Buildings")), 1, "a guessed sliver: left out")
 
 
 class PartRulesTest(unittest.TestCase):

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildings as bld  # noqa: E402
 import cdae  # noqa: E402
 import geodesy  # noqa: E402
+import openframes  # noqa: E402
 import revisit  # noqa: E402
 import threedmr  # noqa: E402
 
@@ -3383,11 +3384,36 @@ class SpireTest(unittest.TestCase):
         tower = {"height": 146.4, "min_height": 1.0, "facade_material": "metal", "facade_color": "#FFFFFF",
                  "roof_shape": "pyramidal", "roof_height": 145.4}
         sp = bld.plan(ring, tower, 0, 28.627, -80.621)
-        self.assertEqual((sp.cls, sp.windows), ("mast", False))
+        self.assertEqual((sp.cls, sp.windows), (openframes.LATTICE, False))
+        flat = bld.plan(ring, dict(tower, roof_shape="flat", roof_height=None), 0, 28.627, -80.621)
+        self.assertEqual((flat.cls, flat.windows), ("mast", False))
         glass = bld.plan(ring, dict(tower, facade_material="glass"), 0, 28.627, -80.621)
         self.assertNotEqual(glass.cls, "mast")
         shed = bld.plan(ring, dict(tower, height=60.0, roof_shape="flat", roof_height=None), 0, 28.627, -80.621)
         self.assertNotEqual(shed.cls, "mast")
+
+    def test_lightning_tower_is_open(self):
+        # (bug 229, the user at pad 39B: solid white pyramids 146 m high): legs from the footprint's corners to the top
+        # and thin bracing, nothing else; driven between
+        ring = np.array([[0, 0], [24, 0], [12, 20.8]], float)
+        sp = bld.plan(ring, {"height": 145.4, "facade_material": "metal", "facade_color": "#FFFFFF",
+                             "roof_shape": "pyramidal", "roof_height": 145.4}, 0, 28.627, -80.621)
+        sp.min_h = 1.0
+        it = [(sp, 0.0, 0.0)]
+        solid = 0.5 * 24 * 145.0            # m2 of one side of the pyramid
+        for mesh in (bld.build(it), bld.build(it, lite=True), bld.collision_mesh(it),
+                     bld._sky_mesh(bld._sky_simplify(it, copy=True))[0], bld.pack_meshes(it, "sky")[0]):
+            P, T = np.asarray(mesh[0], float), np.asarray(mesh[2]).reshape(-1, 3)
+            self.assertAlmostEqual(P[:, 2].max(), 146.4, delta=0.5)
+            self.assertLess(P[:, 2].min(), 0.0)
+            a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+            n = np.cross(b - a, c - a)
+            out = n[:, 1] < -0.7 * np.linalg.norm(n, axis=1)        # what is seen from the south
+            self.assertLess(0.5 * np.abs(n[out, 1]).sum(), 0.35 * solid)
+            self.assertGreater(0.5 * np.abs(n[out, 1]).sum(), 0.02 * solid)
+            self.assertAlmostEqual(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6 > 0, True, "faces outward")
+            self.assertLess(len(T), 1500)
+        self.assertEqual(bld.collider_boxes(it, 0.0, 0.0), [])
 
     def test_skyline_pyramid(self):
         ring = np.array([[0, 0], [5, 0], [5, 5], [0, 5]], float)
