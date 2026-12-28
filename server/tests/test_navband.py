@@ -104,6 +104,44 @@ class NavFirstTest(unittest.TestCase):
             earthd.Server.build_navgraph(s, 1, 0.0, 0.0, 2, first=True)
         self.assertEqual(calls, ["submit", "first"])
 
+    def test_a_waiting_one_becomes_urgent(self):
+        """Bug 354: a graph waited 55 s behind road tiles; the car had run out of the old one meanwhile."""
+        import collections
+        import concurrent.futures
+        import threading
+        import pools
+        pool = pools.SlotPool.__new__(pools.SlotPool)       # (its queue alone: no process)
+        pool.sched, pool._queue_cv = None, threading.Condition()
+        mine = concurrent.futures.Future()
+        tiles = [(concurrent.futures.Future(), "tile", (), {}, None, []) for _ in range(3)]
+        pool._queue = (collections.deque(tiles), collections.deque())
+        pool.submit = lambda *a: pool._queue[0].append((mine, "graph", a, {}, None, [])) or mine
+        asked = []
+
+        def urgent():
+            asked.append([j[1] for j in pool._queue[0]])
+            if len(asked) == 4:         # (at the front by now: it runs)
+                mine.set_result(("/x/navgraph_1_1.json", 1, 1))
+            return len(asked) >= 3
+        hurry = pool.hurry
+
+        def hurried(fut):
+            self.assertTrue(hurry(fut))
+            urgent()
+        pool.hurry = hurried
+        anchor = types.SimpleNamespace(lat=37.0, lon=-79.9, zooms=[16], frame=geodesy.EnuFrame(37.0, -79.9))
+        s = types.SimpleNamespace(anchors={1: anchor}, mapdata=object(), road_pool=pool, airports_db=None, dej_on=False,
+                                  out_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-such-folder"),
+                                  vfs_dir="/x", left_hand=lambda a: False, mph=lambda a: True)
+        with mock.patch.object(earthd.navgraphmod, "country_at", lambda *a: "US"), \
+                mock.patch.object(earthd, "_borders", lambda s_: False), mock.patch.object(earthd, "NAV_ASK_S", 0.01):
+            got = earthd.Server.build_navgraph(s, 1, 0.0, 0.0, 1, first=urgent)
+        self.assertEqual(got[1:], (1, 1))
+        self.assertEqual(asked[0], ["tile"] * 3)
+        self.assertEqual(asked[2], ["tile"] * 3 + ["graph"])
+        self.assertEqual(asked[3], ["graph"] + ["tile"] * 3)
+        self.assertFalse(hurry(concurrent.futures.Future()))        # (not waiting: nothing moved)
+
 
 if __name__ == "__main__":
     unittest.main()

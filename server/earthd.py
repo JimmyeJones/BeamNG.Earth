@@ -770,6 +770,7 @@ FIN_WORKER = os.environ.get("BNGE_FIN_WORKER", "1") != "0"     # (A/B: 0 renders
 # the cells' paint lists are kept (paintlist.py); 0: painted here (the same paint lists, the same pixels)
 PAINT_WORKER = os.environ.get("BNGE_PAINT_WORKER", "1") != "0"
 NAV_LEAD_S, NAV_LEAD_MAX_M = 12.0, 500.0     # the nav graph's centre ahead of a moving car (navgraph.WINDOW_M 1100)
+NAV_ASK_S = 0.5             # s between two looks whether a waiting graph job has become urgent (build_navgraph first)
 NAV_FIRST_S = 30.0          # s: a car that reaches the end of its graph sooner gets the next one before the road tiles
 NAV_FIRST_M = 200.0         # waiting for a process (they waited 5-25 s at 130 mph, 2026-12-26), one this near it always
 LAG_STALL_S = 2.0                     # s: a stall this long is logged without -v (its stack, then its length)
@@ -3327,7 +3328,8 @@ class Server:
     def build_navgraph(self, aid, x, y, serial, first=False):
         """navgraph.py: the AI road graph around (x, y) of anchor aid, written to the session folder (the
         anchor's earlier graphs deleted): (vfs path, nodes, edges) or None. first: before the road tiles waiting for a
-        process (Connection.nav_first). Worker threads."""
+        process (Connection.nav_first; a function: asked again while the job waits, the car driving on: one waited
+        55 s behind road tiles, Cincinnati 2026-12-28, bug 354). Worker threads."""
         anchor = self.anchors.get(aid)
         if anchor is None or self.mapdata is None:
             return None
@@ -3336,10 +3338,24 @@ class Server:
             cla, clo, _ = anchor.frame.enu_to_geodetic(x, y, 0.0)
             rules = navgraphmod.road_rules(navgraphmod.country_at(self.airports_db, float(cla), float(clo), _borders(self)))
             rules["de_junctions"] = designsmod.enabled(self.dej_on)
-            submit = getattr(self.road_pool, "submit_first", self.road_pool.submit) if first else self.road_pool.submit
-            path, n_nodes, n_edges = submit(
+            ask = first if callable(first) else (lambda: first)
+            now = bool(ask())
+            submit = getattr(self.road_pool, "submit_first", self.road_pool.submit) if now else self.road_pool.submit
+            fut = submit(
                 blockworker.navgraph, aid, anchor.lat, anchor.lon, anchor.zooms[0], x, y, self.out_dir,
-                self.vfs_dir, serial, self.left_hand(anchor), self.mph(anchor), rules).result()
+                self.vfs_dir, serial, self.left_hand(anchor), self.mph(anchor), rules)
+            hurry = getattr(self.road_pool, "hurry", None)
+            while not now and hurry is not None and callable(first) and not fut.running():
+                try:
+                    fut.result(timeout=NAV_ASK_S)
+                    break
+                except concurrent.futures.TimeoutError:
+                    if fut.done():
+                        break           # (the job's own)
+                if ask():
+                    now = True
+                    hurry(fut)
+            path, n_nodes, n_edges = fut.result()
             log.debug("navgraph %d of anchor %d: %d nodes in %.2f s (queue + build)", serial, aid, n_nodes,
                      time.perf_counter() - t0)
             keep = os.path.join(self.out_dir, os.path.basename(path))
@@ -14494,6 +14510,8 @@ class Connection:
             build = self.s.build_navgraph
             if self.nav_first(aid):
                 build = functools.partial(build, first=True)
+            elif self.nav.aid == aid:
+                build = functools.partial(build, first=lambda: self.nav_first(aid))
             self.nav.on_pose(self, aid, cx, cy, asyncio.get_running_loop(), build)
 
     def nav_first(self, aid):
