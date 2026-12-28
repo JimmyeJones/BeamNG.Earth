@@ -98,6 +98,50 @@ class DeckEndEaseTest(unittest.TestCase):
         self.assertTrue(np.array_equal(got[1], zs[1]))
 
 
+class DeckEndRoomTest(unittest.TestCase):
+    """deck_end_room (#181): I-581 in Roanoke, 339 m over rail yards 10 m down, a siding and a street 5 m down 12 - 30 m from
+    its abutments."""
+    LINE = [np.c_[np.linspace(0.0, 339.0, 86), np.zeros(86)]]
+
+    @staticmethod
+    def ground(xy):
+        return np.where((np.asarray(xy)[:, 0] > 1.0) & (np.asarray(xy)[:, 0] < 338.0), 280.0, 290.0)
+
+    def crossings(self):
+        c = roads.RoadClear(7.6)
+        return [(0, 30.0, 285.1, 7.6), (0, 327.0, 284.3, c), (0, 170.0, 279.9, c), (0, 160.0, 285.0, c)]
+
+    def test_a_fast_deck_climbs_from_its_end_in_comfort(self):
+        got = roads.deck_end_room(self.LINE, self.crossings(), self.ground, 1.5, [110.0])
+        r = (110.0 / 3.6) ** 2 / roads.DECK_END_ROOM_G
+        self.assertAlmostEqual(got[0][2] + got[0][3], 290.0 + 30.0 ** 2 / (2 * r), places=6)
+        self.assertAlmostEqual(got[1][2] + got[1][3], 290.0 + 12.0 ** 2 / (2 * r), places=6)
+        self.assertIsInstance(got[1][3], roads.RoadClear)
+        self.assertNotIsInstance(got[0][3], roads.RoadClear)
+        self.assertEqual(got[2:], self.crossings()[2:], "far from the ends: their whole clearance")
+        z = roads.deck_profile(self.LINE, self.ground, got[:3], clear=7.6, levels=[1.0], widths=[18.0])[0]
+        self.assertLess(np.abs(np.diff(z) / np.diff(self.LINE[0][:, 0])).max(), 0.025)
+        z = roads.deck_profile(self.LINE, self.ground, self.crossings()[:3], clear=7.6, levels=[1.0], widths=[18.0])[0]
+        self.assertGreater(np.abs(np.diff(z) / np.diff(self.LINE[0][:, 0])).max(), 0.04, "(as it was)")
+
+    def test_a_car_still_fits_under_it(self):
+        got = roads.deck_end_room(self.LINE, [(0, 20.0, 289.0, roads.RoadClear(7.6))], self.ground, 1.5, [110.0])
+        self.assertAlmostEqual(got[0][3], 1.5 + roads.DECK_END_ROOM_HEAD, places=6)
+        low = [(0, 20.0, 289.0, roads.RoadClear(4.0))]
+        self.assertEqual(roads.deck_end_room(self.LINE, low, self.ground, 1.5, [110.0]), low, "never raised")
+
+    def test_slow_roads_joints_and_the_switch_keep_it(self):
+        c = self.crossings()
+        self.assertEqual(roads.deck_end_room(self.LINE, c, self.ground, 1.5, [60.0]), c)
+        self.assertEqual(roads.deck_end_room(self.LINE, c, self.ground, 1.5, [None]), c)
+        two = [self.LINE[0], np.c_[np.linspace(339.0, 700.0, 50), np.zeros(50)]]
+        got = roads.deck_end_room(two, c, self.ground, 1.5, [110.0, 110.0])
+        self.assertEqual(got[1], c[1], "a joint of decks is no abutment")
+        self.assertNotEqual(got[0], c[0])
+        with mock.patch.object(roads, "DECK_END_ROOM_ON", False):
+            self.assertEqual(roads.deck_end_room(self.LINE, c, self.ground, 1.5, [110.0]), c)
+
+
 class DeckEndKeptTest(unittest.TestCase):
     """deck_end_kept: an ease is put back where parts overlapping in plan do not keep what they had."""
 

@@ -360,6 +360,16 @@ RAMP_FOOT_MIN_RANK = 10     # road_rank of the lowest street a ramp's foot gives
 RAMP_FOOT_DZ_M = 1.0        # m: the ramp's end this near the street's height meets it at grade
 RAMP_FOOT_MIN_DEG = 30.0    # deg: a ramp ending on the street at least this far off its line (a terminal; a shallower
                             # one merges alongside it and keeps its rank)
+# A ramp leaving or joining the street at a point of the street's own line, at a shallow angle (the street going straight
+# on through that point), gives way to it too (#186): two ramps ranked over US-11 at Natural Bridge met it at 6 - 10 deg
+# at one point, and US-11's lanes were trimmed 7 m back as a mouth onto their ends: its 5 % fall dropped at 10 %, then ran
+# level for 9 m (a car at 69 mph damaged, 2026-12-27). Its foot is then as long as it overlaps the street
+# (_merge_foot_m), up to RAMP_MERGE_MAX_M; other ramps meeting the street at the same point do not stand in its way.
+# BNE_RAMP_MERGE=off: as before.
+RAMP_MERGE_ON = os.environ.get("BNE_RAMP_MERGE", "on") != "off"
+RAMP_MERGE_NODE_M = 1.5     # m from the street's line (and from another ramp's end) that is one point of it
+RAMP_MERGE_DZ_M = 0.5       # m: the ramp's end this near the street's height there
+RAMP_MERGE_MAX_M = 150.0    # m of the ramp that may overlap the street; a longer overlap keeps its rank
 JUNCTION_END_M = 10.0       # m: a same-class road ending this close to the other's end continues it (no snap)
 JUNCTION_TAPER_M = 40.0     # m along the side road the height change is eased in over (half the road when shorter)
 JUNCTION_MAX_M = 6.0        # m: a bigger difference is left as it was (bad data; Perm, GitHub #414: 4-5 m steps where a
@@ -1231,7 +1241,7 @@ class Plan:
     """One road's grading: vertices (n, 2) in the frame's ENU metres, their target heights, core half width; abut: does
     it lead onto a bridge at its (first, last) vertex (grade_points)."""
     __slots__ = ("xy", "z", "half", "bbox", "abut", "cut", "road_half", "rid", "rank", "max_wall", "bank", "steep",
-                 "widen", "open_tunnel", "surface_width", "mouth", "fit")
+                 "widen", "open_tunnel", "surface_width", "mouth", "fit", "through")
 
     def __init__(self, xy, z, half, abut=(False, False), cut=None, road_half=None):
         self.xy, self.z, self.half, self.abut = xy, z, float(half), (bool(abut[0]), bool(abut[1]))
@@ -1249,6 +1259,7 @@ class Plan:
         # (first, last): that end a side road's mouth trimmed onto the higher road it joins at that road's height
         # (merge_plan_set: planset trim_core; _plan_flags' PLAN_MOUTH_A / B, gradebins MOUTH_MET)
         self.mouth = (False, False)
+        self.through = (False, False)   # an end where it goes on through a merging ramp's end (_merge_feet), while planned
         self.widen = None               # (n,) m its core and carriageway are wider each side there (hairpin_cores) or None
         # its road as drawn: (half its flat ground, half its carriageway, the drawn tapers' points (k, 3): x, y, m wider
         # each side there, or None), laid out once the plan set is made (fit_cores), or None: as planned
@@ -2276,16 +2287,74 @@ def _end_cos(p, e, q, x, y):
     return abs(float(u[0] * v[0] + u[1] * v[1])) / (nu * nv)
 
 
-def _foot_clear(plans, j, e, g, slip):
+def _goes_through(plans, streets, k, x, y):
+    """Does street plans[k] go on through the point (x, y) of its line: the point away from its ends, or another of
+    streets' pieces of its rank ending there and leading on within RAMP_FOOT_MIN_DEG of straight?"""
+    q = plans[k][1]
+    xy = np.asarray(q.xy, np.float64)[:, :2]
+    ends = [e for e in (0, -1) if dnp.hypot(*(xy[e] - [x, y])) <= JUNCTION_END_M]
+    if not ends:
+        return True
+
+    def away(p, e):
+        a = np.asarray(p.xy, np.float64)[:, :2]
+        d = dnp.hypot(*(a - a[e]).T)
+        far = np.flatnonzero(d >= min(10.0, float(d.max())))
+        v = a[far[0] if e == 0 else far[-1]] - a[e]
+        return v / max(float(dnp.hypot(*v)), 1e-9)
+    e = ends[0]
+    if q.abut[e] or dnp.hypot(*(xy[e] - [x, y])) > RAMP_MERGE_NODE_M:
+        return False
+    u, lim = away(q, e), -dmath.cos(math.radians(RAMP_FOOT_MIN_DEG))
+    for m in streets:
+        p = plans[m][1]
+        if m == k or p.rank != q.rank:
+            continue
+        for f in (0, -1):
+            if dnp.hypot(*(np.asarray(p.xy, np.float64)[f, :2] - xy[e])) <= RAMP_MERGE_NODE_M \
+                    and float(dnp.matmul(away(p, f), u)) <= lim:
+                return True
+    return False
+
+
+def _merge_foot_m(plans, streets, j, e, g):
+    """m of ramp plans[j] from its end e whose carriageway overlaps one of streets of grade rank g (their lines nearer
+    than the two half widths), or None: over RAMP_MERGE_MAX_M, never clear, or more than RAMP_FOOT_DZ_M off the
+    street's height where its own line runs on the street's carriageway."""
+    p = plans[j][1]
+    xy = np.asarray(p.xy, np.float64)[:, :2]
+    arc = np.concatenate([[0.0], np.cumsum(dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1])))])
+    for s in np.arange(5.0, RAMP_MERGE_MAX_M + 0.1, 5.0):
+        if s > arc[-1]:
+            return None
+        at = s if e == 0 else arc[-1] - s
+        x, y, z = (float(dnp.interp(at, arc, v)) for v in (xy[:, 0], xy[:, 1], np.asarray(p.z, np.float64)))
+        clear = True
+        for k in streets:
+            q = plans[k][1]
+            if q.rank != g or not (q.bbox[0] <= x <= q.bbox[2] and q.bbox[1] <= y <= q.bbox[3]):
+                continue
+            d, zq, _s = _nearest_on(q, x, y)
+            if d <= q.road_half and abs(z - zq) > RAMP_FOOT_DZ_M:
+                return None
+            clear = clear and d > q.road_half + p.road_half
+        if clear:
+            return float(max(s, RAMP_FOOT_M))
+    return None
+
+
+def _foot_clear(plans, j, e, g, slip, foot_m=None):
     """May ramp plans[j], ending on a street at its end e, take grade rank g (one under the street's)? Not when, along
     its last RAMP_FOOT_M (its foot), a road ranked over the street (the street's own pieces and its equals climb away
     from the junction as they will) comes within its core plus the side ease's RANK_SIDE_FADE_M more than
     RAMP_FOOT_DZ_M off the foot's height (the road the ramp leaves, a deck or a street at another level beside it: given
     way to over that band, the foot stepped 0.75 m, Storrow Drive's ramps under Mass Ave), nor another slip road (slip:
     the plans' flags) at any height (a fork's other branch: the foot's end where they meet was trimmed as a mouth onto
-    it, a 9 m gap and a 0.3 m dip, the Bowker Overpass)."""
+    it, a 9 m gap and a 0.3 m dip, the Bowker Overpass). foot_m: a merging ramp's foot (_merge_foot_m), which another
+    slip road with an end at the same point of the street does not stand in the way of."""
     p = plans[j][1]
-    foot_m = RAMP_FOOT_M
+    merge = foot_m is not None
+    foot_m = foot_m if merge else RAMP_FOOT_M
     xy = np.asarray(p.xy, np.float64)[:, :2]
     arc = np.concatenate([[0.0], np.cumsum(dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1])))])
     far = arc if e == 0 else arc[-1] - arc
@@ -2297,6 +2366,9 @@ def _foot_clear(plans, j, e, g, slip):
         if k == j or getattr(q, "rank", GRADE_RANK_NONE) <= g or len(q.xy) < 2 or getattr(q, "rid", -2) == rid:
             continue
         if q.bbox[0] > x1 or q.bbox[2] < x0 or q.bbox[1] > y1 or q.bbox[3] < y0:
+            continue
+        if merge and slip[k] and min(float(dnp.hypot(*(np.asarray(q.xy, np.float64)[f, :2] - xy[e])))
+                                     for f in (0, -1)) <= RAMP_MERGE_NODE_M:
             continue
         reach = p.half + q.half + RANK_SIDE_FADE_M
         for v in vs:
@@ -2383,7 +2455,7 @@ def beside_tips(plans, specs):
             none = np.full((len(xy), cut.shape[1]), np.nan)
             cut = np.concatenate([none, cut] if e == 0 else [cut, none])
         q = Plan(got[0], got[1], p.half, p.abut, cut, p.road_half)
-        for name in ("rid", "rank", "max_wall", "steep", "open_tunnel", "surface_width", "mouth"):
+        for name in ("rid", "rank", "max_wall", "steep", "open_tunnel", "surface_width", "mouth", "through"):
             setattr(q, name, getattr(p, name))
         q.bank = got[3] if bk is not None else None
         set_widen(q, got[2])
@@ -2399,7 +2471,8 @@ def ramp_feet(plans, specs):
     and trim_side_mouths, not in the road stage's snaps (held under the street there, its gore's end was snapped onto
     the motorway it leaves: the A23's ramp onto Erzherzog-Karl-Strasse in Vienna bent, a 3.9 g lift). plans [(fid, Plan)] (specs:
     their Specs). Returns {plan index: (its grade rank, {end met: the rank its foot there takes})}, for ramp_feet_rank
-    after the road stage.
+    after the road stage; a ramp merging at a shallow angle at a point of the street's line (RAMP_MERGE_ON) with a
+    third item, {end: m of its foot}.
     Pure."""
     out = {}
     if not RAMP_FEET_ON or not plans:
@@ -2433,10 +2506,54 @@ def ramp_feet(plans, specs):
                 if d <= q.road_half + JUNCTION_REACH_M and abs(float(p.z[e]) - zq) <= RAMP_FOOT_DZ_M \
                         and _end_cos(p, e, q, ex, ey) <= cos_max:
                     meets[e] = max(meets.get(e, -1), int(q.rank))
-        if not meets or not all(_foot_clear(plans, j, e, meets[e] - 1, slip) for e in meets):
+        if not meets:
+            if RAMP_MERGE_ON:
+                got = _merge_feet(plans, j, near, streets, rank, slip)
+                if got is not None:
+                    out[j] = got
+            continue
+        if not all(_foot_clear(plans, j, e, meets[e] - 1, slip) for e in meets):
             continue
         out[j] = (int(p.rank), {e: min(int(p.rank), g - 1) for e, g in meets.items()})
     return out
+
+
+def _merge_feet(plans, j, near, streets, rank, slip):
+    """ramp_feet's entry of ramp plans[j] merging with a street (of near) at a point of the street's line at under
+    RAMP_FOOT_MIN_DEG (the steeper ones: ramp_feet's own), or None. A ramp too short for its feet keeps its rank.
+    The street's pieces ending there are marked (Plan.through, per end)."""
+    p = plans[j][1]
+    ends, lens, met = {}, {}, []
+    for e in (0, -1):
+        if p.abut[e]:
+            continue
+        x, y = float(p.xy[e][0]), float(p.xy[e][1])
+        g = -1
+        for k in near:
+            q = plans[k][1]
+            if rank[k] >= rank[j] or q.rank <= g:
+                continue
+            d, zq, _s = _nearest_on(q, x, y)
+            if d <= RAMP_MERGE_NODE_M and abs(float(p.z[e]) - zq) <= RAMP_MERGE_DZ_M \
+                    and _goes_through(plans, streets, k, x, y):
+                g = int(q.rank)
+        if g < 0:
+            continue
+        m = _merge_foot_m(plans, streets, j, e, g)
+        if m is not None and _foot_clear(plans, j, e, g - 1, slip, m):
+            ends[e], lens[e] = min(int(p.rank), g - 1), m
+            met.append((x, y, g))
+    xy = np.asarray(p.xy, np.float64)[:, :2]
+    if not ends or float(np.sum(dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1])))) < \
+            sum(lens.values()) + RAMP_FOOT_MIN_BODY_M:
+        return None
+    for x, y, g in met:         # (the street's own pieces do not land on the ramp's end there: snap_junctions)
+        for k in streets:
+            q = plans[k][1]
+            if q.rank == g:
+                q.through = tuple(bool(a) or float(dnp.hypot(*(np.asarray(q.xy, np.float64)[f, :2] - [x, y])))
+                                  <= RAMP_MERGE_NODE_M for f, a in zip((0, -1), getattr(q, "through", (False, False))))
+    return int(p.rank), ends, lens
 
 
 def _split_plan(p, s_cut):
@@ -2482,7 +2599,8 @@ def ramp_feet_rank(plans, specs, feet, pclip=None):
     it leaves: the A23's ramp onto Erzherzog-Karl-Strasse in Vienna lost 5 m there, a 3.9 g lift). A ramp too short
     for that (RAMP_FOOT_MIN_BODY_M left between its feet) is ranked so whole. The pieces' ends meet where they were cut
     (trim_side_mouths never trims a road's piece onto another of its own: planset trim_core, kernel 704)."""
-    for j, (own, ends) in sorted(feet.items()):
+    for j, (own, ends, *more) in sorted(feet.items()):
+        lens = more[0] if more else {e: RAMP_FOOT_M for e in ends}
         if j >= len(plans):
             continue
         fid, p = plans[j]
@@ -2490,18 +2608,18 @@ def ramp_feet_rank(plans, specs, feet, pclip=None):
             continue
         xy = np.asarray(p.xy, np.float64)[:, :2]
         length = float(np.sum(dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))))
-        if length < len(ends) * RAMP_FOOT_M + RAMP_FOOT_MIN_BODY_M:
+        if length < sum(lens.values()) + RAMP_FOOT_MIN_BODY_M:
             p.rank = min(ends.values())
             continue
         body, new = p, []
         if 0 in ends:
-            got = _split_plan(body, RAMP_FOOT_M)
+            got = _split_plan(body, lens[0])
             if got is not None:
                 foot, body = got
                 foot.rank = ends[0]
                 new.append(foot)
         if -1 in ends:
-            got = _split_plan(body, length - (RAMP_FOOT_M if 0 in ends else 0.0) - RAMP_FOOT_M)
+            got = _split_plan(body, length - lens.get(0, 0.0) - lens[-1])
             if got is not None:
                 body, foot = got
                 foot.rank = ends[-1]
@@ -2610,6 +2728,8 @@ def snap_junctions(plans, specs):
             if p.rank >= 0 and is_slip_road(sp):
                 p.rank = grade_rank(sp) - road_rank(sp) + int(r)
     js = _Junctions(plans)
+    # (a street's end where it goes on through a merging ramp's end (_merge_feet) lands on no road, as an abutment)
+    js.abut |= np.array([getattr(p, "through", (False, False)) for p in plans], np.uint8).reshape(-1, 2)
     js.hold_r = np.array([JUNCTION_HOLD_R_M if (sp.cls or "") in JUNCTION_HOLD_R_CLASSES else 0.0 for sp in specs],
                          np.float64)
     changed = js.snap(rank)

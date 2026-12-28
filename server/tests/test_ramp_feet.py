@@ -124,6 +124,64 @@ class RampFeetTest(unittest.TestCase):
         self.ranked(plans, specs)
         self.assertEqual((len(plans), plans[2].rank), (n, grading.grade_rank(RAMP)), "the ramp whole, at its rank")
 
+    # --- ramps merging at a point of the street's line (RAMP_MERGE_ON, #186) ---
+    def merging(self, fall=-0.07, dz=0.0, second=True, ends=False, long=400.0):
+        """The primary climbing north through (0, 0) in two pieces (ends: it ends there, no north piece), and
+        two ramps leaving that point north beside it at ~7 deg, one either side: the first at the street's height there
+        plus dz, both `fall` less steep than it. US-11 at Natural Bridge."""
+        south = line(0, -150, 0, 0)
+        north = line(0, 0, 0, 150)
+        if ends:
+            north = line(300, 0, 300, 150)
+        plans = [plan(south, street_z(south), PRIMARY, 1), plan(north, street_z(north), PRIMARY, 2)]
+        specs = [PRIMARY, PRIMARY]
+        narrow = roads.Spec(8.0, "paved", True, "motorway", True, link=True)
+        a = np.radians(7.0)
+        for sgn in (1, -1) if second else (1,):
+            r = line(0, 0, sgn * long * np.sin(a), long * np.cos(a))
+            z = 100.0 + dz + (GRADE + fall * 0.1) * np.hypot(*r.T)
+            plans.append(plan(r, z, narrow, 2 + (3 if sgn > 0 else 4)))
+            specs.append(narrow)
+        return plans, specs
+
+    def test_two_ramps_merging_at_one_point_give_way_to_the_street(self):
+        for on in (True, False):
+            plans, specs = self.merging()
+            with mock.patch.object(grading, "RAMP_MERGE_ON", on):
+                self.ranked(plans, specs)
+            got = list(plans)
+            grading.merge_plan_set(got)
+            s = np.c_[np.zeros(61), np.linspace(-30.0, 30.0, 61)]
+            z = np.asarray(grading.grade_points(s[:, 0], s[:, 1], np.full(61, 99.0), got))
+            g = np.diff(z)
+            if on:
+                self.assertEqual(len(plans), 6, "each ramp's foot split off")
+                self.assertEqual([p.rank for p in plans[4:]], [grading.grade_rank(PRIMARY) - 1] * 2)
+                self.assertAlmostEqual(float(got[0].xy[-1][1]), 0.0, places=6, msg="the street's south piece whole")
+                self.assertAlmostEqual(float(got[1].xy[0][1]), 0.0, places=6, msg="the street's north piece whole")
+                self.assertLess(np.abs(g - GRADE).max(), 0.02, "the street's own grade through the junction")
+            else:
+                self.assertEqual(len(plans), 4)
+                self.assertLess(float(got[0].xy[-1][1]), -3.0, "without the rule: the street trimmed off the ramps' ends")
+                self.assertGreater(np.abs(g - GRADE).max(), 0.03)
+
+    def test_the_street_does_not_land_on_the_ramps_ends(self):
+        for on in (True, False):
+            plans, specs = self.merging(dz=0.3)
+            fids = list(enumerate(plans))
+            with mock.patch.object(grading, "RAMP_MERGE_ON", on):
+                grading.ramp_feet(fids, specs)
+            grading.snap_junctions(plans, specs)
+            xy = np.asarray(plans[0].xy)
+            off = np.abs(np.asarray(plans[0].z) - street_z(xy)).max()
+            (self.assertLess if on else self.assertGreater)(off, 0.02 if on else 0.1)
+
+    def test_a_merging_ramp_keeps_its_rank_off_the_streets_height_or_when_it_never_clears(self):
+        for kw in (dict(dz=0.8), dict(long=60.0), dict(fall=-0.7), dict(ends=True)):
+            plans, specs = self.merging(second=False, **kw)
+            self.ranked(plans, specs)
+            self.assertEqual((len(plans), plans[2].rank), (3, grading.GRADE_RANK_BUILT + grading.road_rank(specs[2])), kw)
+
 
 if __name__ == "__main__":
     unittest.main()
