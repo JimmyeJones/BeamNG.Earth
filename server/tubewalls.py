@@ -168,7 +168,7 @@ def at(wall, pts, key):
     v = np.asarray(wall[key], np.float64)
     for q in np.asarray(pts, np.float64)[:, :2]:
         t = np.clip(((q - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
-        j = int(np.argmin(((a + t[:, None] * d - q) ** 2).sum(1)))
+        j = int(np.argmin(dnp.sq(a + t[:, None] * d - q).sum(1)))
         out.append(v[j] if t[j] == 0.0 else v[j + 1] if t[j] == 1.0 else v[j] + t[j] * (v[j + 1] - v[j]))
     return np.asarray(out)
 

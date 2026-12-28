@@ -19155,7 +19155,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             ch["ws"] = [round(float(v), 3) for v in tubewalls.at(wall, c, "w")]
                             ch["edge"] = np.round(tubewalls.at(wall, c, "edge"), 3).tolist()
                             ch["room"] = [[None if v > 9.0 else round(float(v), 2) for v in wall["room"][k]]
-                                          for k in (int(np.argmin(((wall["line"][:, :2] - c[at, :2]) ** 2).sum(1)))
+                                          for k in (int(np.argmin(dnp.sq(wall["line"][:, :2] - c[at, :2]).sum(1)))
                                                     for at in (0, -1))]
                         elif look.get("_taper"):
                             ws = twin_taper(c, look["_taper"], ch["w"])
