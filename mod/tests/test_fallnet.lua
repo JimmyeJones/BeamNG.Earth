@@ -32,6 +32,21 @@ local n = 0
 for i = 1, 20 do if F.step(s, inp(11 + i, 125, -40, -25, tunnel)) then n = n + 1 end end
 T.check(n <= F.KEEP, 'never a loop without end')
 
+-- held by a guard of ours while the ground under it went (bug 322, Fort McHenry Tunnel: 3 m/s, 57 s, 170 m deep)
+s = drive(tunnel)
+local function held(t, x, z, vz, under) local i = inp(t, x, z, vz, under); i.held = true; return i end
+T.check(F.step(s, held(6, 110, -1, -2, tunnel)) == nil, 'held, 1 m down: not yet')
+p = F.step(s, held(8, 110, -4, -3, tunnel))
+T.check(p and p.x <= 100, 'held, 4 m down with nothing below: set back at once')
+s = drive(tunnel)
+T.check(F.step(s, inp(8, 110, -4, -3, tunnel)) == nil, '... not held: as before')
+s = drive(cliff or world(function(x) return x <= 100 and 0 or -900 end))
+T.check(F.step(s, held(8, 110, -4, -3, world(function(x) return x <= 100 and 0 or -900 end))) == nil, 'held over ground far below: left alone')
+s = F.new()
+F.step(s, held(0, 110, 0, 0, tunnel))
+p = F.step(s, held(3, 110, -4, -3, tunnel))
+T.check(p and math.abs(p.z - 0.5) < 1e-9, 'held where it never stood: on the nearest solid ground')
+
 -- a cliff, a jump off a bridge: ground below, however far: left alone
 local cliff = world(function(x) return x <= 100 and 0 or -900 end)
 s = drive(cliff)

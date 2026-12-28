@@ -368,6 +368,26 @@ local function shutMouth(sp, dir, a, b, groundAt, roughAt)
   return nil
 end
 
+-- The road tile (its key, or true) of a tunnel's floor that is still missing within HOLE_NEAR_M of (x, y) along a tunnel
+-- that near, else nil. The graded block has the tunnel's opening: swapped in under a car before the floor was there,
+-- the ground went from under a car this guard had stopped at the Fort McHenry Tunnel, and it sank 170 m (bug 322,
+-- 2026-12-28). core.lua M._refreshGround keeps the ground it has until then.
+M.HOLE_NEAR_M = 60
+local function noGround() return nil end
+function M.holeNear(g, grid, x, y)
+  if not M.ON or not g or not grid then return nil end
+  for _, sp in ipairs(g.spans) do
+    if sp.tunnel and inBox(sp.box, x, y, M.HOLE_NEAR_M) then
+      local d, u = nearest(sp, x, y)
+      if d <= M.HOLE_NEAR_M then
+        local gap = scanSpan(sp, 1, max(0, u - M.HOLE_NEAR_M), min(sp.len, u + M.HOLE_NEAR_M), grid, noGround, nil, true)
+        if gap then return gap.key or true end
+      end
+    end
+  end
+  return nil
+end
+
 -- A tile grid from a point question deckAt(x, y) -> state, key (tests, tools): cells POINT_CELL_M square, each asked at
 -- its centre.
 M.POINT_CELL_M = 2

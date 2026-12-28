@@ -20,6 +20,10 @@ M.KEEP = 8
 M.SPACE_M = 12
 M.DROP_M = 25
 M.FALL_MS = 12
+-- A car one of our guards holds is slowed every frame: its ground gone, it sinks at 3 m/s, never FALL_MS (bug 322: 57 s,
+-- 170 m deep under the Fort McHenry Tunnel). Held, this far down with nothing under it is enough.
+M.HELD_DROP_M = 3
+M.HELD_MS = 0.3
 M.REACH_M = 600
 M.AGE_S = 90
 M.BACK_M = 20           -- m at least from the last solid place, where there is one farther back (not the hole's rim)
@@ -50,7 +54,7 @@ local function groundNear(s, inp)
   end
 end
 
--- inp = { t (s), x, y, z, vz, hx, hy (heading), anchorId, vehId, under(x, y, z, len) -> the height of the collision under
+-- inp = { t (s), x, y, z, vz, hx, hy (heading), anchorId, vehId, held (by a guard of ours), under(x, y, z, len) -> the height of the collision under
 -- (x, y, z) within len m, or nil }. Returns the place to set the car back to ({ x, y, z, hx, hy }) or nil.
 function M.step(s, inp)
   if s.anchorId ~= inp.anchorId or s.vehId ~= inp.vehId then
@@ -63,6 +67,8 @@ function M.step(s, inp)
   local last = spots[#spots]
   local x, y, z = inp.x, inp.y, inp.z
   if not s.from or inp.vz > -M.REST_MS then s.from = { x = x, y = y, z = z, hx = inp.hx, hy = inp.hy, t = inp.t } end
+  local fall, drop = M.FALL_MS, M.DROP_M
+  if inp.held then fall, drop = M.HELD_MS, M.HELD_DROP_M end
   if inp.under(x, y, z + 1, M.NEAR_M + 1) then
     s.at, s.tries = inp.t, 0
     if not last or (x - last.x) ^ 2 + (y - last.y) ^ 2 >= M.SPACE_M ^ 2 then
@@ -75,14 +81,14 @@ function M.step(s, inp)
   end
   if not last or inp.t - (s.at or -math.huge) > M.AGE_S or (x - last.x) ^ 2 + (y - last.y) ^ 2 > M.REACH_M ^ 2 then
     local f = s.from
-    if inp.vz > -M.FALL_MS or z > f.z - M.DROP_M or inp.t - f.t > M.AGE_S or s.tries >= M.TRIES
+    if inp.vz > -fall or z > f.z - drop or inp.t - f.t > M.AGE_S or s.tries >= M.TRIES
       or (x - f.x) ^ 2 + (y - f.y) ^ 2 > M.REACH_M ^ 2 or inp.under(x, y, z + 1, M.FAR_RAY_M) then
       return nil
     end
     s.tries = s.tries + 1
     return groundNear(s, inp)
   end
-  if inp.vz > -M.FALL_MS or z > last.z - M.DROP_M or inp.under(x, y, z + 1, M.FAR_RAY_M) then
+  if inp.vz > -fall or z > last.z - drop or inp.under(x, y, z + 1, M.FAR_RAY_M) then
     return nil
   end
   -- the newest place BACK_M from the last one that is still solid; else the newest solid one. One it was set back to

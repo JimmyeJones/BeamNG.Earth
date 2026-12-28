@@ -1211,6 +1211,34 @@ T.check(calls.importMaps == imp512 + 2 and tb.lastImport.path == '/temp/beamngEa
 T.check(last('commit_anchor').anchorId == 7, '512: resync committed')
 T.check(tb.pos.x == rq.cx - 512 and tb.pos.y == rq.cy - 512, '512: block position = (cx-512, cy-512)')
 T.check(tb.lastImport.maps[1].path:match('beamngEarth_layer_512%.png$') ~= nil, '512: the 512 layer map with the 512 heightmap')
+-- #322: the graded ground with a tunnel's opening waits while the car is beside that tunnel and its floor is not in
+do
+  local dg = core._deckguard
+  local was, floor, n0 = dg.holeNear, 'g17_1_2', calls.importMaps
+  dg.holeNear = function() return floor end
+  local function graded(name)
+    serverSend({ type = 'terrain_refresh', anchorId = 7, cx = rq.cx, cy = rq.cy, heightmap = '/temp/beamngEarth/s5/' .. name,
+      size = 512, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+  end
+  graded('hm_7h.png')
+  frames(30)
+  T.check(calls.importMaps == n0, '#322: the floor missing: the new ground waits')
+  graded('hm_7i.png')
+  frames(5)
+  T.check(calls.importMaps == n0, '#322: a newer one waits in its place')
+  floor = nil
+  frames(3)
+  T.check(calls.importMaps == n0 + 1 and tb.lastImport.path == '/temp/beamngEarth/s5/hm_7i.png',
+    '#322: the floor in: the newest ground swapped in, once')
+  floor = 'g17_1_2'
+  graded('hm_7j.png')
+  frames(3)
+  local t0 = core._state().clock
+  T.check(calls.importMaps == n0 + 1, '#322: waits again')
+  T.check(pumpUntil(function() return calls.importMaps == n0 + 2 end, 4000) and core._state().clock - t0 > core.HOLE_WAIT_S - 5,
+    '#322: never longer than HOLE_WAIT_S')
+  dg.holeNear = was
+end
 -- terrain-follow on the 512 table: prepare past 128 m, a 1024² answer is refused
 veh.pos = vec3(rq.cx + 140, rq.cy, 1200)
 veh.vel = vec3(30, 0, 0)
