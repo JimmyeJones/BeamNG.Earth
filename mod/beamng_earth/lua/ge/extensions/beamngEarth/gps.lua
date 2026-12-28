@@ -1147,6 +1147,12 @@ function M.aiCommand(ids, aggression, brake)
     .. [[if result == 'waiting' then obj:queueGameEngineLua("require('beamngEarth/gps').retryAutodrive()") end]]
 end
 
+-- The car Autodrive drives was reset (vehicle autodrive.lua onReset): its path again at the next look (bug 364).
+function M.onCarReset(id)
+  local veh = auto and playerVeh()
+  if veh and veh:getId() == id then M.retryAutodrive() end
+end
+
 function M.retryAutodrive()
   routedTo, autoForce = nil, true
 end
@@ -2066,6 +2072,8 @@ recoverAhead = function(e, nodes, i, t)
     log('W', 'beamngEarth', string.format('autodrive: no recovery into the water at (%.0f, %.0f)', pos.x, pos.y))
     return false
   end
+  local core = rawget(_G, 'beamngEarth_core')
+  if core and core._resetWhy then core._resetWhy('Autodrive recovery') end
   local ok = pcall(spawn.safeTeleport, veh, pos, quatFromDir(vec3(bp.dx / hl, bp.dy / hl, 0), vec3(0, 0, 1)), nil, nil,
     false, true, true)
   autoSeen = nil          -- (our own move: not a teleport of the player's, watchCar)

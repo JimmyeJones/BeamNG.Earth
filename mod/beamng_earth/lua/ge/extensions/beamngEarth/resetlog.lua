@@ -33,6 +33,43 @@ function M.reset(s, t)
   s.reason = nil
 end
 
+-- Who moved the car (bug 364): onVehicleResetted comes on the engine's own stack, so the calls that lead to a reset are
+-- wrapped, and the last one's stack for our own car is kept. watch(s, now, isOwn): now() the clock reset uses, isOwn(id).
+M.CALLER_S = 2
+local wrapped = {}
+function M.watch(s, now, isOwn)
+  M.unwatch()
+  local function wrap(t, name, label)
+    local f = type(t) == 'table' and rawget(t, name)
+    if type(f) ~= 'function' then return end
+    local function w(who, ...)
+      pcall(function()
+        local id = who
+        if type(who) ~= 'number' then id = who.getID and who:getID() or who:getId() end
+        if isOwn(id) then s.caller, s.callerAt = label .. '\n' .. debug.traceback('', 3), now() end
+      end)
+      return f(who, ...)
+    end
+    rawset(t, name, w)
+    wrapped[#wrapped + 1] = { t = t, name = name, f = f, w = w }
+  end
+  wrap(rawget(_G, 'spawn'), 'safeTeleport', 'spawn.safeTeleport')
+  wrap(rawget(_G, 'map'), 'safeTeleport', 'map.safeTeleport')
+  wrap(_G, 'vehicleSetPositionRotation', 'vehicleSetPositionRotation')
+end
+-- (one wrapped again by someone else since stays: it only notes)
+function M.unwatch()
+  for _, x in ipairs(wrapped) do if rawget(x.t, x.name) == x.w then rawset(x.t, x.name, x.f) end end
+  wrapped = {}
+end
+-- The call that moved the car just before the reset, as text.
+function M.callerText(s, t)
+  if s.caller and t - s.callerAt <= M.CALLER_S then
+    return string.format('%.2f s before it, by %s', t - s.callerAt, s.caller)
+  end
+  return 'no teleport call of our car in the last ' .. M.CALLER_S .. ' s'
+end
+
 -- True when the reset just recorded (M.reset) came from code (no reset/recover action within ASKED_S)
 -- and no call stack has been logged within TRACE_GAP_S: core logs debug.traceback() then, to find what
 -- in the mod, the game or BeamMP is resetting the car (bug 306; the count line says only how many). The
