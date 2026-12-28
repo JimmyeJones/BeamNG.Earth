@@ -34,6 +34,7 @@ FACE_IN = (1.0, 3.0, 5.0)   # m inside the mouth's plane the ground behind the h
                             # stands 3 - 5 m in; the headwall holds that face, 2026-11-12)
 FACE_SIDE = 3.0             # m of headwall beside the opening (over the terrain hole's ragged edge) ...
 FACE_SIDE_MIN = 0.7         # ... at least, where another road runs beside the mouth
+SIDE_NONE = 0.02            # ... and this where the tube beside it leaves no room (tubewalls)
 FACE_STEP = 0.5             # m between the tries of a shorter side
 FACE_X = (0.5, 1.5, 3.0)    # m beyond the tube's wall where the ground along the mouth's plane is read ...
 ROAD_GAP = 0.4              # m the headwall and the wings keep from another road's carriageway
@@ -173,6 +174,10 @@ def fit(roads, tunnels, cells, chunks, parts):
                     if not oth.clear(p + ul * sg * (hw + dd), None, ROAD_GAP):
                         reach = max(float(dd) - FACE_STEP, FACE_SIDE_MIN)
                         break
+                # (tubewalls: a wall at the middle between two tubes: nothing of the mouth reaches past the middle)
+                room = (c.get("room") or ((None, None),) * 2)[e][0 if sg > 0 else 1]
+                if room is not None and room < roadmesh.TUNNEL_SHOULDER + FACE_SIDE_MIN:
+                    reach = min(reach, max(room - roadmesh.TUNNEL_SHOULDER, 0.0) + SIDE_NONE)
                 sides.append(reach)
             fx = np.array([-(hw + v) for v in FACE_X[::-1]] + [-0.5 * hw, 0.0, 0.5 * hw] + [hw + v for v in FACE_X])
             look = None
