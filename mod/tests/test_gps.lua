@@ -896,4 +896,26 @@ do
   G.CHECK_S = check
   beamngEarth_core, getPlayerVehicle = savedCore, savedGet
 end
+-- M.nearEdges: the hold diagnostic (bug 365). The graph edges nearest the car, each with how it may be driven to the
+-- car's heading -- 'with', 'against' (only the other way: a turn-round) or 'across' -- and its height less the car's.
+do
+  local nodes = {
+    a1 = { pos = { x = -50, y = 3.5, z = 0 }, radius = 3, links = { a2 = { oneWay = true, inNode = 'a2' } } },
+    a2 = { pos = { x = 50, y = 3.5, z = 0 }, radius = 3, links = {} },
+    b1 = { pos = { x = -50, y = 12, z = 0 }, radius = 3, links = { b2 = {} } },
+    b2 = { pos = { x = 50, y = 12, z = 0 }, radius = 3, links = {} },
+    c1 = { pos = { x = 5, y = -50, z = 6 }, radius = 3, links = { c2 = {} } },
+    c2 = { pos = { x = 5, y = 50, z = 6 }, radius = 3, links = {} },
+  }
+  local near = G.nearEdges(G.edgeSegments(nodes), 0, 0, 0, 1, 0, 3)     -- car at the origin, heading +x, ground z 0
+  T.check(#near == 3, 'the three nearest edges, nearest first')
+  T.check(math.abs(near[1].d - 3.5) < 1e-6 and near[1].lie == 'against',
+    'the nearest road (3.5 m) is one-way the other way: a turn-round (so the route\'s way found none)')
+  T.check(math.abs(near[2].d - 5) < 1e-6 and near[2].lie == 'across' and math.abs(near[2].dz - 6) < 1e-6,
+    'a crossing road 5 m off and 6 m above the car')
+  T.check(math.abs(near[3].d - 12) < 1e-6 and near[3].lie == 'with', 'a two-way road 12 m off runs the car\'s way')
+  T.check(#G.nearEdges(G.edgeSegments(nodes), 0, 0, 0, 1, 0, 2) == 2, 'n caps how many are returned')
+  T.check(G.nearEdges(G.edgeSegments(nodes), 0, 0, 0, nil, nil, 3)[1].lie == 'across',
+    'with no heading every edge reads across (its way unknown)')
+end
 T.done('test_gps')

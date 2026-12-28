@@ -282,6 +282,33 @@ function M.nearestEdge3(segs, px, py, pz, hx, hy, accept)
   return math.sqrt(bd), bz, bp
 end
 
+-- Pure: the up to n graph edges nearest (px, py), nearest first, for a hold diagnostic. Each: { d = its 2D distance,
+-- dz = its height less the car's (edge z - pz, interpolated), lie = how it may be driven to the car's heading (hx, hy):
+-- 'with' (the car's way), 'against' (only the other way -- a turn-round) or 'across', a / b = its node ids }. Tells why
+-- edgeUnder found no road the route's way: too far, the wrong way, or a height gap. segs from M.edgeSegments.
+function M.nearEdges(segs, px, py, pz, hx, hy, n)
+  local out = {}
+  for _, s in ipairs(segs or {}) do
+    local ax, ay, bx, by = s[1], s[2], s[3], s[4]
+    local dx, dy = bx - ax, by - ay
+    local L2 = dx * dx + dy * dy
+    local t = L2 > 0 and math.max(0, math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) or 0
+    local qx, qy = ax + t * dx - px, ay + t * dy - py
+    local z = s.za and s.zb and (s.za + t * (s.zb - s.za)) or s[5]
+    local lie, L = 'across', math.sqrt(L2)
+    if L > 0.1 and hx then
+      local dot, way = (dx * hx + dy * hy) / L, s[6] or 0
+      if way == 0 then lie = math.abs(dot) > 0.5 and 'with' or 'across'
+      elseif dot * way > 0.5 then lie = 'with'
+      elseif dot * way < -0.5 then lie = 'against' end
+    end
+    out[#out + 1] = { d = math.sqrt(qx * qx + qy * qy), dz = pz and (z - pz) or 0, lie = lie, a = s.a, b = s.b }
+  end
+  table.sort(out, function(p, q) return p.d < q.d end)
+  for i = #out, (n or 3) + 1, -1 do out[i] = nil end
+  return out
+end
+
 -- Pure: the compass bearing (deg, 0 = north) from (x0, y0) to (x1, y1) in the east / north frame.
 function M.bearing(x0, y0, x1, y1)
   return (math.deg(math.atan2(x1 - x0, y1 - y0)) + 360) % 360
@@ -1570,6 +1597,14 @@ local function setArrows(key, target, tail, nodes, projections)
     if not b then
       -- (no road this way under the car: one that only goes the other way? The player must turn round, and is told so)
       wrongWay = hl > 0.1 and M.edgeUnder(nodes, p.x, p.y, -d.x / hl, -d.y / hl, p.z) ~= nil
+      if veh and not autoBlocked and log then     -- once, as the hold begins: which edges are near, and why none served
+        local near = M.nearEdges(M.edgeSegments(nodes), p.x, p.y, p.z, hl > 0.1 and d.x / hl or nil,
+          hl > 0.1 and d.y / hl or nil, 3)
+        local parts = {}
+        for _, e in ipairs(near) do parts[#parts + 1] = string.format('%.1f m %s %+.1f m', e.d, e.lie, e.dz) end
+        log('I', 'beamngEarth', string.format('autodrive: no road the route\'s way at (%.0f, %.0f); nearest edges %s',
+          p.x, p.y, #parts > 0 and table.concat(parts, ', ') or '(none)'))
+      end
       if veh then holdAutodrive(veh, wrongWay and 'no road the route\'s way under the car (a turn-round is needed)'
         or 'no road under the car on the route') end
       return
