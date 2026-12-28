@@ -5280,8 +5280,10 @@ def _slip_lanes(feats, out):
                                   for f, k in base], bool)
             else:
                 bbox, bramp = np.zeros((0, 4)), np.zeros(0, bool)
-            cc = _ctxcache[key] = (base, bfids, bbox, bramp)
-        base, bfids, bbox, bramp = cc
+            # (ctx kept with it: the key is the layers' ids, another layer's once one of them is gone; base does not hold
+            # one without features of its own)
+            cc = _ctxcache[key] = (base, bfids, bbox, bramp, ctx)
+        base, bfids, bbox, bramp, _ = cc
         keep = _slip_keep(ax0, ay0, ax1, ay1, bbox)              # raw box -> the crossing test (as _lines_cross rejects)
         keepw = _slip_keep(ax0, ay0, ax1, ay1, bbox, dlo, dla)   # widened box -> the ramp clearance test
         crossed = False
