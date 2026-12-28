@@ -34,6 +34,19 @@ M.VIA_M = 250           -- the arrows' path is pinned to the route by a waypoint
 M.VIA_TURN_COS = math.cos(math.rad(30)) -- also pin both sides of sharper planned bends between distance-based pins
 M.OFF_ROUTE_M = 120     -- farther from the route: planned again ...
 M.REROUTE_S = 20        -- ... at most this often
+-- Held with no route on the loaded roads, off the route and standing (#230, I-695 at the Peninsula Expressway exit,
+-- 2026-12-28): the route came from OSRM on today's OpenStreetMap, which has the reopened I-695 that the world's map data
+-- (Overture and its tags, highway=construction until 2026-12-05) leaves out. Its points projected onto the exit beside
+-- it, the AI took the exit and stood at its end for good ("Autodrive waits: no loaded road under the car"): no road of
+-- the route ever loads there. Held HELD_REROUTE_S, at least HELD_OFF_M off the route: planned again from the car (at
+-- most every REROUTE_S), so the new route starts on the road the car is on.
+M.HELD_REROUTE_S = 10
+M.HELD_OFF_M = 8
+-- Pure: plan the route again for a car held for heldFor s, off m off the route, sinceRequest s after the last request?
+function M.heldReroute(heldFor, off, sinceRequest, pending)
+  return not pending and (heldFor or 0) >= M.HELD_REROUTE_S and (off or 0) >= M.HELD_OFF_M
+    and (sinceRequest or math.huge) > M.REROUTE_S
+end
 -- Driving back along the route (turned round on the same road: never OFF_ROUTE_M off it, GitHub #623): the route's
 -- remaining distance grown by BACKTRACK_M over the least it was since the plan, moving faster than BACKTRACK_MPS:
 -- planned again from where the car is, the way it now drives.
@@ -567,6 +580,7 @@ function M.pointZ(point, nodes)
 end
 
 local besideSince = nil
+local heldSince = nil     -- (held with no route target since: M.heldReroute)
 local function routeTarget(e, nodes, i, t)
   local serial = graphSerial()
   if segCache.nodes ~= nodes or segCache.serial ~= serial then
@@ -1800,6 +1814,12 @@ local function step(anchor, player)
       if not tg then
         local veh = playerVeh()
         if veh then holdAutodrive(veh) end
+        heldSince = (speed < 1 and physicsRunning and not paused) and (heldSince or now) or nil
+        if heldSince and M.heldReroute(now - heldSince, off, now - lastRequest, pendingId) then
+          heldSince = nil
+          M.heldReroutes = (M.heldReroutes or 0) + 1
+          requestRoute(player)
+        end
         -- A graph cut needs time to load. On another road beside an already loaded route, retain recovery.
         if not differentRoadLoaded then
           progRemaining, progAt, stuckTries = nil, nil, 0
@@ -1828,6 +1848,7 @@ local function step(anchor, player)
         M.noProgressReplans = (M.noProgressReplans or 0) + 1
       end
     end
+    if tg then heldSince = nil end
     if auto and not tg then return end -- recovery may retry; never drive a destination-nearest fallback
     local hereS = e.cum[i] + t * (e.cum[i + 1] - e.cum[i])
     if not auto and speed >= M.LINE_MPS and setLineArrows(e, hereS, player.z) then return end
