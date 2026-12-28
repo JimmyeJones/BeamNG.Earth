@@ -218,7 +218,7 @@ def _deck_at(profiles, x, y):
         L2 = np.maximum((ab * ab).sum(1), 1e-12)
         t = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / L2, 0.0, 1.0)
         px, py = a[:, 0] + t * ab[:, 0], a[:, 1] + t * ab[:, 1]
-        d2 = (px - x) ** 2 + (py - y) ** 2
+        d2 = dnp.sq(px - x) + dnp.sq(py - y)
         j = int(np.argmin(d2))
         dj = float(d2[j]) ** 0.5
         if dj <= hw + DECK_SIDE_M and dj < bd:
