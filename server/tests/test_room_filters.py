@@ -1,13 +1,16 @@
 """The road specs' room rules read only what is near (bug 301: a first visit's city cell spent a quarter of its planning
 measuring every sample of a road against every segment of every other): the same answers as the full sweep, bit for bit."""
+import os
+import sys
 import types
 import unittest
 from unittest import mock
 
 import numpy as np
 
-import dnp
-import roads
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import dnp  # noqa: E402
+import roads  # noqa: E402
 
 
 def beside_all(sp_pts, sp_dir, q, opposite=False, lo=0.0, hi=None, end=None, cos=None):

@@ -3,16 +3,18 @@ made for the place left (bug 319: I-695 at Arbutus, 2026-12-28, two cells planne
 player landed there a second time)."""
 import json
 import os
+import sys
 import tempfile
 import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-import blockworker
-import earthd
-import pools
-import xproc
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import blockworker  # noqa: E402
+import earthd  # noqa: E402
+import pools  # noqa: E402
+import xproc  # noqa: E402
 
 CELL, OTHER = (14, 4702, 6247), (14, 4702, 6246)
 
