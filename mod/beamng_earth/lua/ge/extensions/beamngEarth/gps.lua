@@ -1999,6 +1999,14 @@ function M.wetAt(x, y, groundZ)
   return surface ~= nil and groundZ ~= nil and surface - groundZ > M.WET_M
 end
 
+-- Pure: should a recovery at (x, y) be refused as open water? Not when the ray found a solid surface to set the car on
+-- (onStatic): a harbour tunnel's deck is below the sea yet dry to drive on, so wetAt alone -- which sees every point
+-- under the sea as wet, tunnels included -- wrongly refused it. Refuse only bare ground under the sea: no road found by
+-- the ray, so the car would be left on submerged ground (the harbour floor), which must still be refused.
+function M.recoverWet(onStatic, x, y, groundZ)
+  return not onStatic and M.wetAt(x, y, groundZ)
+end
+
 -- The car put back on the road AUTO_RECOVER_M ahead along route e (from segment i, fraction t): on the graph edge nearest
 -- that point that may be driven the route's way, facing that way, on the ground. Returns true when it was placed.
 recoverAhead = function(e, nodes, i, t)
@@ -2038,8 +2046,9 @@ recoverAhead = function(e, nodes, i, t)
   local pos = vec3(bp.x + bp.dy / hl * offset, bp.y - bp.dx / hl * offset, z + 2)
   local ray = rawget(_G, 'castRayStatic')
   local hit = ray and ray(vec3(pos.x, pos.y, z + M.RECOVER_RAY_UP_M), vec3(0, 0, -1), M.RECOVER_RAY_UP_M + 8)
-  if hit and hit < M.RECOVER_RAY_UP_M + 8 then pos.z = z + M.RECOVER_RAY_UP_M - hit + math.abs(half.z) + 0.3 end
-  if M.wetAt(pos.x, pos.y, (hit and hit < M.RECOVER_RAY_UP_M + 8) and z + M.RECOVER_RAY_UP_M - hit or z) then
+  local onStatic = hit and hit < M.RECOVER_RAY_UP_M + 8     -- a solid road surface to sit on (a harbour tunnel deck too)
+  if onStatic then pos.z = z + M.RECOVER_RAY_UP_M - hit + math.abs(half.z) + 0.3 end
+  if M.recoverWet(onStatic, pos.x, pos.y, z) then
     log('W', 'beamngEarth', string.format('autodrive: no recovery into the water at (%.0f, %.0f)', pos.x, pos.y))
     return false
   end

@@ -36,4 +36,14 @@ edge.inRadius=1.66;edge.outRadius=1.66
 close(G.recoveryOffset(nodes,p,1.1,false),.56,'narrow-road recovery keeps the full body within the road')
 edge.inRadius=.9;edge.outRadius=.9
 T.check(G.recoveryOffset(nodes,p,1.1,false)==nil,'recovery refuses a road narrower than the vehicle body')
+-- A recovery onto a solid road surface under the sea (a harbour tunnel's deck) is not refused as water; bare ground
+-- under the sea (no road found by the ray, the harbour floor) still is (bug 364, 2026-12-28).
+local savedWet = G.wetAt
+G.wetAt = function() return true end        -- the point is under the sea
+T.check(G.recoverWet(true, 0, 0, -30) == false, 'a road/tunnel surface under the sea is dry: recovery allowed')
+T.check(G.recoverWet(false, 0, 0, -30) == true, 'no road found under the sea (the harbour floor): still refused')
+G.wetAt = function() return false end       -- the point is dry
+T.check(G.recoverWet(false, 0, 0, 5) == false, 'dry ground with no road: not refused')
+T.check(G.recoverWet(true, 0, 0, 5) == false, 'dry ground on a road: not refused')
+G.wetAt = savedWet
 T.done('test_gps_recovery_lane')
