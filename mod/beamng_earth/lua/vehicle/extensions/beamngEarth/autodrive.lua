@@ -210,7 +210,69 @@ function M.askTarget()
   asking = M.ASK_S
 end
 
+-- AI Chase / Follow the player picked in the game's AI app. Stock ai.lua chasePlan drives a straight line cross-country
+-- ("offroad") to a target that is off its nearest road - which a player 2-4 km away always is - so it never follows the
+-- roads to a distant player (bug 65). We watch the AI's target here (in the vehicle VM, where ai/mapmgr live) and report
+-- the road facts to GE each check; GE routes our car along the roads toward the target and hands back to stock Chase for
+-- the close pursuit once both cars are on the graph.
+M.CHASE_S = 0.3               -- recompute/report the chase facts this often (s)
+local chasing = nil           -- { mode } while a Chase/Follow is ours to handle
+local chaseSince = 0
+
+-- Begin handling a Chase/Follow (gps.lua onAiModeChange); GE drives through onChaseRoad reports.
+function M.chaseBegin(mode)
+  hookPanel()
+  chasing = (mode == 'chase' or mode == 'follow') and { mode = mode } or nil
+  chaseSince = 0
+end
+
+local function numOrNil(x) return x and string.format('%.3f', x) or 'nil' end
+
+-- The road facts stock chasePlan would see: our car's and the target's distance from their nearest road (nil = none
+-- found), that road's larger end-radius, and the two car widths. nil with no valid target or no map yet.
+local function chaseFacts()
+  if not (ai and mapmgr and obj) then return nil end
+  local tid = ai.targetObjectID
+  if not tid or tid == -1 or tid == obj:getId() then return nil end
+  local objs = mapmgr.objects
+  local tgt = objs and objs[tid]
+  local md = mapmgr.mapData
+  if not (tgt and tgt.pos and md and md.radius and mapmgr.findBestRoad) then return nil end
+  local ewp1, ewp2, ed = mapmgr.findBestRoad(obj:getPosition(), obj:getDirectionVector())
+  local twp1, twp2, td = mapmgr.findBestRoad(tgt.pos, tgt.vel or tgt.dirVec)
+  local function rad(a, b) return math.max(md.radius[a] or 0, md.radius[b] or 0) end
+  local ew = (obj.getInitialWidth and obj:getInitialWidth()) or 2
+  local tw = (obj.getObjectInitialWidth and obj:getObjectInitialWidth(tid)) or ew
+  return { tid = tid,
+    d1 = ewp1 and ed or nil, r1 = ewp1 and rad(ewp1, ewp2) or nil, w1 = ew,
+    d2 = twp1 and td or nil, r2 = twp1 and rad(twp1, twp2) or nil, w2 = tw }
+end
+
+-- Each check while a chase is ours: keep the stored mode current (Chase<->Follow), end if the player left it (any other
+-- mode, or a takeover that set 'disabled'), else report the facts to GE. While we route, the AI is in 'manual' (ours).
+function M._chaseStep(dt)
+  if not chasing then return end
+  chaseSince = chaseSince + (dt or 0)
+  if chaseSince < M.CHASE_S then return end
+  chaseSince = 0
+  local m = ai and ai.mode
+  if m == 'chase' or m == 'follow' then chasing.mode = m
+  elseif m ~= 'manual' then
+    local id = obj:getId()
+    chasing = nil
+    obj:queueGameEngineLua(string.format("require('beamngEarth/gps').onChaseEnded(%d)", id))
+    return
+  end
+  local f = chaseFacts()
+  if not f then return end     -- (no target / no map yet: keep the last report; GE times it out after CHASE_STALE_S)
+  obj:queueGameEngineLua(string.format(
+    "require('beamngEarth/gps').onChaseRoad(%d,%q,%d,%s,%s,%s,%s,%s,%s)",
+    obj:getId(), chasing.mode, f.tid, numOrNil(f.d1), numOrNil(f.r1), numOrNil(f.w1),
+    numOrNil(f.d2), numOrNil(f.r2), numOrNil(f.w2)))
+end
+
 function M.updateGFX(dt)
+  if chasing then M._chaseStep(dt) end
   if not want and not asking then return end
   if asking then
     asking = asking - dt

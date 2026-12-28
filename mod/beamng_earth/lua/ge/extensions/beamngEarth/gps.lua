@@ -1332,14 +1332,52 @@ function M.toggleAutodrive()
   return false
 end
 
+-- Chase / Follow (the game's AI app, target another player's car). Stock ai.lua chasePlan drives a straight line
+-- cross-country ("offroad") when either car has no road under it (findBestRoad nil) or both are farther than their
+-- road's radius + the car's width from it - which a target 2-4 km away (outside the car's navgraph) always is, so Chase
+-- never follows the roads to a distant player (bugs 65; the user, 2026-12-28 "it is not following roads"). We route our
+-- own car along the roads to the target instead (reusing Autodrive: it holds for the road, re-plans and recovers to the
+-- road on its own), and hand back to stock Chase once both cars are on the graph, where stock does the close pursuit.
+
+-- Pure: would stock chasePlan go "offroad" for these road facts (mirrors lua/vehicle/ai.lua chasePlan)? d1/d2 are the
+-- distances of the own car / the target from their nearest road (nil = findBestRoad found none), r1/r2 the larger
+-- radius of that road's two ends, w1/w2 the car widths. Offroad when either has no road, or both are off it.
+function M.chaseOffroad(d1, r1, w1, d2, r2, w2)
+  if d1 == nil or d2 == nil then return true end
+  return d1 > (r1 or 0) + (w1 or 0) and d2 > (r2 or 0) + (w2 or 0)
+end
+
+-- Pure: what to do this check given stock would go offroad and whether we are already routing the chase.
+--   'start'    - take over: route our car along the roads to the target
+--   'keep'     - stay routing (re-target as the target moves)
+--   'handback' - both cars are on the graph now: stop routing, let stock Chase do the close pursuit
+--   'stock'    - stock Chase is fine (on the graph): leave it alone
+function M.chaseAction(offroad, driving)
+  if offroad then return driving and 'keep' or 'start' end
+  return driving and 'handback' or 'stock'
+end
+
+-- Pure: ground distance in metres between two lat/lon (equirectangular, good over the few km of a chase).
+function M.geoDist(lat1, lon1, lat2, lon2)
+  local dlat = (lat2 - lat1) * 111320
+  local dlon = (lon2 - lon1) * 111320 * math.cos(math.rad((lat1 + lat2) / 2))
+  return math.sqrt(dlat * dlat + dlon * dlon)
+end
+
 -- The game's AI app (Vehicle AI, mode "Manual") has a "Target: Map" list of the road graph's node names, read once when
 -- the app opens: empty here (our graph comes later and is another one every few hundred metres), and none of its nodes
 -- would be the GPS destination. So "Manual" with no target of its own drives to the GPS destination: the vehicle looks
 -- whether the AI got one from somebody else (another mod's path) and asks back (onAiNeedsTarget) when it did not.
 function M.onAiModeChange(id, mode)
-  if auto or mode ~= 'manual' then return end
   local veh = playerVeh()
   if not veh or idOf(veh) ~= id then return end
+  if mode == 'chase' or mode == 'follow' then
+    -- the car watches its own AI target and tells us the road facts each check (onChaseRoad); updateChase drives
+    veh:queueLuaCommand('if not beamngEarth_autodrive then extensions.load("beamngEarth_autodrive") end; '
+      .. string.format('beamngEarth_autodrive.chaseBegin(%q)', mode))
+    return
+  end
+  if auto or mode ~= 'manual' then return end
   veh:queueLuaCommand('if not beamngEarth_autodrive then extensions.load("beamngEarth_autodrive") end; '
     .. 'beamngEarth_autodrive.askTarget()')
 end
@@ -1820,7 +1858,84 @@ local function step(anchor, player)
   if not ahead and final then approach(dist) end
 end
 
+-- The chase the car last reported: its mode, the AI's target id, whether stock would go offroad, and when (os.clock).
+local chase = nil
+local chaseDriving = false   -- we are routing an AI chase/follow through Autodrive
+local chaseSaved = nil       -- the user's GPS { dest, vias, chained } kept while we drive a chase (false: none)
+local chaseDestLL = nil      -- { lat, lon } we last routed to (re-plan only when the target moves this far)
+M.CHASE_STALE_S = 1.5        -- the car stopped reporting (mode left chase/follow, or the target is gone): stop
+M.CHASE_RETARGET_M = 150     -- re-plan to the target once it has moved this far
+
+-- The car's report of its chase: the road facts stock chasePlan would see (onChaseRoad from autodrive.lua each check).
+function M.onChaseRoad(id, mode, targetId, d1, r1, w1, d2, r2, w2)
+  if idOf(playerVeh()) ~= id then return end
+  if mode ~= 'chase' and mode ~= 'follow' then return end
+  chase = { mode = mode, targetId = tonumber(targetId), at = os.clock(),
+    offroad = M.chaseOffroad(tonumber(d1), tonumber(r1), tonumber(w1), tonumber(d2), tonumber(r2), tonumber(w2)) }
+end
+function M.onChaseEnded(id)
+  if id and idOf(playerVeh()) ~= id then return end
+  chase = nil
+end
+
+-- The target's place now, in the current anchor frame -> lat, lon (nil: the car is not loaded here).
+local function chaseTargetGeo(anchor, targetId)
+  local get = rawget(_G, 'getObjectByID')
+  local o = get and targetId and get(targetId)
+  local p = o and o.getPosition and o:getPosition()
+  if not (p and anchor and anchor.worldToGeodetic) then return nil end
+  local lat, lon = anchor:worldToGeodetic(p.x, p.y, p.z or 0)
+  if type(lat) == 'number' and type(lon) == 'number' then return lat, lon end
+end
+
+-- Stop routing a chase: give the user's own GPS route back (or clear), and on a handback tell the car to resume stock
+-- Chase on its target for the close pursuit.
+local function endChaseDrive(handback)
+  if not chaseDriving then return end
+  chaseDriving = false
+  if auto then M.setAutodrive(false, nil, true) end   -- quiet: no stop command (the handback command follows)
+  dest, route, routeError, pendingId, enu, info = nil, nil, nil, nil, nil, nil
+  if chaseSaved then dest, vias, chained = chaseSaved.dest, chaseSaved.vias, chaseSaved.chained
+  else vias, chained = {}, false end
+  chaseSaved, chaseDestLL = nil, nil
+  clearArrows(); changed()
+  if handback and chase then
+    local veh = playerVeh()
+    if veh and idOf(veh) == chase.targetId then return end   -- (should not happen: never chase our own car)
+    if veh then veh:queueLuaCommand(string.format(
+      'ai.setMode(%q); if ai.setTargetObjectID then ai.setTargetObjectID(%d) end', chase.mode, chase.targetId or -1)) end
+  end
+end
+
+-- Each frame: route our own car along the roads to the chased player, or hand back to stock Chase.
+local function updateChase(anchor)
+  if not chase or (os.clock() - (chase.at or 0)) > M.CHASE_STALE_S then
+    chase = nil
+    if chaseDriving then endChaseDrive(false) end
+    return
+  end
+  local action = M.chaseAction(chase.offroad, chaseDriving)
+  if action == 'stock' then return end
+  if action == 'handback' then endChaseDrive(true) return end
+  -- 'start' / 'keep': drive our car to the target along the roads (Autodrive holds for the road and re-plans)
+  local lat, lon = anchor and chaseTargetGeo(anchor, chase.targetId)
+  if not lat or not playerVeh() then
+    if chaseDriving then endChaseDrive(false) end
+    return
+  end
+  if not chaseDriving then
+    chaseSaved = dest and { dest = dest, vias = vias, chained = chained } or false
+    chaseDriving, chaseDestLL = true, nil
+  end
+  if not chaseDestLL or M.geoDist(lat, lon, chaseDestLL.lat, chaseDestLL.lon) > M.CHASE_RETARGET_M then
+    M.setDestination(lat, lon, '')       -- (re-plans toward the target's new place)
+    chaseDestLL = { lat = lat, lon = lon }
+  end
+  if not auto then M.setAutodrive(true) end
+end
+
 function M.update(anchor, player)
+  updateChase(anchor)              -- (sets/keeps a chase destination before the per-frame check below)
   if not dest then return end      -- (no destination: nothing per frame; a check's events are flushed by that check)
   step(anchor, player)
   if events[1] ~= nil then flushEvents() end    -- (between checks the queue is empty: one field test, no call)
@@ -1829,6 +1944,7 @@ end
 -- The level ended: the arrows went with it (the destination and its route stay for the next level start).
 -- Autodrive does not outlive it: the next level's car is the player's.
 function M.reset()
+  chase, chaseDriving, chaseSaved, chaseDestLL = nil, false, nil, nil
   if auto then pcall(M.setAutodrive, false) end
   signalWaitAt, signalWaitSince = nil, nil
   surfaceGap=false
