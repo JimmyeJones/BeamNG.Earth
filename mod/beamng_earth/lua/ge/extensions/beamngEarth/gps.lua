@@ -107,6 +107,7 @@ M.AUTO_DAMAGE = 20000
 -- sees it), pick another AI mode in the game's AI app, change, leave or delete the car, teleport (M.onTeleport, or the
 -- car found farther than JUMP_M, and what its speed explains, from where the last check saw it) or end the level.
 M.JUMP_M = 60
+M.RESCUE_KEEP_S = 3       -- s after a deck-guard rescue a jump is the guard's set-back, not the player: Autodrive stays
 M.WAIT_TELL_S = 4         -- held this long (the road under the car or ahead not loaded): a message says so, once a hold
 
 local dest = nil        -- { lat, lon, name }
@@ -160,6 +161,7 @@ local info = nil        -- { dist, bearing, remaining, eta } at the last check
 local auto = false      -- autodrive on
 local autoId = nil      -- ... the id of the car it was started on
 local autoSeen = nil    -- { lat, lon, speed, at }: that car at the last check (JUMP_M)
+local rescueMoveAt = nil -- os.clock() of the last deck-guard set-back (core tells us): a jump within RESCUE_KEEP_S of it
 local wrongWay = false  -- held because the road under the car only goes the other way
 local blockedAt = nil   -- os.clock() since the AI is held (WAIT_TELL_S); false: told
 local autoPath = nil    -- the node ids last given to the AI
@@ -1683,6 +1685,10 @@ function M.onVehicleGone(id)
 end
 function M.onTeleport() M.endAutodrive('teleport') end
 
+-- core tells us the deck guard just set the car back (a rescue). The set-back is a teleport watchCar would otherwise
+-- read as the player moving the car and end Autodrive; for RESCUE_KEEP_S we keep it instead and re-plan (bug 325 Part 3).
+function M.onRescueMove() rescueMoveAt = os.clock() end
+
 -- Pure: was the car moved (not driven) between two checks: `moved` m in `dt` s at no more than `speed` m/s?
 function M.jumped(moved, dt, speed)
   return moved > M.JUMP_M + 1.5 * math.max(0, dt) * math.max(0, speed)
@@ -1700,8 +1706,14 @@ local function watchCar(player, now)
       local dy = (player.lat - was.lat) * 111320
       local dx = (player.lon - was.lon) * 111320 * math.cos(math.rad(player.lat))
       if M.jumped(math.sqrt(dx * dx + dy * dy), now - was.at, math.max(v, was.speed)) then
-        M.endAutodrive('teleport')
-        return
+        if rescueMoveAt and now - rescueMoveAt <= M.RESCUE_KEEP_S then
+          -- the deck guard set the car back (onto solid deck, short of the gap): not the player moving it. Keep
+          -- Autodrive and re-plan from where it is now, so it goes on once the guard lets go (bug 325 Part 3).
+          rescueMoveAt, autoForce = nil, true
+        else
+          M.endAutodrive('teleport')
+          return
+        end
       end
     end
   end

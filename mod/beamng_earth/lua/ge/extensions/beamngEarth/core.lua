@@ -3302,9 +3302,12 @@ function M._deckGuardStep(dtReal, dtSim)
   c.clock, c.dtReal, c.dtSim, c.pl, c.anchorId = st.clock, dtReal, dtSim or dtReal, st.player, st.anchorId
   c.force = gps.autodrive()           -- (the AI never drives into the gap, whatever the setting)
   local gaveUp = g.stats.giveUps
+  local setBacks = g.stats.setBacks or 0
   local ok, err = pcall(M._deckguard.update, g, c)
   -- (it lets go of a bridge that never came: going on is the player's choice, not the AI's)
   if c.force and g.stats.giveUps ~= gaveUp then gps.endAutodrive('bridge') end
+  -- (a rescue set the car back onto solid deck: the teleport is ours, not the player's -- Autodrive goes on, bug 325)
+  if c.force and (g.stats.setBacks or 0) ~= setBacks then gps.onRescueMove() end
   if not ok then
     M._deckFailed = true
     pcall(M._deckguard.release, g, c.hold)

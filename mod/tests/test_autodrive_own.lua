@@ -382,6 +382,22 @@ do
   T.check(not w.gps.jumped(100, 1, 40) and w.gps.jumped(130, 1, 40) and not w.gps.jumped(600, 10, 40), 'the speed explains the way')
 end
 
+-- a deck-guard rescue set the car back: that jump keeps Autodrive going (bug 325 Part 3), unlike the player's teleport
+do
+  local w, c = driving()
+  w.gps.onRescueMove()              -- (core calls this when the guard sets the car back)
+  w.x = w.x + 400; w.run(0.1)       -- the set-back's teleport, within RESCUE_KEEP_S
+  T.check(w.gps.autodrive() and not w.said('car was moved'), 'a rescue set-back keeps Autodrive on')
+  w.run(3)
+  T.check(w.gps.autodrive() and c.env.ai.mode == 'manual' and c.state.throttle == 0.4, '... and it drives on from where it was set back')
+  -- after RESCUE_KEEP_S a jump is the player again
+  w, c = driving()
+  w.gps.onRescueMove()
+  w.now = w.now + w.gps.RESCUE_KEEP_S + 1
+  w.x = w.x + 400; w.run(0.1)
+  T.check(not w.gps.autodrive() and w.said('car was moved'), 'past the rescue window a jump ends it as before')
+end
+
 -- the route cleared, a bridge given up, the level's end
 do
   local w, c = driving()
