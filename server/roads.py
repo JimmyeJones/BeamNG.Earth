@@ -12439,6 +12439,11 @@ class BridgeProfiles:
                     mid = float(s[seg[int(np.argmin(g[seg]))]])
                     mid = float(np.clip(mid, s[i] + channel / 2, s[j] - channel / 2))
                     c0, c1 = mid - channel / 2, mid + channel / 2
+                    # (outside it a causeway's low clearance: the share of the whole run was more than the channel's
+                    # own over any wide water, so nothing eased off. The NASA Causeway's 19.8 m over a 55 m channel in
+                    # 900 m of river was asked from shore to shore, past what the grade cap reaches: the deck
+                    # overshot by 2 m at both ends of a level stretch, 2026-12-28)
+                    c_low = min(c_low, WATER_CAUSEWAY_CLEAR)
                 else:
                     c0, c1 = s[i] + run / 4, s[j] - run / 4
                 for sc in np.arange(s[i], s[j] + 1e-6, WATER_STEP_M):
