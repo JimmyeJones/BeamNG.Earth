@@ -2129,6 +2129,9 @@ class RoadZ:
         p = self._decision(src, key)
         if p is None:
             return gaps
+        import oneheight
+        if oneheight._run() is not None and not os.path.exists(p):
+            oneheight.note(f"{src}: " + ("not there, this run goes WITHOUT it" if gaps is None else "in time"), key)
         for wait in (0.02, 0.1, 0.0):
             got = xproc.decide(p, {"gaps": None if gaps is None else [[f, list(a), list(b)] for f, a, b in gaps]})
             if os.path.exists(p):

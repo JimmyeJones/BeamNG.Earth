@@ -25,6 +25,13 @@ short or kept DOWN_S only, every US road layer was a stand-in, and no plan, bloc
 (2026-12-26: 186 plans of 13 cells, 289 builds of 91 road tiles, in one evening of an outage). Then one of them asks for one block, beside the builds (_probe), and the service stays left
 alone until that has an answer: all of them asked again every DOWN_S, 23 requests of 10 s in the same outage, each
 layer waiting its WAIT_S, and a teleport's road plans took 22-27 s longer.
+
+A run's first contact (ready): before the first roads layers are decoded, the block under them is waited for once,
+WAIT_S from when it was first asked for. No answer by then, from a service that has not answered lately: the run is
+settled as in an outage, at once. Its answers of an error after 10 s each had held a drive's first layers for ~20 s
+(WAIT_S for the cell and again for each neighbour its lane sections read) and left them stand-ins for 30 s, and the
+lidar read along them came too late to count (bug 373, 2026-12-28). The blocks the run asks for are read on for the
+next one (_later).
 BNE_HPMS=off: none.
 """
 import collections
@@ -217,7 +224,82 @@ class Source:
         self.session = session                  # (the run's folder, pagesdata.session_dir; None: this process's own)
         self._have = self._out_id = None        # (an outage settled, outage(): the block files on the disk then)
         self._out_looked = -1e9
+        self._asked, self._answered = None, False   # (ready: the first ask's time; has the service answered here)
+        self._latered, self._later_pool = set(), None
         self.stats = {"fetched": 0, "bytes": 0, "failed": 0}
+
+    def ready(self, key, kind="demand", wait=WAIT_S):
+        """The run's first contact with the service, before a roads layer in block key is decoded: waits for the block
+        until wait s after the first ask of this process, and settles the run without the service when there is no
+        answer by then (outage: the one answer of all its processes, and of its whole life). Nothing once the service
+        has answered, lately or here, or the run is settled: a block that is late then is tiles' stand-in, as before."""
+        if self._answered or self.fetcher is None or getattr(self.fetcher, "offline", False) or self.outage():
+            return
+        if os.path.exists(self.path(key)) or not self.states_of(key) or self._answers_lately():
+            return
+        with self._lock:
+            if self._asked is None:
+                self._asked = time.monotonic()
+            end = self._asked + wait
+            if self._pool is None:
+                self._pool = concurrent.futures.ThreadPoolExecutor(THREADS, thread_name_prefix="hpms")
+            fut = self._pool.submit(self.tile, key, kind)
+        try:
+            fut.result(max(0.0, end - time.monotonic()))
+            return
+        except concurrent.futures.TimeoutError:
+            pass
+        except Exception as e:                  # (refused at once: tiles says what that is)
+            log.debug("hpms first contact %s: %s: %s", key, type(e).__name__, e)
+            with self._lock:
+                self._asked = None              # (an answer of a kind: the next ask has its own time)
+            return
+        if self._answered or self._answers_lately() or self.outage(fresh=True):
+            return
+        log.warning("hpms: %s has not answered in %.0f s: this run's US lane counts from the map alone, its blocks read "
+                    "on for the next", HOST, wait)
+        self._settle_now()
+
+    def _answers_lately(self):
+        """Has a block come in, in any process, in the last DOWN_S?"""
+        try:
+            with os.scandir(self.root) as it:
+                now = time.time()
+                return any(e.name.endswith(".bin") and now - e.stat().st_mtime < DOWN_S for e in it)
+        except OSError:
+            return False
+
+    def _settle_now(self):
+        try:
+            have = sorted(f for f in os.listdir(self.root) if f.endswith(".bin"))
+        except OSError:
+            have = []
+        self._settle(self._write_out(have) if self.session is not None else have)
+
+    def _later(self, key, sts):
+        """Block key read in the background for the next run, once in this one (it stays out of this run: _absent)."""
+        name = os.path.basename(self.path(key))
+        with self._lock:
+            if name in self._latered:
+                return
+            self._latered.add(name)
+        if os.path.exists(self.path(key)):
+            return
+        if self.session is not None:            # (one process of the run)
+            try:
+                os.close(os.open(os.path.join(self.session, "hpms_later_" + name), os.O_CREAT | os.O_EXCL))
+            except OSError:
+                return
+
+        def run():
+            try:
+                self._fetch(key, sts, "background")
+            except Exception as e:
+                log.debug("hpms: %s for the next run: %s: %s", name, type(e).__name__, e)
+        with self._lock:                        # (one at a time, never in the layers' own threads)
+            if self._later_pool is None:
+                self._later_pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="hpms-later")
+            self._later_pool.submit(run)
 
     def tiles(self, keys, kind="demand", wait=WAIT_S):
         """({block key: Rows or None}, ok) of the blocks keys, read side by side; ok False: one failed or took longer
@@ -225,6 +307,9 @@ class Source:
         out, todo = {}, {}
         settled = self.outage()
         for k in keys:
+            if settled and self._absent(k):     # (no thread's turn waited for: they may all hang on the service)
+                out[k] = self.tile(k, kind)
+                continue
             with self._lock:
                 if tuple(k) in self._mem:
                     out[k] = self._mem[tuple(k)]
@@ -262,13 +347,7 @@ class Source:
             self._out_looked = now
             self._settle(self._read_out())
         if self._have is None and self.down():
-            try:
-                have = sorted(f for f in os.listdir(self.root) if f.endswith(".bin"))
-            except OSError:
-                have = []
-            if self.session is not None:
-                have = self._write_out(have)
-            self._settle(have)
+            self._settle_now()
         return self._have is not None
 
     def _settle(self, have):
@@ -405,6 +484,14 @@ class Source:
                 self._mem.move_to_end(k)
                 if not self._absent(key):
                     return self._mem[k]
+        if self._absent(key):       # (settled without it: no wait for the lock its unanswered request holds)
+            sts = self.states_of(key)
+            if sts and self.fetcher is not None:
+                if self.down():
+                    self._probe(key, sts, kind)
+                else:
+                    self._later(key, sts)
+            return None
         with self._locks[hash(k) % len(self._locks)]:
             with self._lock:
                 if k in self._mem and not self._absent(key):
@@ -440,6 +527,8 @@ class Source:
     def _fetch(self, key, sts, kind):
         w, s, e, n = key.bounds()
         parts = []
+        with self._lock:
+            self._latered.add(os.path.basename(self.path(key)))     # (asked for: _later asks no second time)
         try:
             for st in sts:
                 for page in range(MAX_PAGES):
@@ -470,6 +559,7 @@ class Source:
             raise
         with self._lock:
             self._fails = 0
+            self._answered = True
         rows = Rows(np.concatenate([p.seg for p in parts]), np.concatenate([p.val for p in parts]))
         self._write(key, rows)
         return rows
