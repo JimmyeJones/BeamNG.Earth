@@ -2,11 +2,14 @@
 import asyncio
 import gzip
 import json
+import os
+import sys
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-import roadnames
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import roadnames  # noqa: E402
 
 AR, EN = "شارع المستقبل", "Al Mustaqbal Street"
 LAT, LON = 25.198159, 55.269222
