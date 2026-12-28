@@ -7397,6 +7397,88 @@ def _measured_apart(lines, zs, seen, ends, levels):
     return out
 
 
+# Measured decks of a freeway and its ramps side by side keep the heights the lidar gave each: the merge after it lifted
+# the lower to the higher within DUAL_DECK_M, as it does decks whose heights are inferred, and undid the lidar: I-95's
+# ramp at 39.27150, -76.64950 in Baltimore, measured straight up into its road, stood 2.3 m over that with a hump at its
+# end, 25 m/s2 at 105 mph (bug 348, part 3). Where their edges touch they meet half way (_beside_one: no kerb in a fork).
+# BNE_OBS_BESIDE=off: as before.
+OBS_BESIDE_ON = os.environ.get("BNE_OBS_BESIDE", "on") != "off"
+OBS_BESIDE_TOUCH_M = 1.0    # m between two decks' edges: nearer is one surface ...
+OBS_BESIDE_ONE_M = 1.5      # ... where the lidar has them within this height of each other (more: two decks)
+OBS_BESIDE_COS = 0.94       # ... and they run along each other (20 degrees)
+OBS_BESIDE_FADE_M = 60.0    # m past there each is back at its own heights
+OBS_BESIDE_END_M = 30.0     # m from an abutment a deck stays by its road
+
+
+def _beside_pairs(lines, own, widths, levels):
+    """{(i, j): (i's points whose edge lies within OBS_BESIDE_TOUCH_M of j's, j's segment under each, the fraction along it)}
+    of the parts own of one level that run along each other there, neither past the other's end. Pure."""
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    out = {}
+    for i in own:
+        for j in own:
+            if i == j or (levels is not None and levels[i] != levels[j]) or len(pts[i]) < 2 or len(pts[j]) < 2:
+                continue
+            got = _deck_end_feet(pts[i], pts[j], (float(widths[i]) + float(widths[j])) / 2.0 + OBS_BESIDE_TOUCH_M)
+            if got is None:
+                continue
+            ip, sq, tq = got
+            e, u = np.diff(pts[j], axis=0)[sq], np.gradient(pts[i], axis=0)[ip]
+            along = np.abs((e * u).sum(1)) >= OBS_BESIDE_COS * dnp.hypot(e[:, 0], e[:, 1]) * dnp.hypot(u[:, 0], u[:, 1])
+            ok = along & ~((sq == 0) & (tq <= 0.0)) & ~((sq == len(pts[j]) - 2) & (tq >= 1.0))
+            if ok.any():
+                out[i, j] = ip[ok], sq[ok], tq[ok]
+    return out
+
+
+def _beside_one(lines, zs, own, widths, levels, ends, deg, rounds=6):
+    """zs with the measured decks own (OBS_BESIDE_ON) at one height where their edges touch and the lidar has them within
+    OBS_BESIDE_ONE_M of each other: each goes half way, all along where they touch, and back to its own heights over
+    OBS_BESIDE_FADE_M past there. An end the road goes on from stays. Pure."""
+    pairs = _beside_pairs(lines, own, widths, levels)
+    if not pairs:
+        return zs
+    zs = [np.asarray(z, np.float64).copy() for z in zs]
+    arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(ln, np.float64)[:, :2], axis=0).T))] for ln in lines]
+
+    def smooth(u):
+        u = np.clip(u, 0.0, 1.0)
+        return u * u * (3.0 - 2.0 * u)
+    hold = {}
+    for i in own:           # (1 along the deck, 0 at an abutment)
+        w = np.ones(len(arcs[i]))
+        for nd, d in ((ends[i][0], arcs[i]), (ends[i][1], arcs[i][-1] - arcs[i])):
+            if deg.get(nd, 0) == 1:
+                w = w * smooth(d / OBS_BESIDE_END_M)
+        hold[i] = w
+    first = {}
+    for (i, j), (ip, sq, tq) in pairs.items():      # (which touch as one surface: by the lidar's own heights)
+        dz = zs[j][sq] + tq * (zs[j][sq + 1] - zs[j][sq]) - zs[i][ip]
+        first[i, j] = np.isfinite(dz) & (np.abs(dz) <= OBS_BESIDE_ONE_M)
+    for _ in range(rounds):
+        new = [z.copy() for z in zs]
+        for i in own:
+            tot, n = np.zeros(len(zs[i])), np.zeros(len(zs[i]))
+            for j in own:
+                if (i, j) not in pairs:
+                    continue
+                ip, sq, tq = (v[first[i, j]] for v in pairs[i, j])
+                tot[ip] += zs[j][sq] + tq * (zs[j][sq + 1] - zs[j][sq]) - zs[i][ip]
+                n[ip] += 1.0
+            at = np.flatnonzero(n > 0)
+            if not len(at):
+                continue
+            s = arcs[i]
+            v = tot[at] / (n[at] + 1.0)
+            k = np.searchsorted(s[at], s)
+            a, b = np.clip(k - 1, 0, len(at) - 1), np.clip(k, 0, len(at) - 1)
+            wa = smooth(1.0 - np.abs(s - s[at][a]) / OBS_BESIDE_FADE_M)
+            wb = np.where(a == b, 0.0, smooth(1.0 - np.abs(s - s[at][b]) / OBS_BESIDE_FADE_M))     # (one point: once)
+            new[i] = zs[i] + hold[i] * (v[a] * wa + v[b] * wb) / np.maximum(wa + wb, 1.0)
+        zs = new
+    return zs
+
+
 def _held(apart, seen, ends, lines, zs, widths, levels):
     """The pairs (i, j) of measured decks (seen) of which i is in an apart pair or joined to such a deck, over
     OBS_HELD_JOINTS joints at most (ends: per part its two nodes): i keeps its measured height beside j. Not over or under
@@ -13811,10 +13893,14 @@ class BridgeProfiles:
             # to the line between them, left the lanes a 2 m wall and a hole, 2026-12-21)
             seen = [o is not None for o in obs] if OBS_APART_ON else None
             apart = _measured_apart(lines, out, seen, ends, [pool[k][3] for k in comp]) if OBS_APART_ON else ()
+            own = [i for i, k in enumerate(comp) if OBS_BESIDE_ON and OBS_APART_ON and k in measured and str(
+                getattr(pool[k][0], "cls", "")) in FAST_DECK_CLASSES and np.isfinite(out[i]).all()]
             out = _merge_overlaps(lines, out, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], pins=pins,
-                                  apart=apart,
+                                  apart=set(apart) | {(i, j) for i in own for j in own if i != j} if own else apart,
                                   hold=_held(apart, seen, ends, lines, out, [pool[k][0].width for k in comp],
                                              [pool[k][3] for k in comp]))
+            if own:
+                out = _beside_one(lines, out, own, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], ends, deg)
             if OBS_REJOIN_ON:
                 out = _rejoin(lines, out, ends, deg)
         if OBS_STACK_CAP_ON and len(lines) > 1:
