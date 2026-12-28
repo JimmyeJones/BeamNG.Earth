@@ -1371,7 +1371,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                     cls=openframes.STRUT, deck=False, pitch=None, slope_dir=float(attrs["roof_direction"]))
     if (town and not slender and style.name.startswith("us_") and cls in ELEVATOR_CLASSES and h is not None
             and h >= ELEVATOR_MIN_H and nf is None and area <= ELEVATOR_MAX_M2 and h / math.sqrt(max(area, 1.0)) >= ELEVATOR_SLENDER
-            and not (church or terminal or garage or part)):
+            and not (church or terminal or garage or part)
+            # (a steel lattice as mapped, planned below: two of pad 39B's three lightning towers stand in tiles read as a
+            # small town's and were 145 m concrete slabs, 2026-12-28)
+            and not (str(attrs.get("facade_material") or "").lower() in MAST_MATERIALS
+                     and openframes.is_lattice(attrs, h, area))):
         return Spec(ring=ring, floors=1, floor_h=h, height=h, roof="flat", roof_mat="bne_precast", facade="bne_precast",
                     band=None, shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False, steeple=False,
                     porch=False, cls="elevator", deck=False, pitch=None)
