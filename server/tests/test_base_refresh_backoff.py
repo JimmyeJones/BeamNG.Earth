@@ -28,6 +28,33 @@ GEN, ROADS = genground.GEN_PENDING, surfacemod.PHOTO_ROADS_PENDING
 KEY, KEY2 = (1, 0.0, 0.0), (1, 1024.0, 0.0)
 
 
+class DataState(unittest.TestCase):
+    def test_what_a_photo_lacks(self):
+        import geodesy
+        frame = geodesy.EnuFrame(28.53, -80.78)
+        have, trees, short = set(), {}, set()
+        md = NS(has=lambda k, layer: (str(k), layer) in have)
+        veg = NS(is_short=lambda k: str(k) in short, ready=lambda k: True, last=lambda k: trees.get(str(k)))
+        keys, ring = genground._data_cells(frame, -128.0, -128.0, 256.0)
+
+        def state():
+            return earthd.photo_data_state(md, frame, -128.0, -128.0, 256.0, veg)
+        self.assertIsNone(state(), "no tree cell short: as before")
+        k = str(keys[0])
+        short.add(k)
+        trees[k] = NS(lat=[1.0, 2.0])
+        a = state()
+        self.assertEqual(a[1], ((k, 2),))
+        self.assertEqual(a, state())
+        have.add((str(ring[0]), "buildings"))
+        b = state()
+        self.assertNotEqual(a, b, "a layer came")
+        trees[k] = NS(lat=[1.0, 2.0, 3.0])
+        self.assertNotEqual(b, state(), "another tree")
+        short.clear()
+        self.assertIsNone(state())
+
+
 class Clock:
     """In tenths of a second (exact sums): t = 1000 + n / 10."""
     def __init__(self):
@@ -461,6 +488,31 @@ class SamePhotoNotSent(BaseRefreshBackoff):
         self.run_for(50.0, dt=1.0)
         t = self.times()
         self.assertEqual(len(t), 5, t)          # (once for the news, then 60 s)
+
+    def test_same_data_same_photo_not_made_again(self):
+        """Tree cells built again every minute with the same trees: no render until a cell has others, a layer comes or
+        BASE_SAME_WAIT_S is over (bug 314: 74 of a drive's 117 photos made again came back unchanged)."""
+        self.pictures = ["A"]
+        state = [((), (("14/1/1", 7),))]
+        self.s.photo_state = lambda anchor, cx, cy: state[0]
+        for i in range(17):                     # (170 s: not ready and ready again every 10 s)
+            self.ready = i % 2 == 0
+            self.run_for(10.0, dt=0.5)
+        self.assertEqual(self.times(), [0.0])
+        self.ready = True
+        state[0] = ((), (("14/1/1", 9),))       # (more trees)
+        self.run_for(2.0, dt=0.5)
+        self.assertEqual(len(self.renders), 2, self.times())
+        self.run_for(170.0, dt=1.0)
+        self.assertEqual(len(self.renders), 2, self.times())
+        self.run_for(15.0, dt=1.0)
+        self.assertEqual(len(self.renders), 3, "tried again now and then all the same")
+
+    def test_same_data_changed_photo_is_tried_again(self):
+        self.pictures = ["B", "C", "D", "E"]
+        self.s.photo_state = lambda anchor, cx, cy: ((), (("14/1/1", 7),))
+        self.run_for(16.0, dt=1.0)
+        self.assertGreater(len(self.renders), 2)
 
     def test_shown_photo_unknown_is_sent(self):
         """The game has another photo than the block's entry names: sent, the same bytes or not."""
