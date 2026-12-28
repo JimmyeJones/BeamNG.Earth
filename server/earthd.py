@@ -346,6 +346,8 @@ START_PRELOAD = os.environ.get("BNE_START_PRELOAD", "on") != "off"
 PRELOAD = os.environ.get("BNE_PRELOAD", "on") != "off"
 _ANCHOR_ID_LOCK = threading.Lock()      # (Server.alloc_anchor_id)
 _WANTED_LOCK = threading.Lock()         # (Server.want_cells)
+# cells beside a new place's first ones whose planning for the place left is finished (0: none, as before; first_running)
+FIRST_NEAR = int(os.environ.get("BNE_FIRST_NEAR", "2") or 0)
 WANTED_PLACES = 8                       # the newest places whose first cells are listed
 WANTED_TRIES = 5
 _ABANDON_LOCK = threading.RLock()       # (Server.set_abandoned: the abandoned anchors and their file)
@@ -5348,21 +5350,26 @@ class Server:
         keys = blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, half)
         # (not more at once than half of those threads: the provisional block and the far field start now too)
         room = max(1, cpus // 2)
-        Server.want_cells(self, anchor.id, keys)    # (first: the planners of the place left look for it)
+        at_it, near = Server.first_running(self, keys, min(room, sum(p for _pool, p in lanes)))
+        Server.want_cells(self, anchor.id, [*keys, *near])      # (first: the planners of the place left look for it)
+        taken = [*at_it.values(), *near.values()]               # (their processes: no job of this place behind them)
+        todo = [k for k in keys if tuple(int(v) for v in k[:3]) not in at_it]
+        room -= len(taken)
         n = sent = 0
         idle = []                   # (the processes no cell was handed to)
         for pool, procs in lanes:
-            for i in range(procs):
-                if n >= len(keys) or n >= room:
-                    idle += [pool] * (procs - i)
-                if n >= len(keys) or n >= room:
+            for i in range(procs - sum(1 for p in taken if p is pool)):
+                if n >= len(todo) or n >= room:
+                    idle += [pool] * (procs - sum(1 for p in taken if p is pool) - i)
+                if n >= len(todo) or n >= room:
                     break
-                k = keys[n]
+                k = todo[n]
                 n += 1
                 try:
                     fut = pool.submit(blockworker.plan_first, anchor.id, anchor.lat, anchor.lon,
                                       (int(k[0]), int(k[1]), int(k[2])), self.out_dir)
                     fut.add_done_callback(lambda f: f.cancelled() or f.exception())    # (its plans are read from disk)
+                    self.__dict__.setdefault("_first_jobs", {})[(int(k[0]), int(k[1]), int(k[2]))] = (pool, fut)
                     sent += 1
                 except Exception as e:      # (the block's process plans it)
                     log.debug("first block's cell %s not handed out: %s: %s", k, type(e).__name__, e)
@@ -5379,8 +5386,30 @@ class Server:
         # (n: the cells tried, the return as before; sent: the submissions that went through. A worker can still skip a
         # cell another process planned or is planning: blockworker.plan_first)
         log.info("anchor %d: first block's cells: %d of %d attempted, %d handed to worker processes (gate open, cpus %d, "
-                 "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
-        return n
+                 "lanes %d%s)", anchor.id, n + len(at_it), len(keys), sent, cpus, len(lanes),
+                 f"; {len(at_it)} being planned already, {len(near)} beside it finished for the place left"
+                 if taken else "")
+        return n + len(at_it)
+
+    def first_running(self, keys, procs):
+        """({cell: its pool} of the first block's cells keys a place left is planning now, {cell: its pool} of its other
+        cells beside them that are finished too). Beside: FIRST_NEAR cells at most from one of keys, the nearest first,
+        where the car soon is; only as many as leave each of keys a process of the procs: the new place's own cells
+        start at once. The others give up (blockworker.cell_wanted). Without it all of them ran on for up to 89 s, the
+        new place's cells waiting 25 s for a process, and were thrown away just before they were done; the car needed
+        three of the four a minute later (I-95 at Arbutus, bug 344, 2026-12-28)."""
+        kept = self.__dict__.setdefault("_first_jobs", {})
+        jobs = dict(kept)           # (another place's call may add to it meanwhile)
+        for k, (_pool, fut) in jobs.items():
+            if fut.done():
+                kept.pop(k, None)
+        want = [tuple(int(v) for v in k[:3]) for k in keys]
+        at_it = {k: jobs[k][0] for k in want if k in jobs and jobs[k][1].running()}
+        far = {k: min(max(abs(k[1] - w[1]), abs(k[2] - w[2])) for w in want) for k, (_pool, fut) in jobs.items()
+               if want and k not in at_it and k not in want and fut.running()}
+        room = max(0, procs - len(want)) if FIRST_NEAR > 0 else 0
+        near = sorted((d, k) for k, d in far.items() if d <= FIRST_NEAR)[:room]
+        return at_it, {k: jobs[k][0] for _d, k in near}
 
     def want_cells(self, aid, keys):
         """blockworker.WANTED_FILE in out_dir: the first block's map cells of the WANTED_PLACES newest places, so that a

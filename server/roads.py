@@ -3687,6 +3687,8 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
                 return ruled
         if got is None:
             import revisit
+            import xproc
+            xproc.check_cancel()        # (a layer at a time: a cell's plans read the roads of ~50, bug 344)
             f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
             towns = [] if widths is None and urban_fn is not None else None
             with revisit.scope(local=True) as rd:   # (a TTL answer read in it: until, not a fault; tq427 S5)

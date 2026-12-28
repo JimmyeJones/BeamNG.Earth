@@ -2302,7 +2302,7 @@ def _read_abandoned(p):
 
 
 WANTED_FILE = "wanted_cells.json"           # (earthd.Server.want_cells: the first cells of the newest places)
-WANTED_GRACE_S = 5.0        # s a cell's planner goes on after its place was left: the new one's cells are written just after
+WANTED_GRACE_S = 2.0        # s a cell's planner goes on after its place was left: the new one's cells are written just after
 _wanted_seen = {}               # path -> (mtime_ns, {anchor id: set of cells})
 
 
@@ -2386,7 +2386,8 @@ class _abandon_check:
         aid = -self.aid if getattr(_HERE, "on", False) else self.aid
 
         def check():
-            if (abandoned(self.out_dir, aid) and not self.still_wanted()) or (
+            # (told once, told for good: what a step left out on the way stays missing though the place is wanted again)
+            if self.told or (abandoned(self.out_dir, aid) and not self.still_wanted()) or (
                     self.block is not None and unwanted(self.out_dir, self.aid, self.block)):
                 import revisit
                 self.told = True
