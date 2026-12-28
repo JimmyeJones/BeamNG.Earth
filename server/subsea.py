@@ -104,7 +104,7 @@ class Floors(dict):
 # its cover), the raw pins as before (_profiles' staged).
 PIN_ROAD_M = 0.5
 PIN_ROAD_RUN_M = np.array([0., 2., 4.])     # (outward from the portal: the elevation off the road all over its mouth)
-# A portal whose raw elevation climbs a wall at its mouth (grading.PORTAL_WALL_MIN_M or more within grading.PORTAL_WALL_M
+# A portal whose raw elevation climbs a wall at its mouth (grading.portal_wall_min or more within grading.PORTAL_WALL_M
 # outward along the tube's line: the hill over it, its portal structure), the road graded under it by more than
 # PIN_ROAD_M, is pinned to that road too: the road meeting it is graded through the wall (grading.portal_wall), and the
 # raw pin left the Queens-Midtown Tunnel's Manhattan portal on the wall's top, 3.4 m over its approach.
@@ -198,15 +198,15 @@ def _flat_floors(z, info, solve, last, wets, offsets, targets, weights, name):
     return z, info
 
 
-def _wall_at(p, d, gfn):
+def _wall_at(p, d, gfn, cls=None):
     """Whether the raw elevation gfn((n, 2)) along the line from portal p (2,) outward along d (unit (2,)) falls
-    grading.PORTAL_WALL_MIN_M or more within grading.PORTAL_WALL_M of the portal: a wall at its mouth."""
+    grading.portal_wall_min(cls) or more within grading.PORTAL_WALL_M of the portal: a wall at its mouth."""
     import grading
     if not grading.PORTAL_WALL_ON:
         return False
     run = np.arange(0.0, grading.PORTAL_WALL_M + 1e-6, WALL_RUN_STEP_M)
     z = np.asarray(gfn(p + np.outer(run, d)), np.float64)
-    return bool(np.isfinite(z).all() and z[0] - float(z.min()) >= grading.PORTAL_WALL_MIN_M)
+    return bool(np.isfinite(z).all() and z[0] - float(z.min()) >= grading.portal_wall_min(cls))
 
 
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade
@@ -755,7 +755,7 @@ def _profiles(owner, comp, pool, roads_ground=None, streets=None):
                 diff = np.asarray(gfn(out), np.float64) - road
                 if np.isfinite(diff).all() and ((diff > PIN_ROAD_M).all() or (diff < -PIN_ROAD_M).all()):
                     road_portal[e] = road[0]
-                elif np.isfinite(diff).all() and diff[0] > PIN_ROAD_M and _wall_at(q[at], d, gfn):
+                elif np.isfinite(diff).all() and diff[0] > PIN_ROAD_M and _wall_at(q[at], d, gfn, pool[parts[seq[0][0]][0]][0].cls):
                     road_portal[e] = road[0]
         island = False
         for e, at in enumerate((0, -1)):

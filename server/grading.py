@@ -1409,17 +1409,28 @@ def field_heights(frame, elev, xy, r, sigma):
 PORTAL_WALL_ON = True      # a road's raw ground climbing a wall at a tunnel's mouth is not its road (portal_wall):
 PORTAL_WALL_M = 4.0         # a rise within this far of the portal (along the part) ...
 PORTAL_WALL_MIN_M = 5.0     # ... of this much or more over the ground's line beyond it (a structure's) ...
+# ... a freeway's (DESCENT_CLASSES) from this much on: it goes in level, and a hill 1.8 to 4.7 m over it at the mouth,
+# under that limit, was smoothed into its last 40 m: a hump 3 m high, a car in the air at 86 mph (bug 350, Baltimore's
+# I-895, 39.26421, -76.58992). Streets keep the limit: Porte Maillot's got steps from a lower one.
+# BNE_PORTAL_FAST=off: one limit for all.
+PORTAL_WALL_FAST_ON = os.environ.get("BNE_PORTAL_FAST", "on") != "off"
+PORTAL_WALL_FAST_M = 1.0
 PORTAL_WALL_BASE_M = 20.0   # ... that line fitted to this much of the road's ground from there on ...
 PORTAL_WALL_FIT_M = 0.5     # ... every sample of it within this of the line ...
 PORTAL_WALL_TREND = 0.15    # ... and the line's grade no steeper than this (a road's): the ground a road lies on
 
 
-def portal_wall(z, at_end, step):
+def portal_wall_min(cls):
+    """The least height (m) of a wall at a tunnel's mouth for a road of class cls (portal_wall, subsea._wall_at)."""
+    return PORTAL_WALL_FAST_M if PORTAL_WALL_FAST_ON and cls in DESCENT_CLASSES else PORTAL_WALL_MIN_M
+
+
+def portal_wall(z, at_end, step, cls=None):
     """A part's profile samples z (each step m apart) with the wall at one end lowered: at_end, its last sample is a
     tunnel's portal, else its first. Raw elevation at a mouth is the hill over the tube, its portal structure or a
     retaining wall: the road's own samples there stood on it, and the end held at its height raised the whole approach
     (a street's carriageway ramped 10 m up over its ground to the wall's top at Stuttgart's Heslach tunnel, the tube's
-    floor then climbing a 32 % stub to it). The wall: the portal's sample PORTAL_WALL_MIN_M or more over the line of
+    floor then climbing a 32 % stub to it). The wall: the portal's sample portal_wall_min(cls) or more over the line of
     the ground beyond PORTAL_WALL_M (PORTAL_WALL_BASE_M of it, even within PORTAL_WALL_FIT_M, no steeper than
     PORTAL_WALL_TREND): the samples nearer the portal are held no higher than that line carried on, the road graded
     through the wall from the ground before it. Otherwise z as it is (a road climbing into the hill, a mountainside's
@@ -1437,7 +1448,7 @@ def portal_wall(z, at_end, step):
     sl = float(((db - dm) * (zb - zm)).sum()) / var
     ref = zm + sl * (d - dm)
     if (abs(sl) > PORTAL_WALL_TREND or float(np.abs(zb - ref[base]).max()) > PORTAL_WALL_FIT_M
-            or q[0] - ref[0] < PORTAL_WALL_MIN_M):
+            or q[0] - ref[0] < portal_wall_min(cls)):
         return z
     q = q.copy()
     q[near] = np.minimum(q[near], ref[near])
@@ -1596,7 +1607,7 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             for at_end, n_ext in ((False, nb), (True, na)):
                 onto_deck = abut is not None and ABUT_FILL_ON and bool(abut[j][int(at_end)])
                 if portals[j][int(at_end)] and not n_ext and not onto_deck:
-                    zx = portal_wall(zx, at_end, step)
+                    zx = portal_wall(zx, at_end, step, spec.cls)
         ab = (False, False)
         if abut is not None and ABUT_FILL_ON:
             ab = (bool(abut[j][0]), bool(abut[j][1]))
