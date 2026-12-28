@@ -642,9 +642,12 @@ function M.look(g, inp)
     end
     ep.level, ep.untilT = best.level, inp.clock + M.RESCUE_WINDOW_S
     if riding[best.id] then ep.confirmed = true end
-    -- (on the approach at the deck's level: well short of the gap, or, found late, the nearest place short of it)
+    -- (on the approach, ON the solid deck at its level: well short of the gap, or, found late, the nearest place short
+    -- of it. 331: a set-back must land on the deck, not on the ground under a viaduct -- onSolidDeck, not holds, which
+    -- took the ground within SAFE_GROUND_M under the car, so a car only ~5 m up recorded a ground point and was set back
+    -- below the deck. The deck must be solid there too, deckSolidAt: never a set-back onto a piece not solid yet.)
     if best.d >= 3 and z >= best.level - M.LEVEL_M and (not ep.safe or best.d >= M.STOP_M + 3)
-      and M.holds(grid, groundAt, x, y, z) then
+      and M.onSolidDeck(grid, inp.solidAt, x, y) then
       ep.safe = { x, y, z, th }
     end
   end
@@ -697,6 +700,16 @@ function M.holds(grid, groundAt, x, y, z)
   if not grid then return false end
   local fx, fy = grid.xy(x, y)
   return (grid.at(floor(fx), floor(fy))) == 'ready'
+end
+
+-- Pure (bug 325 / 331): is (x, y) on a SOLID deck -- the road tile there in ('ready') AND its deck collider solid
+-- (solidAt(x, y) == false means present but not solid yet; nil keeps the presence-only test for tunnels/tests/old
+-- callers)? A rescue set-back point must be here, at the deck's height, never on the ground under a viaduct.
+function M.onSolidDeck(grid, solidAt, x, y)
+  if not grid then return false end
+  local fx, fy = grid.xy(x, y)
+  if (grid.at(floor(fx), floor(fy))) ~= 'ready' then return false end
+  return solidAt == nil or solidAt(x, y) ~= false
 end
 
 -- Pure: the place to set the car back to ({ x, y, z, heading }) when it went into the gap anyway, or nil.
