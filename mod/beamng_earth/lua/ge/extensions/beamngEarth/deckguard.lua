@@ -232,10 +232,12 @@ M._pointAt = pointAt
 -- Does the path drive onto span sp at its sample k (going d along it, u m along it there)? On it now (k == 1): entered
 -- at its level before (riding), or at its known level (LEVEL_M under to LEVEL_M + LEVEL_UP_M over the abutments' line;
 -- Codex review round 3: a higher road in the corridor), or, with no abutment height known, off a deck it was riding.
--- Ahead (k > 1): only at an end (END_M), only with that end's abutment height known, the path's own ground just short
--- of it at that height (a road under the bridge stays low there: Codex review round 4, a road below braked from far
--- off) and, near it, the car too. An end on another deck (a fork's branch) never ahead; on it now only coming off a deck
--- the car rides (and look scans it only when it is the one branch round the car there).
+-- Ahead (k > 1): at an abutted end with that end's height known, the path's own ground just short of it at that height
+-- (a road under the bridge stays low there: Codex review round 4, a road below braked from far off) and, near it, the
+-- car too; OR (bug 325, 2026-12-28) at an end on another deck while the car rides a deck -- the road carries on from the
+-- deck it is on onto the span that begins there, so the look follows the deck ahead for as many spans in a row as the
+-- braking distance needs. A fork's branches all pass here; the scan (atFork) then brakes for one only when a route picks
+-- it, or, with no route, when every branch in the corridor has the gap.
 entersAt = function(g, sp, k, d, u, x, y, z, groundAt, px, py)
   local fromEnd = d > 0 and u or (sp.len - u)
   if k == 1 and g.riding[sp.id] then return true end
@@ -252,7 +254,7 @@ entersAt = function(g, sp, k, d, u, x, y, z, groundAt, px, py)
       end
       return true
     end
-    if not abutted then return k == 1 and next(g.riding) ~= nil end   -- (off a deck it rides, at a fork)
+    if not abutted then return next(g.riding) ~= nil end   -- (a deck it rides carries on here: on it now, or a span ahead that begins on that deck -- several in a row; atFork sorts a fork's branches)
     if k > 1 then return false end                            -- (its height not known yet: no braking for it yet)
   elseif k > 1 then
     return false                                              -- (into its middle: it is crossed or passed under)
@@ -560,35 +562,54 @@ function M.look(g, inp)
       atFork[e.node] = (atFork[e.node] or 0) + 1
     end
   end
-  for _, e in ipairs(ins) do
+  -- the gap on one entry (nil if none): from where the path drives onto the span (its end, when that is ahead) along it
+  -- as far as the look reaches -- a car on a bridge follows the bridge (the path's arc may leave its corridor on a curved
+  -- one). #303 (Fort McHenry): a car genuinely in the tunnel's cut (inCut) scans the whole look-ahead for any missing
+  -- floor tile; before, only a car UNDER_M = 3 m below the ground did, and a car descending past the mouth fell back to
+  -- the mouth-only openAt scan (stops at MOUTH_M) and drove into the next piece's gap. Approaching cars (kin > 1) keep
+  -- the mouth / openAt entry test.
+  local function scanAt(e)
     local sp, kin, dir, uin = e.sp, e.kin, e.dir, e.uin
-    if g.released[sp.id] == nil and not (e.forkEnd and atFork[e.node] > 1) then
-      -- from where the path drives onto it (its end, when that is ahead) along it as far as the look reaches: a car on
-      -- a bridge follows the bridge (the path's arc may leave its corridor on a curved one)
-      local fromEnd = dir > 0 and uin or (sp.len - uin)
-      local a = (kin > 1 and fromEnd <= M.END_M) and (dir > 0 and 0 or sp.len) or uin
-      local rem = max(0, L - (kin - 1) * step)
-      local b = dir > 0 and min(sp.len, uin + rem) or max(0, uin - rem)
-      -- #303 (Fort McHenry): a car genuinely in the tunnel's cut (inCut) scans the whole look-ahead for any missing floor
-      -- tile. Before, only a car UNDER_M = 3 m below the ground did; a car descending past the mouth, not yet that deep,
-      -- fell back to the mouth-only openAt scan, which stops at MOUTH_M and misses the next piece -- the guard braked for
-      -- the first tile, then drove into the second one's gap. inCut (CUT_M = 0.5 m, or no ground under the car) starts the
-      -- floor scan as soon as the descent drops the car into the cut, while excluding a car on a road over the tunnel
-      -- (z ~ ground). Approaching cars (kin > 1) are unchanged: they keep the mouth / openAt entry test.
-      local laid = inp.strip and not sp.tunnel and kin > 1
-        and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx) or inp.strip and inp.strip.solid(sp.id)
-      local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, inCut and e.kin == 1, inp.solidAt) or nil
-      if sp.tunnel and inp.roughAt and not (under and e.kin == 1) then
-        local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
-        if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
-      end
-      if gap then
-        local sd = max(0, (kin - 1) * step + (gap.u - uin) * dir)
-        if not best or sd < best.d then
-          best = { d = sd, x = gap.x, y = gap.y, id = sp.id, span = sp, key = gap.key,
-            level = gap.level or (z - 0.5), at = inp.clock }
+    local fromEnd = dir > 0 and uin or (sp.len - uin)
+    local a = (kin > 1 and fromEnd <= M.END_M) and (dir > 0 and 0 or sp.len) or uin
+    local rem = max(0, L - (kin - 1) * step)
+    local b = dir > 0 and min(sp.len, uin + rem) or max(0, uin - rem)
+    local laid = inp.strip and not sp.tunnel and kin > 1
+      and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx) or inp.strip and inp.strip.solid(sp.id)
+    local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, inCut and e.kin == 1, inp.solidAt) or nil
+    if sp.tunnel and inp.roughAt and not (under and e.kin == 1) then
+      local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
+      if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
+    end
+    if not gap then return nil end
+    return { d = max(0, (kin - 1) * step + (gap.u - uin) * dir), x = gap.x, y = gap.y, id = sp.id, span = sp,
+      key = gap.key, level = gap.level or (z - 0.5), at = inp.clock }
+  end
+  -- A span entered at its own end counts on its own (bug 325: a following deck chained onto from the one the car rides is
+  -- tagged 'ahead'). A fork's branches (2+ entered from the same end on another deck) are all scanned, but with no route
+  -- the guard brakes only when EVERY branch in the corridor has the gap -- the car falls whichever way; a branch not
+  -- taken never holds it. (A route picking the branch: still to come -- the route is not yet passed to the guard.)
+  local forks = {}
+  for _, e in ipairs(ins) do
+    if g.released[e.sp.id] == nil then
+      if e.forkEnd and atFork[e.node] > 1 then
+        local f = forks[e.node]
+        if not f then f = { total = atFork[e.node], gapped = 0, best = nil }; forks[e.node] = f end
+        local gp = scanAt(e)
+        if gp then f.gapped = f.gapped + 1; if not f.best or gp.d < f.best.d then f.best = gp end end
+      else
+        local gp = scanAt(e)
+        if gp then
+          gp.rule = (e.forkEnd and e.kin > 1) and 'ahead' or 'span'
+          if not best or gp.d < best.d then best = gp end
         end
       end
+    end
+  end
+  for _, f in pairs(forks) do
+    if f.best and f.gapped >= f.total then
+      f.best.rule = 'fork'
+      if not best or f.best.d < best.d then best = f.best end
     end
   end
   -- a span let go (GIVE_UP_S) is the guard's again once the car is off it
@@ -606,7 +627,7 @@ function M.look(g, inp)
     for _, sp in ipairs(cands) do if riding[sp.id] and not sp.tunnel then rsp = sp; break end end
     if rsp then
       local bg = backstopScan(px, py, n, grid, groundAt, inp.solidAt, z, cands)
-      if bg then bg.id, bg.span, bg.at = rsp.id, rsp, inp.clock; best = bg end
+      if bg then bg.id, bg.span, bg.at, bg.rule = rsp.id, rsp, inp.clock, 'backstop'; best = bg end
     end
   end
   if best then
@@ -748,8 +769,10 @@ function M._diagActing(g, clock, m0, hold, v, h)
         .. '(tile %s) and no span of the list reached it: the span list is behind the car (%.0f m/s)',
         g.dNow or -1, tostring(dg.key), v))
     else
-      log('I', 'beamngEarth', string.format('deck guard: braking for a bridge whose road tile %s is missing (span %.0f m '
-        .. 'long, %.0f m ahead, %.0f m/s)', tostring(dg.key), dg.span and dg.span.len or -1, g.dNow or -1, v))
+      local by = dg.rule == 'ahead' and ' (a deck ahead chained onto from the one it rides)'
+        or dg.rule == 'fork' and ' (a fork: every branch in the corridor has the gap)' or ''
+      log('I', 'beamngEarth', string.format('deck guard: braking%s for a bridge whose road tile %s is missing (span %.0f m '
+        .. 'long, %.0f m ahead, %.0f m/s)', by, tostring(dg.key), dg.span and dg.span.len or -1, g.dNow or -1, v))
     end
   end
   if hold and not g.held and M._diagOk(g, 'nohold', clock) then
@@ -773,15 +796,41 @@ end
 -- the abutments' straight line, not the deck: the text claims no fall). The line from the heights the guard already
 -- cached (sp.z0, sp.z1, both ends known; read, never asked), riding and released as the look left them. The edge: at
 -- the last look RESCUE_DROP or less under the line (or over it), now more, on the same span, at most 1 s later.
+-- (bug 325) the list's spans round the car, once, when the car has just left a deck whose road carried on (an open,
+-- non-abutted end) and the guard is clear: the moment a silent fall off a deck's end begins, so the log shows whether the
+-- next deck's span was in the list at all. No engine call (reads g.spans only).
+function M._diagSpans(g, clock, pl)
+  local parts, near = {}, 0
+  for i = 1, #g.spans do
+    local sp = g.spans[i]
+    if inBox(sp.box, pl.x, pl.y, M.LOOK_MAX_M) then
+      near = near + 1
+      if #parts < 12 then
+        parts[#parts + 1] = string.format('%s[%.0f,%.0f->%.0f,%.0f len%.0f abut%d%d%s]', tostring(sp.id),
+          sp.pts[1], sp.pts[2], sp.pts[2 * sp.n - 1], sp.pts[2 * sp.n], sp.len,
+          sp.abut0 and 1 or 0, sp.abut1 and 1 or 0, sp.tunnel and ' tun' or '')
+      end
+    end
+  end
+  log('I', 'beamngEarth', string.format('deck guard: car left a deck end, guard clear; %d span(s) of the list round the '
+    .. 'car: %s', near, table.concat(parts, ' ')))
+end
+
 function M._diagLook(g, clock, pl, ctx)
   local d = g.diag
-  local was, wasRel, wasT = d.fid, d.frel, d.ft
+  local was, wasRel, wasT, rodeOpen = d.fid, d.frel, d.ft, d.rodeOpen
   d.fid = nil
-  if next(g.riding) == nil then return end
+  if next(g.riding) == nil then
+    d.rodeOpen = false
+    if rodeOpen and not g.danger and M._diagOk(g, 'leftdeck', clock) then pcall(M._diagSpans, g, clock, pl) end
+    return
+  end
   local x, y, z = pl.x, pl.y, pl.z
   local spans = g.spans
+  local open = false
   for i = 1, #spans do
     local sp = spans[i]
+    if g.riding[sp.id] and not sp.tunnel and not (sp.abut0 and sp.abut1) then open = true end
     local a, b = sp.z0, sp.z1
     if a and b and not sp.tunnel and g.riding[sp.id] and g.released[sp.id] == nil and inBox(sp.box, x, y, M.LAT_M) then
       local dist, u = nearest(sp, x, y)
@@ -804,6 +853,7 @@ function M._diagLook(g, clock, pl, ctx)
       end
     end
   end
+  d.rodeOpen = open
 end
 
 -- The car set back to place p ({ x, y, z, heading }) on the approach, at rest.
