@@ -106,6 +106,12 @@ class MessageTest(unittest.TestCase):
         self.assertEqual(s[-2:], [499.0, 0.0])
 
 
+def _deck_at(profiles, x, y):
+    """deckspans._decks_at of one point: (z, half width), (None, None) where no deck is."""
+    z, hw = (float(v[0]) for v in deckspans._decks_at(profiles, [[x, y]]))
+    return (None, None) if z != z else (z, hw)
+
+
 class DeckHeightsTest(unittest.TestCase):
     """The planned deck z + half width per span point (DECK_HEIGHTS, bug 345 / strip / 339-331)."""
 
@@ -114,12 +120,12 @@ class DeckHeightsTest(unittest.TestCase):
 
     def test_deck_at_interpolates_z_along_the_nearest_segment(self):
         p = self._prof([(0, 0), (100, 0)], [10.0, 20.0], 5.0)
-        z, hw = deckspans._deck_at([p], 50.0, 0.0)
+        z, hw = _deck_at([p], 50.0, 0.0)
         self.assertAlmostEqual(z, 15.0, places=3)
         self.assertEqual(hw, 5.0)
-        z2, _ = deckspans._deck_at([p], 50.0, 6.0)      # 6 m off: within half width 5 + side 2
+        z2, _ = _deck_at([p], 50.0, 6.0)      # 6 m off: within half width 5 + side 2
         self.assertIsNotNone(z2)
-        z3, hw3 = deckspans._deck_at([p], 50.0, 20.0)   # well off the deck
+        z3, hw3 = _deck_at([p], 50.0, 20.0)   # well off the deck
         self.assertIsNone(z3)
         self.assertIsNone(hw3)
 
@@ -420,6 +426,53 @@ class DeckFirstTest(unittest.TestCase):
                 self.assertEqual(loop.jobs[0], far, "the waited bridge first, beyond the narrowed radius")
             else:
                 self.assertNotIn(far, loop.jobs, "nothing else that far while the ground is built")
+
+
+class DecksAtTest(unittest.TestCase):
+    """Bug 368: the heights of a list's points, 4 s a list at a viaduct with each point against each deck."""
+
+    @staticmethod
+    def one(profiles, x, y):
+        """The rule, a point and a deck at a time (as it was)."""
+        best = (None, None, 1e30)
+        for xy, z, hw in profiles:
+            a, ab = xy[:-1], xy[1:] - xy[:-1]
+            t = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / np.maximum((ab * ab).sum(1), 1e-12), 0, 1)
+            d2 = (a[:, 0] + t * ab[:, 0] - x) ** 2 + (a[:, 1] + t * ab[:, 1] - y) ** 2
+            j = int(np.argmin(d2))
+            d = float(np.sqrt(d2[j]))
+            if d <= hw + deckspans.DECK_SIDE_M and d < best[2]:
+                best = (float(z[j] + t[j] * (z[j + 1] - z[j])), hw, d)
+        return best[:2]
+
+    def decks(self, n, k):
+        rng = np.random.default_rng(7)
+        out = []
+        for _ in range(n):
+            xy = np.cumsum(np.r_[rng.uniform(-500, 500, (1, 2)), rng.normal(0, 4, (k - 1, 2)) + rng.normal(0, 6, 2)], 0)
+            out.append((xy, 5.0 + np.cumsum(rng.normal(0, 0.1, k)), float(rng.uniform(3, 9))))
+        return out
+
+    def test_as_each_point_alone(self):
+        decks = self.decks(20, 90)
+        rng = np.random.default_rng(3)
+        pts = np.concatenate([xy[::7] + rng.normal(0, 5, xy[::7].shape) for xy, _z, _h in decks] + [[[9e4, 9e4]]])
+        zs, hws = deckspans._decks_at(decks, pts)
+        want = [self.one(decks, float(x), float(y)) for x, y in pts]
+        self.assertGreater(sum(z is not None for z, _h in want), 50)
+        self.assertGreater(sum(z is None for z, _h in want), 1)
+        self.assertEqual([None if z != z else z for z in zs.tolist()], [z for z, _h in want])
+        self.assertEqual([None if h != h else h for h in hws.tolist()], [h for _z, h in want])
+
+    def test_one_pass_a_list(self):
+        """However many spans: the decks are gone through once."""
+        decks = self.decks(12, 40)
+        pieces = [(f"w{i}", xy) for i, (xy, _z, _h) in enumerate(decks)]
+        calls, was = [], deckspans._decks_at
+        with mock.patch.object(deckspans, "_decks_at", lambda p, q: calls.append(len(q)) or was(p, q)):
+            spans, _abut, got = deckspans.near_chains(0.0, 0.0, pieces, 1e5, decks)
+        self.assertEqual(calls, [sum(len(s) // 2 for s in spans)])
+        self.assertEqual([len(d) for d in got], [len(s) for s in spans])
 
 
 if __name__ == "__main__":

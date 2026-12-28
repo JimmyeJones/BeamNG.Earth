@@ -210,22 +210,36 @@ def line_dist(xy, x, y):
     return float(np.min(dnp.hypot(a[:, 0] + t * ab[:, 0] - x, a[:, 1] + t * ab[:, 1] - y)))
 
 
-def _deck_at(profiles, x, y):
-    """(deck z, half width) of the published deck nearest (x, y) within its own half width (+ DECK_SIDE_M), or
-    (None, None). profiles: [(xy (k, 2), z (k,), half width)]; z interpolated along the nearest segment. Pure."""
-    bz, bhw, bd = None, None, 1e30
-    for xy, z, hw in profiles:
+DECK_PIECE = 48         # a deck's segments looked at together (_decks_at)
+
+
+def _decks_at(profiles, pts):
+    """(deck z, half width), (n,) arrays, of the published deck nearest each of the points pts (n, 2) within its own half
+    width (+ DECK_SIDE_M); NaN: none. profiles: [(xy (k, 2), z (k,), half width)]; z interpolated along the nearest
+    segment. Pure. DECK_PIECE segments at a time, in their order, for the points in their box alone: each point against
+    each deck was 200000 rounds at a viaduct, 4 s a list in the server's own process (bug 368)."""
+    pts = np.asarray(pts, np.float64).reshape(-1, 2)
+    bz, bhw, bd = np.full(len(pts), np.nan), np.full(len(pts), np.nan), np.full(len(pts), 1e30)
+    for xy, z, hw in ((xy[i:i + DECK_PIECE + 1], z[i:i + DECK_PIECE + 1], hw) for xy, z, hw in profiles
+                      for i in range(0, len(xy) - 1, DECK_PIECE)):
+        r = hw + DECK_SIDE_M
+        lo, hi = xy.min(0) - r - 0.01, xy.max(0) + r + 0.01     # (a little more: the distance below decides)
+        at = np.flatnonzero((pts[:, 0] >= lo[0]) & (pts[:, 0] <= hi[0]) & (pts[:, 1] >= lo[1]) & (pts[:, 1] <= hi[1]))
+        if not len(at):
+            continue
+        x, y = pts[at, 0][:, None], pts[at, 1][:, None]
         a, b = xy[:-1], xy[1:]
         ab = b - a
         L2 = np.maximum((ab * ab).sum(1), 1e-12)
         t = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / L2, 0.0, 1.0)
         px, py = a[:, 0] + t * ab[:, 0], a[:, 1] + t * ab[:, 1]
         d2 = dnp.sq(px - x) + dnp.sq(py - y)
-        j = int(np.argmin(d2))
-        dj = math.sqrt(float(d2[j]))
-        if dj <= hw + DECK_SIDE_M and dj < bd:
-            bz = float(z[j] + t[j] * (z[j + 1] - z[j]))
-            bhw, bd = hw, dj
+        j = np.argmin(d2, axis=1)
+        row = np.arange(len(at))
+        d = np.sqrt(d2[row, j])
+        ok = (d <= r) & (d < bd[at])
+        k, j, tj = at[ok], j[ok], t[row, j][ok]
+        bz[k], bhw[k], bd[k] = z[j] + tj * (z[j + 1] - z[j]), hw, d[ok]
     return bz, bhw
 
 
@@ -260,22 +274,20 @@ def near_chains(x, y, pieces, radius=RADIUS_M, profiles=None):
             near.append((d, len(near), xy, bits))
     near.sort(key=lambda t: (t[0], t[1]))
     spans, abut, decks = [], [], []
-    for _d, _k, xy, bits in near[:MAX_SPANS]:
-        xy = thin(xy)
+    near = [(d, k, thin(xy), bits) for d, k, xy, bits in near[:MAX_SPANS]]
+    if profiles and near:                   # (all spans' points in one pass)
+        zs, hws = _decks_at(profiles, np.concatenate([xy for _d, _k, xy, _b in near]))
+    at = 0
+    for _d, _k, xy, bits in near:
         spans.append([round(float(v), 1) for v in xy.reshape(-1)])
         abut.append(int(bits))
         dd = []
         if profiles:
-            any_z = False
-            for p in xy:
-                z, hw = _deck_at(profiles, float(p[0]), float(p[1]))
-                if z is None:
-                    dd.extend((DECK_NONE, 0.0))
-                else:
-                    dd.extend((round(z, 1), round(hw, 1)))
-                    any_z = True
-            if not any_z:
-                dd = []
+            own = slice(at, at + len(xy))
+            at += len(xy)
+            if not np.isnan(zs[own]).all():
+                for z, hw in zip(zs[own].tolist(), hws[own].tolist()):
+                    dd.extend((DECK_NONE, 0.0) if z != z else (round(z, 1), round(hw, 1)))
         decks.append(dd)
     return spans, abut, decks
 
