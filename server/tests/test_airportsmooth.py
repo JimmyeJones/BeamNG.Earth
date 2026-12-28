@@ -63,7 +63,7 @@ class SmoothTest(unittest.TestCase):
         runwaygeom.geometry = lambda rw: g
         self.addCleanup(lambda: setattr(runwaygeom, "geometry", self._geometry))
         # rolling ground: 3 m humps every 80 m on a gentle 0.5 % slope
-        self.dem = lambda la, lo: (np.asarray(la) + 27.0) * 111000.0 * 0.005 + 3.0 * np.sin(np.asarray(lo) * 111000.0 / 80.0)
+        self.dem = lambda la, lo: (np.asarray(la) + 27.0) * 111000.0 * 0.005 + 3.0 * np.sin(np.asarray(lo) * 111000.0 * math.tau / 80.0)
         self.s = asm.Surface([_Rw()], self.dem)
 
     def test_humps_smoothed_on_the_apron_side(self):
@@ -365,7 +365,9 @@ class BoundaryTest(unittest.TestCase):
         sa = airportgrade.AirportGrader(both, self.dem)
         ws = {g[0].id: sa._entry(g)[1].weight(line_la, line_lo) for g in sa._groups(line_la, line_lo)}
         # (a weight under float resolution, 1e-5 at the ramp's foot, changes no bit: such points left out)
-        part = (ws[101] > 0.0) & (ws[102] > 0.01) & (ws[102] < 0.99)
+        # (and ground at the airfield's own level: a roll's far side, over LEVEL_NONE_M off the runway, is the DEM's)
+        us = {g[0].id: sa._entry(g)[1].ground(line_la, line_lo)[1] for g in sa._groups(line_la, line_lo)}
+        part = (ws[101] > 0.0) & (ws[102] > 0.01) & (ws[102] < 0.99) & (us[101] > 0.01) & (us[102] > 0.01)
         self.assertTrue(part.any(), "(the zones overlap with 102 on its ramp)")
         zl = {k: self.z(airportgrade.AirportGrader(db, self.dem), line_la[part], line_lo[part])
               for k, db in (("both", both), ("south", boundary_world()), ("north", north))}
@@ -386,6 +388,68 @@ class BoundaryTest(unittest.TestCase):
             zs = ag._entry(g)[1].apply(la, lo, zs)
         want = runwaygeom.apply([p for g in groups for p in ag._entry(g)[0]], la, lo, zs)[0]
         np.testing.assert_array_equal(z["both"], want, "surface 101, then 102, then the plans")
+
+
+class PlateauTest(unittest.TestCase):
+    """#221: two crossing runways on a plateau whose bank (15 m down) starts 40 m past their ends, as Roanoke's: the blur
+    took the bank into the airfield, sank both runways by metres and by different amounts where they cross."""
+
+    LENGTHS = ((201, 90.0, 2000.0), (202, 30.0, 1700.0))
+
+    def setUp(self):
+        ap = fx.airport(1, "KPLT", _PS, _PW, 100)
+        rows = []
+        for rid, h, length in self.LENGTHS:
+            a = math.radians(h)
+            rows.append(fx.runway(rid, ap, *_at(-length / 2 * math.sin(a), -length / 2 * math.cos(a)), h, length))
+        self.db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+        self.ag = airportgrade.AirportGrader(self.db, self)
+        self.geoms = [runwaygeom.geometry(r) for r in sorted(self.db.runways, key=lambda r: r.id)]
+
+    @staticmethod
+    def bank(lat, lon):
+        """m the ground lies under the plateau's top there (0 on it)."""
+        n = (np.asarray(lat, np.float64) - _PS) * _K
+        e = (np.asarray(lon, np.float64) - _PW) * _K * math.cos(math.radians(_PS))
+        x = np.clip((np.hypot(e, 1.18 * n) - 1040.0) / 60.0, 0.0, 1.0)
+        return 15.0 * x * x * (3.0 - 2.0 * x)
+
+    @classmethod
+    def fn(cls, lat, lon):
+        e = (np.asarray(lon, np.float64) - _PW) * _K * math.cos(math.radians(_PS))
+        return 350.0 + 0.003 * e + 2.0 * np.cos(e / 400.0) - cls.bank(lat, lon)
+
+    def sample(self, lat, lon, zoom, progress=None):
+        return self.fn(lat, lon)
+
+    def at(self, g, s, t=0.0):
+        la, lo = g.latlon(np.asarray(s, np.float64), np.zeros(len(s)) + t)
+        return self.ag.apply(la, lo, self.fn(la, lo)), self.fn(la, lo)
+
+    def test_the_runways_lie_on_their_own_ground(self):
+        for g in self.geoms:
+            for t in (0.0, 60.0, 150.0, 300.0):
+                s = np.linspace(0.0, g.length, 201)
+                z, src = self.at(g, s, t)
+                m = self.bank(*g.latlon(s, np.zeros(201) + t)) == 0.0
+                self.assertGreater(int(m.sum()), 100)
+                self.assertLess(float(np.max(np.abs(z - src)[m])), 1.0, f"{g.key}, {t:.0f} m beside the centreline")
+
+    def test_one_surface_where_they_cross(self):
+        for g in self.geoms:
+            s = np.arange(g.length / 2 - 200.0, g.length / 2 + 200.5, 5.0)
+            z, _src = self.at(g, s)
+            self.assertLess(float(np.max(np.abs(np.diff(z)))), 0.15, f"{g.key}: no step (3 % over 5 m at most)")
+            whole = runwaygeom.apply(self.ag.plans_for(self.db.group(self.db.runways[0]))[1:], *g.latlon(s, s * 0.0),
+                                     self.fn(*g.latlon(s, s * 0.0)))[0]
+            self.assertLess(float(np.max(np.abs(z - whole)[38:43])), 0.3, "the second's own profile meets the first")
+
+    def test_the_bank_past_the_ends_stays(self):
+        for g in self.geoms:
+            z, src = self.at(g, np.array([-140.0, -110.0, g.length + 110.0, g.length + 140.0]))
+            m = src < 340.0
+            self.assertTrue(m.any())
+            self.assertLess(float(np.max(np.abs(z - src)[m])), 1.0, f"{g.key}: a street under the bank is not buried")
 
 
 if __name__ == "__main__":
