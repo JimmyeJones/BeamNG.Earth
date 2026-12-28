@@ -131,6 +131,7 @@ import v2host  # noqa: E402
 import smallorder as smallordermod  # noqa: E402
 import needfirst  # noqa: E402
 import routeplan  # noqa: E402
+import treejobs  # noqa: E402
 import memwatch as memwatchmod  # noqa: E402
 import serverlog  # noqa: E402
 import srvrestart as srvrestartmod  # noqa: E402
@@ -3049,6 +3050,9 @@ class Server:
                 return None
             n = len(got)
             got = got[i]
+            if got is treejobs.LATER:       # (its tracker asks again at once: not before it can have changed)
+                time.sleep(treejobs.AGAIN_S)
+                return None
             if time.perf_counter() - t0 > ROAD_GEO_SLOW_S:
                 log.info("trees geotile %d_%d in %.1f s (queue %.1f, %d in its job)", gx, gy,
                          time.perf_counter() - t0, waited[0] if waited else 0.0, n)
@@ -3084,7 +3088,8 @@ class Server:
         if soon is not None:                # (the small tier's road processes: the trees' bounded lane, smallorder.py)
             submit = functools.partial(soon, tag=anchor.id)
         st = Server.stale_of(self, anchor)      # (an older version's trees with its ground, where there are)
-        vfn = revisitmod.StaleJob(blockworker.veg_geo_many, st) if st else blockworker.veg_geo_many
+        many = treejobs.veg_geo_many if treejobs.ON and submit is not None else blockworker.veg_geo_many
+        vfn = revisitmod.StaleJob(many, st) if st else many
         if submit is None:                  # (a plain executor: one tile a job)
             return self.road_pool.submit(vfn, anchor.id, anchor.lat, anchor.lon, zoom,
                                          [(gx, gy)], self.out_dir, self.vfs_dir, flat), 0
@@ -3098,7 +3103,10 @@ class Server:
                     with self._veg_job_lock:            # (no more joins: the job is on its way)
                         if self._veg_jobs.get(key, (None, None))[1] is tiles:
                             del self._veg_jobs[key]
-                        return (a.id, a.lat, a.lon, zoom, list(tiles), self.out_dir, self.vfs_dir, flat), {}
+                    # (while a car drives or waits, asked as the job starts: a short one, treejobs)
+                    more = {"short": True} if many is treejobs.veg_geo_many and not st \
+                        and Server.near_first(self) is not None else {}
+                    return (a.id, a.lat, a.lon, zoom, list(tiles), self.out_dir, self.vfs_dir, flat), more
                 job = (submit(vfn, make_args), tiles)
                 if job[0].cancelled():      # (a late submit for an anchor a teleport left, smallorder: no joins)
                     return job[0], 0
