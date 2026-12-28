@@ -14,6 +14,7 @@ Pure given the map cells and elev; deterministic.
 import math
 import os
 import re
+import time
 
 import numpy as np
 import dmath
@@ -881,6 +882,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     inside = {nm for nm, (x, y) in pending.items() if abs(x - cx) <= window and abs(y - cy) <= window}
     edges = [e for e in edges if e[0] in inside and e[1] in inside]
     used = sorted({e[0] for e in edges} | {e[1] for e in edges})
+    deck_nodes = {}             # name -> [fid, x, y] of the nodes at a deck's height (refill)
     if used:
         X = np.array([pending[nm][0] for nm in used])
         Y = np.array([pending[nm][1] for nm in used])
@@ -891,15 +893,18 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
         Z = np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2], np.float64).copy()
         if decks:
             for k, nm in enumerate(used):
-                dz = _deck_z(decks, node_fid.get(nm), *deck_centres.get(nm, (X[k], Y[k])))
+                at_ = deck_centres.get(nm, (X[k], Y[k]))
+                dz = _deck_z(decks, node_fid.get(nm), *at_)
                 if dz is not None:
                     Z[k] = dz
+                    deck_nodes[nm] = [str(node_fid.get(nm)), round(float(at_[0]), 3), round(float(at_[1]), 3)]
         for floors, sources in ((tunnels, tunnel_node), (open_tunnels, open_node)):
             for k, nm in enumerate(used):
                 if nm in sources:
                     tz = _deck_z(floors, sources[nm], *deck_centres.get(nm, (X[k], Y[k])))
                     if tz is not None:
                         Z[k] = tz
+                        deck_nodes.pop(nm, None)
         radius = {}
         for e in edges:
             for nm in e[:2]:
@@ -943,8 +948,11 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             if rumble:
                 e.append(True)
     lines = [ln for ln in lines if max(abs(ln[0] - cx), abs(ln[1] - cy), abs(ln[2] - cx), abs(ln[3] - cy)) <= window]
-    return {"nodes": nodes, "edges": uniq, "signals": signals, "lines": lines,
-            "trafficProfile": _traffic_profile(frame, density_lines, cx, cy), "mph": bool(mph)}
+    out = {"nodes": nodes, "edges": uniq, "signals": signals, "lines": lines,
+           "trafficProfile": _traffic_profile(frame, density_lines, cx, cy), "mph": bool(mph)}
+    if AHEAD_ON and deck_nodes:     # (the server's own, written beside the graph: refill)
+        out["deckNodes"] = {"nodes": deck_nodes, "shifts": {k: v for k, v in shifts.items() if v}}
+    return out
 
 
 # Adaptive traffic (PR #728 / #773, ProxyFirewall202; traffic.py, docs/ADAPTIVE_TRAFFIC.md): the graph carries a
@@ -1541,18 +1549,102 @@ SHORT_IDS = True
 
 
 def write(out_dir, vfs_dir, aid, serial, graph):
-    """The graph as navgraph_<aid>_<serial>.json in the session folder (short_ids); returns its vfs path."""
-    import json
-    import os
+    """The graph as navgraph_<aid>_<serial>.json in the session folder (short_ids); returns its vfs path. Its deckNodes
+    go into a file beside it: the game does not read them."""
     name = f"navgraph_{aid}_{serial}.json"
     path = os.path.join(out_dir, name)
-    tmp = staging.tmp_for(path)
+    decks = graph.get("deckNodes")
+    graph = {k: v for k, v in graph.items() if k != "deckNodes"}
     if SHORT_IDS:
+        if decks:
+            of = short_ids({"nodes": {k: k for k in decks["nodes"]}})["nodes"]
+            decks = dict(decks, nodes={sid: decks["nodes"][nm] for sid, nm in of.items()})
         graph = short_ids(graph)
-    with open(tmp, "w") as f:
-        f.write(json.dumps(graph, separators=(",", ":")))    # the C encoder (json.dump streams in Python)
-    staging.replace(tmp, path)
+    if decks:
+        _put(_beside(path), decks)
+    _put(path, graph)
     return f"{vfs_dir}/{name}"
+
+
+def _put(path, data):
+    import json
+    tmp = staging.tmp_for(path)
+    with open(tmp, "w") as f:
+        f.write(json.dumps(data, separators=(",", ":")))    # the C encoder (json.dump streams in Python)
+    staging.replace(tmp, path)
+
+
+def _beside(path):
+    return path[:-len(".json")] + ".decks.json"
+
+
+# ---- the next graph ahead of time (bug 354): a graph centred 500 m ahead at most of where the car was when it was asked
+# for had 20 s of road left at 90 mph when it came, as long as the next one took. Now the next one lies along the car's
+# way (its GPS route, else its likely way), is made while the car is still on this one, waits on the server, and is sent
+# when the car is well inside it. BNGE_NAV_AHEAD=0: off, as before.
+AHEAD_ON = os.environ.get("BNGE_NAV_AHEAD", "1") != "0"
+WAY_STEP_M = 50.0           # m between the points of the way looked at ...
+WAY_M = 3500.0              # ... this far (past the far edge of the next graph)
+INSIDE_M = 200.0            # m inside its square the car's way lies in the next graph; sent when the car is that far in
+OVERLAP_M = 300.0           # m of the way before the end of this graph the next one holds too (so each adds ~1700 m of
+                            # road: 32 s at 120 mph for the one after it, the slower graphs' time)
+# the car about to leave its graph (Autodrive may hold it there): the next one sent as soon as it is LEAST_M in it
+LEAVE_S, LEAVE_M, LEAST_M = 10.0, 500.0, 50.0
+# the next one is made when the car leaves this one within AHEAD_S, or in AHEAD_M, else AHEAD_REST_S after this one came
+# (a car parked with a route: the road tiles round it have the processes first, and Autodrive's start finds it made)
+AHEAD_S, AHEAD_M, AHEAD_REST_S = 120.0, 600.0, 20.0
+WAY_EVERY_S = 1.0           # s between two looks at the way
+
+
+def _off(p, c):
+    return max(abs(p[0] - c[0]), abs(p[1] - c[1]))
+
+
+def next_centre(c, pts, window=WINDOW_M):
+    """(centre of the graph after the one round c, m along the way to where the car leaves that one) for the car's way
+    pts (WAY_STEP_M apart, from the car on), or None: the way does not leave it. The centre is the furthest point of
+    the way whose square holds the way, INSIDE_M from its edge, from OVERLAP_M before the exit on: an exit ramp or a
+    bend brings it nearer."""
+    out = next((i for i, p in enumerate(pts) if _off(p, c) > window), None)
+    if out is None:
+        return None
+    first, best = max(0, out - int(OVERLAP_M / WAY_STEP_M)), pts[out]
+    for j in range(out, len(pts)):
+        if any(_off(q, pts[j]) > window - INSIDE_M for q in pts[first:j]):
+            break
+        best = pts[j]
+    return best, out * WAY_STEP_M
+
+
+def refill(path, decks):
+    """The graph file at path (write's) with its deck nodes at the heights of decks ({fid: [(xy, z)]}: the bridges as
+    drawn by now), the signals' approaches at their junctions'. Returns the nodes moved. A node on none of decks keeps
+    its height."""
+    import json
+    try:
+        with open(_beside(path)) as f:
+            own = json.load(f)
+    except OSError:
+        return 0
+    decks = _Roads(decks, own["shifts"])
+    new = {nm: _deck_z(decks, fid, x, y) for nm, (fid, x, y) in own["nodes"].items() if _has_parts(decks, fid)}
+    if not new:
+        return 0
+    with open(path) as f:
+        graph = json.load(f)
+    moved = {}
+    for nm, z in new.items():
+        node = graph["nodes"].get(nm)
+        if z is not None and node is not None and round(z, 2) != node[2]:
+            moved[nm] = round(z, 2) - node[2]
+            node[2] = round(z, 2)
+    if moved:
+        for sg in graph.get("signals") or ():
+            if sg["j"] in moved:
+                for app in sg["app"]:
+                    app[3] = round(app[3] + moved[sg["j"]], 2)
+        _put(path, graph)
+    return len(moved)
 
 
 class Tracker:
@@ -1567,6 +1659,12 @@ class Tracker:
         self.serial = 0
         self.stale = 0          # builds up to this serial are of an old setting (refresh): not sent, not kept
         self.pool = None        # one thread of its own (vegetation.Tracker: not behind other trackers' builds)
+        self.ahead = None       # the next graph, made and not sent: {aid, centre, res, serial, sending}
+        self.way_at = -1e9      # when the way was last looked at (monotonic) ...
+        self.way_next = None    # ... and next_centre's answer
+        self.way_out = None     # the car past its graph's edge: the point of its way INSIDE_M inside which it is now
+        self.sent_at = -1e9     # when the last graph was sent
+        self.dropped = 0        # graphs made ahead and never sent (the car went another way)
 
     def close(self):
         if self.pool is not None:
@@ -1577,12 +1675,34 @@ class Tracker:
         player is; a build already running lands unsent."""
         self.centre = None
         self.stale = self.serial
+        self.ahead = None
 
-    def on_pose(self, conn, aid, x, y, loop, build):
-        """build(aid, x, y, serial) runs in a worker and returns (vfs path, nodes, edges) or None."""
+    def on_pose(self, conn, aid, x, y, loop, build, car=None, speed=0.0, way=None, refresh=None, now=None):
+        """build(aid, x, y, serial) runs in a worker and returns (vfs path, nodes, edges) or None. car: where it is
+        ((x, y): the centre wanted now); way() -> the points of its way, WAY_STEP_M apart (next_centre), None: no graph
+        made ahead; refresh(aid, path) in the worker before one made ahead is sent."""
+        now = time.monotonic() if now is None else now
+        if self.ahead is not None and self._hand_over(conn, aid, car, speed, way, refresh, loop, now):
+            return
         if self.building:
             return
-        if aid == self.aid and self.centre is not None and \
+        ahead = False
+        if way is not None and car is not None and aid == self.aid and self.centre is not None:
+            past = _off(car, self.centre) >= WINDOW_M
+            if now - self.way_at >= WAY_EVERY_S:
+                pts = way()
+                self.way_at, self.way_next = now, None if past else next_centre(self.centre, pts)
+                self.way_out = next((p for p in reversed(pts) if _off(p, pts[0]) <= WINDOW_M - INSIDE_M), None)
+            if past and self.way_out is not None:
+                x, y = self.way_out     # (it drives on while this one is made: as far ahead as it still is inside)
+            elif self.way_next is not None and not past:
+                c, left = self.way_next
+                if left > AHEAD_M and left > AHEAD_S * speed and now - self.sent_at < AHEAD_REST_S:
+                    if _off((x, y), self.centre) < self.rebuild_m:
+                        return
+                else:
+                    (x, y), ahead = c, True
+        if not ahead and aid == self.aid and self.centre is not None and \
                 max(abs(x - self.centre[0]), abs(y - self.centre[1])) < self.rebuild_m:
             return
         self.building = True
@@ -1592,9 +1712,45 @@ class Tracker:
             from runtimeprofiler import ThreadPoolExecutor
             self.pool = ThreadPoolExecutor(1, thread_name_prefix="navgraph")
         fut = loop.run_in_executor(self.pool, build, aid, x, y, serial)
-        fut.add_done_callback(lambda f: self._built(conn, aid, (x, y), serial, f))
+        fut.add_done_callback(lambda f: self._built(conn, aid, (x, y), serial, f, ahead))
 
-    def _built(self, conn, aid, centre, serial, fut):
+    def _hand_over(self, conn, aid, car, speed, way, refresh, loop, now):
+        """The graph made ahead: sent when the car is INSIDE_M inside it, or LEAST_M and about to leave its own;
+        dropped when its way leads elsewhere. True while there is one."""
+        a = self.ahead
+        if a["sending"]:
+            return True
+        if a["aid"] != aid or aid != self.aid or self.centre is None or car is None:
+            self.ahead = None
+            self.dropped += 1
+            return False
+        inside, left = WINDOW_M - _off(car, a["centre"]), WINDOW_M - _off(car, self.centre)
+        if inside >= INSIDE_M or (inside >= LEAST_M and left <= max(LEAVE_M, LEAVE_S * speed)):
+            a["sending"] = True
+            fut = loop.run_in_executor(self.pool, refresh or (lambda *_a: None), aid, a["res"][0])
+            fut.add_done_callback(lambda f: self._send_ahead(conn, a, f))
+            return True
+        if now - self.way_at >= WAY_EVERY_S:
+            self.way_at = now
+            pts = way() if way is not None else []
+            if (pts and not any(_off(p, a["centre"]) <= WINDOW_M - INSIDE_M for p in pts)) or (left <= 0 and not pts):
+                self.ahead, self.way_at = None, -1e9        # (the way looked at again at once)
+                self.dropped += 1
+                return False
+        return True
+
+    def _send_ahead(self, conn, a, fut):
+        import logging
+        if fut.cancelled():
+            return
+        if fut.exception() is not None:     # (sent with the heights it has)
+            logging.getLogger("earthd.navgraph").debug("navgraph heights: %s", fut.exception())
+        if self.ahead is not a:             # (a setting changed meanwhile: refresh)
+            return
+        self.ahead, self.way_at = None, -1e9
+        self._send(conn, a["aid"], a["centre"], a["serial"], a["res"])
+
+    def _built(self, conn, aid, centre, serial, fut, ahead=False):
         self.building = False
         try:
             res = fut.result()
@@ -1607,7 +1763,13 @@ class Tracker:
         if serial <= self.stale:    # (the old setting's: the next pose builds again)
             self.aid = aid
             return
-        self.aid, self.centre = aid, centre
+        if ahead and aid == self.aid:
+            self.ahead = {"aid": aid, "centre": centre, "res": res, "serial": serial, "sending": False}
+            return
+        self._send(conn, aid, centre, serial, res)
+
+    def _send(self, conn, aid, centre, serial, res):
+        self.aid, self.centre, self.way_at, self.sent_at = aid, centre, -1e9, time.monotonic()
         path, n, m = res
         conn.send({"type": "navgraph", "anchorId": aid, "path": path, "cx": round(centre[0], 1),
                    "cy": round(centre[1], 1), "nodes": n, "edges": m, "serial": serial})

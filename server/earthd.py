@@ -778,6 +778,7 @@ NAV_ASK_S = 0.5             # s between two looks whether a waiting graph job ha
 NAV_TAKES_S, NAV_QUEUE_S = 20.0, 15.0
 NAV_TOOK_KEPT = 3           # graphs whose time says what the next will take (their median)
 NAV_FIRST_M = 200.0
+NAV_FILES_KEPT = 4          # an anchor's newest graph files kept: the car's, the next one waiting, ones made for another way
 LAG_STALL_S = 2.0                     # s: a stall this long is logged without -v (its stack, then its length)
 LAG_DUMP_S = 300.0                    # s: at most one every-thread stack dump per this long (a stall's)
 # The event loop's thread a step above the server's other threads (budget.raise_thread, Windows): a block built 17 s
@@ -1035,6 +1036,15 @@ def nav_need_s(took):
     longer), NAV_TAKES_S at least, and NAV_QUEUE_S."""
     t = sorted(tuple(took))
     return max(NAV_TAKES_S, t[len(t) // 2] if t else 0.0) + NAV_QUEUE_S
+
+
+def nav_kept(path, serial):
+    """Is the graph file at path (navgraph_<aid>_<serial>.json, .decks.json) one of the NAV_FILES_KEPT newest of its
+    anchor, up to serial?"""
+    try:
+        return int(os.path.basename(path).split(".")[0].rsplit("_", 1)[1]) > int(serial) - NAV_FILES_KEPT
+    except (IndexError, ValueError):
+        return False
 
 
 def seat_retry_s(n):
@@ -3376,9 +3386,8 @@ class Server:
                 took.append(time.monotonic() - began)
             log.debug("navgraph %d of anchor %d: %d nodes in %.2f s (queue + build)", serial, aid, n_nodes,
                      time.perf_counter() - t0)
-            keep = os.path.join(self.out_dir, os.path.basename(path))
             for old in glob.glob(os.path.join(self.out_dir, f"navgraph_{aid}_*.json")):    # one file at a time
-                if old != keep:
+                if not nav_kept(old, serial):
                     try:
                         os.remove(old)
                     except OSError:
@@ -3386,6 +3395,22 @@ class Server:
             return path, n_nodes, n_edges
         # (in a build scope of its own, as blockworker.navgraph)
         return revisitmod.scoped_call(Server._build_navgraph_here, self, anchor, aid, x, y, serial)[0]
+
+    def refill_navgraph(self, aid, path):
+        """The graph at vfs path, made ahead, with its bridges at the heights the road tiles have drawn them at since
+        (navgraph.refill). A worker thread."""
+        import navdecks
+        anchor = self.anchors.get(aid)
+        if anchor is None:
+            return 0
+        t0 = time.perf_counter()
+        decks = {}
+        for pid, xy, z, _half in navdecks.drawn(anchor.frame, (-math.inf, -math.inf, math.inf, math.inf)):
+            decks.setdefault(pid.rsplit(".", 1)[0], []).append((xy, z))
+        n = navgraphmod.refill(os.path.join(self.out_dir, os.path.basename(path)), decks) if decks else 0
+        log.info("navgraph %s: sent ahead, %d nodes at newer bridge heights, %.0f ms", os.path.basename(path), n,
+                 (time.perf_counter() - t0) * 1000.0)
+        return n
 
     def _build_navgraph_here(self, anchor, aid, x, y, serial):
         """build_navgraph in this process (no road processes)."""
@@ -14531,7 +14556,21 @@ class Connection:
                 build = functools.partial(build, first=True)
             elif self.nav.aid == aid:
                 build = functools.partial(build, first=lambda: self.nav_first(aid))
-            self.nav.on_pose(self, aid, cx, cy, asyncio.get_running_loop(), build)
+            self.nav.on_pose(self, aid, cx, cy, asyncio.get_running_loop(), build, car=self.focus,
+                             speed=math.hypot(vx, vy), way=functools.partial(self.nav_way, aid)
+                             if navgraphmod.AHEAD_ON else None, refresh=self.s.refill_navgraph)
+
+    def nav_way(self, aid):
+        """The points of the car's way for its next AI graph (navgraph.next_centre): along its GPS route (standing too),
+        else its likely way."""
+        x, y = self.focus
+        far, step = navgraphmod.WAY_M, navgraphmod.WAY_STEP_M
+        route = self.route_xy(aid)
+        pts = routeplan.along(route, x, y, far=far, step=step) if route is not None else []
+        if pts:
+            return pts
+        way = routeplan.way(x, y, *getattr(self, "vel", (0.0, 0.0)), self.reach_tree(aid))
+        return routeplan.along(way, x, y, far=far, step=step, near=routeplan.STEP_M) if len(way) > 1 else []
 
     def nav_first(self, aid):
         """Is the car about to run out of its AI graph (sooner than the next takes, nav_need_s, or within NAV_FIRST_M)?

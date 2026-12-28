@@ -118,6 +118,8 @@ NO_OUTPUT = {
     "BNGE_DECK_HEIGHTS": "deckspans.DECK_HEIGHTS: planned deck z + half width added to the live deck_spans message to "
                          "the mod (read from the already-published BridgeProfiles, 341); no road plan, cell fact, tile, "
                          "paint or elevation byte",
+    "BNGE_NAV_AHEAD": "navgraph.AHEAD_ON: the AI road graph made ahead along the car's way; no plan, tile, paint or "
+                      "elevation byte",
     "BNGE_SHORT_CLIMB": "tq408's opt-in short-retry climb (roads.SHORT_CLIMB): when a short road tile is built again, "
                         "never what a build makes or sends",
 }
@@ -306,6 +308,7 @@ ENV_INVENTORY = {
     "BNGE_SHED_PROBE": (ROUTE, "blockworker/earthd (set by no start): per-structure bytes and a second gc.collect+heap-compact logged right after each shed (bug 144 memory diagnostic); records only, nothing made, kept or keyed reads it"),
     "BNGE_ROAD_SLOTS": (ROUTE, "earthd: the road pool as n 1-process pools or one n-process executor (same jobs)"),
     "BNGE_BRIDGE_LANE": (ROUTE, "deckspans.LANE_ON (set by no start): earthd Connection.bridge_lane's pose deckWait (deck_first rank) and warm_roads' first= order of the same cells; no job argument or key reads it (argued, not proven, for block bytes)"),
+    "BNGE_NAV_AHEAD": (ROUTE, "navgraph.AHEAD_ON (set by no start): when the AI road graph is made and round which centre, and its deck nodes read again from the drawn decks before it is sent; the graph is kept in no cache and no terrain block, tile, plan or key reads it"),
     "BNGE_DECK_HEIGHTS": (ROUTE, "deckspans.DECK_HEIGHTS (set by no start): the live deck_spans message to the mod also carries each span's planned deck z + half width, read from the already-published BridgeProfiles (341, ChainView.parts_published, never a re-solve); no terrain block, tile, plan or key reads it"),
     "BNGE_JOBTRACE": (ROUTE, "jobtrace.py (tq384 stage 0, set by no start): the opt-in job trace's directory; records only, no job argument, order or output reads it; stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_JOBTRACE_RUN": (ROUTE, "jobtrace.py: the trace's run id, made by its first process and inherited by its workers; records only"),
@@ -459,7 +462,7 @@ IGNORED_UNREAD = {
 # Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once). The server start sets
 # only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), and BNGE_DEM_LEDGER_KEY in a tokened
 # session, whose keys are the start's own anyway; none of the others.
-NEW_ROUTE = frozenset({"BNGE_START_WORKERS", "BNGE_WARM_SPARE", "BNGE_LAG_LOG_MS", "BNGE_STANDIN_AHEAD", "BNGE_BLOCK_RAISE", "BNGE_SEG_HITS_MEMO", "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_DECK_HEIGHTS", "BNGE_JOBTRACE",
+NEW_ROUTE = frozenset({"BNGE_START_WORKERS", "BNGE_WARM_SPARE", "BNGE_LAG_LOG_MS", "BNGE_STANDIN_AHEAD", "BNGE_BLOCK_RAISE", "BNGE_SEG_HITS_MEMO", "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_DECK_HEIGHTS", "BNGE_NAV_AHEAD", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
                        "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS", "BNGE_NEED_FIRST", "BNGE_SHED_PROBE",
