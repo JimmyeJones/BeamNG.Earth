@@ -82,6 +82,14 @@ M.WAIT_MS = 2.0             -- m/s: slower near the line is waiting (pose.deckWa
 M.MAX_DT = 0.1
 M.DIAG = true              -- the diagnostic log lines (M._diag*: they never change what the guard does)
 M.LOG_GAP_S = 5             -- s at least between two diagnostic lines of one kind
+-- Backstop (bug 325, 2026-12-28): a car riding a deck fell off the end because the gap ahead was on a span the look does
+-- not reach -- the next deck's tile missing where its span begins on another deck (not abutted: entersAt line 247 only
+-- looks at it once the car is on it), past a fork, or the span list late/stale under a server backlog. When no span gap
+-- is found but the car rides a deck, the guard scans its own path (the car's heading and turn, so it follows the branch
+-- the car takes) for the first missing tile over a drop: the last line, never the only one. Off: M.BACKSTOP = false.
+M.BACKSTOP = true
+M.DECK_CLEAR_M = 2.0        -- m the car must be over the block's ground to count as on a deck (not a ground road / under a
+                            -- bridge): the backstop acts only then
 
 local sqrt, min, max, abs, floor = math.sqrt, math.min, math.max, math.abs, math.floor
 local cos, sin, atan2, pi = math.cos, math.sin, math.atan2 or math.atan, math.pi
@@ -363,6 +371,51 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
   return nil
 end
 
+-- Backstop scan (bug 325). The path arc (px, py; the car's heading and turn rate, so it follows the branch the car takes)
+-- is walked along the span the car rides until it leaves every span of the list. The road really goes on past that edge
+-- only where the span it left ends NOT abutted (its deck carries on in the air onto another deck); where the span lands
+-- abutted on the ground, or the arc leaves it by its side (the car steered off a deck on purpose), the road has ended and
+-- the backstop keeps out. Past a non-abutted end it brakes for the first tile that is missing -- or present but its deck
+-- collider not solid yet (solidAt) -- over a drop (the block's ground DROP_M or more under the deck), as long as no span
+-- of the list has reached that point first (a fork, a next deck in the list: the span machinery and its fork rule own
+-- those; the backstop is the last line, not the only one). { d, x, y, key, level } or nil.
+local function backstopScan(px, py, n, grid, groundAt, solidAt, z, cands)
+  local level = z - 0.5
+  -- walk to the first point no span reaches; remember the span the arc was on just before (the one it left)
+  local leftK, leftSp = nil, nil
+  for k = 1, n do
+    local onSp = nil
+    for _, sp in ipairs(cands) do
+      if (nearest(sp, px[k], py[k])) <= M.LAT_M then onSp = sp; break end
+    end
+    if onSp then leftSp = onSp else leftK = k; break end
+  end
+  if not leftK or not leftSp then return nil end       -- never left a span (or left with none behind): nothing to add
+  -- the span was left at an end (not its side) and that end is not abutted: only then does the road carry on in the air
+  local _, bu = nearest(leftSp, px[leftK], py[leftK])
+  local atStart = bu <= M.END_M
+  local atFar = bu >= leftSp.len - M.END_M
+  if not atStart and not atFar then return nil end     -- left by the side: the car steered off a deck
+  if (atStart and leftSp.abut0) or (atFar and leftSp.abut1) then return nil end   -- landed abutted on the ground
+  -- past that non-abutted end: the first missing / not-solid tile over a drop, while still no span reaches it
+  for k = leftK, n do
+    local qx, qy = px[k], py[k]
+    for _, sp in ipairs(cands) do
+      if (nearest(sp, qx, qy)) <= M.LAT_M then return nil end   -- a span of the list carries the road on: it owns it
+    end
+    local fx, fy = grid.xy(qx, qy)
+    local st, key = grid.at(floor(fx), floor(fy))
+    local miss = st == 'missing' or (solidAt ~= nil and st == 'ready' and solidAt(qx, qy) == false)
+    if miss then
+      local gz = groundAt(qx, qy)
+      if gz ~= nil and gz < level - M.DROP_M then
+        return { d = (k - 1) * M.STEP_M, x = qx, y = qy, key = key, level = level, backstop = true }
+      end
+    end
+  end
+  return nil
+end
+
 -- Where a provisional block's ground stands across the way into tunnel sp entered at along-span m a (dir): its first
 -- point WALL_M over the ground of the WALL_RUN steps before it. As scanSpan's.
 local function shutMouth(sp, dir, a, b, groundAt, roughAt)
@@ -543,6 +596,19 @@ function M.look(g, inp)
     if not onPath[id] then g.released[id] = nil end
   end
   g.riding = riding
+  -- backstop (bug 325): no span gap found, but the car rides a deck and its own path runs onto a missing tile over a drop
+  -- that the look did not reach as a span (the next deck's span begins on another deck and is only looked at once the car
+  -- is on it, is past a fork, or came late/stale). Only on a deck (ground well under the car, no tunnel), so a ground
+  -- road, a road under a bridge and a car in a tunnel's cut are left alone; the drop test keeps a road going on at grade
+  -- from counting, and a ready tile reads 'ready', so a normal drive over a loaded bridge is never braked for.
+  if not best and M.BACKSTOP and not under and not inCut and gcar ~= nil and z > gcar + M.DECK_CLEAR_M then
+    local rsp = nil
+    for _, sp in ipairs(cands) do if riding[sp.id] and not sp.tunnel then rsp = sp; break end end
+    if rsp then
+      local bg = backstopScan(px, py, n, grid, groundAt, inp.solidAt, z, cands)
+      if bg then bg.id, bg.span, bg.at = rsp.id, rsp, inp.clock; best = bg end
+    end
+  end
   if best then
     local old = g.danger
     if old and old.id == best.id then best.since = old.since or old.at else best.since = inp.clock end
@@ -677,8 +743,14 @@ end
 function M._diagActing(g, clock, m0, hold, v, h)
   local dg = g.danger
   if m0 ~= 'slow' and m0 ~= 'wait' and m0 ~= 'hold' and M._diagOk(g, 'brake', clock) then
-    log('I', 'beamngEarth', string.format('deck guard: braking for a bridge whose road tile %s is missing (span %.0f m '
-      .. 'long, %.0f m ahead, %.0f m/s)', tostring(dg.key), dg.span and dg.span.len or -1, g.dNow or -1, v))
+    if dg.backstop then
+      log('I', 'beamngEarth', string.format('deck guard: backstop braking -- on a deck, the drawn road ends %.0f m ahead '
+        .. '(tile %s) and no span of the list reached it: the span list is behind the car (%.0f m/s)',
+        g.dNow or -1, tostring(dg.key), v))
+    else
+      log('I', 'beamngEarth', string.format('deck guard: braking for a bridge whose road tile %s is missing (span %.0f m '
+        .. 'long, %.0f m ahead, %.0f m/s)', tostring(dg.key), dg.span and dg.span.len or -1, g.dNow or -1, v))
+    end
   end
   if hold and not g.held and M._diagOk(g, 'nohold', clock) then
     local why = not h and 'no pause control'
