@@ -164,17 +164,22 @@ function M.line(sp, groundAt, outside, grid)
   if abs(zb - za) > M.MAX_GRADE * sp.len and not (elevA or elevB) then return nil, 'its ends too far apart in height' end
   local pts = {}
   local function add(x, y, z) pts[#pts + 1] = x; pts[#pts + 1] = y; pts[#pts + 1] = z end
+  -- The edge the strip meets its ramp at: the deck height where published (dza/dzb), so the span's end sits at the deck
+  -- and the ramp carries the car between the deck and the ground with no step at the seam. Without heights it is the
+  -- ground, exactly as before. (An elevated end skips the cap and ramp entirely -- it meets no ground near it.)
+  local edgeA = (dza and (dza - M.LIP_M)) or (ga - M.LIP_M)
+  local edgeB = (dzb and (dzb - M.LIP_M)) or (gb - M.LIP_M)
   if not elevA then
     -- (the near end carries on first, from the ground further out inward to the edge: rampOut runs outward, so reversed)
-    local nr = M.rampOut(sp, true, ga - M.LIP_M, groundAt, outside, grid)
+    local nr = M.rampOut(sp, true, edgeA, groundAt, outside, grid)
     for k = floor(#nr / 3), 1, -1 do add(nr[3 * k - 2], nr[3 * k - 1], nr[3 * k]) end
-    add(ax, ay, ga - M.LIP_M)
+    add(ax, ay, edgeA)
   end
   for k = 1, n do add(p[2 * k - 1], p[2 * k], deckZAt(sp, sp.cum[k]) or (za + (zb - za) * sp.cum[k] / sp.len)) end
   if not elevB then
-    add(bx, by, gb - M.LIP_M)
+    add(bx, by, edgeB)
     -- (the far end carries on, following the ground down to it: bug 330)
-    local fr = M.rampOut(sp, false, gb - M.LIP_M, groundAt, outside, grid)
+    local fr = M.rampOut(sp, false, edgeB, groundAt, outside, grid)
     for k = 1, floor(#fr / 3) do add(fr[3 * k - 2], fr[3 * k - 1], fr[3 * k]) end
   end
   return pts, za, zb

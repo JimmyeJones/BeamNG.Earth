@@ -56,6 +56,15 @@ do
   T.check(pts[3] == 10 and pts[#pts] == 40, 'it rises with the deck, 10 to 40')
 end
 
+-- The start-step fix (lead's drive data, r3/r4): a raised-but-not-elevated deck ramps from the ground up to the deck,
+-- so there is no step where the car drives onto the strip (before, the strip capped at the ground then jumped to the deck).
+do
+  local pts = S.line(decked(3.5), ground, out, nil)        -- deck 3.5, ground 2: raised 1.5 m (< ELEV_M), kept its caps
+  local maxJump = 0
+  for k = 2, #pts / 3 do maxJump = math.max(maxJump, math.abs(pts[3 * k] - pts[3 * (k - 1)])) end
+  T.check(maxJump <= 0.3, 'no step onto the strip: consecutive heights change <= 0.3 m (a smooth ramp, not a jump)')
+end
+
 -- No server heights: the strip is the old ground-to-ground chord (here flat at the ground, 2), unchanged.
 do
   local sp = G._makeSpan({ 0, 0, 40, 0, 80, 0, 120, 0 }, 3)
