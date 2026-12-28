@@ -31,7 +31,8 @@ M.MIN_LEN_M = 4
 M.MAX_LEN_M = 600
 M.MAX_GRADE = 0.12          -- the line steeper than this: an end's ground is no road's
 M.AHEAD_M = 20              -- m before the span's end the car must still be
-M.MIN_MS = 3                -- m/s: slower (or parked) the guard alone
+M.SLOW_MS = 3               -- m/s: slower, or stood still by the guard before the gap (I-95, 2026-12-28: the next block's
+M.SLOW_AHEAD_M = 9          -- ground came once the car stood), this near is enough (the strip begins OUT_M[1] before the end)
 M.OUT_M = { 6, 16 }         -- m before an end: its road's height and slope are read there, where the block's dip has not
 M.END_RISE_M = 1.0          -- begun yet; the end is taken this much over its own ground at most
 M.LIP_M = 0.02              -- m the strip's first edge lies under the ground it starts on
@@ -230,15 +231,29 @@ function M.solid(id)
   return s ~= nil and M.engine.reloads() > s.reloads
 end
 
+-- (why a late bridge got no strip: said once a reason and bridge)
+local function refused(sp, ahead, v, why)
+  sp.stripNo = sp.stripNo or {}
+  if not sp.stripNo[why] then
+    sp.stripNo[why] = true
+    M.engine.log(string.format('deck strip: none over a bridge %.0f m long, %.0f m ahead at %.0f m/s: %s', sp.len, ahead, v, why))
+  end
+  return false
+end
+
 -- The guard's look: the car's path drives onto span sp ahead m from here at v m/s. Lays the strip if one is wanted there.
 -- h = { groundAt, grid, outside, pointAt, cellsAlong, key }. Returns whether a solid one lies there.
 function M.want(sp, ahead, v, h)
   if not M.ON then return false end
   if find(sp.id) then return M.solid(sp.id) end
-  if ahead < M.AHEAD_M or v < M.MIN_MS or #M.list >= M.MAX or sp.stripFailed then return false end
-  if M.tiles(sp, h.grid, h.cellsAlong) ~= 'missing' then return false end
+  if sp.stripFailed then return false end
+  if ahead < (v < M.SLOW_MS and M.SLOW_AHEAD_M or M.AHEAD_M) then return refused(sp, ahead, v, 'too near') end
+  if #M.list >= M.MAX then return refused(sp, ahead, v, 'enough strips already') end
+  local tiles = M.tiles(sp, h.grid, h.cellsAlong)
+  if tiles == 'ready' then return false end
+  if tiles ~= 'missing' then return refused(sp, ahead, v, 'part of its road is there') end
   local pts, za, zb = M.line(sp, h.groundAt, h.outside)
-  if not pts then return false end
+  if not pts then return refused(sp, ahead, v, za) end
   local dip = M.dip(sp, za, zb, h.groundAt, h.pointAt)
   if dip < M.DIP_M then return false end
   local fx, fy = h.grid.xy(sp.pts[1], sp.pts[2])
