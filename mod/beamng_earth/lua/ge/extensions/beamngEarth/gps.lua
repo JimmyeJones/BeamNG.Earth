@@ -881,10 +881,14 @@ function M.onAiSignalWait(id, waiting)
   end
 end
 
-local function holdAutodrive(veh)
+local function holdAutodrive(veh, reason)
   if not autoBlocked then
     blockedAt = os.clock()
     veh:queueLuaCommand('if beamngEarth_autodrive then (beamngEarth_autodrive.hold or beamngEarth_autodrive.stop)() else ai.setMode("stop") end')
+    -- bug 200: why the autodrive braked to a stop was silent (S4-11: a stop in the middle of a junction, the cause only
+    -- guessed from chat). Say it once when the hold begins (autoBlocked gates it), so a stop that should not happen can
+    -- be told from a legitimate wait (the graph loading, the world server away) in the log.
+    if log then log('I', 'beamngEarth', 'autodrive: holding the car - ' .. (reason or 'reason not given')) end
   end
   autoBlocked, autoForce, routedTo = true, true, nil
 end
@@ -1049,7 +1053,7 @@ local function driveArrowsPath(gm, nodes, target)
     end
     if now - pathWait >= M.GRAPH_WAIT_S then
       M.graphWaitsTimedOut = (M.graphWaitsTimedOut or 0) + 1
-      holdAutodrive(veh)
+      holdAutodrive(veh, 'the road graph has not loaded in time')
       pathWait = now
       veh:queueLuaCommand('mapmgr.requestMap()')
     end
@@ -1094,14 +1098,16 @@ local function driveArrowsPath(gm, nodes, target)
     M.pathCuts = (M.pathCuts or 0) + 1
   end
   ids = joined
-  if not ids or #ids == 0 then holdAutodrive(veh); return end
+  if not ids or #ids == 0 then holdAutodrive(veh, 'no drivable path from the server'); return end
   if #ids == 1 and ids[1] == autoFinished then
     local n = nodes[ids[1]]
     local dx, dy, dz = p.x - n.pos.x, p.y - n.pos.y, p.z - (n.pos.z or p.z)
     local reach = math.max(8, n.radius or 0)
     -- A late completion may follow an extension to a still-distant endpoint. Only hold at the reached one;
     -- a replacement map alone does not make that endpoint a usable continuation.
-    if dx * dx + dy * dy + dz * dz <= reach * reach then holdAutodrive(veh); return end
+    if dx * dx + dy * dy + dz * dz <= reach * reach then
+      holdAutodrive(veh, 'at the loaded end of the path, waiting for the rest of the route'); return
+    end
   end
   veh:queueLuaCommand(M.aiCommand(ids))
   M.trace('path', ids, nodes, p)
@@ -1168,7 +1174,7 @@ function M.afterGraph(keep, newNodes, moved)
   if #ids == keep.full and #ids == #keep.ids then
     M.graphUntouched = (M.graphUntouched or 0) + 1
   else
-    holdAutodrive(veh)
+    holdAutodrive(veh, 'the road graph is reloading')
     M.graphKeeps = (M.graphKeeps or 0) + 1
   end
   autoSerial, routedTo, lastCheck = nil, nil, -math.huge
@@ -1244,7 +1250,8 @@ local function setArrows(key, target, tail, nodes, projections)
     if not b then
       -- (no road this way under the car: one that only goes the other way? The player must turn round, and is told so)
       wrongWay = hl > 0.1 and M.edgeUnder(nodes, p.x, p.y, -d.x / hl, -d.y / hl, p.z) ~= nil
-      if veh then holdAutodrive(veh) end
+      if veh then holdAutodrive(veh, wrongWay and 'no road the route\'s way under the car (a turn-round is needed)'
+        or 'no road under the car on the route') end
       return
     end
     -- Pin the planner to the forward junction before the distant route waypoints. Otherwise it can choose a
@@ -1481,7 +1488,7 @@ local function autoKeep(nodes, now)
   local ready = c and (c.autodriveReady or c.serverHealthy)
   local healthy = not ready or ready()
   if not healthy then
-    if not paused then holdAutodrive(veh) end
+    if not paused then holdAutodrive(veh, 'the world server is away (no new ground or roads)') end
     paused, stillSince = true, nil
     progRemaining, progAt, stuckTries = nil, nil, 0 -- waiting for the world is not failed driving
     return
@@ -1813,7 +1820,11 @@ local function step(anchor, player)
       else besideSince = nil end
       if not tg then
         local veh = playerVeh()
-        if veh then holdAutodrive(veh) end
+        -- bug 200 (S4-11): the car braked to a stop in the middle of a junction with no reason in the log. This is the
+        -- silent case - no target ahead on the loaded graph, so often a fork/junction or the next road not loaded yet.
+        if veh then holdAutodrive(veh, string.format(
+          'no route ahead on the loaded graph (a junction or fork, or the next road not loaded; off %.0f m, %.0f m to go)',
+          off or -1, (info and info.remaining) or -1)) end
         heldSince = (speed < 1 and physicsRunning and not paused) and (heldSince or now) or nil
         if heldSince and M.heldReroute(now - heldSince, off, now - lastRequest, pendingId) then
           heldSince = nil
