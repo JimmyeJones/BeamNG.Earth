@@ -84,6 +84,23 @@ s = decide(NS, world(function() return 12 end), 3.6, 0, 12, 0, true)
 T.check(s == nil, 'the road 12 m under it is not its road')
 T.check(decide(NS, world(flat, rail), -3.7, 0, 0, 180, true, function(x) return math.abs(x) < 4 end) == nil, 'never into water')
 
+-- bug 308 (S4-17): /goto Mount Everest set the car on the steep, snowy summit and it slid off at 83 km/h (in neutral,
+-- the parking brake on) and wrecked 1 km away. Too steep to hold and no road to move to: now set on the nearest spot it
+-- can stand on, not left to slide. A ramp (slope 0.5 > STEEP) through the origin, flat ground 4 m out to each side.
+local ramp = function(x)
+  if x <= -4 then return 2 end
+  if x >= 4 then return -2 end
+  return -0.5 * x
+end
+T.check(not C.free(world(ramp), 0, 0, 1.5, 1, 0, HW, HL), 'the steep summit spot is not one to stand on')
+s = decide({}, world(ramp), 0, 0, 0, 90, true)
+T.check(s ~= nil, 'too steep with no road near: moved, not left to slide off')
+T.check(s and C.free(world(ramp), s.x, s.y, s.z + 1.5, s.dx, s.dy, HW, HL), '... onto a spot the car can stand on')
+T.check(s and s.x >= 4 - HL, '... on the flat ground off the ramp')
+-- a car the player parked on a slope is left where it is; a fresh teleport onto flat ground is left too
+T.check(decide({}, world(ramp), 0, 0, 0, 90, false) == nil, 'a car parked on a slope is left alone')
+T.check(decide({}, world(flat), 0, 0, 0, 90, true) == nil, 'a fresh teleport onto flat ground, no road: left')
+
 -- another place: a diagonal, sloping road with a wall along its right edge (heading 45, 6 % up)
 local slope = function(x, y) return 0.06 * (x + y) / math.sqrt(2) end
 local k = 100 / math.sqrt(2)

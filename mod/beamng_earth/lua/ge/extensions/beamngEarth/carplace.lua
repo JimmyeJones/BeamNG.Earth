@@ -88,6 +88,25 @@ function M.free(ray, x, y, from, dx, dy, hw, hl)
   return true, z0
 end
 
+-- Pure: the nearest spot to (x, y) a car of half size hw, hl facing (dx, dy) can stand on (M.free), searched outward
+-- nearest first; nil if none within STAND_M. For a teleport onto ground too steep to hold with no road to move to
+-- (bug 308, S4-17: /goto Mount Everest set the car on the steep, snowy summit and it slid off at 83 km/h though it was
+-- in neutral with the parking brake on, and wrecked 1 km away; at Mount Thor and in Dubai the car stood still).
+M.STAND_M = 24          -- m a too-steep teleport spot looks out for level ground
+M.STAND_STEP_M = 4      -- m between the rings it looks on
+function M.levelSpot(ray, x, y, from, dx, dy, hw, hl)
+  for r = M.STAND_STEP_M, M.STAND_M, M.STAND_STEP_M do
+    local n = math.max(8, math.floor(2 * math.pi * r / M.STAND_STEP_M))
+    for i = 0, n - 1 do
+      local a = 2 * math.pi * i / n
+      local px, py = x + r * math.cos(a), y + r * math.sin(a)
+      local ok, g = M.free(ray, px, py, from, dx, dy, hw, hl)
+      if ok then return px, py, g end
+    end
+  end
+  return nil
+end
+
 -- Pure: how (x, y) facing (dx, dy) lies to a road's nearest point p (gps.nearestEdge3) d m off with half width
 -- radius: 'on', 'edge' or 'off', and the m between the car and the road's edge ('off').
 function M.relation(p, d, radius, dx, dy, hw, hl)
@@ -139,7 +158,18 @@ function M.decide(x, y, z, dx, dy, hw, hl, fresh, o)
   end
   local function level(p, dsq) return dsq <= M.FAR_M ^ 2 and math.abs(p.z - z) <= M.LEVEL_M + math.sqrt(dsq) * 0.15 end
   local d, _, p = gps.nearestEdge3(segs, x, y, z, nil, nil, level)
-  if not p then return nil, ok and 'free, no road near' or why .. ', no road near' end
+  if not p then
+    -- bug 308: a fresh teleport onto ground too steep to hold with no road to move to is set on the nearest spot it
+    -- can stand on, rather than left to slide off (Mount Everest's summit). Only for the too-steep case: a hole in the
+    -- ground is placePlayer's safeSpot, and a car the player parked is left alone.
+    if fresh and not ok and why == 'uneven' then
+      local sx, sy, sg = M.levelSpot(o.ray, x, y, z + 1.5, dx, dy, hw, hl)
+      if sx and not wet(sx, sy, sg) then
+        return { x = sx, y = sy, z = sg, dx = dx, dy = dy, why = 'too steep' }, 'too steep, moved to level ground'
+      end
+    end
+    return nil, ok and 'free, no road near' or why .. ', no road near'
+  end
   lane(p, dx, dy)
   local group = o.group
   if group and (group.x - x) ^ 2 + (group.y - y) ^ 2 > M.GROUP_M ^ 2 then group = nil end   -- (gone on elsewhere since)
