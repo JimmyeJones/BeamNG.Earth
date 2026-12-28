@@ -47,6 +47,7 @@ import grading as gradingmod
 import heightmap
 import jobtrace
 import l0roads
+import lowprio
 import mapdata as mapdatamod
 import mappedpoles
 import netfetch
@@ -608,6 +609,7 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     import sampler
     sampler.maybe_start(f".{os.getpid()}")      # BNGE_SAMPLE: this worker's own sampling profile (debugging)
     xproc.PRIORITY = nice
+    lowprio.setup(warm_q is None)       # (not a block process: it plans roads ahead beside its jobs)
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations,
                 lots)
     _s.regional_poles = regional_poles
@@ -1298,6 +1300,7 @@ def _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
     return path, n, frame, pivot
 
 
+@lowprio.job()
 def veg_geo_many(aid, lat, lon, zoom, tiles, out_dir, vfs_dir, flat=False):
     """veg_geo of each geotile (gx, gy) of tiles in one job: [its result, or the exception it raised]. A tile whose
     map cell this process has is ~10 ms; one job each, every one waited behind the road tiles in the pool's queue
@@ -3361,6 +3364,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        *deck_key, bool(de_junctions), *de)     # (the German junction parts last)
 
 
+@lowprio.job()
 def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations, buried=0.0, lamp_region=None,
                  country=None, scratch_vfs="/x", pole_profile=None, wait_gaps=False, de_junctions=False, towns_on=False, wear=None):
     """Saved areas' world phase (areas.py, the user 2026-10-29: "pre generate along a route or area"): geotile (gx, gy)'s
@@ -3610,6 +3614,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
 
+@lowprio.job()
 def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, sidewalks, lift, buildings, left_hand,
                       mph, q, gas_stations, buried=0.0, lamp_region=None, country=None, pole_profile=None,
                       de_junctions=False, towns_on=False, wear=None):
@@ -5235,6 +5240,7 @@ def _urban_fn():
     return getattr(getattr(_s, "surface", None), "urban", None)
 
 
+@lowprio.job()
 def far_buildings_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, lamp_region=None, left_hand=False):
     """earthd.Server.build_far_bld_tile here (road-tile pool): buildings.far_tile (from the revisit cache when built in
     this anchor's place before)."""
@@ -5254,6 +5260,7 @@ def far_buildings_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, lamp_regio
                          _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty), md=_md_versions()))
 
 
+@lowprio.job()
 def skyline_tile(aid, lat, lon, zoom, ux, uy, out_dir, vfs_dir, lamp_region=None):
     """earthd.Server.build_sky_tile here (the far buildings' pool): buildings.skyline_tile (from the revisit cache when
     built in this anchor's place before)."""
@@ -5274,6 +5281,7 @@ def skyline_tile(aid, lat, lon, zoom, ux, uy, out_dir, vfs_dir, lamp_region=None
                          _where_enu(lat, lon, sx0, sy0, sx1, sy1, md=_md_versions()))
 
 
+@lowprio.job()
 def far_bridge_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir):
     """earthd.Server.build_far_bridge_tile here (the far buildings' pool): buildings.far_bridge_tile, its decks from an
     anchor's own roads.BridgeProfiles on the raw ground (grading cells kilometres away for them would cost far more
@@ -5489,6 +5497,7 @@ def _bldhz_key(gx, gy):
     return (f"hz={bldhz.FORMAT}",) + (tuple(src.sig(gx, gy)) if src is not None else ("none",))
 
 
+@lowprio.job()
 def traffic_geo(gx, gy, gzoom, out_dir, vfs_dir, left_hand=False, mph=True, far=False):
     """Visual traffic routes, independent of the AI graph and of the far buildings (distanttraffic.py)."""
     import distanttraffic
@@ -5501,6 +5510,7 @@ def traffic_geo(gx, gy, gzoom, out_dir, vfs_dir, left_hand=False, mph=True, far=
     return distanttraffic.write(out_dir, vfs_dir, data, "traffic_far" if far else "traffic") if data is not None else None
 
 
+@lowprio.job()
 def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
     """earthd.Server.build_far_geo here (the far buildings' pool): far geotile (gx, gy) of kind ("bldfar": its far
     buildings, the lite mesh of those road geotile (gx, gy) holds, and their streets' lamps; "bldsky": the skyline of a
@@ -5574,6 +5584,7 @@ def base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value, fade=None):
     return terraincache.base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value, fade)
 
 
+@lowprio.job(lane=True)
 def far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     """farfield.build_tile here (far-tile workers: the geometry, graded at levels <= 0 like the block, is
     most of a far tile's cost; its texture is rendered in the server, where the imagery corrections live).
@@ -5595,6 +5606,7 @@ def far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     return built
 
 
+@lowprio.job(lane=True)
 def far_global_geometry(z, x, y, zoom, ref_zoom, layout):
     """farfield.build_global here (a global far tile, geotiles phase 3b: in its own frame, the same for every anchor);
     one built before (any anchor, any session) comes from the revisit cache."""
@@ -5746,6 +5758,7 @@ def _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
 WORKER_IMAGERY_TILES = 96      # decoded imagery tiles a far-tile worker keeps (imagery.MEM_TILES: 512, the server's)
 
 
+@lowprio.job(lane=True)
 def far_global_tile(z, x, y, zoom, ref_zoom, layout, tex):
     """far_global_geometry and its texture here (the 3D map's quick render of a global far tile: the Mercator square's
     photo from the imagery tiles on disk, raw, rock faces drawn), written to tex["path"]: (Built, (texture bytes,
@@ -5834,6 +5847,7 @@ def _base_veg():
     return getattr(_s, "veg", None)
 
 
+@lowprio.job(when=lambda kw: kw.pop("low", False))      # (low: said by the server alone, _base_in)
 def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cache, fuel_pads=None, out_px=None,
                quick=False, trees=False, canopy=False, allow_none=False, pack=True):
     """_base_photo in a scope of its own (rule K round 2, tq265): a photo returned carries the render's fault record
@@ -5978,6 +5992,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
     return rgb, used, pending
 
 
+@lowprio.job(lane=True)
 def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     """far_geometry and the tile's texture here, written to tex["path"] (the server without its imagery analyses:
     de-shadow and colour match off, a small machine). The texture from the imagery tiles on disk alone, the server's
@@ -6285,6 +6300,7 @@ def _paint_surface():
     return surf
 
 
+@lowprio.job(lane=True)
 def far_paint(lat, lon, x0, y0, size, rgb, pads):
     """earthd.Server.road_faces here: the photo rgb over [x0, x0 + size]² of the anchor's frame with its cells' roads
     painted in (surface.paint_square from the paint lists this process keeps, paintlist.py; pads: the server's gas

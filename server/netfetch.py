@@ -47,6 +47,7 @@ import email.utils
 import http.client
 import json
 import logging
+import lowprio
 import missindex
 import nowmi  # noqa: F401  (truststore asks platform.system(): no WMI query for it)
 import os
@@ -1679,19 +1680,26 @@ class SharedGate:
         fast.require(566, "netfetch shared gate")
         self._gate = fast._ef.NetGate(self.path, self.slots, self.rate, self.burst)
 
+    # (lowprio.held: the bucket's file lock is waited for without a limit, by every process)
     def _state(self, max_wait):
-        return self._gate.take(self.clock, max_wait)
+        with lowprio.held():
+            return self._gate.take(self.clock, max_wait)
 
     def blocked(self):
-        return self._gate.blocked(self.clock)
+        with lowprio.held():
+            return self._gate.blocked(self.clock)
 
     def block(self, seconds):
-        self._gate.block(self.clock, seconds)
+        with lowprio.held():
+            self._gate.block(self.clock, seconds)
 
     def _slot(self, wait_s):
         deadline = self.clock() + max(0.0, wait_s)
         while True:
-            slot = self._gate.slot()
+            with lowprio.held():
+                slot = self._gate.slot()
+                if slot is not None:
+                    lowprio.hold(slot)      # (one of the host's few, until release)
             if slot is not None or self.clock() >= deadline:
                 return slot
             _pause(self.sleep, SHARED_POLL_S)
@@ -1738,7 +1746,10 @@ class SharedGate:
     @staticmethod
     def release(fd):
         if fd is not None:
-            fd.release()
+            try:
+                fd.release()
+            finally:
+                lowprio.unhold(fd)
 
 
 _GATES = {}
