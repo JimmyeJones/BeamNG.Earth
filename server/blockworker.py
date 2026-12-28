@@ -852,6 +852,8 @@ def _take_warm(aid, lat, lon, keys, rest):
         _s.warm_aid = aid       # (whose place they are: _warm_loop gives them up once a teleport leaves it)
         # (earthd.Server.warm_roads: this process only reads them while it builds a block, _warm_loop)
         _s.warm_read_only = bool(rest and rest[0])
+        # (further along the car's way, on a machine with one process for the blocks ahead: not while it builds one)
+        _s.warm_far = frozenset(rest[1]) if len(rest) > 1 else frozenset()
         _s.cv.notify()
 
 
@@ -895,6 +897,12 @@ def _warm_next(want, read_only):
     return None
 
 
+def _warm_now():
+    """_s.want without the cells far along the way while this process builds a block (_s.warm_far)."""
+    far = getattr(_s, "warm_far", None)
+    return [w for w in _s.want if w[1] not in far] if far and _BUILDING[0] > 0 else _s.want
+
+
 def _warm_loop():
     import budget
     # (its own cancel check: the process-wide one is the running job's, of a place a teleport may have left. It asks for
@@ -909,7 +917,7 @@ def _warm_loop():
                 # (none beside a first block's cell being planned in this process, plan_first: the two would share
                 # one interpreter lock, and the block waits for that cell)
                 job = None if _FIRST[0] > 0 else \
-                    _warm_next(_s.want, getattr(_s, "warm_read_only", False) and _BUILDING[0] > 0)
+                    _warm_next(_warm_now(), getattr(_s, "warm_read_only", False) and _BUILDING[0] > 0)
                 if job is None:
                     # (the cells other processes are planning now are looked at again: no pose may come to say so)
                     # ... nor that this process's block is built: the cells left are planned here then)
