@@ -6411,12 +6411,15 @@ class Server:
             return self._tunnel_holes(anchor, elev, keep, cx, cy, idx, info)
 
         fast.require(564, "terrain block build")
-        info = fast._ef.build_block(heights, paint, None if provisional else holes, anchor.frame, (cx, cy),
+        def mouths(idx, info):      # (a provisional block's: no plans, l0roads.py)
+            return l0roads.open_mouths(idx, info, keep, self.surface, anchor.frame, cx, cy, self.layout.block)
+
+        info = fast._ef.build_block(heights, paint, mouths if provisional else holes, anchor.frame, (cx, cy),
                                     self.surface, None if provisional else self.sea, bc, g, keep, self.out_dir,
                                     name, ter_name, heightmap.SQUARE, blockworker.WATER_BED_M,
                                     False)
         if provisional:
-            info["rough"] = True        # (no tunnel mouths in it: terrain_msg)
+            info["rough"] = True        # (no road graded in it: terrain_msg)
         if seat is not None and seat.key is None:
             info["seatComplete"] = False
         if keep.get("lots_short") is not None:
@@ -13302,6 +13305,8 @@ class Connection:
             out["cover"] = cover
         if info.get("rough"):           # (the mod's car stops before a tunnel whose mouth is still ground: deckguard.lua)
             out["rough"] = True
+            if info.get("mouthsOpen"):  # (but these are open: l0roads.open_mouths)
+                out["mouthsOpen"] = True
 
         lease = getattr(self, "lease", None)
         if lease is not None and not self.closing and not getattr(self, "terrain_unloaded", False) and lease.connection is self:

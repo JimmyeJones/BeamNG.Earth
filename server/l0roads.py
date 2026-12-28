@@ -47,6 +47,14 @@ ON_COS = 0.9                # two pieces' directions where one goes on in the ot
 ON_CORE_M = 4.0             # m their core half widths may differ by (the line takes the wider one)
 DECK_SAG_M, DECK_RISE_M = 1.0, 2.5      # m the ground under a deck may lie below / above the line between its ends
 
+MOUTH_DOWN, MOUTH_UP = 0.07, 0.04       # grades a tunnel's floor may leave its mouth at
+MOUTH_OUT_M = 8.0           # m before a tunnel's end its road's height is read over (the lowest)
+MOUTH_REACH_M = 150.0       # m in from it the ground is cut at most
+MOUTH_RISE_M = 3.0          # m the ground must rise behind it: less is no hill over a tube
+MOUTH_LID_M = 5.0           # m of ground over the road that no car touches
+MOUTH_CLEAR_M = 0.3         # m over the lowest floor the ground may stand
+MOUTH_SIDE_M = 0.5          # m beside and over the tube cut as well (roads.TUNNEL_HOLE_MARGIN)
+
 
 def _params(spec):
     """(core half width m, sigma m, median window m, rank) of a road spec: the grading's own rules (grading.py)."""
@@ -215,6 +223,106 @@ def flatten_grid(u, xs, ys, cor):
                                 float(grading.JUNCTION_REACH_M), JOIN_MAX_DZ_M,
                                 float(grading.JUNCTION_EASE_GRADE), float(grading.JUNCTION_TAPER_M),
                                 float(grading.JUNCTION_EASE_MIN_M), float(grading.BLEND_R), BLEND_POW, BLUR_M)
+
+
+def mouth_mask(tubes, u, xs, ys):
+    """The lattice squares (u's shape; u: heights, rows ys, columns xs) of a provisional block to leave open for its
+    tunnels tubes [(xy (m, 2) ENU, half width m)]: from each end that lies on ground (not where two go on in one another)
+    inward, where the ground stands across the tube, until it is MOUTH_LID_M over its floor (no car reaches it). The tube's floor is not known before the
+    plans: anywhere between MOUTH_DOWN and MOUTH_UP from the ground at its end. Ground lower than that stays (a floor
+    under the car), and an end with no rise behind it (the elevation data without the road's cut) keeps all of its."""
+    import roadmesh
+    sq = float(xs[1] - xs[0])
+    mask = np.zeros(u.shape, bool)
+    height = height_of(u, xs, ys)
+    lines = join_up([(np.asarray(p, np.float64)[:, :2], float(hw), 0.0, 0.0, 0.0) for p, hw in tubes if len(p) > 1])
+    top = np.maximum(np.maximum(u[:-1, :-1], u[1:, :-1]), np.maximum(u[:-1, 1:], u[1:, 1:]))
+    low = np.minimum(np.minimum(u[:-1, :-1], u[1:, :-1]), np.minimum(u[:-1, 1:], u[1:, 1:]))
+    ends = [e for ln in lines for e in (ln[0][0], ln[0][-1])]
+    for xy, hw, *_ in lines:
+        half = hw + roadmesh.TUNNEL_SHOULDER + MOUTH_SIDE_M
+        for p in (xy, xy[::-1]):
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))]
+            if not s[-1] > 0.0:
+                continue
+            q = np.arange(-MOUTH_OUT_M, min(float(s[-1]), MOUTH_REACH_M) + 1e-9, STEP_M)
+            d = (p[1] - p[0]) / max(float(s[1]), 1e-9)
+            line = np.c_[dnp.interp(q, s, p[:, 0]), dnp.interp(q, s, p[:, 1])]
+            line[q < 0] = p[0] + q[q < 0][:, None] * d
+            z = height(line[:, 0], line[:, 1])
+            if not np.isfinite(z[q <= 0]).all() or sum(float(np.abs(e - p[0]).max()) < 1.0 for e in ends) > 1:
+                continue                            # (off the block; a fork under the ground: no mouth)
+            z0 = float(z[q <= 0].min())
+            over = np.flatnonzero((q > 0) & (z > z0 + MOUTH_UP * q + MOUTH_LID_M))
+            if len(over):
+                end = float(q[over[0]]) + half          # (its slope across the whole width)
+            elif np.nanmax(z[q > 0], initial=-np.inf) > z0 + MOUTH_RISE_M:
+                end = float(q[-1])
+            else:
+                continue
+            i0, i1 = np.searchsorted(xs, [line[:, 0].min() - half - sq, line[:, 0].max() + half + sq])
+            j0, j1 = np.searchsorted(ys, [line[:, 1].min() - half - sq, line[:, 1].max() + half + sq])
+            i1, j1 = min(int(i1), len(xs) - 1), min(int(j1), len(ys) - 1)
+            if i1 <= i0 or j1 <= j0:
+                continue
+            X, Y = np.meshgrid(xs[i0:i1] + sq / 2, ys[j0:j1] + sq / 2)
+            best, arc = np.full(X.shape, np.inf), np.zeros(X.shape)
+            keep = q >= 0
+            pts, qs = line[keep], q[keep]
+            for a, b, sa in zip(pts[:-1], pts[1:], qs[:-1]):
+                e = b - a
+                ln = max(float(dnp.hypot(e[0], e[1])), 1e-9)
+                t = ((X - a[0]) * e[0] + (Y - a[1]) * e[1]) / (ln * ln)
+                tc = np.clip(t, 0.0, 1.0)
+                r = dnp.hypot(X - a[0] - tc * e[0], Y - a[1] - tc * e[1])
+                r = np.where((sa == 0.0) & (t < 0.0), np.inf, r)        # (nothing before the mouth)
+                m = r < best
+                best[m], arc[m] = r[m], (sa + tc * ln)[m]
+            cut = ((best <= half) & (arc <= end)
+                   & (top[j0:j1, i0:i1] > z0 - MOUTH_DOWN * arc + MOUTH_CLEAR_M)
+                   & (low[j0:j1, i0:i1] < z0 + MOUTH_UP * arc + roadmesh.TUNNEL_H + MOUTH_SIDE_M))
+            mask[j0:j1, i0:i1] |= cut
+    return mask
+
+
+def open_mouths(idx, info, keep, surface, frame, cx, cy, size):
+    """A provisional block's holes hook (earthfast.build_block): idx with its tunnels' mouths open (mouth_mask), from the
+    cached roads alone (never waits); info["mouthsOpen"]: every road cell was here, none is left shut, so the mod need not stop a car before them
+    (core.lua roughAt). The hill closed the Fort McHenry Tunnel's tube, there already, until the graded block came, and
+    a car drove into it (39.26417,-76.58980, 2026-12-28, 349)."""
+    if not ON or surface is None:
+        return idx
+    try:
+        import heightmap
+        import roads as roadsmod
+        xs, ys = heightmap.sample_coords(cx, cy, size)
+        feats, whole = surface.roads(keep["lat"], keep["lon"])
+        tubes, seen = [], set()
+        for f in feats:
+            f = roadsmod.standin_layer(f)
+            specs = roadsmod.tunnel_specs(f)
+            for i, sp in enumerate(specs):
+                if sp is None or str(f.ids[i]) in seen:
+                    continue
+                seen.add(str(f.ids[i]))
+                for ring in roadsmod.tunnel_parts(f, i):
+                    ring = np.asarray(ring, np.float64)
+                    e, n, _z = frame.geodetic_to_enu(ring[:, 1], ring[:, 0], np.zeros(len(ring)))
+                    tubes.append((np.c_[np.asarray(e), np.asarray(n)], sp.width / 2))
+        holes = mouth_mask(tubes, np.asarray(keep["u"], np.float64), xs, ys) if tubes else None
+    except fast.NativeMissing:
+        raise
+    except Exception as e:          # the block as before rather than none
+        log.warning("tunnel mouths of provisional block (%s, %s): %s: %s", cx, cy, type(e).__name__, e)
+        return idx
+    if whole:                       # (a road cell not here yet: the mod stops the car as before)
+        info["mouthsOpen"] = True
+    if holes is None or not holes.any():
+        return idx
+    idx = np.zeros(holes.shape, np.uint8) if idx is None else idx
+    idx[holes] = heightmap.TER_HOLE
+    info["tunnelHoles"] = int(holes.sum())
+    return idx
 
 
 def post_for(frame, surface, cx, cy, size, stages=None):

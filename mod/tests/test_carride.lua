@@ -36,6 +36,16 @@ T.check(move(car(70.2), flat(69.95), flat(69), flat(70)) ~= nil, 'a road skin a 
 T.check(#R.before({ car(66.8) }, { groundAt = flat(66.6), meshAt = function() return nil end }) == 0, 'over a hole: left alone')
 T.check(#R.before({ car(66.8) }, world(function() return nil end)) == 0, 'off the block: left alone')
 T.check(move(car(66.817), flat(66.611), function() return nil end) == nil, 'off the new block: left alone')
+-- the Fort McHenry Tunnel's mouth (349): the newer ground is the hill over the tube, the tube's ceiling 5 m over the car
+local function under(roof, new)
+  local w = world(flat(-9.337))
+  w.roofAt = function(_, _, z) return roof and roof > z and roof or nil end
+  return R.after(R.before({ car(-9.244) }, w), world(flat(new)))[7]
+end
+T.check(under(-4.2, -0.107) == nil, 'in a tunnel: not lifted through its ceiling')
+T.check(under(nil, -0.107) ~= nil, 'the same rise in the open: up with the ground')
+T.check(under(-4.2, -9.0) ~= nil, 'a small rise with room under the ceiling: goes with it')
+T.check(under(-4.2, -10.0) ~= nil, 'a fall under a ceiling: goes with it')
 local two = R.after(R.before({ car(66.8), { id = 8, x = 0, y = 0, z = 90 } }, world(flat(66.6))), world(flat(65.6)))
 T.check(two[7] and not two[8], 'each car by itself')
 R.ON = false

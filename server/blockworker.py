@@ -1533,7 +1533,10 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
 
     import fast
     fast.require(564, "terrain block build")
-    info = fast._ef.build_block(heights, paint, None if provisional else holes, frame, (cx, cy), _s.surface,
+    def mouths(idx, info):      # (a provisional block's: no plans, l0roads.py)
+        return l0roads.open_mouths(idx, info, keep, _s.surface, frame, cx, cy, size)
+
+    info = fast._ef.build_block(heights, paint, mouths if provisional else holes, frame, (cx, cy), _s.surface,
                                 None if provisional else getattr(_s, "sea", None), bc, g, keep, out_dir,
                                 name, ter_name, heightmap.SQUARE, WATER_BED_M, True)
     if seat is not None and seat.key is None:
@@ -1542,7 +1545,7 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         info["lotsComplete"] = False
     info["started"], info["finished"] = started, time.time()
     if provisional:
-        info["rough"] = True            # (no tunnel mouths in it: earthd.Connection.terrain_msg)
+        info["rough"] = True            # (no road graded in it: earthd.Connection.terrain_msg)
     return info
 
 

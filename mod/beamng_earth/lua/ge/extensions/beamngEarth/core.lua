@@ -1179,6 +1179,11 @@ M._rideCtx = {
     local d = ray and ray(vec3(x, y, z), vec3(0, 0, -1), 6)
     return type(d) == 'number' and d < 6 and z - d or nil
   end,
+  roofAt = function(x, y, z)
+    local ray, far = rawget(_G, 'castRayStatic'), M._carride.MAX_M + 2
+    local d = ray and ray(vec3(x, y, z), vec3(0, 0, 1), far)
+    return type(d) == 'number' and d < far and z + d or nil
+  end,
 }
 function M._rideCars()
   if not M._carride.ON or not M._deckCtx or not getAllVehicles or st.placeFrames or st.rebasing or st.viewFrame then return {} end
@@ -3264,10 +3269,11 @@ M._deckCtx = {
     local d = ray(vec3(x, y, gz + 2), vec3(0, 0, -1), 6)
     return type(d) ~= 'number' or d >= 6
   end,
-  -- is the block's ground there a provisional one's (terrain message "rough"): no tunnel's mouth is open in it yet?
+  -- is the block's ground there a provisional one's (terrain message "rough") whose tunnels' mouths the server could not
+  -- open (message "mouthsOpen": it did)?
   roughAt = function(x, y)
     local b, m = st.block, st.blockMsg
-    if not b or not m or not m.rough or m.cx ~= b.cx or m.cy ~= b.cy then return false end
+    if not b or not m or not m.rough or m.mouthsOpen or m.cx ~= b.cx or m.cy ~= b.cy then return false end
     local x0, y0, x1, y1 = lattice.groundBox(b.cx, b.cy)
     return x >= x0 and x <= x1 and y >= y0 and y <= y1
   end,
