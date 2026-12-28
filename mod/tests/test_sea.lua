@@ -295,4 +295,39 @@ do
   T.check(scans <= 2, 'and then it settles: ' .. scans)
 end
 
+-- The tilt leans each tile DOWN away from the anchor, like the ground (bugs 226 and 228, 2026-12-28: it leaned the
+-- other way; 15 km out the tile's far edge stood 3 m over the sea and covered a dry road). The 'rotation' field takes
+-- the axis and degrees of the game's own quaternions (mathlib toTorqueQuat), which turn clockwise about the axis.
+do
+  local function upOf(o)     -- the block's up as the engine turns it: v - 2w (q x v) + 2 q x (q x v), v = (0, 0, 1)
+    local ax, ay, az, deg = o.fields.rotation:match('^(%S+) (%S+) (%S+) (%S+)$')
+    ax, ay, az = tonumber(ax), tonumber(ay), tonumber(az)
+    local h = math.rad(tonumber(deg)) / 2
+    local x, y, z, w = ax * math.sin(h), ay * math.sin(h), az * math.sin(h), math.cos(h)
+    return 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)
+  end
+  -- the surface of tile object o over the curved sea at (x, y)
+  local function over(o, x, y)
+    local ux, uy, uz = upOf(o)
+    local z = o.pos.z - (ux * (x - o.pos.x) + uy * (y - o.pos.y)) / uz
+    return z + (x * x + y * y) / (2 * 6371000)
+  end
+  local function far(key, cx, cy)
+    return tile(key, cx, cy, -(cx * cx + cy * cy) / (2 * 6371000), 2048, cx / 6371000, cy / 6371000)
+  end
+  sea.onMessage({ type = 'sea', anchorId = 1, tiles = { far('2048_6_3', 13312, 7168), far('2048_3_-1', 7168, -1024) } })
+  for _ = 1, 3 do sea.update(1, player) end
+  local a, c = blocks()[sea.PREFIX .. '2048_6_3'], blocks()[sea.PREFIX .. '2048_3_-1']
+  T.check(a and c, 'the far tiles are made')
+  T.check(math.abs(over(a, 14182, 6678)) < 0.2, 'bug 228: 15.7 km out the water is at the sea level, not over the road')
+  T.check(math.abs(over(c, 8086, -392)) < 0.2, 'bug 226: 8 km out the water is at the sea level, not over the swamp')
+  local ux, uy = upOf(a)
+  T.check(math.abs(ux - 13312 / 6371000) < 1e-6 and math.abs(uy - 7168 / 6371000) < 1e-6, 'its up is the local vertical')
+  -- the same after an origin rebase (a shift: the tilt stays)
+  a.fields.rotation = nil
+  sea.transform({ apply = function(_, x, y, z) return x + 100, y, z end }, 2, nil)
+  ux, uy = upOf(a)
+  T.check(math.abs(ux - 13312 / 6371000) < 1e-6 and math.abs(uy - 7168 / 6371000) < 1e-6, 'and after a rebase')
+end
+
 T.done('test_sea')

@@ -224,6 +224,17 @@ local function makePhys(p, z, size, depth)
   M.physMade = M.physMade + 1
 end
 
+-- Lean a tile to the local vertical (t.nx, t.ny): down away from the anchor, like the ground. The 'rotation' field turns
+-- clockwise about its axis (the game's quaternions, mathlib toTorqueQuat), so the axis is (ny, -nx, 0). With the axis
+-- the other way round (to 2026-12-28) every tile leaned up away from the anchor: 15 km out one edge stood 3 m over the
+-- sea, across dry roads and swamps, and the next tile's 5 m under it (bugs 226, 228).
+local function setTilt(o, t)
+  local n = math.sqrt(t.nx * t.nx + t.ny * t.ny)
+  if n > 1e-9 then
+    o:setField('rotation', 0, string.format('%.9f %.9f 0 %.6f', t.ny / n, -t.nx / n, math.deg(math.asin(math.min(n, 1)))))
+  end
+end
+
 local function create(key, t)
   if (t.depth or M.DEPTH_M / 2) <= .01 then made[key] = { t = t }; return end
   local o = createObject('WaterBlock')
@@ -234,11 +245,7 @@ local function create(key, t)
   end
   for _, x in ipairs(TEXTURES) do o:setField(x[1], 0, exists(x[2]) and x[2] or x[3]) end
   o:setField('cubemap', 0, 'BNG_Sky_01_cubemap')
-  -- the local vertical: a tilt of |n| radians about (-ny, nx, 0)
-  local n = math.sqrt(t.nx * t.nx + t.ny * t.ny)
-  if n > 1e-9 then
-    o:setField('rotation', 0, string.format('%.9f %.9f 0 %.6f', -t.ny / n, t.nx / n, math.deg(math.asin(math.min(n, 1)))))
-  end
+  setTilt(o, t)
   o:setPosition(vec3(t.x, t.y, t.z))
   -- a little larger than its square: tilted neighbours meet without a hairline gap (2026-10-13)
   o:setScale(vec3(t.size + M.TILE_OVERLAP_M, t.size + M.TILE_OVERLAP_M, 2 * (t.depth or M.DEPTH_M / 2)))
@@ -535,10 +542,7 @@ function M.transform(xf, newAnchorId, anchor)
     local o = m.id and scenetree.findObjectById(m.id)
     if o then
       local t = m.t
-      local n = math.sqrt(t.nx * t.nx + t.ny * t.ny)
-      if n > 1e-9 then
-        o:setField('rotation', 0, string.format('%.9f %.9f 0 %.6f', -t.ny / n, t.nx / n, math.deg(math.asin(math.min(n, 1)))))
-      end
+      setTilt(o, t)
       o:setPosition(vec3(t.x, t.y, t.z))
     end
   end
