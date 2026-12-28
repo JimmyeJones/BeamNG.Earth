@@ -891,6 +891,18 @@ FAR_HOLD_N = max(1, int(os.environ.get("BNGE_FAR_HOLD_N", "") or 2))        # fa
 FAR_HOLD_CORES = int(os.environ.get("BNGE_FAR_HOLD_CORES", "") or 16)
 
 
+# BNGE_NEAR_FIRST: what a car needs next before all that is far. A teleport's loading boost gives the far tiles every far
+# process (10 on a desktop); since an end of the boost is not taken while a player waits (BOOST_ENDS), a car that kept
+# waiting kept it for the whole drive: Baltimore 2026-12-28, 10 far processes for 18 minutes, the car standing 782 of
+# 1084 s for ground and roads. Now, once the player has arrived: FAR_DRIVE while a car drives, FAR_WAIT_N while one
+# waits, the far buildings let through one at a time with FAR_BLD_GAP_S between two starts (pools.hold_for) and one road
+# process for the trees (Server.low_roads). Only the order changes: none stops for good, every tile is the same bytes.
+NEAR_FIRST = os.environ.get("BNGE_NEAR_FIRST", "on").lower() not in ("off", "0", "false", "no")
+FAR_WAIT_N = 2                  # (not one: the mod commits a block only once its own far tiles are live)
+FAR_BLD_GAP_S = 10.0
+FAR_BLD_HOLD_S = 5.0            # s the far buildings' hold lasts past the last pose of a waiting car (it ends by itself)
+
+
 def held_far_limit(base_limit, waits, cores, on=None, hold_n=None, hold_cores=None):
     """The far-tile concurrency the far_gate should allow now: base_limit (far_limit's drive/boost value, as today),
     or FAR_HOLD_N while the switch is on, a player waits (waits) and the server's cores are scarce (cores <=
@@ -5888,6 +5900,8 @@ class Server:
         n = int(getattr(self.road_pool, "workers", 1) or 1)
         if n < 2:
             return None
+        if Server.near_first(self):
+            return 1                    # (a car waits for its ground or roads: the other processes for those)
         now = time.monotonic()
         busy = any(math.hypot(*(getattr(c, "vel", None) or (0.0, 0.0))) > deckspansmod.LANE_MIN_V
                    or now - getattr(c, "hold_seen", -1e9) < HOLD_BOOST_CALM_S for c in list(self.connections))
@@ -8685,14 +8699,32 @@ class Server:
         the player is parked on get the cores. Scheduling only; off by default (then this is exactly as before)."""
         if any(getattr(c, "map_view", False) or getattr(c, "map_open", False) for c in self.connections):
             base = self.far_max
-        elif getattr(self, "boost_on", False) and (CATCHUP_FAR or not any(getattr(c, "catchup", False)
-                                                                          for c in list(self.connections))):
-            base = self.far_max
         else:
-            base = self.far_drive
+            near = Server.near_first(self)
+            if near is not None:
+                base = min(self.far_drive, FAR_WAIT_N) if near else self.far_drive
+            elif getattr(self, "boost_on", False) and (CATCHUP_FAR or not any(getattr(c, "catchup", False)
+                                                                              for c in list(self.connections))):
+                base = self.far_max
+            else:
+                base = self.far_drive
         if not FAR_HOLD:
             return base
         return held_far_limit(base, self.near_waiting(), self.far_cores())
+
+    def near_first(self):
+        """Does the near world go before the far one now (NEAR_FIRST)? True: a player waits for ground or roads; False:
+        one drives; None: neither, or the 3D map is open, or a teleport is still on its way (its far tiles are the first
+        thing seen there)."""
+        if not NEAR_FIRST:
+            return None
+        conns, now = list(getattr(self, "connections", None) or ()), time.monotonic()
+        if any(getattr(c, "map_view", False) or getattr(c, "map_open", False) or Connection.arriving(c, now)
+               for c in conns):
+            return None
+        if Server.player_waits(self):
+            return True
+        return False if any(math.hypot(*(getattr(c, "vel", None) or (0.0, 0.0))) > BOOST_MOVE_MS for c in conns) else None
 
     def far_cores(self):
         """The CPU threads the server really has for its work now: the set it is pinned to while a player waits or the
@@ -14123,6 +14155,10 @@ class Connection:
             self.catchup = False            # (ended elsewhere: free to start again)
             _catchup_note(self, False)
         step, why = Connection.wait_step(self, speed, now)
+        if step >= 0 and NEAR_FIRST and not Connection.arriving(self, now):
+            hold = getattr(getattr(s, "far_bld_pool", None), "hold_for", None)
+            if hold is not None and s.far_bld_pool is not getattr(s, "road_pool", None):    # (compact: one pool, both)
+                hold(FAR_BLD_HOLD_S, FAR_BLD_GAP_S)
         others = [getattr(c, "wait_now", -1) for c in list(getattr(s, "connections", None) or ()) if c is not self]
         if step >= 0:
             self.caught_up_at = None
@@ -16065,7 +16101,7 @@ async def main_async(args, restart=None):
     far_bld_pool = None
     if road_pool is not None and args.buildings == "on" and not compact:     # (compact: in the road processes)
         far_bld_pool = poolsmod.RespawningPool(   # far building tiles (blockworker.far_buildings_tile)
-            "far building", 1, mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
+            "far building", 1, mp_context=ctx, initializer=blockworker.init, over_limit_gate=True, paced=NEAR_FIRST,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       airports_run, args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
