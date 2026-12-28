@@ -2887,6 +2887,39 @@ class BridgePassageTest(unittest.TestCase):
         _, A, _, M = bld._passages([ring], [flat], [None], [0.0], road, tube, lambda c, lowest=False: 3.8)
         self.assertEqual((A, M), ([flat], [0.0]))
 
+    def test_a_building_along_a_climbing_tunnel_clears_it_over_its_whole_length(self):
+        """Fort McHenry's east portal building (#304, 2026-12-28): 60 m along the tubes, whose road climbs 4 m to the
+        mouth under it and goes on in an open cut; the ways were as high and as wide as at its centre, its foot hung in
+        the tubes at the mouth and a piece of it stood on the ground across the outermost one."""
+        ring = np.array([[-20, -30], [20, -30], [20, 30], [-20, 30], [-20, -30]], float)
+        shut = (np.array([[0.0, -90.0], [0.0, 5.0]]), np.array([-2.0, -1.0]), 14.0)
+        cut = (np.array([[0.0, 5.0], [0.0, 40.0]]), np.array([-1.0, 2.6]), 14.0)
+        beside = (np.array([[14.0, -10.0], [22.0, 40.0]]), np.array([-1.0, 2.0]), 14.0)  # its centre leaves the footprint
+        tunnels = [np.array([[0.0, -90.0], [0.0, 8.0]]), np.array([[14.0, -40.0], [14.0, -9.0]])]
+        level = lambda c, lowest=False: 4.5
+        floors = lambda r: bld._tunnel_floors_in(r, tunnels, [shut, cut, beside])
+        R, A, _, M = bld._passages([ring], [{"height": 14.0}], [None], [0.0], None, [shut], level, floors)
+        top = float(floors(ring)[1].max())
+        self.assertGreater(top, 1.4)
+        whole = [m for r, m in zip(R, M) if len(r) == 5 and np.allclose(r, ring)]
+        self.assertEqual(len(whole), 1)
+        self.assertAlmostEqual(4.5 + whole[0], top + bld.OVER_TUNNEL_CLEAR_M)
+        for r, m in zip(R, M):
+            if m < 1.0:                             # what stands on the ground is beside every tube
+                self.assertLess(r[:, 0].max(), -7.0)
+        # without the open cuts (as before): the foot in the tube at the mouth
+        *_, M0 = bld._passages([ring], [{"height": 14.0}], [None], [0.0], None, [shut], level)
+        self.assertLess(4.5 + max(M0), 2.6 + 6.8 - 1.0)
+        self.assertIsNone(bld._tunnel_floors_in(ring + [200.0, 0.0], tunnels, [shut, cut, beside]))
+        self.assertIsNone(bld._tunnel_floors_in(ring, [tunnels[0] + [500.0, 0.0]], [shut]))    # (no tunnel's floor)
+
+    def test_a_distant_building_over_a_tunnel_is_lifted_too(self):
+        """#304: far_items gave tile_buildings no tunnels, its walls reach SKIRT_LITE_M into the ground: across the
+        lanes until the near tile was in."""
+        import inspect
+        self.assertIn("tunnels_xy=tunnel_lines(", inspect.getsource(bld.far_items))
+        self.assertGreater(bld.SKIRT_LITE_M, bld.OVER_TUNNEL_CLEAR_M)
+
     def test_ground_pieces(self):
         import geodesy
         f = geodesy.EnuFrame(37.41, -122.21)
