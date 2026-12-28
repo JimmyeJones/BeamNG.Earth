@@ -232,6 +232,12 @@ PREFETCH_WANT_FAR_M = 24000.0
 PREFETCH_WANT_KEEP_S = 900.0
 PREFETCH_WANT_TRIES = 3
 PREFETCH_RETRY_S = 60.0     # s before a cell whose read failed is read again
+# A short fit (measured on a stand-in for map data or heights that failed for a moment) has its points on disk already
+# (eptparts): measured again PREFETCH_SHORT_RETRY_S later, PREFETCH_SHORT_TRIES times, with no point read anew, then as
+# any failed read. The stand-ins last 30 s (mapdata.STAND_IN_S), and at 60 s, then 120, the first cells of a drive in
+# Atlanta had their points at 61 s and their heights at 242 s (bug 373, 2026-12-28)
+PREFETCH_SHORT_RETRY_S = 10.0
+PREFETCH_SHORT_TRIES = 6
 SHORT_FIT_TTL_S = 20.0      # s a short lidar fit is taken again (its faults replayed) before it is measured anew: below
                             # PREFETCH_RETRY_S, so the prefetch's retry measures it again (tq187 final review #2)
 WANT_DIR = "want"
@@ -249,6 +255,12 @@ def _not_found(e):
         return False
     import netfetch
     return isinstance(e, netfetch.NotFound)
+
+
+def reading_inputs():
+    """Is this thread making what a cell's lidar is measured along (RoadZ.lidar_inputs)? The rule for want of that very
+    lidar is no fault there: its read was short by it, so never kept (roads._road_specs_kept; bug 373)."""
+    return getattr(_tl, "inputs", False)
 
 
 def prefetched():
@@ -1026,7 +1038,7 @@ class RoadZ:
                     if jobtrace.ON:     # (BNGE_JOBTRACE: why the kept file was not taken: gaps_absent, kept_refused)
                         jobtrace.lz_note(disk=jobtrace.lz_fault(e))
             short = False
-            if got is None and src == "lidar":
+            if got is None and src == "lidar" and not getattr(_tl, "prefetch", False):   # (its retry: measured anew)
                 got = self._short_fit(mk)
                 if got is not None:
                     if jobtrace.ON:
@@ -1216,22 +1228,24 @@ class RoadZ:
                                        "t0": None, "last": None, "n": 0, "logged": True,
                                        "asks": collections.deque(), "poll": False,
                                        "wanted": {},    # (cell -> [last ask, failed reads]: asked by planning)
+                                       "way": frozenset(), "ruled": set(), "shorts": {},    # (_pf_next)
                                        "since": {}, "waits": []}    # (cell -> when first asked for; s to its answer)
             return st
 
-    def prefetch(self, keys, where=None):
+    def prefetch(self, keys, where=None, way=None):
         """Queue cells keys' road heights (every source at each: the lidar's first of all) to be read in the
         background, PREFETCH_CELLS at once, a prefetch's reads never stopped (_read); where(key) -> m from the player
         (the server's latest focus, kept for the next calls too): the nearest queued cell is read first, one past
         PREFETCH_FAR_M dropped (one a planning process asked for: past PREFETCH_WANT_FAR_M); without one, the newest
-        call's cells first in their order. Returns at once, whatever the prefetch's threads are at: the server's event
+        call's cells first in their order. way: the cells along the car's way (kept for the next calls too), read before
+        the others (_pf_next). Returns at once, whatever the prefetch's threads are at: the server's event
         loop calls this with each pose, and its wait for their lock (held over a folder's listing and deletes on a
         full disk, or by a thread given no processor) stopped every game message for 6.1 s (2026-12-21). The call is
         left for whoever holds the lock then."""
         if not self.enabled or self.fetcher is None:
             return
         st = self._pf()
-        st["asks"].append((tuple(keys), where))
+        st["asks"].append((tuple(keys), where, None if way is None else frozenset(tuple(k) for k in way)))
         while st["asks"] and st["cv"].acquire(blocking=False):
             try:
                 self._pf_asks(st)
@@ -1241,9 +1255,11 @@ class RoadZ:
     def _pf_asks(self, st):
         """The calls of prefetch not taken yet, queued (under st's lock)."""
         while st["asks"]:
-            keys, where = st["asks"].popleft()
+            keys, where, way = st["asks"].popleft()
             if where is not None:
                 st["where"] = where
+            if way is not None:
+                st["way"] = way
             st["seq"] -= 1000000    # (a newer call's cells before an older one's when there is no where)
             added = 0
             for i, k in enumerate(keys):
@@ -1327,9 +1343,11 @@ class RoadZ:
         return out
 
     def _pf_next(self, st):
-        """The next cell to read (under st's lock), or None: the nearest the player (st["where"]), else the first."""
+        """The next cell to read (under st's lock), or None: the nearest the player (st["where"]), else the first; those
+        along the car's way (st["way"]) before the others, and those this run goes without already (their lidar serves
+        the next visit alone: oneheight.py) after all of them."""
         where = st["where"]
-        best, bd = None, None
+        ready = []
         now = time.monotonic()
         for k, seq in list(st["queue"].items()):
             w = st["wanted"].get(k)
@@ -1337,7 +1355,9 @@ class RoadZ:
                 del st["wanted"][k]         # (asked for long ago and not since: a cell like the rest)
                 w = None
             f = st["failed"].get(k)
-            if f is not None and now - f < PREFETCH_RETRY_S * (2 ** max(0, w[1] - 1) if w is not None else 1):
+            if f is not None and now - f < (
+                    PREFETCH_SHORT_RETRY_S if 0 < st["shorts"].get(k, 0) <= PREFETCH_SHORT_TRIES else
+                    PREFETCH_RETRY_S * (2 ** max(0, w[1] - 1) if w is not None else 1)):
                 continue
             d = seq
             if where is not None:
@@ -1350,12 +1370,24 @@ class RoadZ:
                     st["since"].pop(k, None)
                     st["wanted"].pop(k, None)
                     st["failed"].pop(k, None)   # (not queued for a later try any more: prefetch_state)
+                    st["shorts"].pop(k, None)
                     continue
-            if bd is None or (d, str(k)) < bd:
-                best, bd = k, (d, str(k))
+            ready.append((tuple(k) not in st["way"], d, str(k), k))
+        ready.sort(key=lambda r: r[:3])
+        best = next((r[3] for r in ready if not self._pf_ruled(st, r[3])), ready[0][3] if ready else None)
         if best is not None:
             del st["queue"][best]       # (still wanted while read, and when queued again after a failed read)
         return best
+
+    def _pf_ruled(self, st, k):
+        """Has this server run decided to go without cell k's lidar (for good: oneheight.py)?"""
+        import oneheight
+        if k in st["ruled"]:
+            return True
+        if oneheight._run() is None or self._committed("lidar", k) is not None:
+            return False
+        st["ruled"].add(k)
+        return True
 
     def _pf_loop(self):
         st = self._pf()
@@ -1383,6 +1415,7 @@ class RoadZ:
                         if not st["asks"]:
                             st["cv"].wait(PREFETCH_POLL_S)
                 st["busy"].add(k)
+            _tl.short = False
             ok, missing = self._pf_read(k)
             with st["cv"]:
                 st["busy"].discard(k)
@@ -1393,8 +1426,10 @@ class RoadZ:
                     st["waits"].append(st["last"] - st["since"].pop(k, st["last"]))
                     st["failed"].pop(k, None)
                     st["wanted"].pop(k, None)
+                    st["shorts"].pop(k, None)
                 else:
-                    if w is not None:
+                    n = st["shorts"][k] = st["shorts"].get(k, 0) + 1 if getattr(_tl, "short", False) else 0
+                    if w is not None and not 0 < n <= PREFETCH_SHORT_TRIES:
                         w[1] += 1
                         if missing or w[1] >= PREFETCH_WANT_TRIES:
                             del st["wanted"][k]     # (a 404, or tried enough: the want ends)
@@ -1413,6 +1448,7 @@ class RoadZ:
                     # (a short fit, read on a stand-in for a failed elevation tile, is kept nowhere: a failure,
                     # measured again after PREFETCH_RETRY_S, never the cell done; tq187 final review #1)
                     ok = False
+                    _tl.short = ln is not None
                     missing = missing or _not_found(getattr(_tl, "failed", None))
         except Exception as e:      # (asked again after PREFETCH_RETRY_S, or by the planning processes)
             log.debug("roadz prefetch %s: %s: %s", k, type(e).__name__, e)
@@ -1615,8 +1651,12 @@ class RoadZ:
         """(parts, cands, names) of what cell key's lidar read measures along: its bridge parts [(lonlat, half
         width)], gap candidates [(fid, lonlat, half width)] and the 3DEP datasets to try (LIDAR_DATASETS at most; []:
         nothing to read). From the map alone (no point clouds): the CDN product's inputs digest (lidarz.py)."""
-        parts = self._bridges(key)
-        cands = self._gap_candidates(key)
+        old, _tl.inputs = getattr(_tl, "inputs", False), True
+        try:
+            parts = self._bridges(key)
+            cands = self._gap_candidates(key)
+        finally:
+            _tl.inputs = old
         if not parts and not cands:
             return parts, cands, []
         lat_c, lon_c = key.center()
