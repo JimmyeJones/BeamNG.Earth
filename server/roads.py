@@ -3568,6 +3568,73 @@ def planning_specs(feats, widths=None):
     return list(_road_specs_kept(feats, None, widths, divided=False))
 
 
+# A cell whose lidar did not come in time is on the rule for the whole run (roadz.gap_answers: the run's decision, the
+# same in every process), 88 % of a first drive's cells near Baltimore (2026-12-28, bug 344). Its level ranges are this
+# run's file (_run_facts_path), but its specs were kept nowhere, being short: every layer copy and every process made
+# them again (one process, one cell's plans: 40 makings of 7 cells' specs, 7 of its 19 CPU-s). Now they are kept as the
+# ranges are, in this process and for the run, and every reader gets the lidar fault with them: what is built on them is
+# short as before, never kept past the run. Only specs short of nothing but the lidar. BNE_RUN_SPECS=off: as before.
+RUN_SPECS_ON = os.environ.get("BNE_RUN_SPECS", "on").lower() not in ("off", "0", "false", "no")
+
+
+def _run_specs_key(feats, extra, urban_fn):
+    """(memory key, the run's file or None) of a cell's specs on the lidar rule; None where nothing may be shared (no
+    server run, a stand-in or short layer)."""
+    import revisit
+    run = os.environ.get("BNGE_PLAN_RUN")
+    if not RUN_SPECS_ON or not run or revisit.CACHE_DIR is None or not revisit.ON:
+        return None
+    cid = _fact_cell(feats.__dict__, run_ranges=True)
+    if cid is None:
+        return None
+    import roadz
+    mk = (cid, "specs_rule", extra, run, bool(LIDAR_GAPS_ON), MAPPED_RANGES(), id(getattr(roadz, "PROVIDER", None)))
+    kind = "specs"
+    if urban_fn is not None:        # (the land cover's: a run's processes have one land cover, its version in cid; a
+        who = getattr(urban_fn, "__self__", None)       # cell of it not there yet is an ordinary fault: not kept)
+        mk += (id(urban_fn if who is None else who), getattr(urban_fn, "__name__", ""))
+        kind = type(who).__module__ + "." + type(who).__name__ + "." + getattr(urban_fn, "__name__", "")
+        if kind != "surface.Surface.urban":             # (another land cover: this process's own)
+            return mk, None
+    import hashlib
+    h = hashlib.sha1(repr((cid, kind, extra, bool(LIDAR_GAPS_ON), MAPPED_RANGES(), revisit.code_key())).encode())
+    return mk, os.path.join(revisit.CACHE_DIR, "plans", run, "facts", "s" + h.hexdigest()[:20] + ".json")
+
+
+def _run_specs_get(rk, n):
+    """The specs kept under _run_specs_key's rk for a layer of n features, or None. The caller says their fault."""
+    if rk is None:
+        return None
+    mk, path = rk
+    with _FACTS_LOCK:
+        got = _FACTS_MEM.get(mk)
+        if got is not None:
+            _FACTS_MEM.move_to_end(mk)
+    if got is None and path is not None:
+        try:
+            with open(path, encoding="utf-8") as f:
+                got = _specs_from(json.load(f), n)
+        except (OSError, ValueError):
+            return None
+        if got is not None:
+            _run_specs_mem(mk, got)
+    return got if got is not None and len(got) == n else None
+
+
+def _run_specs_mem(mk, specs):
+    with _FACTS_LOCK:
+        _FACTS_MEM[mk] = list(specs)
+        while len(_FACTS_MEM) > FACTS_MEM_KEPT:
+            _FACTS_MEM.popitem(last=False)
+
+
+def _run_specs_put(rk, specs):
+    mk, path = rk
+    _run_specs_mem(mk, specs)
+    if path is not None:
+        _run_facts_store(path, _specs_json(specs))
+
+
 def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided=True):
     """road_specs' list itself, the one remembered on feats when it was (callers must not change it)."""
     memo = feats.__dict__.setdefault("_road_specs", {})
@@ -3610,6 +3677,14 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
                 got, towns = mem
         if got is None and urban_fn is None:    # (the land cover's are the server's own: not shared, cell_facts)
             got = _specs_from(_facts_load(feats, "specs", extra), len(feats))
+        rk = None               # (on the lidar rule: this run's, handed out with their fault, _run_specs_get)
+        if got is None:
+            rk = _run_specs_key(feats, extra, urban_fn)
+            ruled = _run_specs_get(rk, len(feats))
+            if ruled is not None:
+                import revisit
+                revisit.fault(lidar=True)
+                return ruled
         if got is None:
             import revisit
             f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
@@ -3625,6 +3700,8 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
                 # (their stored form only where it is kept)
                 _facts_store(feats, "specs", extra, _specs_json(got))
             keep = clean
+            if rk is not None and revisit.thread_faults() == f0 and rd.until is None and not clean:
+                _run_specs_put(rk, got)
             if not clean:
                 short = ("ordinary" if revisit.thread_faults() != f0 else
                          "lidar" if revisit.thread_lidar_faults() != l0 or feats.__dict__.get("_lidar_rule") else
