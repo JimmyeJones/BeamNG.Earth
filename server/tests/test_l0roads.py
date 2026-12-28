@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -113,6 +114,66 @@ class FlattenTest(unittest.TestCase):
         n, _, _ = l0roads.flatten_grid(u, xs, ys, corridor([[(1000.0, 1000.0), (1200.0, 1000.0)]], core=5.0))
         self.assertEqual(n, 0)
         self.assertTrue(np.array_equal(u, before))
+
+
+class OneLineTest(unittest.TestCase):
+    """A road is as smooth where its pieces meet and over a deck the ground holds as elsewhere (346: a car thrown over
+    at 62 mph past a bridge, its road's first metre 1.3 m over the ground)."""
+    BRIDGE = (-60.0, 12.0)
+
+    @staticmethod
+    def hill(x):
+        """Level, then a climb that steepens to 12 %: smoothed from one side its foot comes out too high."""
+        return 40.0 + np.where(x > 0, 0.12 * (np.sqrt(x * x + 900.0) - 30.0), 0.0)
+
+    def run_(self, dip):
+        xs, ys = heightmap.sample_coords(0.0, 0.0, 512)
+        X, _Y = np.meshgrid(xs, ys)
+        a, b = self.BRIDGE
+        u = self.hill(X) - dip * ((X > a + 3) & (X < b - 3))
+        ll = [FRAME.enu_to_geodetic(np.array([x]), np.array([0.0]), 0.0) for x in (-240.0, a, b, 120.0, 240.0)]
+        ll = [(float(o[0]), float(l_[0])) for l_, o, _ in ll]
+        pieces = {"ground": [ll[:2], ll[2:4], ll[3:]], "bridge": [ll[1:3]]}
+        feats = features([[(-240, 0), (240, 0)]], ["motorway"])
+        import roads
+        la, lo, _ = FRAME.enu_to_geodetic(X, _Y, 0.0)
+        with mock.patch.object(roads, "ground_parts", lambda f, i: pieces["ground"]), \
+                mock.patch.object(roads, "bridge_parts", lambda f, i: pieces["bridge"]):
+            cor = l0roads.corridors(FRAME, [feats], None, np.asarray(la), np.asarray(lo), l0roads.height_of(u, xs, ys))
+        raw = u.copy()
+        l0roads.flatten_grid(u, xs, ys, cor)
+        j = int(np.flatnonzero(ys == 0.0)[0])
+        return xs, raw[j], u[j], cor
+
+    def test_no_ramp_past_a_deck_the_ground_holds(self):
+        xs, raw, z, cor = self.run_(0.0)
+        w = (xs > -200) & (xs < 200)
+        bend = np.abs(z[w][8:] - 2 * z[w][4:-4] + z[w][:-8]) / 16.0 * 35.0 ** 2
+        self.assertLess(float(bend.max()), 9.8, "m/s^2 at 78 mph")
+        self.assertLess(float(np.abs(z - raw)[w].max()), 1.5)
+        self.assertEqual(len(cor[1]) - 1, 1, "one road, one line")
+
+    def test_a_deck_over_a_valley_is_not_laid_into_it(self):
+        xs, raw, z, cor = self.run_(8.0)
+        self.assertEqual(len(cor[1]) - 1, 2)
+        w = (xs > -30) & (xs < -18)
+        self.assertLess(float(np.abs(z - raw)[w].max()), 0.05)
+
+    def test_only_straight_on_and_of_one_class(self):
+        a, b = np.array([[0.0, 0.0], [50.0, 0.0]]), np.array([[100.0, 5.0], [50.0, 0.0]])
+        c, d = np.array([[50.0, 0.0], [50.0, 60.0]]), np.array([[100.0, 5.0], [150.0, 5.0]])
+        got = l0roads.join_up([(a, 5.0, 14.0, 24.0, 9.0), (b, 6.0, 14.0, 24.0, 9.0), (c, 5.0, 14.0, 24.0, 9.0),
+                               (d, 5.0, 14.0, 24.0, 8.0)])
+        self.assertEqual([len(g[0]) for g in got], [3, 2, 2])
+        self.assertEqual(got[0][1], 6.0)
+        self.assertTrue(np.array_equal(got[0][0], [[0.0, 0.0], [50.0, 0.0], [100.0, 5.0]]))
+
+    def test_a_ring_ends(self):
+        t = np.linspace(0.0, 2 * np.pi, 41)
+        ring = np.round(np.c_[50 * np.cos(t), 50 * np.sin(t)], 6)
+        ring[-1] = ring[0]
+        got = l0roads.join_up([(ring[:21], 5.0, 14.0, 24.0, 3.0), (ring[20:], 5.0, 14.0, 24.0, 3.0)])
+        self.assertEqual([len(g[0]) for g in got], [41])
 
 
 class FakeSurface:
