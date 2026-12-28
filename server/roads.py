@@ -5203,6 +5203,21 @@ def _ctx_feats(ctx, own_id):
     return out
 
 
+def _ctx_near(memo, ctx, own_id, a0, m, lo, hi):
+    """_ctx_feats(ctx, own_id) less the features whose box, in metres from a0 at scale m, is strictly apart from lo..hi:
+    the ones the room rules skip by the same test on their points (the box's corners are the points' extremes, moved and
+    scaled alike). memo: a dict of the caller's pass, the list and the boxes made once per context."""
+    key = tuple(id(f) for f in ctx)
+    got = memo.get(key)
+    if got is None:                 # (ctx kept with it: the key is its layers' ids)
+        base = _ctx_feats(ctx, None)
+        box = np.array([_feature_boxes(f)[k] for f, k in base], np.float64).reshape(-1, 4)
+        got = memo[key] = (base, box, ctx)
+    base, box, _ = got
+    keep = _boxes_meet((box[:, :2] - a0) * m, (box[:, 2:] - a0) * m, lo, hi)
+    return [(f, k) for f, k in (base[x] for x in np.flatnonzero(keep).tolist()) if _ctx_index(f)["ids"][k] != own_id]
+
+
 def _ramp_like(ctx, f, k):
     """A motorway or trunk road or its link, another link, or a road on a structure (bridge, tunnel, layer)."""
     ix = _ctx_index(f)
@@ -5235,7 +5250,9 @@ def _near_any(pts, lines, r):
     for ln in lines:
         if len(ln) < 2 or np.any(ln.max(axis=0) < lo) or np.any(ln.min(axis=0) > hi):
             continue
-        if any(_line_dist(q, ln) < r for q in pts):
+        # (a point farther than r off the line's box is farther off the line; the slack is over the rounding)
+        near = _boxes_meet(pts, pts, ln.min(axis=0) - r - MW_BESIDE_SLACK_M, ln.max(axis=0) + r + MW_BESIDE_SLACK_M)
+        if any(_line_dist(q, ln) < r for q in pts[near]):
             return True
     return False
 
@@ -5408,6 +5425,14 @@ def _mw_samples(p):
     return p0[k] + t * (u - s[k])[:, None], t, u / s[-1]
 
 
+MW_BESIDE_SLACK_M = 1.0
+
+
+def _boxes_meet(b0, b1, lo, hi):
+    """Mask of the boxes b0..b1 ((n, 2) each) not strictly apart from the box lo..hi (a non-finite one is kept)."""
+    return ~((b1[:, 0] < lo[0]) | (b1[:, 1] < lo[1]) | (b0[:, 0] > hi[0]) | (b0[:, 1] > hi[1]))
+
+
 def _mw_beside(sp_pts, sp_dir, q, opposite=False, lo=0.0, hi=None, end=None, cos=None):
     """The distances of the samples (sp_pts, sp_dir) beside polyline q (metres): parallel within cos (MW_ROOM_COS)
     either way (opposite: going the other way only), the foot on q off its first and last end m (MW_ROOM_END_M),
@@ -5423,6 +5448,20 @@ def _mw_beside(sp_pts, sp_dir, q, opposite=False, lo=0.0, hi=None, end=None, cos
     a, d, seg = q[:-1][keep], d[keep], seg[keep]
     s0 = np.r_[0.0, np.cumsum(seg)][:-1]
     total = float(seg.sum())
+    # (only the segments and samples within hi m of each other's boxes: a hit's foot is on its segment, so no other pair
+    # can be one, and the first nearest segment stays the first. Every sample against every segment was a quarter of a
+    # city cell's planning, bug 301; MW_BESIDE_SLACK_M is far over the rounding)
+    r_m = hi + MW_BESIDE_SLACK_M
+    b = a + d
+    near = _boxes_meet(np.minimum(a, b), np.maximum(a, b), sp_pts.min(axis=0) - r_m, sp_pts.max(axis=0) + r_m)
+    if not near.any():
+        return np.zeros(0), np.zeros(0, np.int64), np.zeros(0)
+    a, b, d, seg, s0 = a[near], b[near], d[near], seg[near], s0[near]
+    mine = np.flatnonzero(_boxes_meet(sp_pts, sp_pts, np.minimum(a, b).min(axis=0) - r_m,
+                                      np.maximum(a, b).max(axis=0) + r_m))
+    if not len(mine):
+        return np.zeros(0), np.zeros(0, np.int64), np.zeros(0)
+    sp_pts, sp_dir = sp_pts[mine], sp_dir[mine]
     e = d / seg[:, None]
     rx = sp_pts[:, None, 0] - a[None, :, 0]
     ry = sp_pts[:, None, 1] - a[None, :, 1]
@@ -5438,7 +5477,7 @@ def _mw_beside(sp_pts, sp_dir, q, opposite=False, lo=0.0, hi=None, end=None, cos
     rows = np.arange(len(sp_pts))
     best = off[rows, arg]
     hit = np.isfinite(best)
-    return best[hit], rows[hit], pos[rows, arg][hit] / total
+    return best[hit], mine[hit], pos[rows, arg][hit] / total
 
 
 # A nameless one-way motorway carriageway shares the room with the nameless ones going the other way beside it (fix-rail4's
@@ -5454,7 +5493,7 @@ MW_NAMELESS_LANE_M = 3.0
 MW_NAMELESS_EDGE_M = 0.4
 
 
-def _nameless_motorway_room(ctx, own, i, me, sp, p, a, m, pts, dirs, lv_i):
+def _nameless_motorway_room(ctx, own, i, me, sp, p, a, m, pts, dirs, lv_i, memo):
     """The width nameless motorway carriageway i (own: its layer's _ctx_index, sp its spec, p its line in metres from
     a[0] at scale m, its samples pts / dirs, their levels lv_i) takes beside the other side (None: nothing beside)."""
     def nameless(v):
@@ -5464,7 +5503,7 @@ def _nameless_motorway_room(ctx, own, i, me, sp, p, a, m, pts, dirs, lv_i):
     near = np.full(len(pts), np.inf)
     who = [""] * len(pts)
     lanes_of = {}
-    for f, k in _ctx_feats(ctx, me):
+    for f, k in _ctx_near(memo, ctx, me, a[0], m, lo_b, hi_b):
         ix = _ctx_index(f)
         if ix["cls"][k] != "motorway" or ix["link"][k] or not ix["ow"][k] or not nameless(ix["name"][k]):
             continue
@@ -5562,7 +5601,7 @@ def _deck_rooms(feats, out):
         return out
     own = _ctx_index(feats)
     ll = np.asarray(feats.lonlat, np.float64)
-    got = None
+    got, memo = None, {}
     for i in cand:
         sp, me = out[i], own["ids"][i]
         a = ll[slice(*_feat_span(feats, i))]
@@ -5581,7 +5620,7 @@ def _deck_rooms(feats, out):
             continue
         lo_b, hi_b = p.min(axis=0) - MW_ROOM_M, p.max(axis=0) + MW_ROOM_M
         width, reach = sp.width, _lanes_reach(sp, sp.cls, bool(sp.link), li, -1 if (sp.dir or 1) < 0 else 1)
-        for f, k in _ctx_feats(ctx, me):
+        for f, k in _ctx_near(memo, ctx, me, a[0], m, lo_b, hi_b):
             ix = _ctx_index(f)
             cls = ix["cls"][k].removesuffix("_link")
             if cls not in ("motorway", "trunk") or not ix["ow"][k]:
@@ -5637,7 +5676,7 @@ def _motorway_rooms(feats, out):
         return out
     own = _ctx_index(feats)
     ll = np.asarray(feats.lonlat, np.float64)
-    got = None
+    got, memo = None, {}
     for i in cand:
         sp = out[i]
         # (a nameless one: the cells of it round this one where it spans more, as the kernel's cap it replaced read
@@ -5656,7 +5695,7 @@ def _motorway_rooms(feats, out):
             continue
         lv_i = _level_at(own, i, frac)
         if not named(names[i]):
-            w = _nameless_motorway_room(ctx, own, i, me, sp, p, a, m, pts, dirs, lv_i)
+            w = _nameless_motorway_room(ctx, own, i, me, sp, p, a, m, pts, dirs, lv_i, memo)
             if w is not None and w < sp.width - 1e-9:
                 if got is None:
                     got = list(out)
@@ -5668,7 +5707,7 @@ def _motorway_rooms(feats, out):
         li = int(li)
         lo, hi = p.min(axis=0) - MW_ROOM_M, p.max(axis=0) + MW_ROOM_M
         best = None
-        for f, k in _ctx_feats(ctx, me):
+        for f, k in _ctx_near(memo, ctx, me, a[0], m, lo, hi):
             ix = _ctx_index(f)
             if ix["cls"][k] != "motorway" or ix["link"][k]:
                 continue
@@ -5717,7 +5756,7 @@ def _twin_sides(feats, out):
     own = _ctx_index(feats)
     ll = np.asarray(feats.lonlat, np.float64)
     cos = dmath.cos(math.radians(DUAL_ANGLE_DEG))
-    got = None
+    got, memo = None, {}
     for i in cand:
         sp, me = out[i], own["ids"][i]
         a = ll[slice(*_feat_span(feats, i))]
@@ -5732,7 +5771,7 @@ def _twin_sides(feats, out):
         lv_i = _level_at(own, i, frac)
         lo, hi = p.min(axis=0) - DUAL_GAP_M[1], p.max(axis=0) + DUAL_GAP_M[1]
         near = {}
-        for f, k in _ctx_feats(ctx, me):
+        for f, k in _ctx_near(memo, ctx, me, a[0], m, lo, hi):
             ix = _ctx_index(f)
             if ix["cls"][k] != "motorway" or ix["link"][k] or not ix["ow"][k]:
                 continue
@@ -5838,7 +5877,12 @@ def _divided_rooms(feats, out):
         others = []
         for f in sorted(ctx, key=lambda f: (f.__dict__.get("_bnge_cell") or ("",))[0]):
             ix = _ctx_index(f)
-            for k in ix["named"].get((own["name"][i], sp.cls), ()):
+            ks = ix["named"].get((own["name"][i], sp.cls), ())
+            if len(ks):             # (those apart from it by their boxes, the test below, all at once)
+                box = _feature_boxes(f)[np.asarray(ks, np.int64)]
+                ks = [ks[x] for x in np.flatnonzero(_boxes_meet((box[:, :2] - a[0]) * m, (box[:, 2:] - a[0]) * m,
+                                                                lo, hi)).tolist()]
+            for k in ks:
                 if ix["link"][k] or ix["ids"][k] == me:
                     continue
                 q = (np.asarray(f.lonlat, np.float64)[slice(*_feat_span(f, k))] - a[0]) * m
