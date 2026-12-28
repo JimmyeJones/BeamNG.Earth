@@ -80,7 +80,7 @@ local function drive(line, x, y)
   local f = { now = 0, serial = 0, x = x, y = y or 0, speed = 25, held = 0, map = { nodes = {}, buildSerial = 0 } }
   os.clock = function() return f.now end
   package.loaded['beamngEarth/navgraph'] = { applies = function() return f.serial end, changes = function() return f.serial end,
-    ends = function() return f.ends end, setAutodrive = function() end }
+    ends = function() return f.ends end, tunnelLines = function() return f.lines end, setAutodrive = function() end }
   package.loaded[module] = function()
     return { path = {}, setupPathMultiWaypoints = function(self, pins)
       self.path = { { wp = pins[1], pos = f.map.nodes[pins[1]].pos } }
@@ -179,6 +179,41 @@ do
   T.check(f:has('m', 1000) and not f:has('r', 500) and f.gps.autodrive(), 'the road came: the car goes on along it')
 end
 
+-- Where the loaded road ends at a junction (bug 340): the route's next sample lay within 25 m of the side road there, and
+-- the path ended a little way up it. A way back over the junction is not its way on.
+do
+  local f = drive(straight, 380)
+  local g = world()
+  g.cx, g.cy = 400, 0
+  g.nodes.x1, g.nodes.x2 = { 880, 14, 0, 4 }, { 890, 60, 0, 4 }
+  g.edges[#g.edges + 1] = { 'm875', 'x1', 0, 1, 1, 7, 1, 4 }
+  g.edges[#g.edges + 1] = { 'x1', 'x2', 0, 1, 1, 7, 1, 4 }
+  local nodes, _, _, _, ends = NG.toNodes(g, { -5000, -5000, 960, 5000 }, NG.EDGE_M, false, nil, 0, 0)
+  f:load(nodes, ends); f:step(3)
+  local last = f.path and f.path[#f.path]
+  T.check(nodes.x1 ~= nil and nodes.m950 == nil and last == 'm875', 'the path ends on the road, not up the side road: ' .. tostring(last))
+end
+
+-- pathAhead: the branch itself for other modules, from the car on; it says when it ends for want of the route's own road.
+do
+  local f = drive(simplified, 380)
+  T.check(f.gps.pathAhead() == nil, 'no path yet')
+  f:load(graph(560)); f:step(3)
+  local a = f.gps.pathAhead()
+  T.check(a and a.fork and a[#a].id == 'm500' and a[1].id == 'm400' and a[1].x == 400 and a[1].y == 0,
+    'up to the fork, from the car on, and why it ends there: ' .. tostring(a and a.fork) .. ' ' .. tostring(a and a[1].id) .. ' ' .. tostring(a and a[#a].id))
+  f:load(graph(1600)); f:step(2)
+  f.x = 590
+  a = f.gps.pathAhead()
+  T.check(a and not a.fork and a[1].id == 'm650', 'the road came: past the fork along it: ' .. tostring(a and a[1].id))
+  for _, n in ipairs(a or {}) do T.check(n.id:sub(1, 1) == 'm', 'no node of the exit') end
+  f.map.nodes = {}
+  T.check(f.gps.pathAhead() == nil, 'its nodes gone from the graph: none')
+  f:load(graph(1600)); f:step(2)
+  f.gps.setAutodrive(false)
+  T.check(f.gps.pathAhead() == nil, 'Autodrive off: none')
+end
+
 -- Everything loaded: the simplified line nearer the exit does not lead into it; a route that takes the exit does.
 do
   local f = drive(simplified, 380)
@@ -197,6 +232,33 @@ do
   f = drive(exit, 530, -0.5)
   f:load(graph(1600)); f:step(3)
   T.check(f:has('r', 700) and not f:has('m', 500), 'past the fork, nearer the road: on along the exit')
+end
+
+-- A tunnel the graph leaves out (navgraph.tunnelLines; Fort McHenry, 2026-12-28): the path ends at the last node before
+-- its portal. The car stops there, the player is told and gets it, still short of the portal; before that it drove on.
+do
+  local function closed(lines, reach, x)
+    local f = drive(straight, 380)
+    f.lines = lines
+    local nodes = graph(reach)
+    f:load(nodes, nil); f:step(3)
+    local before = f.path and f.path[#f.path]
+    f.x, f.speed = x, 0
+    f:step(3)
+    local early = f.gps.autodrive()
+    f:step(6)
+    return f, before, early
+  end
+  -- (the edge over the portal at 940 and the tube's own)
+  local tube = { { 875, 0, 950, 0, 1, 25 }, { 950, 0, 1025, 0, 1, 25 } }
+  local f, before, early = closed(tube, 900, 870)
+  T.check(before == 'm875', 'the path ends before the portal: ' .. tostring(before))
+  T.check(early, 'a moment to load first')
+  T.check(not f.gps.autodrive() and f.gps.status() ~= nil, 'handed back, the route stays')
+  T.check(closed(nil, 900, 870).gps.autodrive(), 'no tunnel: it waits for the road')
+  T.check(closed(tube, 900, 700).gps.autodrive(), 'far from the portal: it waits')
+  T.check(closed({ { 890, -40, 890, 40, 1, 25 } }, 900, 870).gps.autodrive(), 'a tunnel crossing under the road: not the route\'s')
+  T.check(closed(tube, 1600, 870).gps.autodrive(), 'a road over the tunnel, loaded: a stop there is not the end')
 end
 
 os.clock = savedClock

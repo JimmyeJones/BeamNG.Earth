@@ -346,6 +346,8 @@ START_PRELOAD = os.environ.get("BNE_START_PRELOAD", "on") != "off"
 PRELOAD = os.environ.get("BNE_PRELOAD", "on") != "off"
 _ANCHOR_ID_LOCK = threading.Lock()      # (Server.alloc_anchor_id)
 _WANTED_LOCK = threading.Lock()         # (Server.want_cells)
+# cells beside a new place's first ones whose planning for the place left is finished (0: none, as before; first_running)
+FIRST_NEAR = int(os.environ.get("BNE_FIRST_NEAR", "2") or 0)
 WANTED_PLACES = 8                       # the newest places whose first cells are listed
 WANTED_TRIES = 5
 _ABANDON_LOCK = threading.RLock()       # (Server.set_abandoned: the abandoned anchors and their file)
@@ -386,6 +388,9 @@ ROUTE_429_MAX_WAIT_S = 20.0      # ... at most this
 ROUTE_SAME_DEST_DEG = 1e-5       # destinations this close (about a metre) are the same route planned again: the mod
                                  # re-sends its destination unchanged and a re-plan moves only the start
 ROUTE_WHOLE_MAX_M = 500000.0
+# What a short disk's cut of the cache leaves (Server.files_near): the tiles this near a car, and this near the route's
+# next stretch
+NEAR_FILES_M, NEAR_ROUTE_M, NEAR_AHEAD_M = 10000.0, 3000.0, 30000.0
 # A planned route's identity (Connection.route_points_ver: pre-cache's estimate and its confirmation must be of one
 # route): drawn from this process-wide counter, never reset per connection, so a confirmation sent before a reconnect
 # cannot match the new connection's route. Its start is random per process (a server restart starts elsewhere), under
@@ -765,6 +770,7 @@ FIN_WORKER = os.environ.get("BNGE_FIN_WORKER", "1") != "0"     # (A/B: 0 renders
 # the cells' paint lists are kept (paintlist.py); 0: painted here (the same paint lists, the same pixels)
 PAINT_WORKER = os.environ.get("BNGE_PAINT_WORKER", "1") != "0"
 NAV_LEAD_S, NAV_LEAD_MAX_M = 12.0, 500.0     # the nav graph's centre ahead of a moving car (navgraph.WINDOW_M 1100)
+NAV_ASK_S = 0.5             # s between two looks whether a waiting graph job has become urgent (build_navgraph first)
 NAV_FIRST_S = 30.0          # s: a car that reaches the end of its graph sooner gets the next one before the road tiles
 NAV_FIRST_M = 200.0         # waiting for a process (they waited 5-25 s at 130 mph, 2026-12-26), one this near it always
 LAG_STALL_S = 2.0                     # s: a stall this long is logged without -v (its stack, then its length)
@@ -2215,6 +2221,38 @@ class Server:
                 if producer is not None:
                     producer.disk = cache
 
+    def files_near(self, keys):
+        """[bool] per cache key: has it a tile within NEAR_FILES_M of a car, or within NEAR_ROUTE_M of the next
+        NEAR_AHEAD_M of its planned route (cache.Cache.near: a short disk's cut leaves those)? Keys without a tile in
+        their name (plans, built caches) are False: their age decides."""
+        boxes = []
+
+        def add(lat, lon, lat2, lon2, m):
+            dlat = m / 111000.0
+            dlon = dlat / max(0.05, dmath.cos(math.radians((lat + lat2) / 2)))
+            boxes.append((max(-85.0, min(lat, lat2) - dlat), max(-180.0, min(lon, lon2) - dlon),
+                          min(85.0, max(lat, lat2) + dlat), min(180.0, max(lon, lon2) + dlon)))
+        for c in list(self.connections):
+            at = getattr(c, "_vel_prev", None)          # (anchor, x, y, time) of its last pose
+            anchor = self.anchors.get(at[0]) if at else None
+            if anchor is None:
+                continue
+            la, lo, _ = anchor.frame.enu_to_geodetic(np.asarray([at[1]]), np.asarray([at[2]]), 0.0)
+            lat, lon = float(la[0]), float(lo[0])
+            add(lat, lon, lat, lon, NEAR_FILES_M)
+            pts = list(getattr(c, "route_points", None) or [])
+            if len(pts) < 2:
+                continue
+            k = dmath.cos(math.radians(lat))
+            i = min(range(len(pts)), key=lambda j: math.hypot(pts[j][0] - lat, (pts[j][1] - lon) * k))
+            gone = 0.0
+            for p, q in zip(pts[i:], pts[i + 1:]):
+                add(p[0], p[1], q[0], q[1], NEAR_ROUTE_M)
+                gone += math.hypot(q[0] - p[0], (q[1] - p[1]) * k) * 111000.0
+                if gone >= NEAR_AHEAD_M:
+                    break
+        return fast._ef.keys_in_boxes(list(keys), boxes) if boxes else [False] * len(keys)
+
     def _empty_trash(self):
         """What earlier runs left in the cache's trash (_rmtree_outside): a server ended with the game while it was
         deleting a session moved there (the game closing ends the server's processes) left the rest of it for good, GBs
@@ -3290,7 +3328,8 @@ class Server:
     def build_navgraph(self, aid, x, y, serial, first=False):
         """navgraph.py: the AI road graph around (x, y) of anchor aid, written to the session folder (the
         anchor's earlier graphs deleted): (vfs path, nodes, edges) or None. first: before the road tiles waiting for a
-        process (Connection.nav_first). Worker threads."""
+        process (Connection.nav_first; a function: asked again while the job waits, the car driving on: one waited
+        55 s behind road tiles, Cincinnati 2026-12-28, bug 354). Worker threads."""
         anchor = self.anchors.get(aid)
         if anchor is None or self.mapdata is None:
             return None
@@ -3299,10 +3338,24 @@ class Server:
             cla, clo, _ = anchor.frame.enu_to_geodetic(x, y, 0.0)
             rules = navgraphmod.road_rules(navgraphmod.country_at(self.airports_db, float(cla), float(clo), _borders(self)))
             rules["de_junctions"] = designsmod.enabled(self.dej_on)
-            submit = getattr(self.road_pool, "submit_first", self.road_pool.submit) if first else self.road_pool.submit
-            path, n_nodes, n_edges = submit(
+            ask = first if callable(first) else (lambda: first)
+            now = bool(ask())
+            submit = getattr(self.road_pool, "submit_first", self.road_pool.submit) if now else self.road_pool.submit
+            fut = submit(
                 blockworker.navgraph, aid, anchor.lat, anchor.lon, anchor.zooms[0], x, y, self.out_dir,
-                self.vfs_dir, serial, self.left_hand(anchor), self.mph(anchor), rules).result()
+                self.vfs_dir, serial, self.left_hand(anchor), self.mph(anchor), rules)
+            hurry = getattr(self.road_pool, "hurry", None)
+            while not now and hurry is not None and callable(first) and not fut.running():
+                try:
+                    fut.result(timeout=NAV_ASK_S)
+                    break
+                except concurrent.futures.TimeoutError:
+                    if fut.done():
+                        break           # (the job's own)
+                if ask():
+                    now = True
+                    hurry(fut)
+            path, n_nodes, n_edges = fut.result()
             log.debug("navgraph %d of anchor %d: %d nodes in %.2f s (queue + build)", serial, aid, n_nodes,
                      time.perf_counter() - t0)
             keep = os.path.join(self.out_dir, os.path.basename(path))
@@ -5313,21 +5366,26 @@ class Server:
         keys = blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, half)
         # (not more at once than half of those threads: the provisional block and the far field start now too)
         room = max(1, cpus // 2)
-        Server.want_cells(self, anchor.id, keys)    # (first: the planners of the place left look for it)
+        at_it, near = Server.first_running(self, keys, min(room, sum(p for _pool, p in lanes)))
+        Server.want_cells(self, anchor.id, [*keys, *near])      # (first: the planners of the place left look for it)
+        taken = [*at_it.values(), *near.values()]               # (their processes: no job of this place behind them)
+        todo = [k for k in keys if tuple(int(v) for v in k[:3]) not in at_it]
+        room -= len(taken)
         n = sent = 0
         idle = []                   # (the processes no cell was handed to)
         for pool, procs in lanes:
-            for i in range(procs):
-                if n >= len(keys) or n >= room:
-                    idle += [pool] * (procs - i)
-                if n >= len(keys) or n >= room:
+            for i in range(procs - sum(1 for p in taken if p is pool)):
+                if n >= len(todo) or n >= room:
+                    idle += [pool] * (procs - sum(1 for p in taken if p is pool) - i)
+                if n >= len(todo) or n >= room:
                     break
-                k = keys[n]
+                k = todo[n]
                 n += 1
                 try:
                     fut = pool.submit(blockworker.plan_first, anchor.id, anchor.lat, anchor.lon,
                                       (int(k[0]), int(k[1]), int(k[2])), self.out_dir)
                     fut.add_done_callback(lambda f: f.cancelled() or f.exception())    # (its plans are read from disk)
+                    self.__dict__.setdefault("_first_jobs", {})[(int(k[0]), int(k[1]), int(k[2]))] = (pool, fut)
                     sent += 1
                 except Exception as e:      # (the block's process plans it)
                     log.debug("first block's cell %s not handed out: %s: %s", k, type(e).__name__, e)
@@ -5344,8 +5402,30 @@ class Server:
         # (n: the cells tried, the return as before; sent: the submissions that went through. A worker can still skip a
         # cell another process planned or is planning: blockworker.plan_first)
         log.info("anchor %d: first block's cells: %d of %d attempted, %d handed to worker processes (gate open, cpus %d, "
-                 "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
-        return n
+                 "lanes %d%s)", anchor.id, n + len(at_it), len(keys), sent, cpus, len(lanes),
+                 f"; {len(at_it)} being planned already, {len(near)} beside it finished for the place left"
+                 if taken else "")
+        return n + len(at_it)
+
+    def first_running(self, keys, procs):
+        """({cell: its pool} of the first block's cells keys a place left is planning now, {cell: its pool} of its other
+        cells beside them that are finished too). Beside: FIRST_NEAR cells at most from one of keys, the nearest first,
+        where the car soon is; only as many as leave each of keys a process of the procs: the new place's own cells
+        start at once. The others give up (blockworker.cell_wanted). Without it all of them ran on for up to 89 s, the
+        new place's cells waiting 25 s for a process, and were thrown away just before they were done; the car needed
+        three of the four a minute later (I-95 at Arbutus, bug 344, 2026-12-28)."""
+        kept = self.__dict__.setdefault("_first_jobs", {})
+        jobs = dict(kept)           # (another place's call may add to it meanwhile)
+        for k, (_pool, fut) in jobs.items():
+            if fut.done():
+                kept.pop(k, None)
+        want = [tuple(int(v) for v in k[:3]) for k in keys]
+        at_it = {k: jobs[k][0] for k in want if k in jobs and jobs[k][1].running()}
+        far = {k: min(max(abs(k[1] - w[1]), abs(k[2] - w[2])) for w in want) for k, (_pool, fut) in jobs.items()
+               if want and k not in at_it and k not in want and fut.running()}
+        room = max(0, procs - len(want)) if FIRST_NEAR > 0 else 0
+        near = sorted((d, k) for k, d in far.items() if d <= FIRST_NEAR)[:room]
+        return at_it, {k: jobs[k][0] for _d, k in near}
 
     def want_cells(self, aid, keys):
         """blockworker.WANTED_FILE in out_dir: the first block's map cells of the WANTED_PLACES newest places, so that a
@@ -14431,6 +14511,8 @@ class Connection:
             build = self.s.build_navgraph
             if self.nav_first(aid):
                 build = functools.partial(build, first=True)
+            elif self.nav.aid == aid:
+                build = functools.partial(build, first=lambda: self.nav_first(aid))
             self.nav.on_pose(self, aid, cx, cy, asyncio.get_running_loop(), build)
 
     def nav_first(self, aid):
@@ -15307,7 +15389,8 @@ class Connection:
 
         async def run():
             try:
-                msg = await self.loop.run_in_executor(self.s.deck_pool, d.make, aid, frame, x, y)
+                msg = await self.loop.run_in_executor(self.s.deck_pool, d.make, aid, frame, x, y,
+                                                      getattr(anchor, "bridges", None))
                 if msg is not None and aid == self.active:
                     self.send(msg)
             except Exception as e:      # (no spans: the guard does nothing, as before it)
@@ -16273,6 +16356,7 @@ async def main_async(args, restart=None):
     except Exception as e:      # (no saved areas; never the server)
         log.warning("saved areas: %s", e)
     try:            # the map's cache view: its index built in the background from the cache's keys (covermap.py)
+        disk.near = server.files_near       # (a short disk's cut leaves the car's surroundings)
         server.disk_cache = disk            # (net_note: a drive short of its free reserve, cache.disk_short)
         server.covermap = covermapmod.CoverMap(disk, args.cache_dir, mapdata if args.roads == "on" else None,
                                                server.world_signature).start()

@@ -94,6 +94,10 @@ M.AUTO_RECOVER_M = 150    -- no progress after the path was given again either: 
 -- sets the car on or past one, nor anywhere the sea stands more than WET_M over the ground (sea.surfaceAt).
 M.FERRY_STOP_M = 60
 M.WET_M = 0.5
+-- A tunnel on the route that the road graph leaves out (navgraph.tunnelLines): the AI's path ends before its portal and
+-- nothing ever leads on. Stopped there for TUNNEL_WAIT_S within TUNNEL_STOP_M of it, the player is told and has the car
+-- (the Fort McHenry Tunnel, 2026-12-28: it waited for ever).
+M.TUNNEL_STOP_M, M.TUNNEL_WAIT_S = 45, 5
                           -- ahead along the route (wedged against a curb at a junction at 3 mph, the same drive; 40 m put it
                           -- back before the same junction six times)
 M.GRAPH_WAIT_S = 4      -- after this wait, hold and request the vehicle graph again (never submit a stale path)
@@ -107,6 +111,7 @@ M.AUTO_DAMAGE = 20000
 -- sees it), pick another AI mode in the game's AI app, change, leave or delete the car, teleport (M.onTeleport, or the
 -- car found farther than JUMP_M, and what its speed explains, from where the last check saw it) or end the level.
 M.JUMP_M = 60
+M.RESCUE_KEEP_S = 3       -- s after a deck-guard rescue a jump is the guard's set-back, not the player: Autodrive stays
 M.WAIT_TELL_S = 4         -- held this long (the road under the car or ahead not loaded): a message says so, once a hold
 
 local dest = nil        -- { lat, lon, name }
@@ -160,11 +165,14 @@ local info = nil        -- { dist, bearing, remaining, eta } at the last check
 local auto = false      -- autodrive on
 local autoId = nil      -- ... the id of the car it was started on
 local autoSeen = nil    -- { lat, lon, speed, at }: that car at the last check (JUMP_M)
+local rescueMoveAt = nil -- os.clock() of the last deck-guard set-back (core tells us): a jump within RESCUE_KEEP_S of it
 local wrongWay = false  -- held because the road under the car only goes the other way
 local blockedAt = nil   -- os.clock() since the AI is held (WAIT_TELL_S); false: told
 local autoPath = nil    -- the node ids last given to the AI
+local autoFork = false  -- they end before a fork: the route's own road from there is not loaded (routeTarget)
 local autoRoadPath = nil -- the same path including its rear endpoint, for underfoot edge continuity
 local surfaceGap = false
+local tunnelSince = nil  -- os.clock() since the car stands before a tunnel the graph leaves out
 local autoFinished = nil -- completed local endpoint: wait for a continuation instead of resubmitting it
 local autoSerial = nil  -- the graph (navgraph applies) they were taken from
 local autoForce = true -- restart after a stall/recovery, destination change or pause, even on the same path
@@ -578,7 +586,8 @@ end
 
 -- Nearby projected samples need a nearby road connection too. Otherwise the next sample can jump onto a
 -- service road at the highway's loaded end, sending the planner back through a distant junction to reach it.
-function M.routeConnected(links, from, to, limit)
+-- rear: the node of from's edge the car came by; the way then goes on from the other end only, never back over it.
+function M.routeConnected(links, from, to, limit, rear)
   local a, b = from.segment, to.segment
   local la = math.sqrt((a[3] - a[1])^2 + (a[4] - a[2])^2)
   local lb = math.sqrt((b[3] - b[1])^2 + (b[4] - b[2])^2)
@@ -588,8 +597,9 @@ function M.routeConnected(links, from, to, limit)
   local function add(id, d)
     if d <= limit and (not distance[id] or d < distance[id]) then distance[id], pending[id] = d, d end
   end
-  if a[6] ~= 1 then add(a.a, from.t * la) end
-  if a[6] ~= -1 then add(a.b, (1 - from.t) * la) end
+  if a[6] ~= 1 and a.a ~= rear then add(a.a, from.t * la) end
+  if a[6] ~= -1 and a.b ~= rear then add(a.b, (1 - from.t) * la) end
+  if rear then distance[rear] = 0 end
   while next(pending) do
     local id, d = nil, math.huge
     for candidate, cost in pairs(pending) do if cost < d then id, d = candidate, cost end end
@@ -599,6 +609,16 @@ function M.routeConnected(links, from, to, limit)
     for other, length in pairs(links[id] or {}) do add(other, d + length) end
   end
   return false
+end
+
+-- Pure: the node of projection point's edge that it was entered by, coming from projection previous (nil: by direction).
+function M.rearNode(point, previous)
+  local s, p = point.segment, previous and previous.segment
+  if p and p ~= s and not (p.a == s.a and p.b == s.b or p.a == s.b and p.b == s.a) then
+    if s.a == p.a or s.a == p.b then return s.a end
+    if s.b == p.a or s.b == p.b then return s.b end
+  end
+  return (s[3] - s[1]) * point.dx + (s[4] - s[2]) * point.dy >= 0 and s.a or s.b
 end
 
 -- A loaded edge beyond a graph gap can continue this road even though no path joins them yet.
@@ -763,10 +783,10 @@ local function routeTarget(e, nodes, i, t)
   -- the one taken for it too: before the fork): the route leaves the graph there.
   local function backTo(m, either)
     local last = either and best and best.projection
-    local function before(p)
-      return M.routeConnected(links, p, m, M.LOOKAHEAD_M) and (not last or M.routeConnected(links, p, last, M.LOOKAHEAD_M))
+    local function before(p, rear)
+      return M.routeConnected(links, p, m, M.LOOKAHEAD_M, rear) and (not last or M.routeConnected(links, p, last, M.LOOKAHEAD_M))
     end
-    while #taken > 0 and not before(taken[#taken].projection) do table.remove(taken) end
+    while #taken > 0 and not before(taken[#taken].projection, taken[#taken].rear) do table.remove(taken) end
     best = taken[#taken]
     while #via > 0 and (not best or via[#via].s > best.s) do table.remove(via) end
     if not best and start and before(start) then
@@ -851,13 +871,15 @@ local function routeTarget(e, nodes, i, t)
     -- own here, the route stops before their fork.
     if #missing > 0 and start and previous then
       local lh = math.sqrt(hx * hx + hy * hy)
+      -- (a side road's way back over the junction it was entered by is no way on)
       local followed = d <= M.ON_GRAPH_M and bp or previous
+      local rear = d <= M.ON_GRAPH_M and M.rearNode(bp, previous) or nil
       local function wayOn(own)
         return function(q, dsq)
           local l = math.sqrt(q.dx * q.dx + q.dy * q.dy)
           return dsq <= M.ON_GRAPH_M^2 and q.t > 0 and q.t < 1 and q.dx * hx + q.dy * hy > 0.7 * l * lh
             and M.routeConnected(links, start, q, s - startS + 2 * M.ON_GRAPH_M)
-            and M.routeConnected(links, followed, q, M.LOOKAHEAD_M) == own
+            and M.routeConnected(links, followed, q, M.LOOKAHEAD_M, rear) == own
         end
       end
       local near = math.min(d, (M.nearestEdge(missing, x, y, hx, hy, wayOn(true))))
@@ -891,13 +913,14 @@ local function routeTarget(e, nodes, i, t)
           and M.routeConnected(segCache.links, best.projection, bp, s - best.s + 2 * M.ON_GRAPH_M)
         if corner and via[#via] ~= best then via[#via + 1] = best end
       end
+      local rear = previous and M.rearNode(bp, previous) or nil
       previous, previousS = bp, s
       previousDistanceSq = d * d
       px, py = x, y
       -- the target / waypoint itself on that edge (not the route's point, which can lie nearer the other carriageway:
       -- the game's planner went for that one, the wrong way up a one-way road, and asked for a U-turn; GitHub #180)
       if bp and not final then x, y = bp.x, bp.y end
-      best = { s = s, x = x, y = y, z = z, final = final, projection = bp, routeIndex = k }
+      best = { s = s, x = x, y = y, z = z, final = final, projection = bp, routeIndex = k, rear = rear }
       taken[#taken + 1] = best
       misses = 0
       if corner or s - lastVia >= M.VIA_M then via[#via + 1] = best; lastVia = s end
@@ -907,7 +930,25 @@ local function routeTarget(e, nodes, i, t)
     end
     if final then break end
   end
-  if doubt and not (best and best.final) then backTo(doubt, either) end
+  if doubt and not (best and best.final) then
+    backTo(doubt, either)
+    if best then best.fork = true end
+  elseif best and not best.final and best.projection then
+    -- (or the road simply stops there: another one leads on that is loaded, and the route's own is not, or that one
+    -- may be another road: unsure)
+    local q = best.projection.segment
+    local forward = (q[3] - q[1]) * best.projection.dx + (q[4] - q[2]) * best.projection.dy >= 0
+    local at, from = forward and q.b or q.a, forward and q.a or q.b
+    local gone = false
+    for _, m in ipairs(missing) do if m.a == at and m.b ~= from then gone = true; break end end
+    local ends = graphEnds()
+    local unsure = ends and ends.unsure and ends.unsure[at] or {}
+    if nodes[at] then
+      for to, edge in pairs(nodes[at].links or {}) do
+        if to ~= from and (gone or unsure[to]) and nodes[to] and not (edge.oneWay and edge.inNode and edge.inNode ~= at) then best.fork = true; break end
+      end
+    end
+  end
   if best then
     if via[#via] == best then via[#via] = nil end
     best.via = via
@@ -1368,6 +1409,7 @@ local function driveArrowsPath(gm, nodes, target)
   veh:queueLuaCommand(M.aiCommand(ids))
   M.trace('path', ids, nodes, p)
   autoPath, autoSerial, stillSince = ids, graphSerial(), nil
+  autoFork = target ~= nil and target.fork == true
   autoRoadPath = { a } -- the rear node is context only; the vehicle still drives toward b first
   for _, id in ipairs(ids) do autoRoadPath[#autoRoadPath + 1] = id end
   autoForce, autoBlocked, wrongWay = false, false, false
@@ -1418,6 +1460,28 @@ function M.beforeGraph(oldNodes)
   local k = M.pathIndexAt(autoPath, oldNodes, p.x, p.y)
   if not k then return nil end
   return { ids = M.validFrom(autoPath, k, { oldNodes }), full = #autoPath - k + 1 }
+end
+
+-- Autodrive's planned road from the car on, for other modules (the bridge guard): { { id, x, y, z }, .. , fork = bool },
+-- the graph nodes still ahead in the world's coordinates, the first the end of the edge the car is on. The route's line
+-- (M.route) is simplified and can lie nearer another branch past a fork; this is the branch itself. fork: the path ends
+-- where it does because the route's own road from there is not loaded yet, whatever else is. nil without Autodrive or
+-- before its first path.
+function M.pathAhead()
+  local m = rawget(_G, 'map')
+  local nodes = m and m.getMap and m.getMap()
+  nodes = nodes and nodes.nodes
+  local ids = autoRoadPath      -- (with the rear node of the edge the path began on)
+  local veh = auto and ids and nodes and playerVeh()
+  if not veh then return nil end
+  local p = veh:getPosition()
+  local out = { fork = autoFork }
+  for k = (M.pathIndexAt(ids, nodes, p.x, p.y) or 0) + 1, #ids do
+    local n = nodes[ids[k]]
+    if not n then out.fork = false; break end      -- (a newer graph without it: the rest is planned again in a moment)
+    out[#out + 1] = { id = ids[k], x = n.pos.x, y = n.pos.y, z = n.pos.z }
+  end
+  return #out > 0 and out or nil
 end
 
 -- Do not reset the AI on its old map just before the new one arrives. An intact path can finish the handoff;
@@ -1533,6 +1597,7 @@ function M.setAutodrive(on, brake, quiet)
   on = on and true or false
   if on == auto then return auto end
   surfaceGap=false
+  tunnelSince = nil
   autoSeen, blockedAt = nil, nil
   auto = on
   local ng = require('beamngEarth/navgraph')
@@ -1573,6 +1638,7 @@ local ENDS = {
   gone = { 'navigation.autodriveCar', 'Autodrive off: the car was changed', quiet = true },
   car = { 'navigation.autodriveCar', 'Autodrive off: the car was changed', brake = true },
   teleport = { 'navigation.autodriveTeleport', 'Autodrive off: the car was moved' },
+  tunnel = { 'navigation.autodriveTunnel', 'Autodrive off: it cannot drive through the tunnel ahead yet. Please drive through it yourself', brake = true },
   bridge = { 'navigation.autodriveBridge', 'Autodrive off: the bridge ahead has not loaded', brake = true },
 }
 function M.endAutodrive(why)
@@ -1683,6 +1749,10 @@ function M.onVehicleGone(id)
 end
 function M.onTeleport() M.endAutodrive('teleport') end
 
+-- core tells us the deck guard just set the car back (a rescue). The set-back is a teleport watchCar would otherwise
+-- read as the player moving the car and end Autodrive; for RESCUE_KEEP_S we keep it instead and re-plan (bug 325 Part 3).
+function M.onRescueMove() rescueMoveAt = os.clock() end
+
 -- Pure: was the car moved (not driven) between two checks: `moved` m in `dt` s at no more than `speed` m/s?
 function M.jumped(moved, dt, speed)
   return moved > M.JUMP_M + 1.5 * math.max(0, dt) * math.max(0, speed)
@@ -1700,8 +1770,14 @@ local function watchCar(player, now)
       local dy = (player.lat - was.lat) * 111320
       local dx = (player.lon - was.lon) * 111320 * math.cos(math.rad(player.lat))
       if M.jumped(math.sqrt(dx * dx + dy * dy), now - was.at, math.max(v, was.speed)) then
-        M.endAutodrive('teleport')
-        return
+        if rescueMoveAt and now - rescueMoveAt <= M.RESCUE_KEEP_S then
+          -- the deck guard set the car back (onto solid deck, short of the gap): not the player moving it. Keep
+          -- Autodrive and re-plan from where it is now, so it goes on once the guard lets go (bug 325 Part 3).
+          rescueMoveAt, autoForce = nil, true
+        else
+          M.endAutodrive('teleport')
+          return
+        end
       end
     end
   end
@@ -1838,6 +1914,37 @@ end
 function M.ferryStop(ferries, dist, total, s)
   local a = M.ferryAhead(ferries, dist, total, s)
   return a ~= nil and s >= a - M.FERRY_STOP_M
+end
+
+-- Pure: how far ahead of distance s along route e (x, y, cum) it enters one of the tunnel stretches lines, at most reach
+-- (0 in one); nil without one. Only a stretch along the route counts, not one crossing under it.
+function M.tunnelAhead(e, lines, s, reach)
+  if type(lines) ~= 'table' or #lines == 0 then return nil end
+  local here = M.routeSlice(e, s, s, 5)[1]
+  local x0, y0 = here[1], here[2]
+  local near = {}
+  for _, l in ipairs(lines) do
+    local r = reach + 10
+    if math.min(l[1], l[3]) <= x0 + r and math.max(l[1], l[3]) >= x0 - r
+      and math.min(l[2], l[4]) <= y0 + r and math.max(l[2], l[4]) >= y0 - r then near[#near + 1] = l end
+  end
+  if #near == 0 then return nil end
+  local pts = M.routeSlice(e, s, s + reach + 5, 5)
+  for k = 1, #pts - 1 do
+    local x, y = pts[k][1], pts[k][2]
+    local hx, hy = pts[k + 1][1] - x, pts[k + 1][2] - y
+    local hl = math.sqrt(hx * hx + hy * hy)
+    for _, l in ipairs(near) do
+      local dx, dy = l[3] - l[1], l[4] - l[2]
+      local ll = math.sqrt(dx * dx + dy * dy)
+      if ll > 0.1 and hl > 0.1 and math.abs(dx * hx + dy * hy) > 0.9 * ll * hl then
+        local t = ((x - l[1]) * dx + (y - l[2]) * dy) / (ll * ll)
+        local side = math.abs((x - l[1]) * dy - (y - l[2]) * dx) / ll
+        if t >= -2.5 / ll and t <= 1 + 2.5 / ll and side <= 8 then return (k - 1) * 5 end
+      end
+    end
+  end
+  return nil
 end
 
 -- Pure: the recovery's target distance (want, from here) kept FERRY_STOP_M short of the next ferry; nil when that is
@@ -2069,6 +2176,15 @@ local function step(anchor, player)
     if auto then
       local differentRoadLoaded, beside
       if nodes then tg, differentRoadLoaded, beside = routeTarget(e, nodes, i, t) end
+      -- Standing before a tunnel that is not in the graph, no path past its portal: the player's.
+      local before
+      if speed < 1 and not paused and physicsRunning and not (signalWaitAt and now - signalWaitAt < 2) then
+        local ok, ng = pcall(require, 'beamngEarth/navgraph')
+        before = M.tunnelAhead(e, ok and ng.tunnelLines and ng.tunnelLines(), progressS, M.TUNNEL_STOP_M)
+        if before and tg and tg.s > progressS + before + M.ON_GRAPH_M then before = nil end
+      end
+      tunnelSince = before and (tunnelSince or now) or nil
+      if tunnelSince and now - tunnelSince >= M.TUNNEL_WAIT_S then M.endAutodrive('tunnel') return end
       -- Beside the route on a road of its own it makes progress, and no path leads back: noticed here only.
       if tg and beside and off >= M.BESIDE_M and speed >= 2 and not paused and physicsRunning then
         besideSince = besideSince or now

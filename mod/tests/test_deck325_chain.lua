@@ -77,4 +77,57 @@ do
   T.check(d == nil, 'a fork with one branch fine: not braked at the fork')
 end
 
+-- A look that also passes a route direction (the world unit vector the planned route takes out of a fork node). Prime a
+-- riding look first (chaining needs g.riding), then test.
+local function look2r(g, w, x, vx, vy, rdir)
+  look(g, w, x, vx, vy, 0)
+  return G.look(g, { clock = 0.25, x = x, y = 0, z = 10.5, vx = vx, vy = vy or 0,
+    deckAt = w.deckAt, groundAt = w.groundAt, vehId = 1,
+    routeDir = rdir and function() return rdir[1], rdir[2] end or nil })
+end
+
+-- the branch directions out of the fork node (340,0): straight is (1,0); the other, to (600,100), is (0.933, 0.359).
+local STRAIGHT, TURN = { 1, 0 }, { 0.93326, 0.35895 }
+
+-- 5) a fork WITH a route that takes the turning branch, and that branch's tile is missing while the straight one is fine.
+--    The guard brakes for the branch the route takes even though the other is loaded (the fall the route fix is for).
+do
+  local w = world(function(x, y) return x > 450 and y > 30 end, 580)   -- only the turning branch (y rises) missing
+  local g = guard({ { 100, 0, 340, 0 }, { 340, 0, 600, 0 }, { 340, 0, 600, 100 } }, { 1, 2, 2 })
+  local d = look2r(g, w, 300, 30, 0, TURN)
+  T.check(d ~= nil and d.rule == 'fork-route', 'route takes the missing branch: braked, rule ' .. tostring(d and d.rule))
+end
+
+-- 6) the same fork and the same missing (turning) branch, but the route takes the STRAIGHT branch, which is fine. The
+--    guard must NOT brake -- the route's own branch is loaded, and a branch it does not take never holds it.
+do
+  local w = world(function(x, y) return x > 450 and y > 30 end, 580)
+  local g = guard({ { 100, 0, 340, 0 }, { 340, 0, 600, 0 }, { 340, 0, 600, 100 } }, { 1, 2, 2 })
+  local d = look2r(g, w, 300, 30, 0, STRAIGHT)
+  T.check(d == nil, 'route takes the loaded branch while the other is missing: not braked')
+end
+
+-- 7) the released-branch count: a three-way fork whose third branch (to y<0) has been given up (g.released). Both
+--    branches still guarded are missing. The fork must still reach 'every guarded branch gapped' and brake -- before the
+--    fix the released branch was counted in f.total, so f.gapped (guarded only) never reached it.
+do
+  local w = world(function(x, y) return x > 450 and math.abs(y) < 120 end, 580)   -- all three branches missing
+  local g = guard({ { 100, 0, 340, 0 }, { 340, 0, 600, 0 }, { 340, 0, 600, 100 }, { 340, 0, 600, -100 } }, { 1, 2, 2, 2 })
+  look(g, w, 300, 30, 0, 0)                       -- prime (riding)
+  g.released[g.spans[4].id] = 0                   -- the -y branch given up
+  local d = G.look(g, { clock = 0.25, x = 300, y = 0, z = 10.5, vx = 30, vy = 0, deckAt = w.deckAt, groundAt = w.groundAt, vehId = 1 })
+  T.check(d ~= nil and d.rule == 'fork', 'a released branch is not counted: the two guarded branches gapped -> braked, rule ' .. tostring(d and d.rule))
+end
+
+-- 8) the same three-way fork, the -y branch released, but now only the straight branch is missing (the turning one is
+--    fine). With no route the guard must NOT brake -- a guarded branch is still open, and the car may take it.
+do
+  local w = world(function(x, y) return x > 450 and math.abs(y) < 5 end, 580)     -- only the straight branch missing
+  local g = guard({ { 100, 0, 340, 0 }, { 340, 0, 600, 0 }, { 340, 0, 600, 100 }, { 340, 0, 600, -100 } }, { 1, 2, 2, 2 })
+  look(g, w, 300, 30, 0, 0)
+  g.released[g.spans[4].id] = 0
+  local d = G.look(g, { clock = 0.25, x = 300, y = 0, z = 10.5, vx = 30, vy = 0, deckAt = w.deckAt, groundAt = w.groundAt, vehId = 1 })
+  T.check(d == nil, 'a released branch excluded, one guarded branch still open: not braked')
+end
+
 T.done('test_deck325_chain')

@@ -72,6 +72,62 @@ class Base(unittest.TestCase):
 
 
 class LruTest(Base):
+    def short(self, c, free):
+        """A disk of 500 GB (its reserve 10 GB) with free["b"] bytes free."""
+        import collections
+        Du = collections.namedtuple("Du", "total used free")
+        c.disk_usage = lambda _root: Du(500e9, 500e9 - free["b"], free["b"])
+
+    def there(self, n, name="imagery/usgs/16/1/{}.jpg"):
+        return [i for i in range(n) if exists(self.root, name.format(i))]
+
+    def test_a_short_disk_keeps_what_the_drive_needs(self):
+        """338: 0.5 GB under the reserve, the cache of a drive just begun was cut back to 0.00 GB: the files its workers
+        had written before the walk counted as an earlier run's. They count as used now, and the cut stops at
+        NEED_BYTES."""
+        c = self.make(cap_gb=20, scan=False)
+        for i in range(6):                              # (written by a worker: no wrote() here)
+            put(self.root, f"imagery/usgs/16/1/{i}.jpg", MB, self.clock.t + 10 + i)
+        self.clock.t += 90
+        c.scan()
+        self.short(c, {"b": 9.5e9})
+        c.tick()
+        self.assertEqual(self.there(6), list(range(6)), "all of it written in this drive's first minutes")
+        with unittest.mock.patch.object(cachemod, "NEED_BYTES", 0):
+            self.clock.t += cachemod.EVICT_S
+            c.tick()
+        self.assertEqual(self.there(6), list(range(6)), "the last NEED_S stay whatever their size")
+
+    def test_a_short_disk_takes_an_earlier_runs_files_down_to_the_need(self):
+        for i in range(10):
+            put(self.root, f"imagery/usgs/16/1/{i}.jpg", MB, T0 - (10 - i) * DAY)
+        c = self.make(cap_gb=20)
+        self.short(c, {"b": 5e9})
+        c.near = lambda keys: [k.endswith("/1.jpg") for k in keys]
+        with unittest.mock.patch.object(cachemod, "NEED_BYTES", 4 * MB):
+            c.tick()
+        self.assertEqual(self.there(10), [1, 7, 8, 9], "the oldest first, not the one near the car, 4 MB left")
+
+    def test_a_long_drive_gives_up_its_own_oldest(self):
+        """Everything is of this drive's last hour: the disk still never fills, the oldest go, what the workers wrote
+        since the walk too; the last NEED_S and what is near stay."""
+        c = self.make(cap_gb=20)
+        for i in range(10):
+            self.clock.t += 180
+            put(self.root, f"imagery/usgs/16/1/{i}.jpg", MB, self.clock.t)
+        free = {"b": 5e9}
+        self.short(c, free)
+        c.near = lambda keys: [k.endswith("/0.jpg") for k in keys]
+        with unittest.mock.patch.object(cachemod, "NEED_BYTES", 2 * MB):
+            c.tick()
+            self.assertEqual(self.there(10), [0, 6, 7, 8, 9], "used in the last 10 minutes, or near")
+            # the disk itself at stake: less stays, by age alone, and without the 3 minutes between passes
+            free["b"] = 1e9
+            self.clock.t += cachemod.LAST_EVICT_S
+            with unittest.mock.patch.object(cachemod, "NEED_LAST_BYTES", 1 * MB):
+                c.tick()
+        self.assertEqual(self.there(10), [9])
+
     def test_least_recently_used_go_first_down_to_low_water(self):
         """Ten 1 MB files downloaded a day apart (mtime = last use for files the index does not know);
         a cap of 8 MB evicts down to 7.2 MB: the three oldest go, in that order."""
@@ -148,7 +204,7 @@ class LruTest(Base):
         # the reserve: 5 % of 500 GB is 25 GB, at most 10 GB; the disk is 4 MB short of it
         free["b"] = 10e9 - 4 * MB
         self.assertEqual(c.disk_short(wait=True), 4 * MB)
-        with unittest.mock.patch.object(cachemod, "DISK_MARGIN", 1 * MB):
+        with unittest.mock.patch.multiple(cachemod, DISK_MARGIN=1 * MB, NEED_BYTES=2 * MB):
             c.tick()
         self.assertEqual(c.usage(), (5 * MB, 5), "short 4 MB + 1 MB margin: the five oldest go")
         self.assertEqual([exists(self.root, f"imagery/usgs/16/1/{i}.jpg") for i in range(10)],
@@ -276,6 +332,27 @@ class ProtectionTest(Base):
             f"{cachemod.INDEX_HEADER}\n{int(T0 + DAY)}\t{MB}\timagery/usgs/16/1/1.jpg\n")
         put(self.root, "imagery/usgs/16/1/2.jpg", MB, T0 + DAY)
         self.assertEqual(self.make(cap_gb=0.0001).evict(), (2, 2 * MB))
+
+
+class NearTest(unittest.TestCase):
+    def test_the_tiles_round_the_car_and_ahead_on_its_route(self):
+        """Server.files_near: a tile near the car or its route ahead; not one far off or behind on the route, and a
+        name without a tile is not placed."""
+        import types
+        import earthd
+        import geodesy
+        frame = geodesy.EnuFrame(39.25, -76.68, 0.0)
+
+        def tile(lat, lon, z=14):
+            import math
+            n, r = 1 << z, math.radians(lat)
+            return f"imagery/x/{z}/{int((lon + 180) / 360 * n)}/{int((1 - math.asinh(math.tan(r)) / math.pi) / 2 * n)}.jpg"
+        conn = types.SimpleNamespace(_vel_prev=(1, 0.0, 0.0, 0.0), route_points=[[39.25, -77.2], [39.25, -76.68], [39.25, -76.45], [39.25, -75.0]])
+        srv = types.SimpleNamespace(connections=[conn], anchors={1: types.SimpleNamespace(frame=frame)})
+        keys = [tile(39.25, -76.70), tile(39.25, -76.45), tile(39.25, -77.15), tile(41.0, -76.68), "plans/share/abc.npz"]
+        self.assertEqual(list(earthd.Server.files_near(srv, keys)), [True, True, False, False, False])
+        srv.connections = set()
+        self.assertEqual(list(earthd.Server.files_near(srv, keys)), [False] * 5)
 
 
 class IndexTest(Base):

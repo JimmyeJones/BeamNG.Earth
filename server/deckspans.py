@@ -45,6 +45,18 @@ MAX_CELLS = 24          # cells kept read at most
 PROTO = 1               # hello.deckGuard: the mod's deck guard (deckguard.lua PROTO)
 WAIT_KEYS = 8           # pose.deckWait: road geotile keys taken at most
 
+# Planned deck heights + half widths per span (bug 345 / the strip / 339-331, 2026-12-28): the message also carries, per
+# span, each sent point's planned deck z and half width where a bridge profile is already published (roads
+# BridgeProfiles, the run's one height, 341) -- coarse (0.1 m), read only, never a re-solve (ChainView.parts_published).
+# The mod then uses the real deck instead of the straight abutment chord. Absent (switch off, an old server, or no plan
+# yet) it falls back to the chord, so old and new mod and server interwork either way. Kill switch BNGE_DECK_HEIGHTS=0
+# (read at import; blockcache._ENV_IGNORED: it changes no block, tile or plan byte, only this live message to the mod).
+DECK_HEIGHTS = os.environ.get("BNGE_DECK_HEIGHTS", "1") != "0"
+DECK_NONE = -9999.0     # a sent point with no published deck under it: the mod falls back to the chord (|real z| << this)
+DECK_SIDE_M = 2.0       # m beyond a deck's half width a span point still counts as on it (map-tag vs shaped geometry)
+DECK_LOG_S = 30.0       # s: at most this often the deck-height tally line is logged (and only when its content changed)
+DECK_MS_WIN = 64        # recent make() times kept for the median / worst in that line
+
 # The bridge-ahead lane (tq304): a bridge's road tile on the car's path started before older queued tiles, so the guard
 # above seldom has to wait. Scheduling only: it names the tile in pose.deckWait (the native scheduler's deck_first rank)
 # when the guard waits on nothing, and moves its map cell up the plans-ahead list (warm_roads first=); no plan, tile,
@@ -198,18 +210,42 @@ def line_dist(xy, x, y):
     return float(np.min(dnp.hypot(a[:, 0] + t * ab[:, 0] - x, a[:, 1] + t * ab[:, 1] - y)))
 
 
-def message(aid, x, y, pieces, radius=RADIUS_M, tunnels=()):
+def _deck_at(profiles, x, y):
+    """(deck z, half width) of the published deck nearest (x, y) within its own half width (+ DECK_SIDE_M), or
+    (None, None). profiles: [(xy (k, 2), z (k,), half width)]; z interpolated along the nearest segment. Pure."""
+    bz, bhw, bd = None, None, 1e30
+    for xy, z, hw in profiles:
+        a, b = xy[:-1], xy[1:]
+        ab = b - a
+        L2 = np.maximum((ab * ab).sum(1), 1e-12)
+        t = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / L2, 0.0, 1.0)
+        px, py = a[:, 0] + t * ab[:, 0], a[:, 1] + t * ab[:, 1]
+        d2 = dnp.sq(px - x) + dnp.sq(py - y)
+        j = int(np.argmin(d2))
+        dj = math.sqrt(float(d2[j]))
+        if dj <= hw + DECK_SIDE_M and dj < bd:
+            bz = float(z[j] + t[j] * (z[j + 1] - z[j]))
+            bhw, bd = hw, dj
+    return bz, bhw
+
+
+def message(aid, x, y, pieces, radius=RADIUS_M, tunnels=(), profiles=None):
     """The deck_spans message for the car at (x, y) of anchor aid from the bridge pieces [(fid, xy)] round it and the
-    tunnel pieces: their chains (near_chains)."""
-    spans, abut = near_chains(x, y, pieces, radius)
-    tun, tabut = near_chains(x, y, tunnels, radius)
-    return {"type": "deck_spans", "anchorId": int(aid), "cx": round(float(x), 1), "cy": round(float(y), 1),
-            "r": float(radius), "spans": spans, "abut": abut, "tunnels": tun, "tunnelAbut": tabut}
+    tunnel pieces: their chains (near_chains). With profiles [(xy, z, half width)] (the published decks round the car)
+    each span also gets `decks`: per sent point the deck z and half width where one is published (DECK_HEIGHTS)."""
+    spans, abut, decks = near_chains(x, y, pieces, radius, profiles)
+    tun, tabut, _ = near_chains(x, y, tunnels, radius)
+    msg = {"type": "deck_spans", "anchorId": int(aid), "cx": round(float(x), 1), "cy": round(float(y), 1),
+           "r": float(radius), "spans": spans, "abut": abut, "tunnels": tun, "tunnelAbut": tabut}
+    if profiles and any(decks):
+        msg["decks"] = decks
+    return msg
 
 
-def near_chains(x, y, pieces, radius=RADIUS_M):
-    """(polylines, abut bits) of the chains of pieces [(fid, xy)] that come within radius of (x, y), nearest first
-    (MAX_SPANS of them), coordinates rounded to 0.1 m."""
+def near_chains(x, y, pieces, radius=RADIUS_M, profiles=None):
+    """(polylines, abut bits, decks) of the chains of pieces [(fid, xy)] that come within radius of (x, y), nearest
+    first (MAX_SPANS of them), coordinates rounded to 0.1 m. decks[i] is parallel to span i: a flat
+    [z0, hw0, z1, hw1, ...] of its sent points (DECK_NONE where no deck is published there), or [] if none is."""
     seen, uniq = set(), []
     for fid, xy in sorted(pieces, key=lambda p: (p[0], float(p[1][0][0]), float(p[1][0][1]))):
         key = (fid, tuple(np.round(xy[0], 2)), tuple(np.round(xy[-1], 2)), len(xy))
@@ -223,12 +259,25 @@ def near_chains(x, y, pieces, radius=RADIUS_M):
         if d <= radius:
             near.append((d, len(near), xy, bits))
     near.sort(key=lambda t: (t[0], t[1]))
-    spans, abut = [], []
+    spans, abut, decks = [], [], []
     for _d, _k, xy, bits in near[:MAX_SPANS]:
         xy = thin(xy)
         spans.append([round(float(v), 1) for v in xy.reshape(-1)])
         abut.append(int(bits))
-    return spans, abut
+        dd = []
+        if profiles:
+            any_z = False
+            for p in xy:
+                z, hw = _deck_at(profiles, float(p[0]), float(p[1]))
+                if z is None:
+                    dd.extend((DECK_NONE, 0.0))
+                else:
+                    dd.extend((round(z, 1), round(hw, 1)))
+                    any_z = True
+            if not any_z:
+                dd = []
+        decks.append(dd)
+    return spans, abut, decks
 
 
 def bridge_tiles(frame, pieces):
@@ -441,6 +490,7 @@ class Spans:
         self.md = mapdata
         self.aid = None
         self.cells = {}         # str(cell key) -> its pieces in the anchor's world
+        self.feats = {}         # str(cell key) -> its roads Features (for the published deck heights, DECK_HEIGHTS)
         self.tunnels = {}       # str(cell key) -> its tunnel pieces
         self.tiles = {}         # str(cell key) -> bridge_tiles of its pieces (LANE_ON only)
         self.lane = None
@@ -448,6 +498,11 @@ class Spans:
         self.sent = None        # (aid, cx, cy, spans, abut, monotonic) last sent
         self.busy = False
         self.stats = {"made": 0, "sent": 0, "cells": 0, "ms": 0.0}
+        self._prof_fails = 0        # DECK_HEIGHTS: failed published-deck reads (the first at WARNING, then counted)
+        self._prof_warned = False
+        self._ms_win = []           # recent make() ms, for the tally line's median / worst
+        self._log_at = 0.0          # monotonic before which the tally is not logged again
+        self._log_key = None        # the last tally content logged (logged only when it changes)
 
     def due(self, aid, x, y, now=None):
         if self.busy or self.md is None:
@@ -466,17 +521,69 @@ class Spans:
         dlo = r / (111320.0 * max(0.05, dmath.cos(math.radians(la))))
         return sorted(mapcells.cells_for_bbox(la - dla, lo - dlo, la + dla, lo + dlo), key=str)
 
-    def make(self, aid, frame, x, y):
+    def _profiles(self, bridges, x, y):
+        """[(xy (k, 2), z (k,), half width)] of the decks published round the car (ChainView.parts_published: read
+        only, retry=False, the run's one height), or None. Any failure -- a read while the grader writes, an old store,
+        feats of a shape it does not take -- gives None, and the chord stands (the guard is never worse than before)."""
+        try:
+            feats = [self.feats[sk] for sk in sorted(self.cells) if sk in self.feats]
+            if not feats:
+                return None
+            box = (x - RADIUS_M, y - RADIUS_M, x + RADIUS_M, y + RADIUS_M)
+            out = []
+            for _fid, spec, xy, z, _lon in bridges.parts_published(feats, box):
+                xy = np.asarray(xy, np.float64)
+                z = np.asarray(z, np.float64)
+                if spec is not None and xy.ndim == 2 and len(xy) >= 2 and len(z) == len(xy):
+                    out.append((xy[:, :2], z, float(spec.width) * 0.5))
+            return out or None
+        except Exception as e:
+            self._prof_fails += 1
+            if not self._prof_warned:
+                self._prof_warned = True
+                log.warning("deck heights: first failure reading the published decks (further ones counted in the "
+                            "tally line, not logged): %s: %s", type(e).__name__, e, exc_info=True)
+            else:
+                log.debug("deck heights: %s: %s", type(e).__name__, e)
+            return None
+
+    def _log_heights(self, nspans, decks):
+        """The deck-height tally, at most every DECK_LOG_S and only when it changed: spans, spans with a height, points
+        with a height, make's median / worst ms, read failures. Heights that silently never arrive make 345's lift and
+        the strip do nothing; without this line that is found weeks later, not on the drive it starts on."""
+        spans_h = pts_h = 0
+        for d in (decks or ()):
+            hit = False
+            for i in range(0, len(d), 2):
+                if d[i] != DECK_NONE:
+                    pts_h += 1
+                    hit = True
+            if hit:
+                spans_h += 1
+        key = (nspans, spans_h, pts_h, self._prof_fails)
+        now = time.monotonic()
+        if now < self._log_at or key == self._log_key:
+            return
+        self._log_at = now + DECK_LOG_S
+        self._log_key = key
+        win = sorted(self._ms_win)
+        med = win[len(win) // 2] if win else 0.0
+        worst = win[-1] if win else 0.0
+        log.info("deck heights: %d spans, %d with heights, %d points; make %.1f/%.1f ms med/worst; %d read failures",
+                 nspans, spans_h, pts_h, med, worst, self._prof_fails)
+
+    def make(self, aid, frame, x, y, bridges=None):
         """The message for the car at (x, y) of anchor aid (a worker thread), or None: nothing new to send (the same
-        spans round the same place)."""
+        spans round the same place). bridges (anchor.bridges, a roads.ChainView or None): the published deck heights."""
         t0 = time.perf_counter()
         self.last = (aid, x, y, time.monotonic())
         if aid != self.aid:
-            self.aid, self.cells, self.tunnels, self.tiles, self.lane = aid, {}, {}, {}, None
+            self.aid, self.cells, self.feats, self.tunnels, self.tiles, self.lane = aid, {}, {}, {}, {}, None
         keys = self.keys_near(frame, x, y, RADIUS_M + CELL_MARGIN_M)
         want = {str(k) for k in keys}
         for sk in [sk for sk in self.cells if sk not in want]:
             del self.cells[sk]
+            self.feats.pop(sk, None)
             self.tunnels.pop(sk, None)
             self.tiles.pop(sk, None)
         for k in keys:
@@ -489,17 +596,26 @@ class Spans:
                 feats = self.md.layer_unkept(k, "roads", kind="background")
                 self.tunnels[sk] = cell_pieces(feats, frame, "tunnel")
                 self.cells[sk] = cell_pieces(feats, frame)
+                self.feats[sk] = feats
                 self.stats["cells"] += 1
             except Exception as e:      # (a cell that cannot be read: no spans from it)
                 log.debug("deck spans: cell %s: %s: %s", sk, type(e).__name__, e)
         pieces = [p for sk in sorted(self.cells) for p in self.cells[sk]]
         if LANE_ON:
             self.lane = self._lane(aid, frame, x, y)
-        msg = message(aid, x, y, pieces, tunnels=[p for sk in sorted(self.tunnels) for p in self.tunnels[sk]])
-        shape = (msg["spans"], msg["tunnels"])
+        profiles = self._profiles(bridges, x, y) if (DECK_HEIGHTS and bridges is not None) else None
+        msg = message(aid, x, y, pieces, tunnels=[p for sk in sorted(self.tunnels) for p in self.tunnels[sk]],
+                      profiles=profiles)
+        shape = (msg["spans"], msg["tunnels"], msg.get("decks"))
         ends = (msg["abut"], msg["tunnelAbut"])
         self.stats["made"] += 1
-        self.stats["ms"] += (time.perf_counter() - t0) * 1000.0
+        ms = (time.perf_counter() - t0) * 1000.0
+        self.stats["ms"] += ms
+        if DECK_HEIGHTS:
+            self._ms_win.append(ms)
+            if len(self._ms_win) > DECK_MS_WIN:
+                del self._ms_win[0]
+            self._log_heights(len(msg["spans"]), msg.get("decks"))
         s = self.sent
         now = time.monotonic()
         if s is not None and s[0] == aid and s[3] == shape and s[4] == ends \

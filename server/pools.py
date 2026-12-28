@@ -2131,6 +2131,20 @@ class SlotPool:
         Connection.nav_first); with the v2 scheduler as submit: its classes decide."""
         return self._submit(fn, args, kwargs, None, False, first=True)
 
+    def hurry(self, fut):
+        """The waiting job of fut (submit's) moved before every other one waiting, as submit_first's. Whether it was
+        (False: it runs, has ended, or the v2 scheduler has it)."""
+        if self.sched is not None:
+            return False
+        with self._queue_cv:
+            for q in self._queue:
+                for job in q:
+                    if job[0] is fut:
+                        q.remove(job)
+                        self._queue[0].appendleft(job)
+                        return True
+        return False
+
     def submit_low(self, fn, *args, **kwargs):
         return self._submit(fn, args, kwargs, None, True)
 

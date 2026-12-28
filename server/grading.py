@@ -3941,6 +3941,7 @@ class _Planner:
                         got = self._make_cell(key)
                     finally:
                         stack.pop()
+                    xproc.check_cancel()    # (nor plans: they were stored for the run's other processes, bug 344)
                     if got is not None:     # (plans, keeps, covers, opens, corrected decks, road stage or None)
                         got = tuple(got[:4]) + (dg, got[4] if len(got) > 4 else None)
                         with self.lock:
@@ -4130,6 +4131,8 @@ class _Planner:
                         got = self._make_cell_roads(key)
                     finally:
                         stack.pop()
+                import xproc        # (a step that went on without what the job's end took from it: nobody's stage)
+                xproc.check_cancel()
                 if got is not None:
                     with self.lock:
                         if b.n or b.lidar:
@@ -4362,6 +4365,8 @@ class _Planner:
             return None
         plans = []
         if feats is not None and len(feats):
+            import xproc
+            xproc.check_cancel()        # (a place a teleport left, bug 344; again before the plans themselves)
             specs = roadsmod.planning_specs(feats, self.widths)
             placement = roadsmod.placement_context([feats], None, self.widths)     # (as the road tiles draw them)
             parts, ids, clipped, rings, pids = [], [], [], [], []
@@ -4432,6 +4437,7 @@ class _Planner:
             pparts = []                         # (fid, spec, lon/lat ring) of each plan (roadcorners.grade_rows)
             coarse = COARSE_EASE_ON and self._coarse(key)
             through = self._deck_end_simple if roadshape.DECKS else None
+            xproc.check_cancel()
             planned = plan_roads(self.frame, parts, self.elev, abut, ext, pins, coarse=coarse, obs=self._obs(key),
                                  decks=self._decks_near(key), rings=rings, landings=landings, part_ids=pids,
                                  ext_ids=ext_ids, bank_through=through, rough=rough, portals=portals,
@@ -7488,6 +7494,8 @@ class _Planner:
         again after RETRY_S, as its plans are). None is short to its reader, also in the retry time (tq428: a deck's
         correction made without its home cell's copy was kept complete)."""
         import revisit
+        import xproc
+        xproc.check_cancel()        # (a cell at a time: a place a teleport left, up to a minute's reads, bug 344)
         with self.lock:
             failed = self.failed.get(k)
         if failed is not None and time.monotonic() - failed < RETRY_S:

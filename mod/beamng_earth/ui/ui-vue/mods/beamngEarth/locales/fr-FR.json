@@ -681,6 +681,7 @@
   "multiplayer.together.yes": "Y aller",
   "navigation.arrived": "Arrivée : {name}",
   "navigation.autodriveBridge": "Conduite automatique désactivée : le pont devant n'est pas chargé",
+  "navigation.autodriveTunnel": "Conduite automatique désactivée : elle ne peut pas encore traverser le tunnel devant. Traversez-le vous-même",
   "navigation.autodriveCar": "Conduite automatique désactivée : la voiture a été changée",
   "navigation.autodriveMode": "Conduite automatique désactivée : un autre mode d'IA a été choisi",
   "navigation.autodriveNeedsCar": "La conduite automatique a besoin d'une voiture à vous",

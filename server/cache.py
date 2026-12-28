@@ -111,6 +111,14 @@ DISK_CHECK_S = 10.0         # s between disk_short's questions to the disk (a bu
 DISK_RESERVE_MIN = 2 * 1e9
 DISK_RESERVE_MAX = 10 * 1e9
 DISK_MARGIN = 1e9           # ... and a disk short of it is cut back this much further (not a file at a time)
+# ... but never below what the car's surroundings and the route ahead need: cut back to nothing, the start of a drive
+# threw away the files it had just written and made them again (2,709 of them, a drive of 2026-12-28). A first drive of
+# 9 km keeps ~3.2 GB here (two measured, 2026-12-28); the files of the last NEED_S and those placed near (Cache.near)
+# stay too. With under DISK_RESERVE_MIN free the disk itself is at stake: down to NEED_LAST_BYTES, by age alone.
+NEED_BYTES, NEED_S = 4e9, 600.0
+NEED_LAST_BYTES, NEED_LAST_S = 1e9, 120.0
+LAST_EVICT_S = 60.0         # at most one pass in this long then
+RESCAN_S = 600.0            # a short disk's cache is walked again at most this often: what the workers wrote since counts
 RADIO_FRESH_DAYS = {"rb": 7, "fcc": 7, "wd": 30, "yp": 1, "nwr": 14, "db": 30,
                     "radiogarden": 7, "tunein": 14, "iheart": 7, "streamtheworld": 7}
 RADIO_KEEP_DAYS = dict(RADIO_FRESH_DAYS, rb=28, fcc=60)
@@ -205,6 +213,7 @@ class Cache(NoCache):
         self._cap = None            # bytes, 0 = unlimited (set below)
         self.disk_usage = shutil.disk_usage     # (tests: a stand-in)
         self._disk_short, self._disk_at, self._disk_busy = 0, -float("inf"), False     # (disk_short's last answer)
+        self._disk_free = float("inf")
         self._disk_warned = False
         self._dirty = False
         self.ready = False          # the start-up walk is done
@@ -223,6 +232,9 @@ class Cache(NoCache):
         # size for the settings page (areas.py counts it now and then), None without saved areas
         self.pinned = None
         self.pinned_bytes = None
+        # near(keys) -> [bool]: keys with a tile near a car or its route ahead (earthd): a short disk's cut leaves them
+        self.near = None
+        self._walked = None         # now() at the last walk's end
         self.managed = self._check_version()
         # a cache whose tracked folders are links into another one is never ours to trim: a benchmark's scratch
         # cache of links into the real one (its index left out, so the default cap) evicted ~7 GB of the real
@@ -425,7 +437,10 @@ class Cache(NoCache):
     # --- the start-up walk -----------------------------------------------------------------------
     def scan(self):
         """Walk the tracked directories once: sizes, and the mtime as the last use of files the index
-        does not know; index entries without a file are dropped; files past their LIFETIMES go."""
+        does not know (written since this server started, by one of its processes: used then, and protected like
+        this process's own); index entries without a file are dropped; files past their LIFETIMES go."""
+        began = self.started if self._walked is None else self.now()
+        now = self.now()
         found = {}
         n_seen = 0
         legacy = {}             # folder -> its old <y>.404 marker files (migrate_misses)
@@ -464,23 +479,31 @@ class Cache(NoCache):
                         found[key] = (st.st_size, st.st_mtime)
                         if de.name.endswith(missindex.SUFFIX) and de.name[:-len(missindex.SUFFIX)].isdigit():
                             legacy.setdefault(d, []).append((int(de.name[:-len(missindex.SUFFIX)]), st.st_mtime))
+
+        def last(mtime):        # (a clock that ran ahead does not protect)
+            return mtime if self.started <= mtime <= max(now, self.now()) else min(mtime, self.started - 1)
         with self._lock:
             entries = {}
             for key, (size, mtime) in found.items():
                 e = self._entries.get(key)
                 if e is None:
-                    entries[key] = [size, min(mtime, self.started - 1)]
+                    entries[key] = [size, last(mtime)]
+                    if self._walked is not None and self.on_change is not None:
+                        self.on_change(key, True)
                 else:       # the index's last use; a newer download (a run without the index) counts too
-                    fresh = e[1] >= self.started and e[0] is not None     # written while the walk ran
-                    entries[key] = [e[0] if fresh else size, max(e[1], min(mtime, self.started - 1))]
+                    fresh = e[1] >= began and e[0] is not None     # written while the walk ran
+                    entries[key] = [e[0] if fresh else size, max(e[1], last(mtime))]
             # used / written while the walk ran (a file the walk passed before it existed)
             for key, e in self._entries.items():
-                if key not in found and e[1] >= self.started and e[0] is not None:
+                if key not in found and e[1] >= began and e[0] is not None:
                     entries[key] = e
+                elif key not in found and self._walked is not None and self.on_change is not None:
+                    self.on_change(key, False)
             self._entries = entries
             self._used = sum(e[0] for e in entries.values())
             self._dirty = True
             self.ready = True
+            self._walked = self.now()
         self._ready_ev.set()
         log.info("cache: %s in %d files under %s (cap %s)%s", _gb(self._used), len(entries), self.root,
                  _gb(self._cap) if self._cap else "unlimited", "" if self.managed else "; left alone (VERSION)")
@@ -510,9 +533,10 @@ class Cache(NoCache):
         self._wake.set()
         return True
 
-    def evict(self, target=None):
+    def evict(self, target=None, floor=None, spare=None):
         """Remove least recently used files until the tracked bytes are at most target (default:
-        LOW_WATER of the cap; nothing while under the cap). Returns (files, bytes) removed."""
+        LOW_WATER of the cap; nothing while under the cap). floor: files used since then stay (default: _floor);
+        spare(keys) -> [bool]: these stay too. Returns (files, bytes) removed."""
         if not self.managed or not self.ready:
             return 0, 0
         with self._lock:
@@ -521,13 +545,18 @@ class Cache(NoCache):
                 if not cap or self._used <= cap:
                     return 0, 0
                 target = int(cap * LOW_WATER)
-            floor = self._floor()
+            floor = self._floor() if floor is None else floor
             entries = self._entries.copy()  # _remove rechecks the current entry under the lock.
         prefixes = (mapterhorn_cache_prefix(), "dem/aws-terrarium/")
         kept = sum(e[0] or 0 for k, e in entries.items() if k.startswith(prefixes))
         order = sorted((e[1], k) for k, e in entries.items() if self._evictable(k, e[0]) and e[1] < floor)
         del entries
         order = self._unpinned(order, lambda item: item[1])
+        if spare is not None and order:
+            try:
+                order = [it for it, s in zip(order, list(spare([k for _, k in order]))) if not s]
+            except Exception as e:      # (by age alone rather than a full disk)
+                log.warning("cache: the files near the car not checked: %s", e)
         self._last_evict = self.now()
         n = b = 0
         held = []
@@ -697,6 +726,7 @@ class Cache(NoCache):
         try:
             du = self.disk_usage(self.root)
             reserve = min(DISK_RESERVE_MAX, max(DISK_RESERVE_MIN, du.total * DISK_RESERVE_SHARE))
+            self._disk_free = du.free
             self._disk_short = int(max(0, reserve - du.free))
         except OSError:
             self._disk_short = 0
@@ -713,15 +743,22 @@ class Cache(NoCache):
         cap = self._cap
         due = self._last_evict is None or now - self._last_evict >= EVICT_S
         short = self.disk_short(wait=True) if self.managed else 0
-        if short and due:
-            target = max(0, self._used - short - int(DISK_MARGIN))
+        last = bool(short) and self._disk_free < DISK_RESERVE_MIN
+        if short and (due or last and now - self._last_evict >= LAST_EVICT_S):
+            if self._walked is None or now - self._walked >= RESCAN_S:
+                self.scan()
+            need, need_s = (NEED_LAST_BYTES, NEED_LAST_S) if last else (NEED_BYTES, NEED_S)
+            target = max(int(need), self._used - short - int(DISK_MARGIN))
             if self._used > target:
                 if not self._disk_warned:
                     log.warning("cache: the disk has %s free, under its reserve: the cache is cut back to %s (the "
                                 "cap is %s)", _gb(self.disk_usage(self.root).free), _gb(target),
                                 _gb(cap) if cap else "unlimited")
                     self._disk_warned = True
-                self.evict(target=target)
+                spare = None if last else self.near
+                self.evict(target=target, spare=spare)
+                if self._used > target:     # (all of it from this drive: its oldest go, never the last minutes')
+                    self.evict(target=target, floor=self.now() - need_s, spare=spare)
                 due = False
         if cap and self._used > cap and due:
             self.evict()

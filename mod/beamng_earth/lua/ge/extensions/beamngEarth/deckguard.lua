@@ -43,8 +43,10 @@ M.LOOK_S = 0.25             -- s between two looks along the path
 M.STEP_M = 8                -- m between the path's samples
 M.LAT_M = 9                 -- m from a span's line the path counts as on it ...
 M.COS_MIN = 0.75            -- ... going along it (cos of the angle: ~41 deg)
+M.FORK_MARGIN = 0.05        -- the route's branch must beat the next by this much in heading to be picked (bug 325 fork); else all branches must be gapped
 M.END_M = 40                -- m from a span's end the path may enter it (farther in: it crosses it or passes under)
 M.LEVEL_M = 6               -- m: the car this near the deck's level is at it
+M.DECK_RISE_M = 2           -- m: a set-back point is on a deck only if the surface under the car stands this far above the block's own ground (bug 331)
 M.LEVEL_UP_M = 4            -- m more over the abutments' line a car on it may be mid-span (a deck raised over a road)
 M.LEVEL_NEAR_M = 80         -- ... tested only this near the end it enters (farther, the road there may climb or fall)
 M.DROP_M = 2.0              -- m: the block's ground this far under the deck's level is a gap (less: driven on as ground)
@@ -67,6 +69,7 @@ M.RESUME_GRACE_S = 5
 M.RESCUE_DROP = 3           -- m under the deck's level
 M.RESCUE_WINDOW_S = 10
 M.RESCUE_GAP_S = 1
+M.SURFACE_HOLD_M = 1        -- m: a solid surface this near under the car means it is on something, not falling (bug 339)
 M.SAFE_GROUND_M = 3         -- m: the block's ground this near under the car holds it (a place to set it back to) ...
                             -- ... or its road tile is in: a spot over the gap's own water or valley, its tile missing
                             -- too, was set back to and fallen from again every RESCUE_GAP_S for the whole window (the
@@ -90,6 +93,13 @@ M.LOG_GAP_S = 5             -- s at least between two diagnostic lines of one ki
 M.BACKSTOP = true
 M.DECK_CLEAR_M = 2.0        -- m the car must be over the block's ground to count as on a deck (not a ground road / under a
                             -- bridge): the backstop acts only then
+-- Lift onto an arrived deck (bug 345, 2026-12-28): a car the guard held sits at ground level under an elevated deck whose
+-- approach was not raised (the ground under a bridge is not graded). When that deck's tile is really in and solid, put the
+-- car on it instead of letting it drive on under the deck into the abutment. Needs the server's planned deck heights
+-- (sp.dz, deckspans DECK_HEIGHTS); without them nothing is lifted and the guard behaves exactly as before.
+M.LIFT = true
+M.LIFT_LANE_M = 2.5         -- m: a player is lifted only if the car stood this near the span's line (an Autodrive car: any point under the deck, it follows its route)
+M.LIFT_MARGIN_M = 1.0       -- m beyond a deck's half width the held car still counts as under it
 
 local sqrt, min, max, abs, floor = math.sqrt, math.min, math.max, math.abs, math.floor
 local cos, sin, atan2, pi = math.cos, math.sin, math.atan2 or math.atan, math.pi
@@ -103,8 +113,11 @@ function M.new()
     stats = { looks = 0, dangers = 0, frames = 0, lost = 0, holds = 0, rescues = 0, giveUps = 0, spans = 0 } }
 end
 
--- A span from the message: pts { x1, y1, x2, y2, ... } (>= 2 points), abut bits (1 first end, 2 last end on the ground).
-local function makeSpan(flat, bits)
+local DECK_NONE_MIN = -9000     -- a deck point at or below this is the server's "no deck here" (deckspans.DECK_NONE)
+
+-- A span from the message: pts { x1, y1, x2, y2, ... } (>= 2 points), abut bits (1 first end, 2 last end on the ground),
+-- deck (optional) { z1, hw1, z2, hw2, ... }: the planned deck height and half width at each point (deckspans DECK_HEIGHTS).
+local function makeSpan(flat, bits, deck)
   if type(flat) ~= 'table' then return nil end
   local n = floor(#flat / 2)
   if n < 2 then return nil end
@@ -124,9 +137,25 @@ local function makeSpan(flat, bits)
     end
   end
   bits = tonumber(bits) or 0
-  return { pts = pts, n = n, cum = cum, len = cum[n], box = { x0, y0, x1, y1 },
+  local sp = { pts = pts, n = n, cum = cum, len = cum[n], box = { x0, y0, x1, y1 },
     abut0 = bits % 2 == 1, abut1 = floor(bits / 2) % 2 == 1,
     id = string.format('%.0f_%.0f_%.0f_%.0f', pts[1], pts[2], pts[2 * n - 1], pts[2 * n]) }
+  -- Planned deck heights + half widths per point (server deckspans DECK_HEIGHTS): sp.dz[k] / sp.hw[k], nil where no deck
+  -- is published under that point. Absent (an old server, the switch off, or no plan yet) -> nil, and levelAt's straight
+  -- abutment chord stands, exactly as before.
+  if type(deck) == 'table' and #deck >= 2 * n then
+    local dz, hw, any = {}, {}, false
+    for k = 1, n do
+      local z, w = tonumber(deck[2 * k - 1]), tonumber(deck[2 * k])
+      if z and z == z and z > DECK_NONE_MIN and abs(z) < 1e7 then
+        dz[k] = z
+        if w and w == w then hw[k] = w end
+        any = true
+      end
+    end
+    if any then sp.dz, sp.hw = dz, hw end
+  end
+  return sp
 end
 M._makeSpan = makeSpan
 
@@ -134,8 +163,9 @@ M._makeSpan = makeSpan
 function M.onSpans(g, msg, currentAnchor)
   if type(msg) ~= 'table' or msg.anchorId ~= currentAnchor or type(msg.spans) ~= 'table' then return false end
   local out, abut = {}, type(msg.abut) == 'table' and msg.abut or {}
+  local decks = type(msg.decks) == 'table' and msg.decks or {}
   for i, flat in ipairs(msg.spans) do
-    local sp = makeSpan(flat, abut[i])
+    local sp = makeSpan(flat, abut[i], decks[i])
     if sp then out[#out + 1] = sp end
   end
   local tabut = type(msg.tunnelAbut) == 'table' and msg.tunnelAbut or {}
@@ -176,6 +206,27 @@ local function nearest(sp, x, y)
 end
 M._nearest = nearest
 
+-- The planned deck level (m) and half width at u along the span, from the server's per-point sp.dz / sp.hw (deckspans
+-- DECK_HEIGHTS). nil where the two points around u are not both on a published deck, or the span carries no heights at
+-- all (an old server, the switch off, no plan yet) -- then there is nothing to lift onto and the chord stands.
+local function deckLevelAt(sp, u)
+  local dz, hw, cum, n = sp.dz, sp.hw, sp.cum, sp.n
+  if not dz then return nil end
+  local u2 = min(max(u, cum[1]), cum[n])
+  for k = 1, n - 1 do
+    if u2 <= cum[k + 1] then
+      if not (dz[k] and dz[k + 1]) then return nil end
+      local seg = cum[k + 1] - cum[k]
+      local f = seg > 1e-6 and (u2 - cum[k]) / seg or 0
+      local z = dz[k] + (dz[k + 1] - dz[k]) * f
+      local w = (hw and hw[k] and hw[k + 1]) and (hw[k] + (hw[k + 1] - hw[k]) * f) or nil
+      return z, w
+    end
+  end
+  return nil
+end
+M._deckLevelAt = deckLevelAt
+
 
 -- The point m metres straight out of span sp's first (or last) end.
 local function outside(sp, first, m)
@@ -210,6 +261,39 @@ end
 
 local function inBox(b, x, y, m)
   return x >= b[1] - m and x <= b[3] + m and y >= b[2] - m and y <= b[4] + m
+end
+
+-- The unit direction leaving a fork node into one of its branches: along span e.sp in the travel sense e.dir, from the
+-- entry end toward the next point on the span. Used to tell which branch a route takes out of the fork.
+local function branchDir(e)
+  local sp, nn = e.sp, e.sp.n
+  local i1 = (e.dir > 0) and 1 or nn
+  local i2 = (e.dir > 0) and 2 or (nn - 1)
+  local dx, dy = sp.pts[2 * i2 - 1] - sp.pts[2 * i1 - 1], sp.pts[2 * i2] - sp.pts[2 * i1]
+  local l = sqrt(dx * dx + dy * dy)
+  if l < 1e-6 then return nil end
+  return dx / l, dy / l
+end
+
+-- Which branch of a fork a route takes: the entry whose heading out of the node (branchDir) aligns best with the route's
+-- own direction there -- routeDir(nx, ny) -> a world unit vector along the route toward the destination, or nil -- and
+-- clearly beats the next branch (COS_MIN and FORK_MARGIN). nil without a route, where the route does not pass the node,
+-- or when the pick is unclear: then every branch must have the gap, as before. So a car on a route brakes for the branch
+-- it will take even when the other branch is loaded, while a free car keeps the old all-branches rule.
+local function routeBranch(entries, routeDir, nx, ny)
+  if not routeDir then return nil end
+  local gx, gy = routeDir(nx, ny)
+  if not gx then return nil end
+  local best, bestc, second = nil, -1, -2
+  for _, e in ipairs(entries) do
+    local bx, by = branchDir(e)
+    if bx then
+      local c = bx * gx + by * gy
+      if c > bestc then second, bestc, best = bestc, c, e elseif c > second then second = c end
+    end
+  end
+  if best and bestc >= M.COS_MIN and (bestc - second) >= M.FORK_MARGIN then return best end
+  return nil
 end
 
 local entersAt, scanSpan
@@ -307,12 +391,15 @@ M._cellsAlong = cellsAlong
 -- A tunnel (sp.tunnel): under (the car is in it): a missing tile is a gap; else where openAt(x, y, ground) says so.
 -- solidAt(x, y) -> false where a present tile's deck collider is not solid yet (bug 325: roads.deckSolidAt); nil (tests,
 -- tools, tunnels, the old callers) keeps the presence-only test, so nothing changes without it.
+-- `under` is the initial commit (bug 351, Fort McHenry): true where the car is already in the tunnel's cut, or a routed
+-- car is committed to entering it. A committed tunnel is scanned to the full braking distance like a bridge; an
+-- approaching one scans on to its portal (openAt true, found ANYWHERE within reach -- not only within the old MOUTH_M)
+-- and, behind the portal, counts every missing floor tile, so a deep tile missing after a loaded mouth is caught while
+-- the car can still brake, not at 0 m as it drops into the cut.
 scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
-  if sp.tunnel and not under then
-    if not openAt then return nil end
-    if dir > 0 then b = min(b, M.MOUTH_M) else b = max(b, sp.len - M.MOUTH_M) end
-  end
+  if sp.tunnel and not under and not openAt then return nil end   -- no way to tell a tunnel is open (tests, tools)
   if (b - a) * dir < 0 then return nil end
+  local committed = under or false
   -- the stretch's points: its ends and the span's points between them, pieces at most PIECE_M long
   local us = { a }
   local cum = sp.cum
@@ -332,7 +419,27 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
     -- non-tunnel span -- the car would drop through it to the ground below. The ground-drop test below is unchanged, so a
     -- not-yet-solid deck over ground at its own level (a shallow dip, driven on) is still no gap, and no stretch roads
     -- keeps solid ahead of the car is ever braked for.
-    local soft = not missing and solidAt ~= nil and not sp.tunnel and st == 'ready'
+    if sp.tunnel then
+      -- bug 351: walk every tile (the present ones too) to the portal; openAt true anywhere commits (the block's ground
+      -- opens into the cut on the path), and behind the portal every missing floor tile is a gap. So a deep tile missing
+      -- after a loaded mouth is caught while the car is still far enough to brake. `committed` carries across the scan.
+      local len = abs(u1 - u0)
+      local m = max(1, math.ceil(len / M.SCAN_M))
+      for j = 0, m do
+        local u = u0 + (u1 - u0) * j / m
+        local qx, qy = pointAt(sp, u)
+        if not committed and openAt then
+          local gz = groundAt(qx, qy)
+          if gz ~= nil and openAt(qx, qy, gz) then committed = true end
+        end
+        if missing and committed then
+          found = { u = u, x = qx, y = qy, key = key, level = levelAt(sp, u, groundAt) }
+          return true
+        end
+      end
+      return false
+    end
+    local soft = not missing and solidAt ~= nil and st == 'ready'
     if not missing and not soft then return false end
     local len = abs(u1 - u0)
     local m = max(1, math.ceil(len / M.SCAN_M))
@@ -343,9 +450,7 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
       if here then
         local lz = levelAt(sp, u, groundAt)
         local gz = lz and groundAt(qx, qy)
-        local gap
-        if not sp.tunnel then gap = not (lz and gz) or gz < lz - M.DROP_M
-        else gap = under or (gz ~= nil and openAt(qx, qy, gz)) end
+        local gap = not (lz and gz) or gz < lz - M.DROP_M
         if gap then
           found = { u = u, x = qx, y = qy, key = key, level = lz }
           return true
@@ -473,7 +578,10 @@ end
 
 -- Pure: one look along the path. inp = { clock, x, y, z, vx, vy, vehId, grid (the road tiles: xy(x, y) -> fractional
 -- cell, at(ix, iy) -> 'missing' | 'ready', key; roads.deckGrid) or deckAt(x, y) -> 'missing' | 'ready', key (pointGrid);
--- groundAt(x, y) -> the block's ground height there or nil }. Sets g.danger = { d (m along the path to the gap), x, y
+-- groundAt(x, y) -> the block's ground height there or nil; surfaceAt(x, y, z) -> the solid surface right under a point
+-- or nil, used only to keep a set-back point that has the deck under the wheels, bug 331; routeDir(nx, ny) -> a world
+-- unit vector along the planned route toward the destination where it passes a fork node, or nil, used only to pick which
+-- branch of a fork a routed car takes }. Sets g.danger = { d (m along the path to the gap), x, y
 -- (its place on the span), id (the span's), span, key (the tile), level (the deck's level there), at } or nil; returns it.
 function M.look(g, inp)
   g.stats.looks = g.stats.looks + 1
@@ -558,8 +666,10 @@ function M.look(g, inp)
     e.forkEnd = not ((e.dir > 0 and sp.abut0) or (e.dir < 0 and sp.abut1))
     if e.forkEnd then
       local ex, ey = (e.dir > 0) and sp.pts[1] or sp.pts[2 * sp.n - 1], (e.dir > 0) and sp.pts[2] or sp.pts[2 * sp.n]
-      e.node = string.format('%.0f_%.0f', ex, ey)
-      atFork[e.node] = (atFork[e.node] or 0) + 1
+      e.node, e.nx, e.ny = string.format('%.0f_%.0f', ex, ey), ex, ey
+      -- count only branches still guarded here: a released one (given up, GIVE_UP_S) is not scanned below, so counting it
+      -- would stop a fork with one released branch from ever reaching 'every branch has the gap' (f.gapped < f.total)
+      if g.released[sp.id] == nil then atFork[e.node] = (atFork[e.node] or 0) + 1 end
     end
   end
   -- the gap on one entry (nil if none): from where the path drives onto the span (its end, when that is ahead) along it
@@ -576,7 +686,20 @@ function M.look(g, inp)
     local b = dir > 0 and min(sp.len, uin + rem) or max(0, uin - rem)
     local laid = inp.strip and not sp.tunnel and kin > 1
       and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx) or inp.strip and inp.strip.solid(sp.id)
-    local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, inCut and e.kin == 1, inp.solidAt) or nil
+    local committed = inCut and e.kin == 1
+    if sp.tunnel and not committed and inp.routeDir then
+      -- bug 351: a routed car heading along the tunnel is committed to it even before its mouth tile (or the block ground
+      -- there) has loaded, so a missing mouth is braked for; entersAt has already judged this entry leads onto the span.
+      local ex, ey = pointAt(sp, a)
+      local rx, ry = inp.routeDir(ex, ey)
+      if rx then
+        local fx, fy = pointAt(sp, a + dir * M.SCAN_M)
+        local sx, sy = fx - ex, fy - ey
+        local sl = sqrt(sx * sx + sy * sy)
+        if sl > 1e-6 and (rx * sx + ry * sy) / sl >= M.COS_MIN then committed = true end
+      end
+    end
+    local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, committed, inp.solidAt) or nil
     if sp.tunnel and inp.roughAt and not (under and e.kin == 1) then
       local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
       if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
@@ -586,17 +709,21 @@ function M.look(g, inp)
       key = gap.key, level = gap.level or (z - 0.5), at = inp.clock }
   end
   -- A span entered at its own end counts on its own (bug 325: a following deck chained onto from the one the car rides is
-  -- tagged 'ahead'). A fork's branches (2+ entered from the same end on another deck) are all scanned, but with no route
-  -- the guard brakes only when EVERY branch in the corridor has the gap -- the car falls whichever way; a branch not
-  -- taken never holds it. (A route picking the branch: still to come -- the route is not yet passed to the guard.)
+  -- tagged 'ahead'). A fork's branches (2+ still-guarded branches entered from the same end on another deck) are all
+  -- scanned and then decided together: when a route is passed in and it clearly takes one branch, the guard brakes for
+  -- THAT branch when it is gapped, even if the other branch is loaded (bug 325: a car on a route fell when its own branch
+  -- was missing and the other loaded); otherwise -- no route, or an unclear pick -- it brakes only when EVERY branch in
+  -- the corridor has the gap, since which way a free car goes cannot be told and a branch it does not take must not hold
+  -- it. A single still-guarded branch is not a fork (atFork counts only the guarded ones): it falls through to 'ahead'.
   local forks = {}
   for _, e in ipairs(ins) do
     if g.released[e.sp.id] == nil then
-      if e.forkEnd and atFork[e.node] > 1 then
+      if e.forkEnd and (atFork[e.node] or 0) > 1 then
         local f = forks[e.node]
-        if not f then f = { total = atFork[e.node], gapped = 0, best = nil }; forks[e.node] = f end
+        if not f then f = { total = atFork[e.node], gapped = 0, best = nil, entries = {}, nx = e.nx, ny = e.ny }; forks[e.node] = f end
+        f.entries[#f.entries + 1] = e
         local gp = scanAt(e)
-        if gp then f.gapped = f.gapped + 1; if not f.best or gp.d < f.best.d then f.best = gp end end
+        if gp then e.gap = gp; f.gapped = f.gapped + 1; if not f.best or gp.d < f.best.d then f.best = gp end end
       else
         local gp = scanAt(e)
         if gp then
@@ -607,7 +734,13 @@ function M.look(g, inp)
     end
   end
   for _, f in pairs(forks) do
-    if f.best and f.gapped >= f.total then
+    local pick = routeBranch(f.entries, inp.routeDir, f.nx, f.ny)
+    if pick then
+      if pick.gap then                                   -- the route's own branch is gapped: brake for it (even if the other is loaded)
+        pick.gap.rule = 'fork-route'
+        if not best or pick.gap.d < best.d then best = pick.gap end
+      end
+    elseif f.best and f.gapped >= f.total then           -- no route pick: brake only when every guarded branch has the gap
       f.best.rule = 'fork'
       if not best or f.best.d < best.d then best = f.best end
     end
@@ -645,9 +778,22 @@ function M.look(g, inp)
     -- (on the approach, ON the solid deck at its level: well short of the gap, or, found late, the nearest place short
     -- of it. 331: a set-back must land on the deck, not on the ground under a viaduct -- onSolidDeck, not holds, which
     -- took the ground within SAFE_GROUND_M under the car, so a car only ~5 m up recorded a ground point and was set back
-    -- below the deck. The deck must be solid there too, deckSolidAt: never a set-back onto a piece not solid yet.)
+    -- below the deck. The deck must be solid there too, deckSolidAt: never a set-back onto a piece not solid yet.
+    -- But onSolidDeck answers for the TILE at (x, y), not for what is under the wheels: a car on the GROUND under a
+    -- finished viaduct, with the viaduct's own tile ready and solid overhead, passes it, and within LEVEL_M (6) the loose
+    -- level test too. So where a ray is to be had and the car is on this span, keep the point only when the surface right
+    -- under the wheels (one ray, only here) stands clearly above the block's OWN ground there (DECK_RISE_M) -- a deck, not
+    -- the ground under it. Compared with the ground, not with the straight abutment line (best.level): a real deck sags
+    -- 3 m and more below that line, so the line rejected most good places on a viaduct and a real fall found none. Off the
+    -- span, on the approach, the car stands on the road's own ground, which counts. No ray (tests, no engine): the tile
+    -- check stands alone, as before.)
+    local onDeck = true
+    if inp.surfaceAt and riding[best.id] then
+      local surf, gnd = inp.surfaceAt(x, y, z), groundAt and groundAt(x, y)
+      onDeck = surf ~= nil and gnd ~= nil and (surf - gnd) >= M.DECK_RISE_M
+    end
     if best.d >= 3 and z >= best.level - M.LEVEL_M and (not ep.safe or best.d >= M.STOP_M + 3)
-      and M.onSolidDeck(grid, inp.solidAt, x, y) then
+      and M.onSolidDeck(grid, inp.solidAt, x, y) and onDeck then
       ep.safe = { x, y, z, th }
     end
   end
@@ -713,9 +859,12 @@ function M.onSolidDeck(grid, solidAt, x, y)
 end
 
 -- Pure: the place to set the car back to ({ x, y, z, heading }) when it went into the gap anyway, or nil.
--- inp = { clock, x, y, z, vx, vy, groundAt, vehId (the car's: only the one that came up to the gap is set back) }: RESCUE_DROP under the deck's level where it is (its abutments' line), in
--- the span's corridor going along it, within RESCUE_WINDOW_S of the last gap seen on that span, which the car entered
--- at the deck's level (ep.confirmed: a look had it on the span, riding).
+-- inp = { clock, x, y, z, vx, vy, groundAt, surfaceAt (x,y,z -> the solid surface height right under a point, nil if
+-- none: bug 339), vehId (the car's: only the one that came up to the gap is set back) }: RESCUE_DROP under the deck's
+-- level where it is (its abutments' line), in the span's corridor going along it, within RESCUE_WINDOW_S of the last gap
+-- seen on that span, which the car entered at the deck's level (ep.confirmed: a look had it on the span, riding), AND
+-- with nothing solid within SURFACE_HOLD_M under it (339: a real deck sags below the straight abutment line the drop
+-- test uses, so a car driving fast on a solid deck read as fallen and was set back; a car on a surface never is).
 function M.fell(g, inp)
   local ep = g.ep
   if not ep or not ep.safe or inp.clock > (ep.untilT or -math.huge) then return nil end
@@ -731,6 +880,13 @@ function M.fell(g, inp)
   if inp.z >= (lz or ep.level) - M.RESCUE_DROP then return nil end
   local v = sqrt(inp.vx * inp.vx + inp.vy * inp.vy)
   if v >= M.MOVE_MIN and abs((inp.vx * sx + inp.vy * sy) / v) < M.COS_MIN then return nil end   -- (a road under it)
+  -- (339: a solid surface within SURFACE_HOLD_M under the car -- it is on something, not falling. One ray, only here,
+  -- where every cheaper test already says "fell". The drop test above is the straight line between the abutments; a real
+  -- deck sags below it, so a car driving the solid deck at speed was below the line by RESCUE_DROP and wrongly set back.)
+  if inp.surfaceAt then
+    local sz = inp.surfaceAt(inp.x, inp.y, inp.z)
+    if sz and sz >= inp.z - M.SURFACE_HOLD_M then return nil end
+  end
   local back = ep.back
   if back and (inp.x - back[1]) ^ 2 + (inp.y - back[2]) ^ 2 <= M.RESCUE_AGAIN_M * M.RESCUE_AGAIN_M then
     g.ep = nil                                      -- (fallen again where it was set back: let go, no loop)
@@ -804,6 +960,16 @@ function M._diagEnded(g, clock, why)
   end
 end
 
+-- (update, when the guard lets go of a car it was braking -- not holding -- because the gap cleared) which tile. A hold
+-- let go has its own line (_diagEnded); the give-up and the set-back theirs. Bug 351: a brake let go used to be silent,
+-- so a drive log showed braking start and then nothing until the next, closer gap -- no way to see the first tile came.
+function M._diagLetGo(g, clock, was)
+  if M._diagOk(g, 'letgo', clock) then
+    log('I', 'beamngEarth', string.format('deck guard: let go of the brake for tile %s (the tile came or the car left)',
+      tostring(was and was.key)))
+  end
+end
+
 -- (update, after each look) the car under the deck line of a mapped span it rides, the guard idle (no gap ahead, no
 -- rescue armed): a fall the guard did not see, or only a dip of the deck or a lower ramp in its corridor (the line is
 -- the abutments' straight line, not the deck: the text claims no fall). The line from the heights the guard already
@@ -819,9 +985,15 @@ function M._diagSpans(g, clock, pl)
     if inBox(sp.box, pl.x, pl.y, M.LOOK_MAX_M) then
       near = near + 1
       if #parts < 12 then
-        parts[#parts + 1] = string.format('%s[%.0f,%.0f->%.0f,%.0f len%.0f abut%d%d%s]', tostring(sp.id),
+        local hstr = ''
+        if sp.dz then                                     -- server deck heights (DECK_HEIGHTS): how many arrived
+          local h = 0
+          for k = 1, sp.n do if sp.dz[k] then h = h + 1 end end
+          hstr = string.format(' h%d/%d', h, sp.n)
+        end
+        parts[#parts + 1] = string.format('%s[%.0f,%.0f->%.0f,%.0f len%.0f abut%d%d%s%s]', tostring(sp.id),
           sp.pts[1], sp.pts[2], sp.pts[2 * sp.n - 1], sp.pts[2 * sp.n], sp.len,
-          sp.abut0 and 1 or 0, sp.abut1 and 1 or 0, sp.tunnel and ' tun' or '')
+          sp.abut0 and 1 or 0, sp.abut1 and 1 or 0, sp.tunnel and ' tun' or '', hstr)
       end
     end
   end
@@ -889,6 +1061,53 @@ local function hanging(g, ctx, pl)
     and not M.holds(ctx.grid or (ctx.deckAt and M.pointGrid(ctx.deckAt)), ctx.groundAt, pl.x, pl.y, pl.z)
 end
 
+-- Is the deck tile really in and solid at (x, y)? (A merely-planned height, sp.dz, exists before the tile loads -- the
+-- lift must never drop the car onto one.) solidAt where the core gives it (bug 325: a present tile not solid yet is still
+-- a gap), else deckAt 'ready'.
+local function deckInAt(ctx, x, y)
+  if ctx.solidAt then return ctx.solidAt(x, y) and true or false end
+  if ctx.deckAt then return ctx.deckAt(x, y) == 'ready' end
+  return false
+end
+
+-- bug 345: a car the guard HELD now has a deck arrived above it (the approach was not raised to the deck). Put it on the
+-- deck, in its lane, facing along its way, rather than let it drive on under the deck into the abutment. Only: a held car;
+-- a deck whose tile is in and solid at the car (deckInAt -- never a planned-only height); a deck DECK_RISE_M clearly above
+-- the car; exactly one such deck (a stacked overpass is left alone); and the car's own route (Autodrive: ctx.routeDir) or
+-- a span the car stood on the line of (a player: within LIFT_LANE_M). Returns the set-back mode on a lift, else nil.
+local function liftUp(g, ctx, veh, pl)
+  if not (M.LIFT and veh) then return nil end
+  local x, y, z = pl.x, pl.y, pl.z
+  local best, bu, bdx, bdy, bdz, bdist
+  for _, sp in ipairs(g.spans) do
+    if sp.dz and not sp.tunnel then
+      local dist, u, sx, sy = nearest(sp, x, y)
+      local dz, hw = deckLevelAt(sp, u)
+      if dz and u >= 0 and u <= sp.len and dist <= (hw or M.LAT_M) + M.LIFT_MARGIN_M
+        and dz - z >= M.DECK_RISE_M and deckInAt(ctx, x, y) then
+        if not best then
+          best, bu, bdx, bdy, bdz, bdist = sp, u, sx, sy, dz, dist
+        elseif abs(dz - bdz) <= M.DECK_RISE_M then
+          if dz < bdz then best, bu, bdx, bdy, bdz, bdist = sp, u, sx, sy, dz, dist end   -- the nearer face of one deck
+        else
+          return nil                                  -- a second deck at another height: a stack, do not guess
+        end
+      end
+    end
+  end
+  if not best then return nil end
+  if not (ctx.routeDir ~= nil or bdist <= M.LIFT_LANE_M) then return nil end   -- a player must have stood on the line
+  local dirx, diry = bdx or 1, bdy or 0
+  if ctx.routeDir then
+    local gx, gy = ctx.routeDir(x, y)
+    if gx and (gx * gx + gy * gy) > 1e-6 then dirx, diry = gx, gy end
+  elseif (dirx * cos(g.theta or 0) + diry * sin(g.theta or 0)) < 0 then
+    dirx, diry = -dirx, -diry                          -- turn the span's line to agree with the car's heading
+  end
+  return setBack(g, ctx, veh, { x, y, bdz, atan2(diry, dirx) }, 'put on the deck that arrived above it')
+end
+M._liftUp = liftUp
+
 -- With the engine. ctx = { clock, dtSim, dtReal, pl (core st.player: x y z vx vy), anchorId, getVeh() (the player's
 -- vehicle or nil: called only with a gap ahead), force (guard also with the setting off: Autodrive), grid (roads.deckGrid) or deckAt, groundAt, solidAt (roads.deckSolidAt: a present tile not solid yet is still a gap, bug 325), hold (simhold) }. Returns the mode: 'off' | 'clear' | 'slow' | 'wait' | 'hold'.
 function M.update(g, ctx)
@@ -900,13 +1119,21 @@ function M.update(g, ctx)
     return g.mode
   end
   local clock = ctx.clock
+  local wasDanger = g.danger    -- bug 351: to log the brake being let go when this look clears the gap (not a hold: that has its own line)
   if pl.vehicleId ~= g.vehId then M.switched(g, ctx.hold, pl.vehicleId) end    -- (another car: nothing of the old one's)
   if clock >= g.nextLook then
     g.nextLook = clock + M.LOOK_S
     M.look(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = pl.vx or 0, vy = pl.vy or 0, vehId = pl.vehicleId,
       grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt, solidAt = ctx.solidAt,
-      roughAt = ctx.roughAt, strip = ctx.strip, stripCtx = ctx.stripCtx })
+      surfaceAt = ctx.surfaceAt, routeDir = ctx.routeDir, roughAt = ctx.roughAt, strip = ctx.strip, stripCtx = ctx.stripCtx })
     if M.DIAG then pcall(M._diagLook, g, clock, pl, ctx) end
+  end
+  -- bug 345: a car held under a deck that has now arrived above it -> put it on the deck (not let it drive on under it).
+  -- liftUp fires only for a held car with the deck really in and solid above it, so a car merely being braked is untouched.
+  if g.held then
+    local veh = ctx.getVeh and ctx.getVeh()
+    local lifted = veh and liftUp(g, ctx, veh, pl)
+    if lifted then return lifted end
   end
   -- (nothing ahead and no gap just passed: no engine call at all)
   if not g.danger and not (g.ep and g.ep.confirmed and clock <= (g.ep.untilT or -math.huge)) then
@@ -915,6 +1142,7 @@ function M.update(g, ctx)
       if veh then return setBack(g, ctx, veh, g.heldSafe, 'the held car has nothing under it') end
     end
     if g.held and M.DIAG then pcall(M._diagEnded, g, clock, 'no gap ahead any more: the tile came or the car left') end
+    if wasDanger and not g.held and M.DIAG then pcall(M._diagLetGo, g, clock, wasDanger) end
     M.release(g, ctx.hold, true)
     g.mode = 'clear'
     return g.mode
@@ -926,7 +1154,7 @@ function M.update(g, ctx)
   local th = g.theta or 0
   local v = vx * cos(th) + vy * sin(th)
   local rescue = M.fell(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = vx, vy = vy, groundAt = ctx.groundAt,
-    vehId = pl.vehicleId })
+    surfaceAt = ctx.surfaceAt, vehId = pl.vehicleId })
   if rescue then
     return setBack(g, ctx, veh, rescue, 'the car went into the gap of a bridge not loaded yet')
   end
@@ -940,6 +1168,7 @@ function M.update(g, ctx)
   end
   if not g.danger then
     if g.held and M.DIAG then pcall(M._diagEnded, g, clock, 'no gap ahead any more: the tile came or the car left') end
+    if wasDanger and not g.held and M.DIAG then pcall(M._diagLetGo, g, clock, wasDanger) end
     M.release(g, ctx.hold, true); g.mode = 'clear'; return g.mode
   end
   local h = ctx.hold

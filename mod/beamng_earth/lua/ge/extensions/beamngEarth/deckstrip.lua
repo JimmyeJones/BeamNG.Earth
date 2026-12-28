@@ -44,9 +44,31 @@ M.KEEP_S = 4                -- s of driving to the strip: kept, its tile's deck 
 M.NEAR_M = 6                -- m round it: on it
 M.FAR_M = 400               -- m behind or beside: goes, its tile or not
 M.HOLD_STEP_M = 4
+M.ELEV_M = 2.0              -- m the published deck stands over its end's ground to count as an ELEVATED end (bug 320 ext,
+                           -- 2026-12-28): the strip starts/ends there at the deck, not capped to the ground and ramped
+                           -- down to a ground far below it (a viaduct does not sit on the ground)
 M.SHAPE = '/levels/beamng_earth/art/shapes/beamngEarth/bne_deck_strip.dae'      -- (a unit box: x 0..1, y -0.5..0.5, z -1..0)
 
 local sqrt, min, max, abs, floor, ceil = math.sqrt, math.min, math.max, math.abs, math.floor, math.ceil
+
+-- Pure: the server's planned deck height (deckspans DECK_HEIGHTS) at u along span sp, interpolated from sp.dz over sp.cum,
+-- or nil where the two points around u are not both on a published deck, or sp carries no heights (an old server, the
+-- switch off, no plan yet) -- then the strip falls back to the straight ground-to-ground chord, as before.
+local function deckZAt(sp, u)
+  local dz, cum, n = sp.dz, sp.cum, sp.n
+  if not dz then return nil end
+  local u2 = min(max(u, cum[1]), cum[n])
+  for k = 1, n - 1 do
+    if u2 <= cum[k + 1] then
+      if not (dz[k] and dz[k + 1]) then return nil end
+      local seg = cum[k + 1] - cum[k]
+      local f = seg > 1e-6 and (u2 - cum[k]) / seg or 0
+      return dz[k] + (dz[k + 1] - dz[k]) * f
+    end
+  end
+  return nil
+end
+M._deckZAt = deckZAt
 
 -- The engine's part: make(piece) -> the object's id, drop(id), rebuild(box) asks for the collision rebuild, reloads()
 -- -> how many ran so far, reloadMs() -> the last one's ms, now() -> s.
@@ -129,19 +151,37 @@ function M.line(sp, groundAt, outside, grid)
   local za, ga, ax, ay = M.endHeights(sp, true, groundAt, outside)
   local zb, gb, bx, by = M.endHeights(sp, false, groundAt, outside)
   if not za or not zb then return nil, 'the ground of an end not loaded' end
-  if abs(zb - za) > M.MAX_GRADE * sp.len then return nil, 'its ends too far apart in height' end
+  local p, n = sp.pts, sp.n
+  -- Deck heights (server DECK_HEIGHTS): where the plan is published over this span, the strip follows the real deck
+  -- profile, exact at both ends, instead of the ground-to-ground chord that sags under an elevated deck. An end whose
+  -- deck stands ELEV_M clear of its ground is elevated: the strip starts/ends there AT the deck, with no ground cap and
+  -- no ramp down to a ground far below it (a viaduct, not ends-on-ground). Without sp.dz it is the old chord, unchanged.
+  local dza, dzb = deckZAt(sp, 0), deckZAt(sp, sp.len)
+  local elevA = dza ~= nil and (dza - ga) > M.ELEV_M
+  local elevB = dzb ~= nil and (dzb - gb) > M.ELEV_M
+  if dza then za = dza end
+  if dzb then zb = dzb end
+  if abs(zb - za) > M.MAX_GRADE * sp.len and not (elevA or elevB) then return nil, 'its ends too far apart in height' end
   local pts = {}
   local function add(x, y, z) pts[#pts + 1] = x; pts[#pts + 1] = y; pts[#pts + 1] = z end
-  -- (the near end carries on first, from the ground further out inward to the edge: rampOut runs outward, so reversed)
-  local nr = M.rampOut(sp, true, ga - M.LIP_M, groundAt, outside, grid)
-  for k = floor(#nr / 3), 1, -1 do add(nr[3 * k - 2], nr[3 * k - 1], nr[3 * k]) end
-  add(ax, ay, ga - M.LIP_M)
-  local p, n = sp.pts, sp.n
-  for k = 1, n do add(p[2 * k - 1], p[2 * k], za + (zb - za) * sp.cum[k] / sp.len) end
-  add(bx, by, gb - M.LIP_M)
-  -- (the far end carries on, following the ground down to it: bug 330)
-  local fr = M.rampOut(sp, false, gb - M.LIP_M, groundAt, outside, grid)
-  for k = 1, floor(#fr / 3) do add(fr[3 * k - 2], fr[3 * k - 1], fr[3 * k]) end
+  -- The edge the strip meets its ramp at: the deck height where published (dza/dzb), so the span's end sits at the deck
+  -- and the ramp carries the car between the deck and the ground with no step at the seam. Without heights it is the
+  -- ground, exactly as before. (An elevated end skips the cap and ramp entirely -- it meets no ground near it.)
+  local edgeA = (dza and (dza - M.LIP_M)) or (ga - M.LIP_M)
+  local edgeB = (dzb and (dzb - M.LIP_M)) or (gb - M.LIP_M)
+  if not elevA then
+    -- (the near end carries on first, from the ground further out inward to the edge: rampOut runs outward, so reversed)
+    local nr = M.rampOut(sp, true, edgeA, groundAt, outside, grid)
+    for k = floor(#nr / 3), 1, -1 do add(nr[3 * k - 2], nr[3 * k - 1], nr[3 * k]) end
+    add(ax, ay, edgeA)
+  end
+  for k = 1, n do add(p[2 * k - 1], p[2 * k], deckZAt(sp, sp.cum[k]) or (za + (zb - za) * sp.cum[k] / sp.len)) end
+  if not elevB then
+    add(bx, by, edgeB)
+    -- (the far end carries on, following the ground down to it: bug 330)
+    local fr = M.rampOut(sp, false, edgeB, groundAt, outside, grid)
+    for k = 1, floor(#fr / 3) do add(fr[3 * k - 2], fr[3 * k - 1], fr[3 * k]) end
+  end
   return pts, za, zb
 end
 

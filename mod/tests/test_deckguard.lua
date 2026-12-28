@@ -101,6 +101,49 @@ do
     'a car deep in its tube is not set back')
 end
 
+-- bug 351 (Fort McHenry, tunI drive at 88 mph): an APPROACHING car (not yet in the cut) must brake for a floor tile
+-- missing DEEP in the tunnel, past its mouth, while it can still stop -- not meet it at 0 m as it drops into the cut. The
+-- mouth tile is loaded (present) and its ground is open; the old scan stopped MOUTH_M = 80 m in and, the mouth not
+-- missing, found no gap, so the car drove in and hit the next tile's gap at speed (log: 49968 at 274 m, 49969 at 0 m).
+do
+  local function tun3(deep)   -- open mouth; tiles ready before `deep`, missing from `deep` on (the deep tile is the gap)
+    local w = {}
+    w.deckAt = function(x) if x < deep then return 'ready' end return 'missing', 'g17_7_7' end
+    w.groundAt = function(x) if x <= 340 or x >= 860 then return 10 end return nil end   -- open cut in the interior
+    w.openAt = function(x) return (x >= 298 and x <= 330) or (x >= 870 and x <= 902) end
+    return w
+  end
+  local function tg()
+    local g = G.new()
+    G.onSpans(g, { anchorId = 1, spans = {}, abut = {}, tunnels = { { 300, 0, 600, 0, 900, 0 } }, tunnelAbut = { 3 } }, 1)
+    return g
+  end
+  local function tl(g, w, x, z, vx, clock, routeDir)
+    return G.look(g, { clock = clock or 0, x = x, y = 0, z = z, vx = vx, vy = 0, deckAt = w.deckAt, groundAt = w.groundAt,
+      openAt = w.openAt, routeDir = routeDir, vehId = 1 })
+  end
+  -- the mouth and first 100 m are loaded (ready to 400), the tile at 400 on is missing; car approaching at 40 m/s on the
+  -- surface (z 10.5), 150 m before the gap -- the fix commits at the open mouth and finds the deep gap, well before it
+  local w, g = tun3(400), tg()
+  local d = tl(g, w, 250, 10.5, 40)
+  T.check(d and d.x >= 395 and d.x <= 445 and d.key == 'g17_7_7',
+    'bug 351: approaching, a deep tile missing past the loaded open mouth is a gap (old code drove in): ' .. tostring(d and d.x))
+  -- the mouth is NOT open (the tunnel is not carved on this path) and there is no route: no false brake
+  local w2, g2 = tg(), nil
+  w2 = { deckAt = function(x) if x < 400 then return 'ready' end return 'missing', 'g17_7_7' end,
+    groundAt = function() return 10 end, openAt = function() return false end }
+  T.check(tl(tg(), w2, 250, 10.5, 40) == nil, 'bug 351: a closed mouth and no route is driven on, not braked')
+  -- the mouth TILE itself is missing (so the ray cannot tell it is open) but the car's route runs straight into the
+  -- tunnel: committed, so the missing mouth is braked for (the ray-only test would have driven on)
+  local w3 = { deckAt = function(x) if x < 300 then return 'ready' end return 'missing', 'g17_7_7' end,
+    groundAt = function() return 10 end, openAt = function() return false end }
+  local dr = tl(tg(), w3, 250, 10.5, 40, 0, function() return 1, 0 end)
+  T.check(dr and dr.key == 'g17_7_7', 'bug 351: a missing mouth the ray cannot confirm, the route leads in: a gap')
+  -- but a route that crosses the tunnel (a road over it) must not commit it -- no false brake
+  local dc = tl(tg(), w3, 250, 10.5, 40, 0, function() return 0, 1 end)
+  T.check(dc == nil, 'bug 351: a route crossing the tunnel (not into it) does not commit it')
+end
+
 -- #303 (Fort McHenry): a car genuinely in a tunnel's cut must have the next missing floor tile guarded even past the
 -- mouth (the old scan started only UNDER_M = 3 m deep, so a car still shallow on the descent fell back to the mouth-only
 -- openAt scan and drove into the next gap). But a car that is only "riding" by entersAt's line-229 memory while actually

@@ -503,6 +503,9 @@ JUNCTION_CLUSTER_PIN_TOL_M = 0.05   # m: a pin may miss by this much (two arms' 
                                     # different heights: Rautenweg's west banks, 4 cm), never more
 
 
+LAZY_GRID_ON = os.environ.get("BNE_LAZY_JUNCTION_GRID", "on") != "off"     # (_JunctionSurface._ensure_nodes)
+
+
 class _JunctionSurface:
     def __init__(self, entries, joint, pins=None):
         self.fids = frozenset(c['fid'] for c, _p in entries)
@@ -552,11 +555,14 @@ class _JunctionSurface:
     def _grid_height(self, xy):
         return self._height(xy) + self._pin(xy)
 
-    def _ensure_grid(self, local):
+    def _ensure_grid(self, local, tris=None):
         """Extend the same lattice when a pad/miter goes beyond the initial profile bounds. Clamping the cell
-        index while retaining an outside point's fractional coordinate would repeat boundary heights."""
+        index while retaining an outside point's fractional coordinate would repeat boundary heights. LAZY_GRID_ON: only
+        the nodes round the points (tris: round these triangles of them) are made, each once; the others are NaN."""
         if not len(local):
             return
+        if LAZY_GRID_ON:
+            return self._ensure_nodes(local, tris)
         low = np.floor(local.min(0) / JUNCTION_CELL_M).astype(int) - 1
         high = np.ceil(local.max(0) / JUNCTION_CELL_M).astype(int) + 1
         lo = np.minimum(low, [self.i0, self.j0])
@@ -568,6 +574,42 @@ class _JunctionSurface:
                            np.arange(lo[1], hi[1] + 1) * JUNCTION_CELL_M)
         self.grid = np.ascontiguousarray(self._grid_height(np.c_[x.ravel(), y.ravel()]).reshape(x.shape))
         self.i0, self.j0 = int(lo[0]), int(lo[1])
+
+    def _ensure_nodes(self, local, tris):
+        """_ensure_grid by need. A node's height is its own (a function of its place alone), so the values are the whole
+        rectangle's to the last bit. That was made again from nothing at every growth: a 400 m arm bending away from its
+        first piece's direction grew ribbon by ribbon, 60 CPU-s of one road tile of I-95's Keith Avenue ramp, the car
+        standing on bare ground before it for 74 s (bugs 344, 345, 2026-12-28)."""
+        p = local / JUNCTION_CELL_M
+        if tris is None or not len(tris):
+            a = b = p
+        else:
+            c = p[np.asarray(tris, np.int64)]
+            a, b = c.min(1), c.max(1)
+        a, b = np.floor(a).astype(int) - 1, np.floor(b).astype(int) + 2         # (the first and last node, a node to spare)
+        lo = np.minimum(np.floor(p.min(0)).astype(int) - 1, [self.i0, self.j0])
+        hi = np.maximum(np.ceil(p.max(0)).astype(int) + 1, [self.i0 + self.grid.shape[1] - 1,
+                                                            self.j0 + self.grid.shape[0] - 1])
+        w, h = (int(v) for v in hi - lo + 1)
+        if (h, w) != self.grid.shape:
+            g = np.full((h, w), np.nan)
+            j, i = self.j0 - int(lo[1]), self.i0 - int(lo[0])
+            g[j:j + self.grid.shape[0], i:i + self.grid.shape[1]] = self.grid
+            self.grid, self.i0, self.j0 = g, int(lo[0]), int(lo[1])
+        # the rectangles a..b marked by their corners' differences
+        a, b = np.maximum(a - lo, 0), np.minimum(b - lo, [w - 1, h - 1])
+        d = np.zeros((h + 1, w + 1), np.int64)
+        np.add.at(d, (a[:, 1], a[:, 0]), 1)
+        np.add.at(d, (b[:, 1] + 1, b[:, 0] + 1), 1)
+        np.add.at(d, (a[:, 1], b[:, 0] + 1), -1)
+        np.add.at(d, (b[:, 1] + 1, a[:, 0]), -1)
+        lj, li = np.nonzero((d.cumsum(0).cumsum(1)[:h, :w] > 0) & np.isnan(self.grid))
+        nodes = np.c_[(li + self.i0) * JUNCTION_CELL_M, (lj + self.j0) * JUNCTION_CELL_M]
+        for k in range(0, len(nodes), 4096):
+            q = nodes[k:k + 4096]
+            # (never one alone: numpy adds a single column of many lines in another order)
+            z = self._grid_height(q if len(q) > 1 else np.repeat(q, 2, axis=0))[:len(q)]
+            self.grid[lj[k:k + 4096], li[k:k + 4096]] = z
 
     def _height(self, xy):
         weights, heights, distances = [], [], []
@@ -607,7 +649,7 @@ class _JunctionSurface:
         import fast
         fast.require(52, 'follow_tris')
         q = np.ascontiguousarray(self.local(p))
-        self._ensure_grid(q)
+        self._ensure_grid(q, t)
         # No terrain-step suppression on a bridge. All intersecting surfaces use these exact grid triangles.
         v, uv, tris, src = fast._ef.follow_tris(q, np.ascontiguousarray(uv, np.float64),
                                                np.ascontiguousarray(t, np.int64), JUNCTION_CELL_M,

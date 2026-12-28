@@ -1796,16 +1796,28 @@ def _bridges(aid, frame, elev):
     return view
 
 
+def _share_decks():
+    """The decks this process's road tiles have solved, for the run's AI graphs and the bridge list (navdecks)."""
+    if not _joint_built():
+        import navdecks
+        import roads as roadsmod
+        navdecks.save(_chain_store("bridges", roadsmod.BridgeProfiles, None, _bridge_setup), "d")
+
+
 NAV_GRADED_M = 900.0        # m (Chebyshev) round the AI graph's centre where its ground is graded in full: the road tiles'
                             # reach (roads.SEND_M + a tile), whose cells they plan anyway; beyond, only planned cells
 
 
 def _nav_bridges(aid, frame, elev):
     """The AI graph's view of the bridge chains: the road tiles' decks where solved (one profile per chain), else its
-    own chains' (elev grades only the planned cells)."""
+    own chains' (elev grades only the planned cells), those an earlier graph's process solved first (navdecks)."""
+    import navdecks
     import roads as roadsmod
-    return roadsmod.ChainView(_chain_store("nav_bridges", roadsmod.BridgeProfiles, elev, _bridge_setup), frame,
+    view = roadsmod.ChainView(_chain_store("nav_bridges", roadsmod.BridgeProfiles, elev, _bridge_setup), frame,
                               prefer=_chain_store("bridges", roadsmod.BridgeProfiles, elev, _bridge_setup))
+    if not _joint_built():
+        view.before = navdecks.load
+    return view
 
 
 class _NavBand:
@@ -1877,12 +1889,16 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
         for fid, _spec, xy, z, _lon in bridges.parts(feats, (x - w, y - w, x + w, y + w)):
             decks.setdefault(fid, []).append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
                                              bridges.depth_of(fid)))
+        if bridges.before is not None:
+            import navdecks
+            navdecks.save(bridges.cs)       # (for the next graph, in whichever process it is made: bug 354)
     except Exception as e:          # no decks: the graph follows the ground under bridges
         log.debug("navgraph decks: %s: %s", type(e).__name__, e)
     tun, open_tun = {}, {}
     try:
-        tun, open_tun = navgraphmod.tunnel_floors(tunnel_profiles(aid, frame, elev, g), feats,
-                                               (x - w, y - w, x + w, y + w))
+        import navdecks
+        tun, open_tun = navgraphmod.tunnel_floors(navdecks.Tunnels(tunnel_profiles(aid, frame, elev, g)), feats,
+                                                  (x - w, y - w, x + w, y + w))
     except Exception as e:          # no tunnels: their stretches stay the minimap's only
         log.debug("navgraph tunnels: %s: %s", type(e).__name__, e)
     urban = _s.surface.urban if _s.surface is not None else None
@@ -2302,7 +2318,7 @@ def _read_abandoned(p):
 
 
 WANTED_FILE = "wanted_cells.json"           # (earthd.Server.want_cells: the first cells of the newest places)
-WANTED_GRACE_S = 5.0        # s a cell's planner goes on after its place was left: the new one's cells are written just after
+WANTED_GRACE_S = 2.0        # s a cell's planner goes on after its place was left: the new one's cells are written just after
 _wanted_seen = {}               # path -> (mtime_ns, {anchor id: set of cells})
 
 
@@ -2386,7 +2402,8 @@ class _abandon_check:
         aid = -self.aid if getattr(_HERE, "on", False) else self.aid
 
         def check():
-            if (abandoned(self.out_dir, aid) and not self.still_wanted()) or (
+            # (told once, told for good: what a step left out on the way stays missing though the place is wanted again)
+            if self.told or (abandoned(self.out_dir, aid) and not self.still_wanted()) or (
                     self.block is not None and unwanted(self.out_dir, self.aid, self.block)):
                 import revisit
                 self.told = True
@@ -2541,6 +2558,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         bridges, P.edges, P.met = _met_bridges(bridges, tile, cells, meet)
     tunnels = tunnel_profiles(None, frame, elev, g)
     P.bridges, P.tunnels = bridges, tunnels
+    _share_decks()
     mark("profiles")
     walks = []
     urban = _s.surface.urban if _s.surface is not None else None
@@ -2712,6 +2730,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                                  cover_fn=getattr(getattr(_s, "surface", None), "classes", None))
     P.surface_short = bool(v3 and v3.get("short"))
     P.town_faces = town_faces
+    _share_decks()              # (those solved as the tile was built)
     mark("build_tile")
     import railways
     rail_cells = bands.rail_cells(cells) if bands else cells

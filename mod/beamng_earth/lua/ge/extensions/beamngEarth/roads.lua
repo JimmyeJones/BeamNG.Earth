@@ -4670,13 +4670,13 @@ function M.deckAt(x, y)
     if not k then return 'ready' end
     local t = tiles[geoKey(k)]
     if not t then return 'missing', k end
-    return 'ready'
+    return 'ready', k                     -- (bug 339: a 'ready' tile also names itself, so a not-solid gap is not logged as tile nil)
   end
   if not anchorId then return 'ready' end
   local sq = math.floor(x / M.TILE_M) .. '_' .. math.floor(y / M.TILE_M)
   local t = tiles[tileKey(anchorId, sq)]
   if not t or t.ghost then return 'missing', sq end
-  return 'ready'
+  return 'ready', sq
 end
 
 -- The road tiles as a grid for the deck guard's walk along a span (deckguard.lua scanSpan: every tile the span's line
@@ -4702,13 +4702,13 @@ M.deckGrid = {
       if not anchorObj then return 'ready' end
       local k = geotile.key(ix, iy)
       if not tiles[geoKey(k)] then return 'missing', k end
-      return 'ready'
+      return 'ready', k                   -- (bug 339: name the 'ready' tile too, so a not-solid gap logs its tile, not nil)
     end
     if not anchorId then return 'ready' end
     local sq = ix .. '_' .. iy
     local t = tiles[tileKey(anchorId, sq)]
     if not t or t.ghost then return 'missing', sq end
-    return 'ready'
+    return 'ready', sq
   end,
 }
 
