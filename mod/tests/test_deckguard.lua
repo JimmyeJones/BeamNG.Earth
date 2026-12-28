@@ -101,6 +101,42 @@ do
     'a car deep in its tube is not set back')
 end
 
+-- #303 (Fort McHenry): a car genuinely in a tunnel's cut must have the next missing floor tile guarded even past the
+-- mouth (the old scan started only UNDER_M = 3 m deep, so a car still shallow on the descent fell back to the mouth-only
+-- openAt scan and drove into the next gap). But a car that is only "riding" by entersAt's line-229 memory while actually
+-- on a road OVER the tunnel, at grade, must NOT be stopped for a late road tile above it. Deck/portals 18, hill over it 20.
+do
+  local function tun2(till)
+    local w = { till = till }
+    w.deckAt = function(x) if x < 296 or x < w.till then return 'ready' end return 'missing', 'g17_7_7' end
+    w.groundAt = function(x) if x > 330 and x < 870 then return 20 end return 18 end  -- a hill (20) over the tunnel; portals at 18
+    w.openAt = function(x) return (x >= 298 and x <= 330) or (x >= 870 and x <= 902) end
+    return w
+  end
+  local function tg()
+    local g = G.new()
+    G.onSpans(g, { anchorId = 1, spans = {}, abut = {}, tunnels = { { 300, 0, 600, 0, 900, 0 } }, tunnelAbut = { 3 } }, 1)
+    return g
+  end
+  local function tl2(g, w, x, z, vx, clock)
+    return G.look(g, { clock = clock or 0, x = x, y = 0, z = z, vx = vx, vy = 0, deckAt = w.deckAt, groundAt = w.groundAt,
+      openAt = w.openAt, vehId = 1 })
+  end
+  -- in the cut: entered at the portal (z 18), now 150 m in (past MOUTH_M) and ~2 m under the hill (18 < 20 - 0.5); the
+  -- next missing tile (x >= 520) is a gap -- caught though shallower than the old UNDER_M = 3 m
+  local w, g = tun2(520), tg()
+  tl2(g, w, 310, 18, 30, 0)
+  local d = tl2(g, w, 450, 18, 30, 0.25)
+  T.check(d and d.x >= 518 and d.x <= 524,
+    '#303: a car in the tunnel cut past the mouth: the next missing tile is a gap: ' .. tostring(d and d.x))
+  -- over the tunnel: entered at the portal, then on a road at grade above the tunnel (z 20.5 >= ground 20, not in the
+  -- cut); a late road tile there must not stop it, though entersAt still calls it riding (line 229)
+  w, g = tun2(520), tg()
+  tl2(g, w, 310, 18, 30, 0)
+  T.check(tl2(g, w, 450, 20.5, 30, 0.25) == nil,
+    '#303: a car on a road over the tunnel (at grade, entered by the mouth) is not stopped for a late tile above it')
+end
+
 -- a tunnel whose tube is in, but the block is provisional: the ground over it stands across the lanes (Hampton Roads,
 -- 2026-12-27). The road goes down from 10 to 4 at the mouth (x = 310), the ground over the tunnel at 12
 do

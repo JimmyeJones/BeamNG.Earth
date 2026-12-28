@@ -254,6 +254,10 @@ M.WALL_M = 1.5              -- m a provisional block's ground rises within WALL_
 M.WALL_RUN = 5              -- tunnel: shut (a road's own slope stays under it: 15 %)
 M.MOUTH_OUT_M = 10          -- m before a tunnel's end its road's height is looked up
 M.UNDER_M = 3               -- m under the block's ground: the car is in the tunnel
+M.CUT_M = 0.5               -- #303: m under the block's ground that puts the car in the tunnel's cut (not merely on a
+                            -- road over it): deep enough to exclude a street at grade (z ~ ground), shallow enough to
+                            -- start the floor scan the moment the descent begins. The Fort McHenry car fell at z -39/-42,
+                            -- tens of m under; it had to be guarded well before that, as soon as it dropped into the cut.
 M.SCAN_M = 2                -- m between the span's points looked at for a drop
 M.PIECE_M = 64              -- m: a span's segments cut into pieces at most this long for the tile grid's walk
 
@@ -422,6 +426,11 @@ function M.look(g, inp)
   local groundAt, grid = inp.groundAt, inp.grid or M.pointGrid(inp.deckAt)
   local gcar = groundAt(x, y)
   local under = gcar ~= nil and z < gcar - M.UNDER_M
+  -- #303: the car is in a tunnel's cut (floor below, walls either side) -- no ground under it, or below the block's
+  -- ground by CUT_M. Merely riding a tunnel span is not enough: entersAt keeps riding[sp] true once set (line 229), so a
+  -- car that entered by the portal and then drove onto a street OVER the tunnel still counts as riding; that car is at
+  -- grade (z ~ ground), not in the cut, and must not be stopped for a road tile late above the tunnel.
+  local inCut = gcar == nil or z < gcar - M.CUT_M
   -- where the path drives onto span sp: its sample kin, direction, along-span m there; nil if it does not
   local function enter(sp)
     for k = 1, n do
@@ -470,7 +479,13 @@ function M.look(g, inp)
       local a = (kin > 1 and fromEnd <= M.END_M) and (dir > 0 and 0 or sp.len) or uin
       local rem = max(0, L - (kin - 1) * step)
       local b = dir > 0 and min(sp.len, uin + rem) or max(0, uin - rem)
-      local gap = scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, under and e.kin == 1)
+      -- #303 (Fort McHenry): a car genuinely in the tunnel's cut (inCut) scans the whole look-ahead for any missing floor
+      -- tile. Before, only a car UNDER_M = 3 m below the ground did; a car descending past the mouth, not yet that deep,
+      -- fell back to the mouth-only openAt scan, which stops at MOUTH_M and misses the next piece -- the guard braked for
+      -- the first tile, then drove into the second one's gap. inCut (CUT_M = 0.5 m, or no ground under the car) starts the
+      -- floor scan as soon as the descent drops the car into the cut, while excluding a car on a road over the tunnel
+      -- (z ~ ground). Approaching cars (kin > 1) are unchanged: they keep the mouth / openAt entry test.
+      local gap = scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, inCut and e.kin == 1)
       if sp.tunnel and inp.roughAt and not (under and e.kin == 1) then
         local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
         if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
