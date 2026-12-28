@@ -2226,7 +2226,7 @@ class Server:
 
         def add(lat, lon, lat2, lon2, m):
             dlat = m / 111000.0
-            dlon = dlat / max(0.05, math.cos(math.radians((lat + lat2) / 2)))
+            dlon = dlat / max(0.05, dmath.cos(math.radians((lat + lat2) / 2)))
             boxes.append((max(-85.0, min(lat, lat2) - dlat), max(-180.0, min(lon, lon2) - dlon),
                           min(85.0, max(lat, lat2) + dlat), min(180.0, max(lon, lon2) + dlon)))
         for c in list(self.connections):
@@ -2240,7 +2240,7 @@ class Server:
             pts = list(getattr(c, "route_points", None) or [])
             if len(pts) < 2:
                 continue
-            k = math.cos(math.radians(lat))
+            k = dmath.cos(math.radians(lat))
             i = min(range(len(pts)), key=lambda j: math.hypot(pts[j][0] - lat, (pts[j][1] - lon) * k))
             gone = 0.0
             for p, q in zip(pts[i:], pts[i + 1:]):
