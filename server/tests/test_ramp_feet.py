@@ -176,6 +176,16 @@ class RampFeetTest(unittest.TestCase):
             off = np.abs(np.asarray(plans[0].z) - street_z(xy)).max()
             (self.assertLess if on else self.assertGreater)(off, 0.02 if on else 0.1)
 
+    def test_a_ramp_going_straight_on_where_the_street_bends_away_keeps_its_rank(self):
+        """The M1 in Ireland: the street bends off by 20 deg, its slip road runs straight on from it."""
+        b = np.radians(20.0)
+        south, north = line(0, -150, 0, 0), line(0, 0, -150 * np.sin(b), 150 * np.cos(b))
+        ramp = line(0, 0, 14, 400)
+        specs = [PRIMARY, PRIMARY, roads.Spec(8.0, "paved", True, "motorway", True, link=True)]
+        plans = [plan(ln, street_z(ln), sp, i + 1) for i, (ln, sp) in enumerate(zip((south, north, ramp), specs))]
+        self.ranked(plans, specs)
+        self.assertEqual((len(plans), plans[2].rank), (3, grading.grade_rank(specs[2])))
+
     def test_a_merging_ramp_keeps_its_rank_off_the_streets_height_or_when_it_never_clears(self):
         for kw in (dict(dz=0.8), dict(long=60.0), dict(fall=-0.7), dict(ends=True)):
             plans, specs = self.merging(second=False, **kw)
