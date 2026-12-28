@@ -235,6 +235,11 @@ PREFETCH_RETRY_S = 60.0     # s before a cell whose read failed is read again
 SHORT_FIT_TTL_S = 20.0      # s a short lidar fit is taken again (its faults replayed) before it is measured anew: below
                             # PREFETCH_RETRY_S, so the prefetch's retry measures it again (tq187 final review #2)
 WANT_DIR = "want"
+def apart():
+    """How often this thread has measured something else than the run's decision says (RoadZ._apart)."""
+    return getattr(_tl, "apart", 0)
+
+
 _tl = threading.local()     # .prefetch: this thread reads for the prefetch (its reads never stop: _read)
 
 
@@ -2084,7 +2089,13 @@ class RoadZ:
         p = self._decision(src, key)
         if p is None:
             return gaps
-        got = xproc.decide(p, {"gaps": None if gaps is None else [[f, list(a), list(b)] for f, a, b in gaps]})
+        for wait in (0.02, 0.1, 0.0):
+            got = xproc.decide(p, {"gaps": None if gaps is None else [[f, list(a), list(b)] for f, a, b in gaps]})
+            if os.path.exists(p):
+                break
+            time.sleep(wait)
+        else:       # (the other processes know nothing of it and may say the other: _apart)
+            self._apart(f"cell {key}'s decision could not be kept")
         try:
             got = got["gaps"]
             return None if got is None else [(str(f), tuple(a), tuple(b)) for f, a, b in got]
@@ -2103,6 +2114,13 @@ class RoadZ:
             return None if got is None else [(str(f), tuple(a), tuple(b)) for f, a, b in got]
         except (KeyError, TypeError, ValueError):
             return ...
+
+    @staticmethod
+    def _apart(why):
+        """What this thread measures now is not what the run's decision says, so not what the run's other processes
+        have: a deck solved on it is solved again (apart, roads._chain_solve), not kept for the session."""
+        _tl.apart = getattr(_tl, "apart", 0) + 1
+        log.info("roadz: heights apart from the run's decision: %s", why)
 
     def gap_answers(self, keys, src="lidar"):
         """{key: [(fid, lon / lat from, lon / lat to)] the cell's elevated ground stretches, or None: the rule} for the
@@ -2239,7 +2257,16 @@ class RoadZ:
                         got = self._off.get(("gapans", src, str(key)), ...)
                     if got is ...:
                         got = self._committed(src, key)
+                    import oneheight
                     import revisit
+                    if got is ... and oneheight._run() is not None:
+                        # (a server run has one set of heights: what is made of this answer is shown and stays, so it is
+                        # the run's. Left open, the next process to ask took the lidar: two road tiles of one bridge
+                        # 5.15 m apart, Baltimore 2026-12-28, 341)
+                        got = self._decide(key, None, src)
+                        log.info("roadz: cell %s goes without its %s this run: its fit was short", key, src)
+                        with self._lock:
+                            self._off[("gapans", src, str(key))] = got
                     if got is ...:
                         revisit.fault(lidar=True)
                         out.short = out.short | {key}
@@ -2288,7 +2315,7 @@ class RoadZ:
         try:
             return any(v is None for v in self.gap_answers(keys, src).values())
         except Exception as e:
-            log.debug("roadz lidar decision %s: %s: %s", keys, type(e).__name__, e)
+            self._apart(f"{src} of {[str(k) for k in keys]}: {type(e).__name__}: {e}")
             return False
 
     # ---- heights for a map road ----
@@ -2392,7 +2419,11 @@ class RoadZ:
                     if src == "tlm":        # (Switzerland's cells not to be had now: the next source, BD TOPO at
                         missing = True      # the French border, else the inference)
                         break
+                    if src in DEFERRED:     # (the run's decision is its lidar: the other processes have it)
+                        self._apart(f"{src} of cell {k} could not be read")
                     return None             # (incomplete: the inference rather than half a source)
+                if src in DEFERRED and getattr(ln, "short", False):
+                    self._apart(f"{src} of cell {k} fitted on short heights")
                 if not len(ln):
                     continue
                 seg, sz, line_of, vxy = self._segments(frame, src, k, ln)
