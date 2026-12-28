@@ -9936,6 +9936,67 @@ def against_twin(spec):
     return TWIN_WALKS_ON and bool(spec.median) and bool(spec.oneway) and median_width(spec) < MEDIAN_MIN_M
 
 
+# A one-way link's side toward the road it joins or leaves is its gore: grass or a painted wedge in life, never a sidewalk
+# (none at the 13 slip-road joins of Roanoke, Bedford and Rocky Mount on Virginia's 2025 aerials). An invented sidewalk
+# there (no sidewalk tag, no street profile) ran into the gore's point and ended square 0.2 m outside the main road's
+# lanes, raised 0.12-0.24 m (VA 40 at Old Franklin Turnpike, 37.0179 N 79.8592 W, the playtest of 2026-12-27).
+# A link's end within GORE_JOIN_M of another road's line joins it; the side is that road's, seen GORE_BACK_M back along
+# the link from the end (half the link where it is shorter). Mapped sidewalks stay. BNE_GORE_WALKS=off: as before.
+GORE_WALKS_ON = os.environ.get("BNE_GORE_WALKS", "on") != "off"
+GORE_JOIN_M = 3.0
+GORE_BACK_M = 20.0
+
+
+def invented_walks(spec):
+    """Whether a road's sidewalks are made up (no OpenStreetMap sidewalk tag, no street profile)."""
+    return getattr(spec, "street", None) is None and getattr(spec, "sides", None) is None
+
+
+def _near_line2(q, line):
+    """Least squared distance from point q (2,) to polyline line (k, 2). Pure."""
+    a = line[:-1]
+    ab = line[1:] - a
+    aq = q - a
+    den = (ab * ab).sum(axis=1)
+    t = np.clip((aq * ab).sum(axis=1) / np.where(den > 0., den, 1.), 0., 1.)
+    d = aq - ab * t[:, None]
+    return float((d * d).sum(axis=1).min()) if len(a) else float((aq * aq).sum(axis=1).min())
+
+
+def gore_sides(roads):
+    """{(fid, side)} of each one-way link's sides that face a road (not a link) it joins or leaves, side +1 left / -1
+    right of its geometry (walk_sides'). roads: build_tile's [(fid, spec, pts (k, >=2), lon)]. Pure."""
+    out = set()
+    if not GORE_WALKS_ON:
+        return out
+    lines = [(f, sp, np.asarray(p, np.float64)[:, :2]) for f, sp, p, _ in roads if len(p) >= 2]
+    boxes = [(ln.min(axis=0) - GORE_JOIN_M, ln.max(axis=0) + GORE_JOIN_M) for _, _, ln in lines]
+    for fid, spec, ln in lines:
+        if not (spec.link and spec.oneway):
+            continue
+        seg = np.diff(ln, axis=0)
+        cum = np.concatenate(([0.], np.cumsum(dnp.hypot(seg[:, 0], seg[:, 1]))))
+        total = float(cum[-1])
+        if total <= 0.:
+            continue
+        for end, back in ((ln[0], min(GORE_BACK_M, total / 2)), (ln[-1], max(total - GORE_BACK_M, total / 2))):
+            k = min(max(int(np.searchsorted(cum, back)), 1), len(ln) - 1)
+            step = float(cum[k] - cum[k - 1])
+            q = ln[k - 1] + seg[k - 1] * ((back - float(cum[k - 1])) / step if step > 0. else 0.)
+            d = seg[k - 1]
+            for (f2, sp2, l2), (lo, hi) in zip(lines, boxes):
+                if f2 == fid or sp2.link or not (lo[0] <= end[0] <= hi[0] and lo[1] <= end[1] <= hi[1]):
+                    continue
+                if _near_line2(end, l2) > GORE_JOIN_M * GORE_JOIN_M:
+                    continue
+                r = l2 - q
+                j = int(np.argmin((r * r).sum(axis=1)))
+                cross = d[0] * r[j, 1] - d[1] * r[j, 0]
+                if cross != 0.:
+                    out.add((fid, 1 if cross > 0. else -1))
+    return out
+
+
 def median_side(spec, left_hand=False):
     """The side (+1 left / -1 right of the geometry) of a divided road's carriageway that faces its median, or None."""
     if not has_median(spec):
@@ -21636,6 +21697,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     import roundabouts
     isl = islands.find(roads, structures=structures) if walks is not None else []
     inner = islands.inner_sides(isl)
+    gores = gore_sides(roads) if walks is not None else set()     # (a one-way link's gore side: no invented sidewalk)
 
     european_town = european_walks and europewalks.country_for(frame.lon0, frame.lat0) is not None
 
@@ -21935,6 +21997,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             wb = curb_blockers if look.get("median") else walk_blockers
             if (walk or gutter) and (fid, side) in inner:
                 continue                        # facing a traffic island: no sidewalk there
+            if walk and (fid, side) in gores and look.get("footway") is None and invented_walks(spec):
+                continue                        # a link's gore: no made-up sidewalk (gore_sides)
             if walk and walks is not None:
                 footway = look.get("footway")
                 detached = footway is not None and footway.setback > 0.
