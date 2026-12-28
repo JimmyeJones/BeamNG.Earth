@@ -2062,7 +2062,7 @@ recoverAhead = function(e, nodes, i, t)
     inTunnel = okApi and type(api.inTunnel) == 'function' and api.inTunnel(pos.x, pos.y, surface + 1) == true
   end
   local atEdge = onStatic and math.abs(surface - z) <= M.DECK_RAY_TOL_M
-  if M.recoverWet(onStatic, inTunnel, atEdge, pos.x, pos.y, z) then
+  if M.recoverWet(onStatic, inTunnel, atEdge, pos.x, pos.y, surface or z) then
     log('W', 'beamngEarth', string.format('autodrive: no recovery into the water at (%.0f, %.0f)', pos.x, pos.y))
     return false
   end
