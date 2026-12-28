@@ -45,7 +45,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 37          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -63,7 +63,9 @@ VERSION = 36          #(the cached cells hold their groups: 14 for the regional 
                       # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
-                      # _leaf_typed; 36: no canopy bushes on mapped lots, #114, nothing round a helipad, #68)
+                      # _leaf_typed; 36: no canopy bushes on mapped lots, #114, nothing round a helipad, #68; 37: a clear strip past
+                      # a fast open road's edge, OPEN_CLEAR_M, #198, none inside
+                      # a lot, LOT_EDGE_M, #114)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -137,6 +139,12 @@ RIPARIAN_BOX = (42.0, -10.0, 60.0, 30.0)
 RIPARIAN_M = 30.0
 HOT_DESERT_KOPPEN = (4,)
 HOT_DESERT_BOX = (22.0, -120.0, 38.5, -98.0)
+# The canopy trees inside a mapped parking lot (#114, Kroger Westlake 37.1189,-79.7190, Dec 28: small bare trees in the
+# middle of the stall rows and aisles; the canopy map's tops of a lot's island trees or lamp posts, metres off, where the
+# drawn lot has its stall rows): left out further in than LOT_EDGE_M from the lot's edge (its planted strips keep
+# theirs). Mapped trees (natural.py) stay. BNE_LOT_TREES=keep: as before.
+LOT_TREES_ON = os.environ.get("BNE_LOT_TREES", "drop") != "keep"
+LOT_EDGE_M = 3.0
 ROAD_CLEAR_M = 1.5          # trees kept this far off a road's edge (its width by class below)
 TREE_PIT_M = 0.4            # m past a road's edge (+ the push's 0.6) where a top over the road lands: a sidewalk's
                             # tree pit by the curb (pushed out of the full corridor, Boston Street's trees landed on the
@@ -146,6 +154,14 @@ PATH_CLASSES = {"footway", "path", "steps", "cycleway", "bridleway", "pedestrian
 ROAD_HALF_WIDTH_M = {"motorway": 7.0, "trunk": 6.0, "primary": 5.5, "secondary": 5.0, "tertiary": 4.5,
                      "residential": 4.0, "service": 3.0, "unclassified": 3.5, "living_street": 3.0}
 ROAD_HALF_DEFAULT_M = 2.5
+# A clear strip past the drawn edge of a fast road without sidewalks (#198, tester 2026-12-28: big trunks right at the
+# edge and a guardrail's end on Booker T Washington Hwy, 37.12124,-79.78581, stopped cars dead from 113 and 98 mph):
+# the street trees' push (TREE_PIT_M) set a crown over the lanes ~1 m past the edge, a curbside pit's place in town but
+# a hazard on an open road. Past the drawn half width (shoulders included), by class; the class half widths above stay
+# the floor. BNE_TREE_CLEAR_ZONE=off: as before.
+OPEN_CLEAR_ON = os.environ.get("BNE_TREE_CLEAR_ZONE", "on") != "off"
+OPEN_CLEAR_M = {"motorway": 5.0, "motorway_link": 3.0, "trunk": 4.0, "trunk_link": 3.0, "primary": 3.5,
+                "primary_link": 2.5, "secondary": 3.0, "secondary_link": 2.5, "tertiary": 2.5}
 SCATTER_CELL_M = 6.0        # the hashed scatter's grid (one candidate per cell)
 # class: (bush, rock). Tree cover (10) gets an understory (Columbia's photos: forest edges are thickets
 # of shrubs and vines under the trees; ours were bare ground between trunks), also under the canopy.
@@ -929,6 +945,7 @@ class Vegetation:
         # squares, pedestrian areas and parking lots: no scattered bushes or rocks (a real tree there stays).
         # An orchard keeps its planted rows and loses the canopy's trees inside it.
         paved = np.zeros(h.shape, bool)
+        lots = np.zeros(h.shape, bool)      # (the mapped parking lots alone: no canopy tree inside one, LOT_EDGE_M)
         orchard = np.zeros(h.shape, bool)
         vines = np.zeros(h.shape, bool)
         lu = inf = None
@@ -940,6 +957,8 @@ class Vegetation:
             if inf is not None and len(inf) and inf.attrs.get("class") is not None:
                 _mask_polys(inf, paved, chm, 0.0,
                             select=np.isin(inf.attrs["class"].astype(str), ("parking", "bus_station", "apron")))   # (a bus station's yard, an apron: no bushes)
+                if LOT_TREES_ON:
+                    _mask_polys(inf, lots, chm, 0.0, select=inf.attrs["class"].astype(str) == "parking")
             if lu is not None and len(lu) and lu.attrs.get("class") is not None:
                 lclass = lu.attrs["class"].astype(str)
                 _mask_polys(lu, orchard, chm, 0.0, select=lclass == "orchard")
@@ -952,6 +971,9 @@ class Vegetation:
             tree, lcls = tree.take(keep), lcls[keep]
         if vines.any():             # (the vines' own canopy read as bushes all over a vineyard: its rows stand there)
             keep = _keep_off_mask(tree, vines, chm) | (tree.height >= VINE_TREE_M)
+            tree, lcls = tree.take(keep), lcls[keep]
+        if lots.any():              # (#114: no canopy tree in a lot's stall rows; its planted edge keeps them)
+            keep = _keep_off_mask(tree, lot_interior(lots, chm, (lat0 + lat1) / 2), chm)
             tree, lcls = tree.take(keep), lcls[keep]
         # (a clump moved off a road stays in this cell and off its buildings, water and decks: ClumpRoads)
         tree = clumps(tree, lcls, (lat0 + lat1) / 2,
@@ -1398,6 +1420,13 @@ FARM_BUSH_ALONG = 6.0
 FARM_BUSH_POLY = 500
 FARM_BUSH_CELL = 2000
 FARM_MIN_M2 = 800.0
+
+
+def lot_interior(lots, chm, lat):
+    """The pixels of the mapped parking lots' mask lots more than LOT_EDGE_M (ground metres) inside a lot's edge."""
+    gm = float(chm.dx) * max(0.05, float(dmath.cos(dmath.radians(min(abs(float(lat)), 85.0)))))
+    r = max(1, int(math.ceil(LOT_EDGE_M / gm)))
+    return lots & ~_dilate(~lots, r)
 
 
 def _keep_off_mask(items, mask, chm):
@@ -2291,8 +2320,12 @@ def _road_segs(f, shape, chm, clear=ROAD_CLEAR_M, specs=None, walks=False, margi
     def margin(c):      # (BNE_RACEWAY_DIG: a racetrack's band kept clear, racedig.PROP_CLEAR_M)
         m = clear if margins is None else margins.get(c, clear)
         return max(m, racedig.PROP_CLEAR_M) if racedig.ON and c == "raceway" else m
-    hw_m = np.array([max(ROAD_HALF_WIDTH_M.get(str(cls[i]), ROAD_HALF_DEFAULT_M), drawn(sp[i]))
-                     + margin(str(cls[i])) for i in sel], np.float64)
+    def open_floor(c, s):   # (#198: a fast road without sidewalks keeps OPEN_CLEAR_M past its drawn edge)
+        if not OPEN_CLEAR_ON or c not in OPEN_CLEAR_M or (s is not None and roadsmod.has_sidewalks(s)):
+            return 0.0
+        return (s.width / 2 if s is not None else 0.0) + OPEN_CLEAR_M[c]
+    hw_m = np.array([max(max(ROAD_HALF_WIDTH_M.get(str(cls[i]), ROAD_HALF_DEFAULT_M), drawn(sp[i]))
+                         + margin(str(cls[i])), open_floor(str(cls[i]), sp[i])) for i in sel], np.float64)
     # every ring's segments on the CHM grid, its half width in grid pixels (a 3857 metre is 1 / cos(lat) of a ground
     # metre), rings off the grid left out (earthfast road_segments, 2026-10-23: the per-ring Python loop it
     # replaced gave the same segments); then the distances and the nearest road's push, without the GIL
