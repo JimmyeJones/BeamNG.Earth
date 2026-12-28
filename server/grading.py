@@ -5447,6 +5447,10 @@ class _Planner:
                     continue
                 lift, others = got[0], got[1]
                 zp = float(np.asarray(p.z, np.float64)[-1 if at_end else 0])
+                # (a freeway's line from its deck, first: a short piece may end at the deck's height and still lie 3 m
+                # low 15 m on, I-75/85 in Atlanta, 33.73713, -84.39185, a car landing there at 6 m/s: bug 355)
+                fall = self._descent_of(e) if known and specs[i].cls in APPROACH_SKIP else None
+                a = self._descent_add(p, at_end, float(got[4]), fall[0], 0.0, others) if fall is not None else None
                 if len(got) > 6 and got[5]:
                     # (crossings.ON: up to the solved end's height from the plan's own there)
                     lift = min(float(got[6]) - zp, APPROACH_MAX_LIFT)
@@ -5457,7 +5461,7 @@ class _Planner:
                     # point, which may lie down the cut the deck spans: Charles Street's approach over I-83 rose 2.2 m
                     # over its plan to a deck end measured at the street's height, 2026-10-29)
                     lift = min(float(got[4]) - zp, APPROACH_MAX_LIFT)
-                    if lift < APPROACH_MIN_LIFT:
+                    if lift < APPROACH_MIN_LIFT and a is None:
                         continue
                 else:
                     if PORTAL_END_HELD and not got[3] and self._freeway_portal(e):
@@ -5477,10 +5481,6 @@ class _Planner:
                 solved = len(got) > 6 and bool(got[5])
                 # (a motorway's or trunk's ramp at XS_FIXED_GRADE: a hump at 5 % on a freeway, Perth's Mitchell
                 # Freeway rising 3-4 m to each of its street bridges, the user 2026-11-01)
-                a = None
-                fall = self._descent_of(e) if known and specs[i].cls in APPROACH_SKIP else None
-                if fall is not None:
-                    a = self._descent_add(p, at_end, float(got[4]), fall[0], 0.0, others)
                 if a is None:
                     a = approach_add(p.xy, at_end, lift, p.half, others,
                                      MEASURED_SIDE_RUN if measured or solved else SLOPE_RUN,
@@ -5551,8 +5551,8 @@ class _Planner:
         raised, in place, to that same line further on; their plans' indices into held. The line is a height, the same
         for every arm and in every cell."""
         ask = [(i, at_end) for i, (_f, p) in enumerate(plans)
-               if specs[i] is not None and specs[i].cls in APPROACH_SKIP and len(p.xy) >= 2 and not touch[i].any()
-               for at_end in (False, True)]
+               if specs[i] is not None and specs[i].cls in APPROACH_SKIP and len(p.xy) >= 2
+               for at_end in (False, True) if not touch[i, int(at_end)]]    # (its other end may lead onto a bridge)
         if not ask:
             return
         r = JUNCTION_STUB_M + JUNCTION_ZONE_M

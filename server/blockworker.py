@@ -1777,7 +1777,7 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
 
 def _bridge_setup(p):
     st = _st()          # (the server's own process too: _profile_pins under BNE_ROADSHAPE=profile)
-    p.profile_bed_elev = getattr(getattr(st, "plan_store", None), "elev", None)
+    p.profile_bed_elev = p.raw_elev = getattr(getattr(st, "plan_store", None), "elev", None)
     sea = getattr(st, "sea", None)
     p.wet = sea.depth if sea is not None else None        # (decks clear the water: roads.water_clear)
     p.infra_fn = lambda key: st.md.cell(key, layers=("infrastructure",), kind="demand").layers.get(

@@ -773,12 +773,13 @@ class FreewayMeetsItsMeasuredDeckTest(unittest.TestCase):
         def __getattr__(self, name):
             raise AttributeError(name)
 
-    def heights(self, on, end=4.4, roads_=(((0, 0), (900, 0)),)):
+    def heights(self, on, end=4.4, roads_=(((0, 0), (900, 0)),), bridges=(), at=None):
         import roadz
         f = features([[(-900, 0), (0, 0)]] + [list(r) for r in roads_], ["motorway"] * (1 + len(roads_)),
-                     flags=[(0, "is_bridge", 600 / 900, 1.0)], ids=["deck"] + ["road%d" % i for i in range(len(roads_))])
-        x = np.arange(0.0, 700.0, 4.0)
-        la, lo, _ = FRAME.enu_to_geodetic(x, np.zeros(len(x)), 0.0)
+                     flags=[(0, "is_bridge", 600 / 900, 1.0)] + [(k + 1, "is_bridge", a, 1.0) for k, a in bridges],
+                     ids=["deck"] + ["road%d" % i for i in range(len(roads_))])
+        x, y = (np.arange(0.0, 700.0, 4.0), np.zeros(175)) if at is None else np.asarray(at, np.float64).T
+        la, lo, _ = FRAME.enu_to_geodetic(x, y, 0.0)
         with mock.patch.object(roadz, "PROVIDER", self.Prov(end)), mock.patch.object(grading, "FAST_MEASURED_ON", on):
             g = grading.Grader(FRAME, FakeMD(f), flat_elev)
             return np.asarray(g.apply(la, lo, flat_elev(la, lo)), np.float64) - FLAT
@@ -798,6 +799,13 @@ class FreewayMeetsItsMeasuredDeckTest(unittest.TestCase):
         self.assertLess(was[2], 0.5, "(the bug)")
         np.testing.assert_allclose(now[2:14], 4.4 - 0.055 * np.arange(8.0, 56.0, 4.0), atol=0.2, err_msg="the deck's line")
         self.assertLess(np.abs(now[26:]).max(), 0.05)
+
+    def test_through_a_fork_whose_exit_leads_onto_another_bridge(self):
+        # (bug 355: the exit lane beside kept its height, 3 m down, a dip in the motorway's own lanes)
+        fork = (((0, 0), (15, 0)), ((15, 0), (900, 0)), ((15, 0), (400, -100)))
+        at = np.c_[np.arange(20.0, 60.0, 4.0), -(np.arange(20.0, 60.0, 4.0) - 15.0) * 100 / 385]
+        now = self.heights(True, roads_=fork, bridges=((2, 0.8),), at=at)
+        np.testing.assert_allclose(now, 4.4 - 0.055 * at[:, 0], atol=0.25)
 
     def test_never_into_a_merge(self):
         # (a road coming from behind joins at 47 m: its height is its own)
