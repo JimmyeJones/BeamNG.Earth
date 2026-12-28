@@ -6,7 +6,9 @@
 -- before(cars, h): each car that stands on the block's ground, with the ground's height at its middle and corners.
 -- after(list, h): by how much each moves: the largest rise (smallest fall) of those points, so that no wheel is in the
 -- new ground. Left alone: a car in the air, on a bridge or any other mesh (its own floor did not move), over a hole
--- or off the block, a change under MIN_M or over MAX_M (another place altogether: the fall net's and the guards').
+-- or off the block, a change under MIN_M or over MAX_M (another place altogether: the fall net's and the guards'), a
+-- rise that would take it through what is over it: in the Fort McHenry Tunnel's mouth the newer ground was the hill over
+-- the tube, and the car was set on top of it, 9.34 m up (39.26417,-76.58980, bug 349).
 -- core.lua commitTerrain moves them, their speed kept. Pure but for what h asks: mod/tests/test_carride.lua.
 local M = {}
 
@@ -17,6 +19,7 @@ M.RIDE_M = 1.6          -- m the car's position stands over the ground at most (
 M.IN_M = 0.6            -- ... and under it (a car the ground came up over)
 M.MESH_M = 0.12         -- m: what a ray down meets this far over the ground is a mesh the car stands on
 M.HALF_L, M.HALF_W = 2.2, 0.9
+M.TALL_M = 1.5          -- m of car over its position kept free under a roof
 M.FALL_FRAMES = 2       -- frames a lowered car waits: the old ground still collides in the swap's own frame
 
 local function points(c)
@@ -32,7 +35,8 @@ local function points(c)
 end
 
 -- cars: { { id, x, y, z, hx, hy }, ... }; h = { groundAt(x, y) -> the block's ground or nil, meshAt(x, y, z) -> the
--- height of the first solid thing under (x, y, z), the ground among them, or nil }.
+-- height of the first solid thing under (x, y, z), the ground among them, or nil; roofAt(x, y, z) -> that of the
+-- first one over it within MAX_M, or nil }.
 function M.before(cars, h)
   local out = {}
   if not M.ON then return out end
@@ -45,7 +49,8 @@ function M.before(cars, h)
       if solid and math.abs(solid - g) <= M.MESH_M then
         local gs = {}
         for i = 1, #p, 2 do gs[#gs + 1] = h.groundAt(p[i], p[i + 1]) or false end
-        out[#out + 1] = { id = c.id, p = p, g = gs }
+        local roof = h.roofAt and h.roofAt(c.x, c.y, c.z + 1) or nil
+        out[#out + 1] = { id = c.id, p = p, g = gs, room = roof and math.max(roof - c.z - M.TALL_M, 0) or math.huge }
       end
     end
   end
@@ -61,7 +66,7 @@ function M.after(list, h)
       local n = g and h.groundAt(c.p[2 * i - 1], c.p[2 * i])
       if n then d = d and math.max(d, n - g) or n - g end
     end
-    if d and math.abs(d) >= M.MIN_M and math.abs(d) <= M.MAX_M then out[c.id] = d end
+    if d and math.abs(d) >= M.MIN_M and math.abs(d) <= M.MAX_M and d <= c.room then out[c.id] = d end
   end
   return out
 end

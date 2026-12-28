@@ -176,6 +176,50 @@ class OneLineTest(unittest.TestCase):
         self.assertEqual([len(g[0]) for g in got], [41])
 
 
+class MouthTest(unittest.TestCase):
+    """No provisional ground closes a tunnel (349: the Fort McHenry Tunnel, a car into the hill in its tube)."""
+    def setUp(self):
+        self.xs, self.ys = heightmap.sample_coords(0.0, 0.0, 256)
+        self.X, self.Y = np.meshgrid(self.xs, self.ys)
+        self.sq = float(self.xs[1] - self.xs[0])
+
+    def open_at(self, mask, x, y):
+        return bool(mask[int((y - self.ys[0]) / self.sq), int((x - self.xs[0]) / self.sq)])
+
+    def test_the_hill_across_the_tube_is_open_and_the_rest_stays(self):
+        u = -9.0 + 7.0 * np.clip((self.X - 5.0) / 8.0, 0.0, 1.0)        # (the cut, then the hill from x = 5 on)
+        mask = l0roads.mouth_mask([(np.array([[0.0, 0.0], [110.0, 0.0]]), 4.0)], u, self.xs, self.ys)
+        for x in (7.0, 9.0, 11.0):
+            for y in (-4.0, 0.0, 4.0):
+                self.assertTrue(self.open_at(mask, x, y), (x, y))
+        for x, y in ((-6.0, 0.0), (2.0, 0.0), (9.0, 12.0), (60.0, 0.0)):
+            self.assertFalse(self.open_at(mask, x, y), (x, y))
+        # nothing left in the car's way: every square of the lanes is open, at the road, or 5 m over it
+        j = np.abs(self.ys) < 4.0
+        left = u[j][:, (self.xs > 0) & (self.xs < 100)][~mask[j][:, (self.xs > 0) & (self.xs < 100)]]
+        self.assertFalse(((left > -8.5) & (left < -4.5)).any())
+
+    def test_the_block_says_its_mouths_are_open_only_with_every_road_cell(self):
+        for whole in (True, False):
+            info = {}
+            surf = mock.Mock(roads=lambda la, lo: ([], whole))
+            got = l0roads.open_mouths(None, info, {"lat": self.X, "lon": self.Y, "u": self.X}, surf, FRAME, 0.0, 0.0, 256)
+            self.assertIsNone(got)
+            self.assertEqual(info.get("mouthsOpen", False), whole)
+
+    def test_no_hole_without_a_hill(self):
+        line = np.array([[0.0, 0.0], [110.0, 0.0]])
+        flat = np.full(self.X.shape, 3.0)
+        self.assertFalse(l0roads.mouth_mask([(line, 4.0)], flat, self.xs, self.ys).any(), "no cut in the data")
+        self.assertFalse(l0roads.mouth_mask([], flat, self.xs, self.ys).any())
+
+    def test_no_hole_where_pieces_go_on_or_fork(self):
+        u = 20.0 + 6.0 * np.clip((self.X - 5.0) / 8.0, 0.0, 1.0)
+        a, b = np.array([[-500.0, 0.0], [0.0, 0.0]]), np.array([[0.0, 0.0], [500.0, 0.0]])
+        self.assertFalse(l0roads.mouth_mask([(a, 4.0), (b, 4.0)], u, self.xs, self.ys).any(), "one tunnel in two pieces")
+        self.assertFalse(l0roads.mouth_mask([(a, 4.0), (b, 9.0)], u, self.xs, self.ys).any(), "a wider one goes on")
+
+
 class FakeSurface:
     def __init__(self, feats):
         self.feats = feats
