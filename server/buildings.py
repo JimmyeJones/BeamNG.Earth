@@ -1369,8 +1369,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         return Spec(ring=ring, floors=1, floor_h=h, height=h, roof="flat", roof_mat=look, facade=look, band=None,
                     shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False, steeple=False, porch=False,
                     cls=openframes.STRUT, deck=False, pitch=None, slope_dir=float(attrs["roof_direction"]))
-    if (town and not slender and style.name.startswith("us_") and cls in ELEVATOR_CLASSES and h is not None and h >= ELEVATOR_MIN_H
-            and nf is None and area <= ELEVATOR_MAX_M2 and h / math.sqrt(max(area, 1.0)) >= ELEVATOR_SLENDER
+    if (town and not slender and style.name.startswith("us_") and cls in ELEVATOR_CLASSES and h is not None
+            and h >= ELEVATOR_MIN_H and nf is None and area <= ELEVATOR_MAX_M2 and h / math.sqrt(max(area, 1.0)) >= ELEVATOR_SLENDER
             and not (church or terminal or garage or part)):
         return Spec(ring=ring, floors=1, floor_h=h, height=h, roof="flat", roof_mat="bne_precast", facade="bne_precast",
                     band=None, shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False, steeple=False,
@@ -1441,6 +1441,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                            else METALWALL, parse_color(attrs.get("facade_color")) or MAST_RGB)
         mroof = ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower())
         rh_m = mapped_roof_h(mroof, attrs.get("roof_height")) if mroof == "pyramidal" else None
+        if not part and openframes.is_lattice(attrs, h, area):
+            return Spec(ring=ring, floors=1, floor_h=h, height=h, roof="flat", roof_mat=look, facade=look, band=None,
+                        shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False, steeple=False,
+                        porch=False, cls=openframes.LATTICE, deck=False, pitch=None)
         walls = max(h - rh_m, 1.0) if rh_m else h
         return Spec(ring=ring, floors=1, floor_h=walls, height=walls, roof=mroof if rh_m else "flat", roof_mat=look,
                     facade=look, band=None, shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False,
@@ -4159,7 +4163,8 @@ def collision_mesh(specs_and_ground):
             _steel_frame(m, spec, gmin, tok, True, legs_only=True)
             continue
         if spec.cls in openframes.CLASSES:
-            openframes.build(m, spec, gmin - FOUNDATION_M, _frame_top(spec, gmin, gmax), tok)
+            openframes.build(m, spec, gmin - FOUNDATION_M, _frame_top(spec, gmin, gmax), tok,
+                             legs_only=True)
             continue
         if spec.cls == landmarks.LANDMARK:      # (its legs and decks: walked and driven under)
             landmarks.collision(m, spec, gmin, tok)
@@ -8868,7 +8873,7 @@ def _sky_mesh(items, day=False):
             continue
         if spec.cls in openframes.CLASSES:
             openframes.build(m, spec, gmin - FOUNDATION_M, _frame_top(spec, gmin, gmax),
-                             (mi, _sky_colour(spec.facade, 1.0)), uv)
+                             (mi, _sky_colour(spec.facade, 1.0)), uv, legs_only=True)
             continue
         ring = np.asarray(spec.ring, np.float64)[:, :2]
         if len(ring) < 3:
@@ -9002,8 +9007,8 @@ def pack_meshes(items, style=None):
         # its own height rule (nine review rounds, each a new form 2-350 m off: mapped skillions, skeleton pyramids,
         # greenhouses, steeples ...): sloped, domed and steepled buildings keep the lite mesh, flat ones lose nothing.
         return (s.cls != landmarks.LANDMARK and not s.fr_house and s.cls not in BRIDGE_CLASSES and s.cls != "ship"
-                and s.cls not in openframes.CLASSES and s.cls not in CANOPY_CLASSES and s.cls != "toll_booth" and s.roof in (None, "flat")
-                and not s.steeple)
+                and s.cls not in openframes.CLASSES and s.cls not in CANOPY_CLASSES and s.cls != "toll_booth"
+                and s.roof in (None, "flat") and not s.steeple)
     sky = [it for it in items if boxy(it[0]) and (style == "sky" or int(it[0].floors or 0) > PACK_SKY_FLOORS)]
     ids = {id(it) for it in sky}
     rest = [it for it in items if id(it) not in ids]

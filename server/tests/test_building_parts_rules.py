@@ -102,7 +102,8 @@ class SlenderFootprintTest(unittest.TestCase):
         rings = [ll(-7, -7, 14, 14), ll(-1.2, -1.2, 2.4, 2.4), ll(-11, -0.2, 4, 0.4), ll(30, 30, 2, 2)]
         keys = ("class", "height", "min_height", "roof_shape", "roof_height", "roof_direction")
         b = Feats(["tank", "shaft", "leg", "kiosk"], rings,
-                  {"src_dataset": [src] * 4, "facade_material": ["metal"] * 4, **{k: [a.get(k) for a in at] for k in keys}})
+                  {"src_dataset": [src] * 4, "facade_material": ["metal"] * 4,
+                   **{k: [a.get(k) for a in at] for k in keys}})
         return bld.tile_buildings(f, -256, -256, 256, 256, [b], FLAT.__func__, **kw)
 
     @staticmethod
