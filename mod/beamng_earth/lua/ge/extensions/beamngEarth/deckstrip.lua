@@ -287,8 +287,8 @@ local function remove(i, why)
   M.engine.log(string.format('deck strip: %.0f m long, %d pieces, ground up to %.1f m under it, road tile %s missing; made '
     .. '%.0f m before the car at %.0f m/s, %s, %s, laid anew %d times, gone after %.1f s (%s)', s.len, #s.objs, s.dip,
     tostring(s.key), s.ahead, s.speed,
-    s.solidS and string.format('solid after %.2f s, %.0f m ahead of the car (collision rebuild %.0f ms)', s.solidS,
-      s.solidD or -1, s.solidMs) or 'never solid',
+    s.solidS and (string.format('solid after %.2f s, %.0f m ahead of the car (collision rebuild %.0f ms)', s.solidS,
+      s.solidD or -1, s.solidMs) .. (s.resolidS and string.format(', solid again after %.2f s', s.resolidS) or '')) or 'never solid',
     s.driven and string.format('driven on at %.0f m/s%s', s.driven, s.drivenLate and ' BEFORE it was solid' or '')
       or 'not driven on', s.again, t - s.t0, why))
 end
@@ -365,8 +365,12 @@ function M.step(pl, h)
     local d, z = off(s, x, y)
     -- when it became solid, how far the car still was (the log: solidity relative to the car's distance). solidD < ~0
     -- would mean the car reached it before it was solid -- it should have been braked for, so that is a bug.
-    if not s.solidS and M.engine.reloads() > s.reloads then
-      s.solidS, s.solidMs, s.solidD = t - s.t0, M.engine.reloadMs(), pl and d or nil
+    if M.engine.reloads() > s.reloads then
+      if not s.solidS then
+        s.solidS, s.solidMs, s.solidD = t - s.t0, M.engine.reloadMs(), pl and d or nil
+      elseif s.relaidAt and not s.resolidS then
+        s.resolidS = t - s.relaidAt       -- a re-lay's own solid time, from the re-lay (not the artefact t - t0)
+      end
     end
     if pl and d <= M.WIDTH_M / 2 + M.HOLD_STEP_M and abs(pl.z - z) < 3 and not s.driven then
       s.driven = sqrt((pl.vx or 0) ^ 2 + (pl.vy or 0) ^ 2)
@@ -389,7 +393,8 @@ function M.step(pl, h)
             local old = s.objs
             if lay(s, pts) then
               for _, id in ipairs(old) do pcall(M.engine.drop, id) end
-              s.za, s.zb, s.again, s.solidS = za, zb, s.again + 1, nil
+              -- keep the first solid time; time this re-lay's own solid from the re-lay, not from the first laying
+              s.za, s.zb, s.again, s.relaidAt, s.resolidS = za, zb, s.again + 1, t, nil
             end
           end
         end

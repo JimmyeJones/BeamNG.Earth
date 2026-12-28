@@ -271,6 +271,30 @@ do
   T.near(top(330, 0) or 0, 10.4, 1e-6, 'not under the car')
 end
 
+-- a re-lay (another terrain block) keeps the first solid time and times its own solid from the re-lay, not from the
+-- first laying -- so the log reads "solid after 0.5 s ... solid again after 0.5 s", never the artefact time-since-first
+do
+  reset()
+  local up = 0
+  local w, g = world(function(x) return valley(x) + up end), guard(FLAT)
+  w.look(g, 120, 0, 10.2, 40, 0); rebuilt()                 -- laid, then its collision built: solid
+  local function at(x) E.t = E.t + 0.5; S.step({ x = x, y = 0, z = 10.2, vx = 5, vy = 0 }, w.h) end
+  at(130)                                                    -- the first solid is recorded here
+  local s = S.list[1]
+  local first = s.solidS
+  T.check(first ~= nil, 'solid after it was laid')
+  up = 0.4; at(132)                                          -- the ground moved: laid anew while the car is off it
+  T.check(s.again == 1 and s.solidS == first and s.resolidS == nil,
+    're-laid: the first solid time is kept and the re-solid is not yet timed')
+  rebuilt(); at(320)                                         -- its new collision built: solid again
+  T.check(s.solidS == first and math.abs(s.resolidS - 0.5) < 1e-6,
+    'the re-solid is timed from the re-lay (0.5 s), the first solid time unchanged (not the artefact time since first)')
+  E.t = E.t + 2; S.step({ x = 1200, y = 0, z = 10.2, vx = 5, vy = 0 }, w.h)   -- far away: removed and logged
+  local lg = E.logs[#E.logs]
+  T.check(lg:find('solid after', 1, true) and lg:find('solid again after', 1, true) and lg:find('laid anew 1 times', 1, true),
+    'the log keeps the first solid time and adds the re-lay\'s own: ' .. lg)
+end
+
 -- a curved ramp that climbs: no notch at the outer edge of a corner, level across; two at a time
 do
   reset()
