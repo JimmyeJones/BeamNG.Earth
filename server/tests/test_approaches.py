@@ -754,14 +754,15 @@ class FreewayMeetsItsMeasuredDeckTest(unittest.TestCase):
         """The lidar's answers for the deck x -300..0 alone."""
         enabled, lidar = True, True
 
-        def __init__(self, end):
-            self.end = end
+        def __init__(self, end, fall=0.055, over=0.0):
+            self.end, self.fall, self.over = end, fall, over
 
         def observed(self, frame, xy, half, level, name="", info=None, lidar_ground=False):
             xy = np.asarray(xy, np.float64)
             la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
             x = np.asarray(FRAME.geodetic_to_enu(la, lo, 0.0)[0], np.float64)       # (asked in each cell's own frame)
-            z = np.where(x <= 0.1, FLAT + self.end - 0.055 * x, np.nan)
+            z = np.where(x <= 0.1, FLAT + self.end - self.fall * x + self.over * (x > -38.0), np.nan)
+            z = np.where((x < -38.0) & (x > -86.0) & (self.over > 0.0), np.nan, z)
             return z if level == 1 and np.isfinite(z).any() else None
 
         def lidar_sources(self, key):
@@ -773,16 +774,45 @@ class FreewayMeetsItsMeasuredDeckTest(unittest.TestCase):
         def __getattr__(self, name):
             raise AttributeError(name)
 
-    def heights(self, on, end=4.4, roads_=(((0, 0), (900, 0)),), bridges=(), at=None):
+    def heights(self, on, end=4.4, roads_=(((0, 0), (900, 0)),), bridges=(), at=None, fall=0.055, elev=flat_elev,
+                over=0.0):
         import roadz
         f = features([[(-900, 0), (0, 0)]] + [list(r) for r in roads_], ["motorway"] * (1 + len(roads_)),
                      flags=[(0, "is_bridge", 600 / 900, 1.0)] + [(k + 1, "is_bridge", a, 1.0) for k, a in bridges],
                      ids=["deck"] + ["road%d" % i for i in range(len(roads_))])
         x, y = (np.arange(0.0, 700.0, 4.0), np.zeros(175)) if at is None else np.asarray(at, np.float64).T
         la, lo, _ = FRAME.enu_to_geodetic(x, y, 0.0)
-        with mock.patch.object(roadz, "PROVIDER", self.Prov(end)), mock.patch.object(grading, "FAST_MEASURED_ON", on):
-            g = grading.Grader(FRAME, FakeMD(f), flat_elev)
-            return np.asarray(g.apply(la, lo, flat_elev(la, lo)), np.float64) - FLAT
+        with mock.patch.object(roadz, "PROVIDER", self.Prov(end, fall, over)), mock.patch.object(grading, "FAST_MEASURED_ON", on):
+            g = grading.Grader(FRAME, FakeMD(f), elev)
+            return np.asarray(g.apply(la, lo, elev(la, lo)), np.float64) - FLAT
+
+    def test_a_hole_in_the_data_before_a_level_deck(self):
+        # (I-75/85 in Atlanta, 33.75409 N 84.37850 W, bug 356: level at 307.3, its deck measured level at 306.7, the data
+        # falling to 299.2 over the embankment's last 90 m)
+        def hole(la, lo):
+            x = np.asarray(FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)[0], np.float64)
+            return np.asarray(flat_elev(la, lo), np.float64) - np.where(x > -4.0, 7.5 * np.clip(1.0 - x / 90.0, 0.0, 1.0), 7.5)
+        kw = dict(end=-0.6, fall=0.0, elev=hole)
+        was, now = self.heights(False, **kw), self.heights(True, **kw)
+        self.assertLess(was[2], -6.0, "(the bug: the road goes down into the hole, 7 m under its deck)")
+        self.assertGreater(now[2], -0.8, "at the deck's end")
+        self.assertGreater(now[2:30].min(), -3.0, "(what is left of the hole)")
+
+    def test_another_structure_measured_over_the_decks_end(self):
+        # (I-95's ramp in Baltimore, 39.26747 N 76.55972 W: 15 m over the deck's first 36 m, a gap, 9.8 m from 88 m on)
+        kw = dict(end=1.0, fall=0.03, over=9.0)
+        np.testing.assert_allclose(self.heights(True, **kw), self.heights(False, **kw), atol=0.02)
+
+    def test_the_line_of_a_deck(self):
+        d = np.r_[4.0:40.0:4.0, 88.0:160.0:4.0]
+        own = 9.8 + 0.035 * (d - 88.0)
+        self.assertFalse(grading.deck_line_breaks(d, own))
+        self.assertTrue(grading.deck_line_breaks(d, np.where(d < 40.0, 14.8, own)))
+        self.assertTrue(grading.deck_line_breaks(np.arange(0.0, 100.0, 4.0), np.where(np.arange(25) < 6, 6.0, 0.0)), "no gap")
+        crest = 5.0 - 0.0006 * (d - 60.0) ** 2
+        self.assertFalse(grading.deck_line_breaks(d, crest), "a crest over the gap")
+        self.assertFalse(grading.deck_line_breaks(d[:1], own[:1]))
+        self.assertFalse(grading.deck_line_breaks([], []))
 
     def test_the_road_rises_to_the_deck(self):
         was, now = self.heights(False), self.heights(True)
