@@ -244,14 +244,15 @@ def carry(fn):
     if acc is None:
         return fn
     jk = getattr(_owner, "job", None)       # (tq457: the job's key, in its plan_read records)
+    kd = getattr(_owner, "kind", None)      # (bug 354: its kind, in its chain records)
 
     def run(*a, **k):
-        prev, pjk = getattr(_owner, "acc", None), getattr(_owner, "job", None)
-        _owner.acc, _owner.job = acc, jk
+        prev, pjk, pkd = getattr(_owner, "acc", None), getattr(_owner, "job", None), getattr(_owner, "kind", None)
+        _owner.acc, _owner.job, _owner.kind = acc, jk, kd
         try:
             return fn(*a, **k)
         finally:
-            _owner.acc, _owner.job = prev, pjk
+            _owner.acc, _owner.job, _owner.kind = prev, pjk, pkd
     try:
         import functools
         functools.update_wrapper(run, fn)      # (its name for the runtime profiler's job list)
@@ -274,10 +275,10 @@ def job(fn, args, kwargs):
     tok = begin()
     out = "ok"
     acc = []
-    prev, pjk = getattr(_owner, "acc", None), getattr(_owner, "job", None)
+    prev, pjk, pkd = getattr(_owner, "acc", None), getattr(_owner, "job", None), getattr(_owner, "kind", None)
     jf, ja = unwrap(fn, args)
     jk = key(ja)                # (its record's key; tq457: also this thread's job, plan_read's)
-    _owner.acc, _owner.job = acc, jk
+    _owner.acc, _owner.job, _owner.kind = acc, jk, kind_of(jf)
     try:
         r = fn(*args, **kwargs)
         if r is None:
@@ -287,7 +288,7 @@ def job(fn, args, kwargs):
         out = type(e).__name__
         raise
     finally:
-        _owner.acc, _owner.job = prev, pjk
+        _owner.acc, _owner.job, _owner.kind = prev, pjk, pkd
         try:
             spans = list(acc)       # (a thread it started still waiting: its wait not ended, not in)
             pw, npw = round(union_s(spans), 4), len(spans)
@@ -1542,6 +1543,92 @@ def plan_read(key, src):
         _out("plan_read", {"cell": cell_name(key), "src": str(src), "job": getattr(_owner, "job", None)})
     except Exception:
         pass
+
+
+_chains = threading.local()     # .open: the chain solves open on this thread, the innermost last (chain)
+
+
+def chain(fn, store, key, ends, adopt, comp, short, needed):
+    """(roads.BridgeProfiles._chain_of) fn(key, ends, adopt, comp, short, needed), the solve of a bridge's or tunnel's
+    chain, as it is, with a "chain" record: how often a run solves one and what that costs. region and chain (its first
+    part) name it; asked: the part asked for; job, key, plan: whose work it was (the job's kind and key, the cell whose
+    plan was being made); how: solved, adopted (another store's, which has its own record), none, or the exception's
+    name; whole (no window of a very long chain), published (its parts), n (its short reads), lidar, apart, rough
+    (cells of its that keep the heights they have without their lidar). CPU s of this thread, another store's solve
+    inside it not counted: load (its cells read), adopt, solve (its heights with what they read), rest (piers,
+    structure, publishing); heights: of solve, the profile alone. cpu: all four; wall: with everything inside."""
+    stack = _chains.__dict__.setdefault("open", [])
+    me = {"phase": "load", "t": time.thread_time(), "cpu": {}, "inner": 0.0, "facts": {}}
+    c0, w0, how = me["t"], time.monotonic(), "none"
+    stack.append(me)
+    try:
+        got = fn(key, ends, adopt, comp, short, needed)
+        if got is not None:
+            how = "solved" if "solve" in me["cpu"] or me["phase"] in ("solve", "rest") else "adopted"
+        return got
+    except BaseException as e:
+        how = type(e).__name__
+        raise
+    finally:
+        try:
+            chain_at(None)
+            stack.pop()
+            if stack:               # (the solve that asked for this one: not its own work)
+                stack[-1]["inner"] += time.thread_time() - c0
+            w = _windows.get(threading.get_ident())
+            f = me["facts"]
+            _out("chain", {
+                "region": "_".join(str(int(v)) for v in getattr(store, "region", None) or ()),
+                "chain": str(min(comp)) if comp else "", "asked": str(key), "parts": len(comp),
+                "bridge": bool(getattr(store, "STRUCTURES", True)), "how": how,
+                "job": getattr(_owner, "kind", None) or "", "key": getattr(_owner, "job", None) or "",
+                "plan": w[2][-1] if w and w[2] else "", "thread": threading.current_thread().name,
+                "n": int(short.n), "lidar": int(short.lidar), "whole": bool(f.get("whole", False)),
+                "apart": bool(f.get("apart", False)), "published": int(f.get("published", 0)),
+                "rough": _chain_rough(f.get("cells", ())),
+                "cpu": round(sum(v for k, v in me["cpu"].items() if k != "heights"), 4),
+                "wall": round(time.monotonic() - w0, 4),
+                **{k: round(me["cpu"].get(k, 0.0), 4) for k in ("load", "adopt", "solve", "rest", "heights")}})
+        except Exception:
+            pass
+
+
+def _chain_rough(cells):
+    try:
+        import oneheight
+        import revisit
+        return sum(oneheight.rough(revisit.CACHE_DIR, c) for c in cells)
+    except Exception:
+        return -1
+
+
+def chain_at(phase, **facts):
+    """(roads.BridgeProfiles._chain_solve) this thread's chain solve comes to its next phase (None: to no other one),
+    with what is known of it by now."""
+    try:
+        stack = getattr(_chains, "open", None)
+        if not stack:
+            return
+        me, now = stack[-1], time.thread_time()
+        me["cpu"][me["phase"]] = me["cpu"].get(me["phase"], 0.0) + now - me["t"] - me["inner"]
+        me["t"], me["inner"] = now, 0.0
+        me["facts"].update(facts)
+        if phase is not None:
+            me["phase"] = phase
+    except Exception:
+        pass
+
+
+def chain_heights(fn, *a):
+    """(roads.BridgeProfiles._solve) fn(*a), its CPU counted as the "heights" of this thread's chain solve."""
+    c0 = time.thread_time()
+    try:
+        return fn(*a)
+    finally:
+        stack = getattr(_chains, "open", None)
+        if stack:
+            cpu = stack[-1]["cpu"]
+            cpu["heights"] = cpu.get("heights", 0.0) + time.thread_time() - c0
 
 
 def nav_decks(aid, serial, came):

@@ -33,7 +33,7 @@ _spec.loader.exec_module(_cpu)
 FakeEf, Traced, _guarded = _cpu.FakeEf, _cpu.Traced, _cpu._guarded
 
 NEW_HOOKS = {"bound_wait", "fault_sites", "fut_kind", "plan_read", "standin", "shed", "stacks_more", "take_sites",
-             "wfs_get", "net_try", "task_sites", "nf_begin", "nf_error", "nf_end"}
+             "chain", "chain_at", "chain_heights", "nav_decks", "wfs_get", "net_try", "task_sites", "nf_begin", "nf_error", "nf_end"}
 KEY = (14, 5, 6)
 FR = mapcells.CellKey(14, 8250, 5630)       # (a cell in France: roadz's "ign" source)
 
@@ -155,7 +155,8 @@ class OffPathTest(unittest.TestCase):
                 stack.pop()
             visit(ast.parse(src))
         hooks = {x.split(":")[0] + ":" + x.split(":")[2] for x in found}
-        for want in ("revisit.py:task_sites", "revisit.py:bound_wait", "revisit.py:fault_sites", "grading.py:plan_read",
+        for want in ("roads.py:chain", "roads.py:chain_at", "roads.py:chain_heights", "blockworker.py:nav_decks",
+                     "revisit.py:task_sites", "revisit.py:bound_wait", "revisit.py:fault_sites", "grading.py:plan_read",
                      "mapdata.py:standin", "stackdump.py:stacks_more", "revisit.py:take_sites", "roadz.py:wfs_get",
                      "netfetch.py:net_try", "netfetch.py:nf_begin", "netfetch.py:nf_error", "netfetch.py:nf_end"):
             self.assertIn(want, hooks, found)

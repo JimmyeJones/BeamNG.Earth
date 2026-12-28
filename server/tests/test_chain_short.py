@@ -6,6 +6,7 @@ the chain's parts and said again at every reuse, also of parts adopted from the 
 import os
 import sys
 import threading
+import time
 import types
 import unittest
 
@@ -430,6 +431,43 @@ class ChainShortTest(unittest.TestCase):
         st.done = Watch2()
         st._chain_of(("f", 0), ENDS)
         self.assertEqual(seen2, [(("f", 0), True)])
+
+    def test_a_solve_is_recorded(self):
+        """Bug 354: with the job trace on each solve leaves a "chain" record (whose, how, short or whole, its CPU by
+        phase); a store that adopts another's leaves its own, without the other's CPU. Off: none."""
+        import jobtrace
+
+        def burn(s):
+            t = time.thread_time() + s
+            while time.thread_time() < t:
+                pass
+
+        def work(*a):
+            burn(0.1)
+            return _Store._solve(owner, *a)
+        got = []
+        owner = _Store("plain")
+        owner._solve, owner.region = work, (3, 4)
+        mine = _Store(None)
+        mine.owner_of = lambda me, comp, pool: owner
+        mine._ends_ll = lambda xy: ENDS
+        mine.frame = owner.frame = object()
+        with mock.patch.object(jobtrace, "_out", lambda ev, f: ev == "chain" and got.append((ev, f))), \
+                mock.patch.object(roads.ChainView, "mapper", staticmethod(lambda a, b: _Same())):
+            _Store(None)._chain_of(("f", 0), ENDS)
+            self.assertEqual(got, [])
+            with mock.patch.object(jobtrace, "ON", True):
+                mine._chain_of(("f", 0), ENDS)
+                mine._chain_of(("f", 0), ENDS)      # (taken: no solve)
+        self.assertEqual([ev for ev, _ in got], ["chain", "chain"])
+        a, b = got[0][1], got[1][1]
+        self.assertEqual((a["how"], a["region"], a["chain"], a["published"], a["whole"], a["apart"]),
+                         ("solved", "3_4", str(("f", 0)), 1, True, False))
+        self.assertGreater(a["n"], 0)
+        self.assertEqual((b["how"], b["published"]), ("adopted", 0))
+        self.assertGreaterEqual(a["solve"], 0.09)
+        self.assertLess(b["cpu"], 0.05)
+        self.assertEqual(jobtrace._chains.open, [])
 
 
 if __name__ == "__main__":

@@ -13459,7 +13459,7 @@ class BridgeProfiles:
                                  speeds, [pool[k][0].width for k in comp], levels, level_clear)
         if crest is not None:
             base = _profile_ground_cache(base)
-        zs = solve(base)
+        zs = jobtrace.chain_heights(solve, base) if jobtrace.ON else solve(base)
         # a free end standing on another deck: solved again with it at that deck's height as drawn (measured too:
         # _observed) (_end_ons)
         over = {}
@@ -13482,7 +13482,7 @@ class BridgeProfiles:
                 for (px, py), zt in zip(keys_, vals):
                     z = np.where((np.abs(xy[:, 0] - px) < 1e-6) & (np.abs(xy[:, 1] - py) < 1e-6), zt, z)
                 return z
-            zs = solve(ground_on)
+            zs = jobtrace.chain_heights(solve, ground_on) if jobtrace.ON else solve(ground_on)
         deficits = _clearance_deficits(lines, zs, [r[:3] for r in required + rails], depth)
         if deficits:
             # (debug: a city has hundreds of such bridges, each solved again in every process and tile; as a warning it
@@ -14041,6 +14041,8 @@ class BridgeProfiles:
         import revisit
         comp = []
         with revisit.scope() as short:
+            if jobtrace.ON:
+                return jobtrace.chain(self._chain_solve, self, key, ends, adopt, comp, short, needed)
             return self._chain_solve(key, ends, adopt, comp, short, needed)
 
     def _retry_due(self, key):
@@ -14171,6 +14173,8 @@ class BridgeProfiles:
         comp_out.extend(comp)
         owner = self.owner_of(self, comp, pool) if (adopt and self.owner_of is not None) else None
         if owner is not None and owner is not self:
+            if jobtrace.ON:
+                jobtrace.chain_at("adopt")
             try:
                 # (the owner's solve runs, or is replayed, in this thread: its faults are this scope's too, and are
                 # noted with the parts adopted here)
@@ -14191,10 +14195,14 @@ class BridgeProfiles:
         reqs = {} if (roadshape.PROFILE and self.STRUCTURES) else None     # (v2 P3a's shadow: what the solve asked)
         import roadz
         apart = roadz.apart()
+        if jobtrace.ON:
+            jobtrace.chain_at("solve")
         zs = self._solve(comp, pool, ground) if reqs is None else self._solve(comp, pool, ground, req_out=reqs)
         apart = roadz.apart() != apart  # (not on what the run's other processes have: solved again, APART_TRIES)
         zs = _tie_beside([pool[k][1] for k in comp], zs, [pool[k][0] for k in comp],     # (ramps beside their road)
                          [k in tl.measured for k in comp])
+        if jobtrace.ON:
+            jobtrace.chain_at("rest", whole=block is None, apart=apart, cells=tuple(loaded))
         # STAGED until every read the chain depends on is done: the parts' piers (_precommit: the ground under them)
         # and the chain's structure (_structure: the cells round it) can still read something short, and a part
         # published before them was taken by a reader or an adopter in another thread as complete (review,
@@ -14358,6 +14366,8 @@ class BridgeProfiles:
                 won = True
             # (the asked piece's middle in another block than its asker's: not kept)
             got = own if own is not None else self._take_locked(key)
+        if jobtrace.ON:
+            jobtrace.chain_at("rest", published=len(publish))
         if shadow:
             # the published solve: the chain's own owner (not a fallback after its owner's solve failed: `owner`),
             # read complete, every part of it and (a whole chain's) its structure published by this solve
