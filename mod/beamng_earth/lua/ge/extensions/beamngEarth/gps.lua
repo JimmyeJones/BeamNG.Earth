@@ -1488,7 +1488,7 @@ local function autoKeep(nodes, now)
   local ready = c and (c.autodriveReady or c.serverHealthy)
   local healthy = not ready or ready()
   if not healthy then
-    if not paused then holdAutodrive(veh, 'the world server is away (no new ground or roads)') end
+    if not paused then holdAutodrive(veh, 'the world server is away or the ground asked for is late') end
     paused, stillSince = true, nil
     progRemaining, progAt, stuckTries = nil, nil, 0 -- waiting for the world is not failed driving
     return

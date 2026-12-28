@@ -1112,8 +1112,68 @@ local COMMIT_LOG = 20
 local COMMIT_SLOW_MS = 300     -- a commit frame this slow is logged with its materials
 local frameTimer = hptimer and hptimer() or nil
 
+
+-- The cars on the block's ground go up or down with its newer ground, their speed kept (carride.lua, bug 324): a lift at
+-- once, a lowering FALL_FRAMES later (M._rideStep), the old ground colliding until then.
+M._carride = require('beamngEarth/carride')
+M._rideCtx = {
+  groundAt = function(x, y) return M._deckCtx.groundAt(x, y) end,
+  meshAt = function(x, y, z)
+    local ray = rawget(_G, 'castRayStatic')
+    local d = ray and ray(vec3(x, y, z), vec3(0, 0, -1), 6)
+    return type(d) == 'number' and d < 6 and z - d or nil
+  end,
+}
+function M._rideCars()
+  if not M._carride.ON or not M._deckCtx or not getAllVehicles or st.placeFrames or st.rebasing or st.viewFrame then return {} end
+  local cars = {}
+  for _, veh in ipairs(getAllVehicles()) do
+    if not veh.getActive or veh:getActive() then
+      local p, d = veh:getPosition(), veh:getDirectionVector()
+      cars[#cars + 1] = { id = veh:getID(), x = p.x, y = p.y, z = p.z, hx = d.x, hy = d.y }
+    end
+  end
+  return M._carride.before(cars, M._rideCtx)
+end
+function M._rideMove(moves)
+  local couplings = rebase.couplings()
+  for id, d in pairs(moves) do
+    local veh = scenetree.findObjectById(id)
+    if veh then
+      local p = veh:getPosition()
+      veh:setClusterPosRelRot(-1, p.x, p.y, p.z + d, 0, 0, 0, 1)
+      log('I', 'beamngEarth', string.format('car %d moved %+.2f m with its ground at (%.0f, %.0f)', id, d, p.x, p.y))
+    end
+  end
+  if #couplings > 0 then st.recouple = rebase.recoupleStart(couplings, st.clock) end
+end
+function M._rideAfter(list)
+  local up, down
+  local moves = M._carride.after(list, M._rideCtx)
+  if M._rideDown and M._rideDown.anchorId == st.anchorId then     -- (a swap right after another: both changes together)
+    for id, d in pairs(M._rideDown.moves) do moves[id] = (moves[id] or 0) + d end
+  end
+  M._rideDown = nil
+  for id, d in pairs(moves) do
+    if d > 0 then up = up or {}; up[id] = d else down = down or {}; down[id] = d end
+  end
+  if up then M._rideMove(up) end
+  if down then M._rideDown = { moves = down, left = M._carride.FALL_FRAMES, anchorId = st.anchorId } end
+end
+function M._rideStep()
+  local w = M._rideDown
+  if not w then return end
+  if w.anchorId ~= st.anchorId or st.rebasing or st.placeFrames then M._rideDown = nil return end
+  if require('beamngEarth/simhold').paused() then return end
+  w.left = w.left - 1
+  if w.left > 0 then return end
+  M._rideDown = nil
+  M._rideMove(w.moves)
+end
+
 local function commitTerrain(msg, quiet)
   local sw = stopwatch.new()
+  local okR, riding = pcall(M._rideCars)
   local ok, err, swapped = loadBlock(msg, msg.anchorId)
   if not ok then
     setStatus('Terrain-follow import failed: ' .. tostring(err))
@@ -1136,6 +1196,8 @@ local function commitTerrain(msg, quiet)
   st.commitFrames = c
   M._psum.mod.note('swap')
   st.block = { cx = msg.cx, cy = msg.cy }
+  if okR then okR, riding = pcall(M._rideAfter, riding) end
+  if not okR then warnOnce('ride', 'cars with their ground: ' .. tostring(riding)) end
   net.send({ type = 'commit_terrain', anchorId = st.anchorId, cx = msg.cx, cy = msg.cy })
   st.lastFollowMs = sw()
   st.followCount = st.followCount + 1
@@ -3167,6 +3229,7 @@ function M._deckStripStep()
 end
 function M._deckGuardStep(dtReal, dtSim)
   M._deckStripStep()
+  M._rideStep()
   local g, c = st.deck, M._deckCtx
   if M._deckFailed then return end
   local others = st.guard.pausedByUs or st.placeFrames or st.swap ~= nil
