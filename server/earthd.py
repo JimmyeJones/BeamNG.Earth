@@ -342,6 +342,9 @@ START_PRELOAD = os.environ.get("BNE_START_PRELOAD", "on") != "off"
 # a hover nothing
 PRELOAD = os.environ.get("BNE_PRELOAD", "on") != "off"
 _ANCHOR_ID_LOCK = threading.Lock()      # (Server.alloc_anchor_id)
+_WANTED_LOCK = threading.Lock()         # (Server.want_cells)
+WANTED_PLACES = 8                       # the newest places whose first cells are listed
+WANTED_TRIES = 5
 _ABANDON_LOCK = threading.RLock()       # (Server.set_abandoned: the abandoned anchors and their file)
 _ABANDON_SEQ = itertools.count()        # (each write's temporary file its own)
 ABANDON_RETRY_S = 0.005                 # s before a failed abandoned-anchors write is tried again ...
@@ -5266,6 +5269,7 @@ class Server:
         keys = blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, half)
         # (not more at once than half of those threads: the provisional block and the far field start now too)
         room = max(1, cpus // 2)
+        Server.want_cells(self, anchor.id, keys)    # (first: the planners of the place left look for it)
         n = sent = 0
         idle = []                   # (the processes no cell was handed to)
         for pool, procs in lanes:
@@ -5298,6 +5302,31 @@ class Server:
         log.info("anchor %d: first block's cells: %d of %d attempted, %d handed to worker processes (gate open, cpus %d, "
                  "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
+
+    def want_cells(self, aid, keys):
+        """blockworker.WANTED_FILE in out_dir: the first block's map cells of the WANTED_PLACES newest places, so that a
+        cell being planned for a place just left is finished when the new one needs it too (blockworker.cell_wanted).
+        Renamed over the old list; one that does not land (a worker reading it) is tried again a few times, and without
+        it that cell is planned again."""
+        with _WANTED_LOCK:
+            want = self.__dict__.setdefault("_wanted_cells", {})
+            want.pop(int(aid), None)
+            want[int(aid)] = [[int(v) for v in k[:3]] for k in keys]
+            while len(want) > WANTED_PLACES:
+                want.pop(next(iter(want)))
+            p = os.path.join(self.out_dir, blockworker.WANTED_FILE)
+            tmp = f"{p}.{os.getpid()}.tmp"
+            for i in range(WANTED_TRIES):
+                try:
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump({str(a): c for a, c in want.items()}, f)
+                    os.replace(tmp, p)
+                    return True
+                except OSError as e:
+                    err = e
+                    time.sleep(ABANDON_RETRY_S * (i + 1))
+            log.info("first block's cells of anchor %s not written: %s", aid, err)
+            return False
 
     def first_reads(self, anchor, cx, cy):
         """The elevation tiles and land cover the road plans of a teleport's first block's cells will read, fetched

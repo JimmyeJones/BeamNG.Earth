@@ -972,9 +972,11 @@ def plan_first(aid, lat, lon, key, out_dir):
     interpreter lock once its provisional block is out), at the terrain blocks' priority (xproc.favoured, the urgent
     elevation lane); the block and the road tiles read the plans from the run's plan cache as any other process's.
     True when planned here, False when it was planned or being planned already, None when this process does not
-    grade. Given up once a teleport leaves the anchor (pools.Abandoned)."""
+    grade. Given up once a teleport leaves the anchor (pools.Abandoned), unless the new place's first block needs the
+    cell too (cell_wanted): a second landing at I-695 in Baltimore threw away minutes of two cells' planning and the
+    block waiting for them began both again (bug 319, 2026-12-28)."""
     import mapcells
-    with _abandon_check(out_dir, aid):
+    with _abandon_check(out_dir, aid, cell=key):
         g, _ = _s.anchor(aid, lat, lon)
         if g is None or getattr(g, "store", None) is None or g.shared is None:
             return None
@@ -2285,6 +2287,34 @@ def _read_abandoned(p):
     return None
 
 
+WANTED_FILE = "wanted_cells.json"           # (earthd.Server.want_cells: the first cells of the newest places)
+WANTED_GRACE_S = 5.0        # s a cell's planner goes on after its place was left: the new one's cells are written just after
+_wanted_seen = {}               # path -> (mtime_ns, {anchor id: set of cells})
+
+
+def cell_wanted(out_dir, aid, cell):
+    """Does a place other than anchor aid, not left itself, need map cell (z, x, y) for its first block (the server's
+    WANTED_FILE in out_dir; read again when it changes)?"""
+    p = os.path.join(out_dir, WANTED_FILE)
+    try:
+        m = os.stat(p).st_mtime_ns
+    except OSError:
+        return False
+    got = _wanted_seen.get(p)
+    if got is None or got[0] != m:
+        try:
+            with open(p, "rb") as f:
+                want = {int(a): {tuple(int(v) for v in c) for c in cs}
+                        for a, cs in json.loads(f.read().decode("utf-8")).items()}
+        except (OSError, ValueError, TypeError, AttributeError):    # (being replaced: the list last read)
+            want = None
+        if want is not None:
+            got = _wanted_seen[p] = (m, want)
+    cell = tuple(int(v) for v in cell)
+    return got is not None and any(a != int(aid) and cell in cs and not abandoned(out_dir, a)
+                                   for a, cs in got[1].items())
+
+
 def _place_left(aid):
     """Did a teleport leave anchor aid, by the server's folder this process's last job named (_abandon_check)?"""
     return _ABANDON_DIR[0] is not None and abandoned(_ABANDON_DIR[0], aid)
@@ -2330,8 +2360,10 @@ class _abandon_check:
     out whole but for its tunnel's opening: a wall of ground across I-64 at the Hampton Roads tunnel, hit at 90 mph
     (2026-12-27). Nor is what the job makes from then on kept for later (revisit.fault)."""
 
-    def __init__(self, out_dir, aid, block=None):
+    def __init__(self, out_dir, aid, block=None, cell=None):
         self.out_dir, self.aid, self.block = out_dir, aid, block    # (block: a terrain block's (cx, cy), unwanted())
+        self.cell, self.left_at = cell, None        # (cell: the map cell it plans, gone on with where the new place
+        #                                             needs it too: cell_wanted)
         self.told = False
         _ABANDON_DIR[0] = out_dir
 
@@ -2340,7 +2372,7 @@ class _abandon_check:
         aid = -self.aid if getattr(_HERE, "on", False) else self.aid
 
         def check():
-            if abandoned(self.out_dir, aid) or (
+            if (abandoned(self.out_dir, aid) and not self.still_wanted()) or (
                     self.block is not None and unwanted(self.out_dir, self.aid, self.block)):
                 import revisit
                 self.told = True
@@ -2348,6 +2380,14 @@ class _abandon_check:
                 return True
             return False
         xproc.set_cancel(check)
+
+    def still_wanted(self):
+        """The place is left: is the cell this job plans needed at another place, or may that not be written yet?"""
+        if self.cell is None:
+            return False
+        if self.left_at is None:
+            self.left_at = time.monotonic()
+        return cell_wanted(self.out_dir, self.aid, self.cell) or time.monotonic() - self.left_at < WANTED_GRACE_S
 
     def __exit__(self, *exc):
         xproc.set_cancel(None)
