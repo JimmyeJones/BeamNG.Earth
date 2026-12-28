@@ -247,10 +247,10 @@ function M.want(sp, ahead, v, h)
   if not M.ON then return false end
   if find(sp.id) then return M.solid(sp.id) end
   if sp.stripFailed then return false end
-  if ahead < (v < M.SLOW_MS and M.SLOW_AHEAD_M or M.AHEAD_M) then return refused(sp, ahead, v, 'too near') end
-  if #M.list >= M.MAX then return refused(sp, ahead, v, 'enough strips already') end
   local tiles = M.tiles(sp, h.grid, h.cellsAlong)
   if tiles == 'ready' then return false end
+  if ahead < (v < M.SLOW_MS and M.SLOW_AHEAD_M or M.AHEAD_M) then return refused(sp, ahead, v, 'too near') end
+  if #M.list >= M.MAX then return refused(sp, ahead, v, 'enough strips already') end
   if tiles ~= 'missing' then return refused(sp, ahead, v, 'part of its road is there') end
   local pts, za, zb = M.line(sp, h.groundAt, h.outside)
   if not pts then return refused(sp, ahead, v, za) end

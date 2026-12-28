@@ -71,6 +71,9 @@ M.TAIL_STEP_M = 25
 -- path, in its lane, minding traffic, at the legal speed. Compatible updates extend the vehicle's current plan;
 -- graph replacement and recovery need a fresh lane-aware start.
 M.AUTO_STALL_S = 6
+M.AUTO_CREEP_MS, M.AUTO_CREEP_S = 4, 12    -- slower than this for this long without a stop between: the path given again
+                          -- (I-95, 2026-12-28: the car's AI had lost its path, the engine's idle rolled it on at 3 m/s for
+                          -- 85 s, never slow enough for a stall; in a queue the same path again changes nothing)
 M.SIGNAL_WAIT_MAX_S = 180   -- s a red-light stop excuses a standstill at most: a light whose phase never changes (or a
                             -- stale signals table) is then a stall like any other (Codex review of PRs #1280 / #1282)
 M.AUTO_NOPROGRESS_S = 30  -- the route's remaining distance not down by AUTO_PROGRESS_M in this long: the path given again
@@ -161,7 +164,7 @@ local autoFinished = nil -- completed local endpoint: wait for a continuation in
 local autoSerial = nil  -- the graph (navgraph applies) they were taken from
 local autoForce = true -- restart after a stall/recovery, destination change or pause, even on the same path
 local autoBlocked = false
-local stillSince = nil
+local stillSince, creepSince = nil, nil
 local progRemaining, progAt = nil, nil   -- the remaining route distance last seen go down, and when (AUTO_NOPROGRESS_S)
 local leastRemaining = nil  -- the least remaining route distance since the route came (BACKTRACK_M)
 local routeFails = 0        -- route requests failed in a row (ROUTE_RETRY_S)
@@ -1503,7 +1506,14 @@ local function autoKeep(nodes, now)
     -- A signal stop is progress through traffic controls, not a stall. Require
     -- a fresh vehicle heartbeat so unloading/cancelling a helper cannot mask a failure.
     stillSince,progRemaining,progAt,stuckTries=nil,nil,nil,0
+    creepSince = nil
   elseif speed < 1 then stillSince = stillSince or now else stillSince = nil end
+  if speed >= 1 and speed < M.AUTO_CREEP_MS then creepSince = creepSince or now else creepSince = nil end
+  local creeping = creepSince ~= nil and now - creepSince > M.AUTO_CREEP_S
+  if creeping then
+    creepSince, routedTo, autoForce = now, nil, true
+    if log then log('I', 'beamngEarth', string.format('autodrive: only %.1f m/s for %d s, the path is given again', speed, M.AUTO_CREEP_S)) end
+  end
   if pathWait and M.vehicleHasGraph(veh) then routedTo = nil end     -- the path that waited: given now
   if (autoPath and autoSerial ~= graphSerial()) or (stillSince and now - stillSince > M.AUTO_STALL_S) then
     routedTo = nil

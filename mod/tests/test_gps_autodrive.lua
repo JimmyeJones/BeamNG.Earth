@@ -616,6 +616,19 @@ do
   T.check(f.modes[#f.modes] == 'disabled', 'disabling clears the vehicle route state')
 end
 
+do      -- the car's AI lost its path: the idling engine rolls it on at 3 m/s, no stall ever (I-95, 2026-12-28, bug 326)
+  local f = fixture()
+  local n = #f.drives
+  f.speed = 3; f:step(); f:step(6)
+  T.check(#f.drives == n, 'slow for 6 s (a bend, a queue): nothing')
+  f:step(7)
+  T.check(#f.drives == n + 1, 'rolling at 3 m/s for 13 s: the path is given again')
+  f:step(3)
+  T.check(#f.drives == n + 1, '... once, not every look')
+  f = fixture(); n = #f.drives - 1; f.speed = 12; f:step(); f:step(15)
+  T.check(#f.drives == n + 1, 'driving: nothing')
+end
+
 do
   local f = fixture()
   f.speed = 0; f:step(); f:step(7)
