@@ -50,6 +50,8 @@ COVER_OVER_BOX = 0.05       # (UNDERWATER_BOX, t1k) ... over a solved underwater
                             # New Jersey mouths (ground 0.13 m over the crown), 30 lips there; the ground over it 5 cm
                             # or more now hides it
 COVER_SIDE = 1.5            # m the cover's sides stand outside the tube's wall (past the terrain hole's edge)
+COVER_BESIDE = os.environ.get("BNE_COVER_BESIDE", "on") != "off"   # ... half the way to a tube beside it at most
+#   (#185: Roanoke airport's two bores 0.6-1.6 m apart: each one's cover stood 0.9 m inside the other, 0.3 m off its lane)
 COVER_FOOT = 1.0            # m its sides reach under the floor
 COVER_REACH = 1.0           # the ground over the tube: the lowest of its axis and this far beyond its walls either side
                             # (the terrain's holes reach TUNNEL_HOLE_MARGIN and a square past the wall)
@@ -343,13 +345,57 @@ def structure(fitd, p, ul, out, sec, th, hw, uv_m, walls_near=(False, False), lo
                                 np.ascontiguousarray(fg, np.float64), ws, wl, wr, np.asarray(fitd["rz"], np.float64))
 
 
-def cover(mid, left, z, ground, hw, th, caps, uv_m, soil_uv_m, sec=None, over=COVER_OVER):
+def cover_sides(mid, left, z, ground, hw, th, others):
+    """(left, right) m the cover's sides stand outside the tube's wall: COVER_SIDE, or half the gap to another tube's
+    wall beside its bare rows on its level (#185). others: [(xy (k, 2), z (k,), half width)]. Pure."""
+    bare = np.isfinite(ground) & (ground - z < th + COVER_NEED)
+    rows = np.flatnonzero(bare | np.r_[bare[1:], False] | np.r_[False, bare[:-1]])     # (the kernel's: a row either side)
+    out = [COVER_SIDE, COVER_SIDE]
+    if not COVER_BESIDE or not len(rows):
+        return tuple(out)
+    # (between the rows too: another bore coming nearer there)
+    at = np.arange(rows[0], rows[-1] + 0.01, 0.25)
+    i = np.arange(len(mid))
+    p = np.c_[dnp.interp(at, i, mid[:, 0]), dnp.interp(at, i, mid[:, 1])]
+    u = np.c_[dnp.interp(at, i, left[:, 0]), dnp.interp(at, i, left[:, 1])]
+    pz = dnp.interp(at, i, z)
+    for xy, oz, ohw in others:
+        a, d = xy[:-1], np.diff(xy, axis=0)
+        if not len(a):
+            continue
+        t = np.clip(((p[:, None] - a) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+        w = a + t[..., None] * d - p[:, None]
+        j = np.argmin((w * w).sum(2), axis=1)
+        k = np.arange(len(p))
+        w, t = w[k, j], t[k, j]
+        across = (w * u).sum(1)
+        along = np.abs(w[:, 0] * u[:, 1] - w[:, 1] * u[:, 0])
+        level = np.abs(oz[j] + t * (oz[j + 1] - oz[j]) - pz) < th + COVER_FOOT
+        # (its own next piece lies ahead, not beside: across is nothing there)
+        near = level & (along < 0.5 * np.abs(across)) & (np.abs(across) > hw)
+        for side, s in ((0, 1.0), (1, -1.0)):
+            q = near & (across * s > 0)
+            if q.any():
+                out[side] = min(out[side], max((float((across[q] * s).min()) - hw - ohw) / 2.0, 0.0))
+    return tuple(out)
+
+
+def cover(mid, left, z, ground, hw, th, caps, uv_m, soil_uv_m, sec=None, over=COVER_OVER, others=()):
     """The tube's outside over its bare rows for roadmesh.tunnel (earthfast.tunnel_cover_mesh); sec: the tube's section
-    (roadmesh._tunnel_section), the opening its end caps inside the hill leave clear."""
+    (roadmesh._tunnel_section), the opening its end caps inside the hill leave clear; others: the tubes round it
+    (cover_sides)."""
     fast.require(VERSION, "tunnel_cover_mesh")
+    side = COVER_SIDE
+    if len(others):
+        sl, sr = cover_sides(mid, left, z, ground, hw, th, others)
+        if (sl, sr) != (COVER_SIDE, COVER_SIDE):
+            # (the kernel's box is even about its line: the line in the box's middle, the opening back by as much)
+            off, side = (sl - sr) / 2.0, (sl + sr) / 2.0
+            mid = mid + left * off
+            sec = None if sec is None else np.asarray(sec, np.float64) - np.array([off, 0.0])
     return fast._ef.tunnel_cover_mesh(np.ascontiguousarray(mid, np.float64), np.ascontiguousarray(left, np.float64),
                                       np.ascontiguousarray(z, np.float64),
                                       np.ascontiguousarray(np.asarray(ground, np.float64)),
-                                      float(hw + COVER_SIDE), float(th), float(over), COVER_NEED, COVER_FOOT,
+                                      float(hw + side), float(th), float(over), COVER_NEED, COVER_FOOT,
                                       bool(caps[0]), bool(caps[1]), float(uv_m), float(soil_uv_m),
                                       np.ascontiguousarray(np.zeros((0, 2)) if sec is None else sec, np.float64))

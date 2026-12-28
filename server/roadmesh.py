@@ -4264,6 +4264,10 @@ def tunnel(chunks, origin, walls=(), sandy=False):
     P, T, UV, M = [], [], [], []           # M: per T entry its material index (0 concrete, 1 lamps, 2 stone, 3 dark stone,
                                             # 4 soil)
     nv = _retaining_walls(walls, np.asarray(origin, np.float64), P, T, UV, M, 0) if walls else 0
+    # (every tube's axis, from origin as the covers': portals.cover_sides)
+    tubes = [((np.c_[r[0][:, 0] + r[1][:, 0], r[0][:, 1] + r[1][:, 1]] / 2 - np.asarray(origin, np.float64)[:2],
+               r[5] - origin[2], float(np.median(dnp.hypot(*(r[0] - r[1])[:, :2].T))) / 2 + TUNNEL_SHOULDER), c)
+             for r, c in rb] if portals.ON else []
     for (left, right, v, _, _, z), c in rb:
         # a piece ending at a tile edge reaches TUNNEL_OVERLAP past it: the next tile's piece meets it there without a
         # hairline of daylight (2026-10-17, inside Eisenhower)
@@ -4363,7 +4367,8 @@ def tunnel(chunks, origin, walls=(), sandy=False):
                                                              gr - origin[2], hw * float(scale.max()), th, (False, False), CONCRETE_UV_M,
                                                              SOIL_UV_M, sec,
                                                              over=portals.COVER_OVER_BOX if c.get("uw_cover")
-                                                             else portals.COVER_OVER), 0)
+                                                             else portals.COVER_OVER,
+                                                             others=[t for t, cc in tubes if cc is not c]), 0)
         pups = c.get("portal_up") or (None, None)
         caps = c.get("cap_m") or (None, None)       # (a road over the mouth: its stone top shorter, TunnelProfiles.caps)
         for end, at, pup, cap_m in zip(c.get("portal") or (False, False), (0, k - 1), pups, caps):

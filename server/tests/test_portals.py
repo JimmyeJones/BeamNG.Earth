@@ -229,6 +229,47 @@ class Entrance(unittest.TestCase):
         self.assertEqual(ef.portal_style(True, 6.8, 10.0, 9.5), 1)    # out of a trough deeper than the opening
 
 
+class CoverBeside(unittest.TestCase):
+    """The cover of a tube beside another (#185: Roanoke airport's two bores)."""
+
+    def setUp(self):
+        self.mid = np.c_[np.arange(0.0, 45.0, 5.0), np.zeros(9)]
+        self.left = np.tile([0.0, 1.0], (9, 1))
+        self.z = np.zeros(9)
+        self.ground = np.where(np.arange(9) < 2, 5.0, 20.0)         # bare rows 0, 1 (and 2, a row past them)
+
+    def bore(self, y0, y1=None, z=0.0, x=(0.0, 40.0)):
+        return np.array([[x[0], y0], [x[1], y0 if y1 is None else y1]]), np.array([z, z]), 3.1
+
+    def sides(self, *others):
+        return portals.cover_sides(self.mid, self.left, self.z, self.ground, 3.1, 6.8, others)
+
+    def test_each_side_goes_half_way_to_the_tube_beside_it(self):
+        full = portals.COVER_SIDE
+        self.assertEqual(self.sides(), (full, full))
+        np.testing.assert_allclose(self.sides(self.bore(7.0)), (0.4, full), atol=1e-9)
+        np.testing.assert_allclose(self.sides(self.bore(-7.0)), (full, 0.4), atol=1e-9)
+        self.assertEqual(self.sides(self.bore(20.0)), (full, full))
+        self.assertEqual(self.sides(self.bore(6.0)), (0.0, full), "tubes in each other: on the wall")
+        self.assertEqual(self.sides(self.bore(7.0, z=-12.0)), (full, full), "a bore under it")
+        self.assertEqual(self.sides(self.bore(0.0, x=(40.0, 80.0))), (full, full), "its own next piece")
+        self.assertGreater(self.sides(self.bore(9.0, 5.0))[0], 0.8, "near only where the ground covers it")
+        with mock.patch.object(portals, "COVER_BESIDE", False):
+            self.assertEqual(self.sides(self.bore(7.0)), (full, full))
+
+    def test_the_cover_stays_out_of_it_and_round_its_own_opening(self):
+        sec = roadmesh._tunnel_section(3.1, 6.8, False)
+        def box(others):
+            return np.asarray(portals.cover(self.mid, self.left, self.z, self.ground, 3.1, 6.8, (False, False), 4.0, 4.0, sec,
+                                            others=others)[0])
+        was, now = box(()), box([self.bore(7.0)])
+        self.assertAlmostEqual(was[:, 1].max(), 4.6)
+        self.assertAlmostEqual(now[:, 1].max(), 3.5)
+        self.assertAlmostEqual(now[:, 1].min(), was[:, 1].min(), msg="the other side as it was")
+        inner = lambda p: np.unique(np.round(p[np.abs(p[:, 1]) < 3.11], 6), axis=0)     # noqa: E731
+        np.testing.assert_allclose(inner(now), inner(was), atol=2e-6)
+
+
 class Box(unittest.TestCase):
     def test_a_major_road_s_low_tube_is_a_box(self):
         sec = roadmesh._tunnel_section(9.0, 5.0, low=True, box=True)
