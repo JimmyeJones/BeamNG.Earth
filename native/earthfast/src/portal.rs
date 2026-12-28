@@ -145,19 +145,24 @@ fn interp(x: f64, xs: &[f64], ys: &[f64]) -> f64 {
 /// face_g the ground over the floor), over the opening and its collar at least th + top_min, sloping from there
 /// down to end_min at the wall's ends where the ground is lower, nowhere over th + top_max. [(x, top)], ascending x.
 pub fn headwall_top(prm: &Prm, face_x: &[f64], face_g: &[f64]) -> Vec<(f64, f64)> {
-    let core = prm.hw + prm.collar_t.max(prm.flat);
     let (el, er) = (prm.hw + prm.side.max(prm.collar_t + 0.1), prm.hw + prm.side_r.max(prm.collar_t + 0.1));
-    let mut xs: Vec<f64> = vec![-er, -core, 0.0, core, el];
+    // (each side its own: a wall cut short beside another bore ends there. The full-height stretch went on past its end,
+    // 0.9 m into the bore beside it, and a car drove into it: Airport Road under Roanoke's runway, #116)
+    let core = prm.hw + prm.collar_t.max(prm.flat);
+    let (cl, cr) = (core.min(el), core.min(er));
+    let at = |x: f64| if x > 0.0 { cl } else { cr };
+    let mut xs: Vec<f64> = vec![-er, -cr, 0.0, cl, el];
     for &x in face_x {
-        if x > -er + 0.2 && x < el - 0.2 && (x.abs() - core).abs() > 0.2 && x.abs() > 0.2 { xs.push(x); }
+        if x > -er + 0.2 && x < el - 0.2 && (x.abs() - at(x)).abs() > 0.2 && x.abs() > 0.2 { xs.push(x); }
     }
     xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     let cap = prm.th + prm.top_max;
     xs.iter().map(|&x| {
         let g = interp(x, face_x, face_g);
-        let need = if x.abs() <= core + 1e-9 { prm.th + prm.top_min } else {
+        let need = if x.abs() <= at(x) + 1e-9 { prm.th + prm.top_min } else {
             let e = if x > 0.0 { el } else { er };
-            let f = ((x.abs() - core) / (e - core).max(1e-6)).clamp(0.0, 1.0);
+            let f = ((x.abs() - at(x)) / (e - at(x)).max(1e-6)).clamp(0.0, 1.0);
             (prm.th + prm.top_min) * (1.0 - f) + prm.end_min * f
         };
         let top = if g.is_finite() { (g + prm.parapet).max(need) } else { need };
@@ -520,6 +525,23 @@ mod tests {
         let mid = t.iter().find(|q| q.0 == 0.0).unwrap().1;
         assert!((mid - 7.7).abs() < 1e-9 && (t[0].1 - 1.0).abs() < 1e-9, "{:?}", t);
         assert!(t.windows(2).all(|w| w[1].0 > w[0].0));
+    }
+
+    /// A side cut short beside another bore ends there, whatever stretch keeps the crown's height (flat); the other side as
+    /// with two long ones.
+    #[test]
+    fn a_short_side_ends_where_it_is_told() {
+        let (mut p, f) = (prm(), frame());
+        p.flat = 1.6;
+        let long = headwall_top(&p, &[-8.0, 0.0, 8.0], &[0.0, 0.0, 0.0]);
+        p.side = 0.7;
+        let t = headwall_top(&p, &[-8.0, 0.0, 8.0], &[0.0, 0.0, 0.0]);
+        assert!((t[t.len() - 1].0 - 5.7).abs() < 1e-9 && (t[t.len() - 1].1 - 7.7).abs() < 1e-9, "{:?}", t);
+        assert!(t.windows(2).all(|w| w[1].0 > w[0].0), "{:?}", t);
+        for q in long.iter().filter(|q| q.0 <= 0.0) { assert!(t.contains(q), "{:?} {:?}", long, t); }
+        let m = portal(&f, &p, &sec(5.0, 6.8), &[-8.0, 0.0, 8.0], &[0.0, 0.0, 0.0], &[], &[], &[], &[]);
+        let far = m.p.iter().map(|q| q[1] - 20.0).fold(f64::MIN, f64::max);
+        assert!(far < 5.7 + 1e-6, "nothing past its end: {}", far);
     }
 
     #[test]

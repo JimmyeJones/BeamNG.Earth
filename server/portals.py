@@ -28,7 +28,7 @@ WALL_IN = (0.3,)            # (ROAD_OVER_ON) m inside the mouth's plane the head
 LINTEL_MIN = 0.3            # m of headwall over the crown at least under a crossing road (a road nearer the crown than
                             # this: the lintel stands this over it, capped()'s short; the tube's own height is the
                             # tunnel solve's, roads.TunnelProfiles' bore fit)
-VERSION = 259               # earthfast's portal kernels
+VERSION = 911               # earthfast's portal kernels (911: a wall cut short beside another bore ends there)
 FACE_IN = (1.0, 3.0, 5.0)   # m inside the mouth's plane the ground behind the headwall is read (the highest of them:
                             # the grading flattens the approach a few metres into the mapped mouth, the hill's face
                             # stands 3 - 5 m in; the headwall holds that face, 2026-11-12)

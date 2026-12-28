@@ -4,6 +4,7 @@ earthfast.portal_mesh), the tube's outside where the ground does not cover it (p
 road and the ground (earthfast.portal_style)."""
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -84,6 +85,30 @@ class Entrance(unittest.TestCase):
         # ... and its top over the opening is no higher than the opening needs (th + top_max)
         z0 = min(float(np.asarray(c["n"])[:, 2].min()) for c in tube)
         self.assertLess(P[:, 2].max(), z0 + th + max(lk[6] for lk in portals.LOOKS.values()) + 0.5)
+
+    def test_a_wall_stops_at_the_bore_beside_it(self):
+        # (Airport Road under Roanoke's runway, 2026-12-27, #116: two bores 6.9 m apart, too far for one shared tube; each
+        # headwall ran 0.9 m into the other's bore, and where one mouth stands further in a car drove into the wall)
+        w = float(_tube("secondary", _ridge())[0]["w"])
+        d = w + 2 * roadmesh.TUNNEL_SHOULDER + 1.1
+        from test_roads import features, FRAME
+        f = features([[(-100, 0), (100, 0)], [(-97, d), (103, d)]], ["secondary"] * 2, flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, _ridge())
+        tubes = [c for c in roads._tunnel_chunks(tp, [f], (-128.0, -128.0, 128.0, 128.0)) if c.get("tunnel")]
+        self.assertFalse(any(c.get("no_tube") for c in tubes), "each its own tube")
+        got, real = [], portals.structure
+
+        def structure(fitd, p, ul, out, sec, th, hw, *a, **k):
+            r = real(fitd, p, ul, out, sec, th, hw, *a, **k)
+            got.append((float(p[1]), hw, np.asarray(r[0], np.float64)))
+            return r
+        with mock.patch.object(portals, "structure", structure):
+            roadmesh.tunnel(tubes, (0.0, 0.0, 0.0))
+        self.assertGreaterEqual(len(got), 4)
+        for y, hw, P in got:
+            other = d if y < d / 2 else 0.0
+            into = hw - np.abs(P[:, 1] - other).min()
+            self.assertLess(into, 0.05, "the wall of the mouth at y %.1f stands %.2f m in the other bore" % (y, into))
 
     def test_a_road_over_the_mouth_keeps_its_surface(self):
         # the user's report 72 (Atlanta's infield tunnel, 2026-11-17): a service road passing over a mouth had the
