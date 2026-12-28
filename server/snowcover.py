@@ -41,7 +41,7 @@ ON = os.environ.get("BNE_WINTER", "off").strip().lower() in ("on", "1", "yes", "
 MODE = (os.environ.get("BNE_SNOW", "") or ("real" if ON else "none")).strip().lower()
 # The look's own version: in every spec's key part (bump it with any change of PARAMS, the kernel's snow term or how a
 # spec is cut from a field)
-LOOK_VERSION = 2          # (2: W3's road zones)
+LOOK_VERSION = 3          # (3: snow on seasonal streams, #204; 2: W3's road zones)
 GEO_N = 9               # nodes a side of the geodetic grid over a texture (lat, lon, curvature drop, snowline)
 FIELD_PAD_CELLS = 1     # cells past the square a spec holds (the texels near its edge blend with them)
 
