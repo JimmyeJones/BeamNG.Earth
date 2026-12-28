@@ -654,8 +654,117 @@ def widen_city_walks(walks, targets, rings, excluded, barriers, carriageways):
     return n
 
 
+# A sidewalk run against the buildings behind it (bug 66, South Main Street in Rocky Mount: a brick building's corner
+# stood in the sidewalk at the kerb, again 250 m on). buildings.road_clearance keeps a footprint off the carriageway
+# only, and a run of road_specs' sidewalk width (2.5 m where nothing measured it) ran on through any wall behind its
+# curb. Where a wall stands in its slab the run narrows to WALL_GAP_M short of it (in WALL_STEP_M steps), and stops
+# where less than WALL_WALK_MIN is left (a building at the kerb). Sidewalks v2's runs have their own fitted widths.
+WALL_GAP_M = 0.1            # m between a narrowed slab's back and the wall
+WALL_STEP_M = 0.25          # m: a narrowed width rounded down to this
+WALL_WALK_MIN = 0.9         # m of sidewalk at least (36 in), else none beside the building
+WALL_SAMPLE_M = 0.5         # m between the curb's stations looked out from
+WALL_PIECE_MIN_M = 0.8      # m: a shorter piece of one width is left out (sidewalks._cut_slab's)
+
+
+def wall_rings(items, rings, box):
+    """The footprints a road tile's sidewalks keep off (walls_clear), in the tile's frame: its own buildings as drawn
+    (items, after road_clearance: the ground ones, buildings._clearable) and its neighbours' (rings: near_rings', the
+    ones whose middle is outside box)."""
+    import buildings
+
+    x0, y0, x1, y1 = box
+    origin = np.array([x0, y0], np.float64)
+    out = [np.asarray(buildings.drawn_ring(spec), np.float64)[:, :2] + origin
+           for spec, *_ in (items or ()) if buildings._clearable(spec)]
+    for ring in rings or ():
+        r = np.asarray(ring, np.float64)[:, :2]
+        mx, my = (r.min(axis=0) + r.max(axis=0)) / 2.
+        if not (x0 <= mx < x1 and y0 <= my < y1):
+            out.append(r)
+    return out
+
+
+def _wall_pieces(walk, walls, bounds):
+    """walk's pieces off the walls (walls_clear), or None where none stands in its slab."""
+    import roads
+    import sidewalks
+
+    w = float(walk["w"])
+    line = roads.densify(np.asarray(walk["pts"], np.float64), WALL_SAMPLE_M)
+    if len(line) < 2:
+        return None
+    curb, out = sidewalks.run_geometry(line, walk["side"], w)
+    stretch = dnp.norm(out, axis=1)             # (a mitre's out is longer than 1: the back at w x this)
+    norm = out / np.maximum(1e-9, stretch)[:, None]
+    hit = walls.rays(curb[:, :2], norm, w * float(stretch.max()) + 0.5)
+    room = np.where(np.isnan(hit), np.inf, hit / np.maximum(1e-9, stretch))
+    room[_inside(curb[:, :2], bounds)] = 0.     # (a curb in a building: no sidewalk)
+    if (room - WALL_GAP_M >= w).all():
+        return None
+    width = np.minimum(w, np.floor(np.maximum(room - WALL_GAP_M, 0.) / WALL_STEP_M) * WALL_STEP_M)
+    seg = np.minimum(width[:-1], width[1:])
+    seg[seg < WALL_WALK_MIN] = 0.
+    arc = np.r_[0., np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
+    pieces, j = [], 0
+    while j < len(seg):
+        k = j
+        while k + 1 < len(seg) and seg[k + 1] == seg[j]:
+            k += 1
+        wi = float(seg[j])
+        if wi > 0. and arc[k + 1] - arc[j] >= WALL_PIECE_MIN_M:
+            for piece in sidewalks.run_pieces(walk, [(float(arc[j]), float(arc[k + 1]))]):
+                if wi < w:              # (the same curb, the slab's middle moved in)
+                    p = np.array(piece["pts"], np.float64)
+                    _, po = sidewalks.run_geometry(p, piece["side"], w)
+                    p[:, :2] += po * ((wi - w) / 2.)
+                    piece = dict(piece, pts=p, w=wi, wall_narrowed=round(w - wi, 2))
+                pieces.append(piece)
+        j = k + 1
+    return pieces
+
+
+def walls_clear(walks, footprints):
+    """The inferred sidewalk runs of walks narrowed or cut where a footprint (wall_rings') stands in their slab, in
+    place (WALL_*); the number of runs changed."""
+    if not walks or not footprints:
+        return 0
+    walls = _walls(footprints)
+    bounds = _RingBounds(footprints)
+    out, n = [], 0
+    for walk in walks:
+        if ("pts" not in walk or "corner" in walk or "disc" in walk or walk.get("front_widths")
+                or any(walk.get(k) for k in ("median", "detached", "mapped"))):
+            out.append(walk)
+            continue
+        pieces = _wall_pieces(walk, walls, bounds)
+        if pieces is None:
+            out.append(walk)
+            continue
+        out.extend(pieces)
+        n += 1
+    walks[:] = out
+    return n
+
+
 def city_frontage(frame, tx, ty, md, walks, rings, items, carriageways, dense, z_at=None, redrape=False, drives=()):
-    """Widen a city tile's sidewalks to its buildings outside Europe's details (widen_city_walks); the number."""
+    """Widen a city tile's sidewalks to its buildings outside Europe's details (widen_city_walks), then keep them off
+    the buildings' walls (walls_clear); the number widened."""
+    import roads
+    import sidewalks
+
+    n = _widen_city(frame, tx, ty, md, walks, rings, items, carriageways, dense, drives)
+    cleared = 0
+    if CITY_ON and walks and not sidewalks.V2:
+        cleared = walls_clear(walks, wall_rings(items, rings, roads.tile_bbox(tx, ty)))
+    if (n and not sidewalks.V2) or cleared:
+        walks[:] = sidewalks.clear_overlaps(walks)
+        if redrape:
+            roads.drape_walks(frame, None, walks, z_at)
+    return n
+
+
+def _widen_city(frame, tx, ty, md, walks, rings, items, carriageways, dense, drives=()):
+    """city_frontage's widening (sidewalks v2: their fitted widths), without the overlaps' clearing and the draping."""
     import logging
     import roads
     import sidewalks
@@ -704,12 +813,7 @@ def city_frontage(frame, tx, ty, md, walks, rings, items, carriageways, dense, z
                 walk["front_widths"] = widths
                 count += 1
         return count
-    n = widen_city_walks(walks, targets, rings, areas[1], barriers, carriageways)
-    if n:
-        walks[:] = sidewalks.clear_overlaps(walks)
-        if redrape:
-            roads.drape_walks(frame, None, walks, z_at)
-    return n
+    return widen_city_walks(walks, targets, rings, areas[1], barriers, carriageways)
 
 
 def country_at_tile(frame, box):
@@ -779,8 +883,9 @@ def tile(frame, box, features, walks, rings, items, carriageways, driveways, dri
     shifted = streetparking.adjust_walks(walks, bays, list(rings) + areas[1], barriers)
     widened = widen_walks(walks, photo if not open_verge else None, rings,
                          areas[1] + [parts[0] for _, _, parts, _ in bays], barriers, carriageways)
-    if shifted or widened:
-        import sidewalks
+    import sidewalks
+    cleared = 0 if sidewalks.V2 else walls_clear(walks, wall_rings(items, rings, box))   # (off the walls)
+    if shifted or widened or cleared:
         walks[:] = sidewalks.clear_overlaps(walks)
         if redrape:
             import roads

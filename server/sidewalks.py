@@ -651,6 +651,14 @@ def _cut_slab(walk, edges, coverage):
         if lo - start >= .8:
             spans.append((start, lo))
         start = max(start, hi)
+    return run_pieces(walk, spans)
+
+
+def run_pieces(walk, spans):
+    """The pieces of run walk over spans [(lo, hi)] (m along its pts): an end inside the run capped, its ramps, drives
+    and per-vertex data along each (_cut_slab; streetfront.walls_clear)."""
+    pts = np.asarray(walk["pts"], np.float64)
+    arc = np.r_[0., np.cumsum(dnp.hypot(*np.diff(pts[:, :2], axis=0).T))]
     out = []
     for lo, hi in spans:
         s = np.r_[lo, arc[(arc > lo) & (arc < hi)], hi]
