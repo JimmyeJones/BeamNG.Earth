@@ -534,12 +534,32 @@ BASE_SHIFT_M = heightmap.SQUARE / 2
 # with nothing this process sees, its own fits or cells, is not tried 5 min late.)
 BASE_BACKOFF_S = 5.0
 BASE_BACKOFF_MAX_S = 60.0
+BASE_SAME_WAIT_S = 180.0    # s before a photo back unchanged is made again while nothing it is made from differs
 BASE_PROBE_S = 1.0          # s between looks at a waiting block's data (base_ready) and marks
 # (base_ready is sampled there, not watched: a False between two looks (a vegetation cell built short expiring and
 # built again within the second) is not seen, and the block waits on to BASE_BACKOFF_MAX_S. Seen exactly, it would need
 # a readiness count in vegetation, mapdata and genground (in the revisit code key: every kept item made again) or
 # base_ready asked at every pose while it waits (photo_refresh_key skips it then). A cell built short in the block
 # process is its own for SHORT_RETRY_S (60 s) anyway: a sooner try there finds it short again. Codex tq548 round 1.)
+
+
+def photo_data_state(md, frame, x0, y0, size, veg=None):
+    """What the generated ground of the square lacks now: (the layers not on disk of the cells it and its shadows'
+    occluders read, the tree cells built short and how many trees each has), or None where no tree cell is short.
+    A photo that came back unchanged is made again only once this differs, or after BASE_SAME_WAIT_S
+    (base_refresh: a tree cell short of an input is built again every vegetation.SHORT_RETRY_S, mostly with the
+    same trees, and each time a block's photo of 10-20 s was made for nothing, bug 314). Never fetches, asks nothing."""
+    if md is None or veg is None or getattr(veg, "is_short", None) is None or getattr(veg, "last", None) is None:
+        return None
+    keys, ring = genground._data_cells(frame, x0, y0, size)
+    short = []
+    for k in keys:
+        was = veg.last(k) if veg.is_short(k) or not veg.ready(k) else None
+        if was is not None and not genground.gave_up(k, genground.TREES_LAYER):
+            short.append((str(k), len(was.lat)))
+    if not short:
+        return None
+    return (tuple((str(k), layer) for k in ring for layer in genground.LAYERS if not md.has(k, layer)), tuple(short))
 
 
 def _base_clock():
@@ -7782,6 +7802,15 @@ class Server:
             return False            # (the generated ground's map data: made again once it is on disk)
         return all(rk in (road_data, genground.GEN_PENDING) or self._region_status(rk) is not None for rk in pending)
 
+    def photo_state(self, anchor, cx, cy):
+        """photo_data_state of the block's base photo while its generated ground's data is all it waits for, else
+        None (its photo tried again as base_ready says)."""
+        if set(self.base_pending.get((anchor.id, cx, cy), ())) != {genground.GEN_PENDING}:
+            return None
+        size = self.layout.block * heightmap.SQUARE
+        return photo_data_state(self.mapdata, anchor.frame, cx - size / 2 - BASE_SHIFT_M,
+                                cy - size / 2 - BASE_SHIFT_M, size, getattr(self, "veg", None))
+
     def terrain_cached(self, key):
         return key in self.hm or key in self.hm_inflight
 
@@ -14457,7 +14486,7 @@ class Connection:
         # during the render is news, not taken in as the state the block then waits with)
         before, ready = s.base_pending.get(key), key not in s.base_skipped
         pick = {"mark": getattr(s.base_stale, "marks", {}).get(key), "px": getattr(s, "base_px", None),
-                "procs": _base_procs(s), "info": s.hm.get(key)}
+                "procs": _base_procs(s), "info": s.hm.get(key), "state": None}
 
         async def run():
             try:
@@ -14465,6 +14494,9 @@ class Connection:
                 # behind it and came late, 2026-11-05)
                 pool = pick["procs"][0]
                 rev = next(s.base_rev)
+                state = getattr(s, "photo_state", None)
+                if state is not None:       # (before the render: what comes during it is news)
+                    pick["state"] = await self.loop.run_in_executor(s.hm_pool, state, anchor, key[1], key[2])
                 # (one snow snapshot for the refresh: its key, its render and its store, as _base_photo's; the
                 # generation first)
                 gen0, snow = getattr(s, "snow_gen", 0), Server.base_snow(s, anchor, key[1], key[2])
@@ -14578,12 +14610,15 @@ class Connection:
         elif not unshown:
             last = None
         delay = BASE_BACKOFF_S if last is None else min(last * 2, BASE_BACKOFF_MAX_S)
-        at = _base_clock() + delay
-        bo[key] = {"delay": delay, "anchor": anchor, "info": info, "mark": pick["mark"], "snow": gen0,
+        # (unchanged, and only the ground's data missing: not again before that differs, _base_backoff_probe)
+        state = pick.get("state") if unshown else None
+        at = _base_clock() + (delay if state is None else max(delay, BASE_SAME_WAIT_S))
+        bo[key] = {"delay": delay, "state": state, "anchor": anchor, "info": info, "mark": pick["mark"], "snow": gen0,
                    "px": pick["px"], "procs": pick["procs"], "unready": False, "at": at}
         info["baseRetryAt"] = at
-        log.info("base photo of %s: back with the same pending (%s) and nothing new: next try in %.0f s", key,
-                 _pending_names(s.base_pending.get(key)), delay)
+        log.info("base photo of %s: back with the same pending (%s) and nothing new: next try in %.0f s%s", key,
+                 _pending_names(s.base_pending.get(key)), at - _base_clock(), "" if state is None else
+                 f" or when its data differs ({len(state[0])} layers missing, {len(state[1])} tree cells short)")
 
     def _base_backoff_probe(self, aid, now):
         """(base_refresh, at most every BASE_PROBE_S while a block waits) A waiting block's wait ends early when
@@ -14620,6 +14655,12 @@ class Connection:
             news = (marks is not None and marks.get(key) != e["mark"]) or getattr(s, "snow_gen", 0) != e["snow"] \
                 or getattr(s, "base_px", None) != e["px"]
             info.pop("baseBackoffLast", None)
+            if not news and e.get("state") is not None:
+                s.base_ready(anchor, key[1], key[2])        # (asks again for what is missing, with its backoff)
+                if s.photo_state(anchor, key[1], key[2]) == e["state"]:
+                    continue        # (not ready and ready again with the same trees: the same photo)
+                news = True
+                info["baseBackoffLast"] = e["delay"]
             if not news:
                 if not s.base_ready(anchor, key[1], key[2]):
                     e["unready"] = True
