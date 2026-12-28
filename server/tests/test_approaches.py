@@ -11,6 +11,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import grading  # noqa: E402
+import mapcells  # noqa: E402
 import roads  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
@@ -480,6 +481,52 @@ class PortalEndTest(unittest.TestCase):
 
     def test_without_a_tunnel_it_is_raised(self):
         self.assertGreater(self.raised(True, tunnel=False)[1], grading.JUNCTION_MIN_LIFT)
+
+
+class OwnDeckTest(unittest.TestCase):
+    """A never-raised deck lowers the road under it, which takes its dip off the lifts of the decks beside it
+    (_Planner._fixed_decks, bug 302), but never off its own: a deck across a cell's edge is in each cell as a copy of its
+    own, whole or a piece."""
+
+    def fixed(self, cells, spans):
+        with mock.patch.object(grading, "UNDER_CHAIN_ON", True):
+            got = grading._Planner._fixed_decks(None, [{"bridges": [np.asarray(b, float) for b in c],
+                                                        "bridge_cls": ["motorway"] * len(c), "bridge_half": [6.0] * len(c)}
+                                                       for c in cells], [np.asarray(b, float) for b in spans])
+        return [np.round(b[[0, -1]]).tolist() for b, _l, _h in got]
+
+    def test_its_copies_and_pieces_are_its_own(self):
+        deck = [(-60, 0), (0, 0), (40, 5)]
+        self.assertEqual(self.fixed([[deck]], [deck]), [])
+        self.assertEqual(self.fixed([[deck], [deck[::-1]]], [deck]), [], "another cell's copy")
+        self.assertEqual(self.fixed([[deck[:2]], [deck[1:]]], [deck]), [], "cut at the cells' edge")
+        self.assertEqual(self.fixed([[deck], [[(-60, 0), (0, 0), (10, 1.25)]]], [deck[:2], deck[1:]]), [], "asked by its pieces")
+        self.assertEqual(self.fixed([[[(-60, 0), (-10, 0)]]], [[(-40, 0), (0, 0)], [(0, 0), (40, 5)]]), [], "cut elsewhere")
+
+    def test_other_decks_are_not(self):
+        deck = [(-60, 0), (40, 0)]
+        for other in ([(40, 0), (120, 0)],                      # (going on from its end)
+                      [(-60, 9), (40, 9)],                      # (its twin)
+                      [(-60, 0), (-20, 2), (40, 12)],           # (leaving a fork at its end)
+                      [(0, -50), (0, 50)]):                     # (across it)
+            self.assertEqual(self.fixed([[deck, other], [deck]], [deck]), [np.array(other, float)[[0, -1]].tolist()])
+
+    def test_a_deck_over_a_cells_edge_keeps_its_lift(self):
+        # (PortalEndTest's deck without the tunnel, over the edge of FRAME's cell: a copy of it in both cells' roads)
+        home = mapcells.cell_of(FRAME.lat0, FRAME.lon0)
+        lon1 = home.bounds()[2]
+        x = float(FRAME.geodetic_to_enu(np.array([FRAME.lat0]), np.array([lon1]), 0.0)[0][0])
+        f = features([[(x - 32, 0), (x + 32, 0)], [(x - 400, 0), (x - 32, 0)], [(x + 32, 0), (x + 400, 0)],
+                      [(x, -300), (x, 300)]], ["motorway"] * 3 + ["residential"],
+                     flags=[(0, "is_bridge", 0.0, 1.0)], ids=["deck", "w", "e", "street"])
+        for at in (x - 32.0, x + 32.0):
+            g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+            la, lo, _ = FRAME.enu_to_geodetic(np.array([at]), np.zeros(1), 0.0)
+            pl = g.store.planners_of(la, lo)[0][0]
+            e = np.stack([np.asarray(v) for v in pl.frame.geodetic_to_enu(la, lo, 0.0)[:2]], 1)[0]
+            lift = pl._end_lift_raw(e)
+            self.assertIsNotNone(lift)
+            self.assertGreater(float(lift[0]), grading.JUNCTION_MIN_LIFT)
 
 
 class EmbankmentApproachTest(unittest.TestCase):
