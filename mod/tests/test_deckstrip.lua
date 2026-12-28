@@ -1,0 +1,256 @@
+-- luajit mod/tests/test_deckstrip.lua (deckstrip.lua: a temporary strip over a bridge whose road tile is late, bug 320)
+local dir = (arg[0]:match('^(.*)[/\\]') or '.')
+local T = dofile(dir .. '/testlib.lua')
+dofile(dir .. '/stubs.lua')
+local geodesy = require('beamngEarth/geodesy')
+local S = require('beamngEarth/deckstrip')
+local G = require('beamngEarth/deckguard')
+
+-- the engine: objects by id, a clock, a collision rebuild when asked for (E.step)
+local E = { objs = {}, n = 0, t = 0, reloads = 0, due = 0, logs = {} }
+S.engine = {
+  make = function(p) E.n = E.n + 1; E.objs[E.n] = p; return E.n end,
+  drop = function(id) E.objs[id] = nil end,
+  rebuild = function() E.due = E.due + 1 end,
+  gone = function() E.gone = (E.gone or 0) + 1 end,
+  reloads = function() return E.reloads end,
+  reloadMs = function() return 21 end,
+  now = function() return E.t end,
+  log = function(s) E.logs[#E.logs + 1] = s end,
+}
+local function rebuilt() E.reloads, E.due = E.reloads + 1, 0 end
+local function live() local n = 0; for _ in pairs(E.objs) do n = n + 1 end; return n end
+local function reset() S.clear(); S.setEnabled(true); E.objs, E.logs, E.due = {}, {}, 0 end
+
+-- the height of a piece's top under (x, y), nil beside it (the engine's rotation of its unit box)
+local function top(x, y)
+  local best
+  for _, p in pairs(E.objs) do
+    local q = p.q
+    local function at(u, v, w)
+      local a, b, c = geodesy.beamngRotate(q[1], q[2], q[3], q[4], u, v, w)
+      return p.x + a, p.y + b, p.z + c
+    end
+    local x1, y1, z1 = at(p.len, 0, 0)
+    local lx, ly = at(0, 1, 0); lx, ly = lx - p.x, ly - p.y
+    local dx, dy = x1 - p.x, y1 - p.y
+    local u = ((x - p.x) * dx + (y - p.y) * dy) / (dx * dx + dy * dy)
+    local v = (x - p.x) * lx + (y - p.y) * ly
+    if u >= 0 and u <= 1 and math.abs(v) <= p.width / 2 then
+      local z = p.z + (z1 - p.z) * u
+      best = math.max(best or -math.huge, z)
+      local _, _, under = at(0, 0, -1)
+      T.check(under < p.z, 'the box hangs under its top')
+    end
+  end
+  return best
+end
+
+-- I-95 northbound at 39.25679,-76.67570, an empty cache, 90 mph (2026-12-28, the drive's 10 Hz trace, game time 1153 to
+-- 1156): the car's x, y and the ground under it. The bridge from (369.97, 749.57) to (386.77, 801.48), its deck, once
+-- there, almost straight between its ends.
+local TRACE = {
+  { 363.41, 728.49, 65.706 },
+  { 364.49, 732.04, 65.660 },
+  { 365.59, 735.62, 65.611 },
+  { 366.71, 739.23, 65.565 },
+  { 367.84, 742.84, 65.516 },
+  { 368.72, 745.63, 65.477 },
+  { 369.97, 749.57, 65.419 },
+  { 371.26, 753.58, 65.185 },
+  { 372.58, 757.71, 64.752 },
+  { 373.93, 761.91, 64.472 },
+  { 375.29, 766.14, 64.159 },
+  { 376.66, 770.30, 64.541 },
+  { 377.91, 774.16, 64.468 },
+  { 379.09, 777.82, 64.375 },
+  { 379.97, 780.52, 64.300 },
+  { 381.12, 784.06, 64.114 },
+  { 382.55, 788.48, 62.903 },
+  { 383.66, 791.91, 63.167 },
+  { 384.78, 795.34, 63.437 },
+  { 385.63, 797.96, 63.641 },
+  { 386.77, 801.48, 63.916 },
+  { 388.14, 805.67, 63.880 },
+  { 388.91, 808.05, 63.814 },
+  { 389.96, 811.27, 63.729 },
+  { 390.97, 814.39, 63.650 },
+  { 391.97, 817.45, 63.572 },
+  { 393.17, 821.13, 63.473 },
+  { 394.11, 824.02, 63.391 },
+  { 394.58, 825.42, 63.350 },
+  { 395.63, 828.47, 63.261 },
+  { 396.63, 831.41, 63.175 },
+  { 397.86, 834.87, 63.083 },
+  { 398.67, 836.93, 63.029 },
+  { 400.06, 840.42, 62.943 },
+}
+local SPAN = { 369.97, 749.57, 378.4, 775.6, 386.77, 801.48 }
+local X0, Y0, UX, UY = 369.97, 749.57, 16.8 / 54.56, 51.91 / 54.56
+local function along(x, y) return (x - X0) * UX + (y - Y0) * UY end
+local function traceGround(x, y)
+  local u = along(x, y)
+  local a = TRACE[1]
+  if u <= along(a[1], a[2]) then return a[3] - 0.0125 * (u - along(a[1], a[2])) end      -- (the road before it)
+  for i = 2, #TRACE do
+    local b = TRACE[i]
+    local ua, ub = along(a[1], a[2]), along(b[1], b[2])
+    if u <= ub then return a[3] + (b[3] - a[3]) * (u - ua) / math.max(ub - ua, 1e-6) end
+    a = b
+  end
+  return a[3]
+end
+
+local function world(ground)
+  local w = { state = 'missing', ground = ground }
+  local grid = { xy = function(x, y) return x / 237, y / 237 end,
+    at = function(ix, iy)
+      if type(w.state) == 'function' then return w.state(ix, iy) end
+      return w.state, 'g17_1_2'
+    end }
+  w.h = { groundAt = function(x, y) return w.ground(x, y) end, grid = grid, outside = G._outside, pointAt = G._pointAt,
+    cellsAlong = G._cellsAlong }
+  function w.look(g, x, y, z, vx, vy)
+    return G.look(g, { clock = E.t, x = x, y = y, z = z, vx = vx, vy = vy, vehId = 1, grid = grid, groundAt = w.h.groundAt,
+      strip = S, stripCtx = w.h })
+  end
+  return w
+end
+local function guard(span, bits, tunnel)
+  local g = G.new()
+  G.onSpans(g, { anchorId = 1, spans = tunnel and {} or { span }, abut = { bits or 3 }, tunnels = tunnel and { span } or {},
+    tunnelAbut = { 3 } }, 1)
+  return g
+end
+
+-- the drive of the crash, the car 200 m before the bridge at 40 m/s
+do
+  local w, g = world(traceGround), guard(SPAN)
+  local function drop()        -- the largest step down or up of what the car drives on, over 1 m, along the bridge
+    local worst, last = 0, nil
+    for u = -20, 70, 1 do
+      local x, y = X0 + UX * u, Y0 + UY * u
+      local z = math.max(traceGround(x, y), top(x, y) or -math.huge)
+      if last then worst = math.max(worst, math.abs(z - last)) end
+      last = z
+    end
+    return worst
+  end
+  local function lowest()      -- how far it lies under the deck at most
+    local worst = 0
+    for u = 0, 54, 0.5 do
+      local x, y = X0 + UX * u, Y0 + UY * u
+      worst = math.max(worst, 65.419 + (63.88 - 65.419) * u / 54.56 - math.max(traceGround(x, y), top(x, y) or -math.huge))
+    end
+    return worst
+  end
+  T.check(lowest() > 1 and drop() > 0.25, 'the ground alone: a dip with steps in it')
+  local x, y = X0 - 200 * UX, Y0 - 200 * UY
+  w.look(g, x, y, traceGround(x, y) + 0.2, 40 * UX, 40 * UY)
+  T.check(#S.list == 1 and E.due == 1, 'a strip laid before the car comes, its collision asked for')
+  T.check(not S.solid(S.list[1] and S.list[1].id), 'not solid before the rebuild')
+  rebuilt()
+  T.check(S.list[1] and S.solid(S.list[1].id), 'solid after it')
+  T.check(lowest() < 0.35, 'the car drives at the deck: at most ' .. lowest())
+  T.check(drop() < 0.12, 'without a step: ' .. drop())
+  w.look(g, x, y, traceGround(x, y) + 0.2, 40 * UX, 40 * UY)
+  T.check(#S.list == 1 and g.danger == nil, 'one strip, nothing braked')
+  -- driven over; the tile comes while the car is on it
+  local held = function() return S.deckHeld({ 360, 740, 60, 390, 810, 66 }, function(p) return p end) end
+  T.check(not S.deckHeld({ 460, 740, 60, 490, 810, 66 }, function(p) return p end), 'another deck is not held')
+  for u = -200, 150, 4 do
+    E.t = E.t + 0.1
+    if u > 10 then w.state = 'ready' end
+    S.step({ x = X0 + UX * u, y = Y0 + UY * u, z = 65.5, vx = 40 * UX, vy = 40 * UY }, w.h)
+    if u > -150 and u < 58 then T.check(#S.list == 1 and held(), 'the strip stays and the deck waits under the car, u ' .. u) end
+  end
+  T.check(#S.list == 0 and live() == 0 and not held(), 'behind the car: gone, the deck free')
+  T.check(E.gone == 1, 'its collision goes with the next rebuild')
+  T.check(#E.logs == 1 and E.logs[1]:find('driven on at 40 m/s', 1, true) and E.logs[1]:find('rebuild 21 ms', 1, true)
+    and E.logs[1]:find('its road tile is there', 1, true) and true, 'one line in the log: ' .. tostring(E.logs[1]))
+end
+
+-- a deep gap (the 59 m bridge that stopped the car): braked for until the strip is solid, then not
+local function valley(x) return x > 303 and x < 357 and 2 or 10 end
+local FLAT = { 300, 0, 330, 0, 360, 0 }
+do
+  reset()
+  local w, g = world(valley), guard(FLAT)
+  T.check(w.look(g, 120, 0, 10.2, 40, 0) ~= nil, 'a gap while the strip is not solid')
+  rebuilt()
+  T.check(w.look(g, 130, 0, 10.2, 40, 0) == nil, 'none once it is')
+  T.near(top(330, 5.9) or 0, 10, 1e-6, 'its top at the ends\' height, 12 m wide')
+  T.check(top(330, 6.1) == nil, 'no wider')
+  T.near(top(295, 0) or 0, 10, 0.03, 'it starts on the ground before the end')
+  -- the tile comes long before the car: the strip goes at once
+  w.state = 'ready'
+  E.t = E.t + 1
+  S.step({ x = 60, y = 0, z = 10.2, vx = 10, vy = 0 }, w.h)
+  T.check(#S.list == 0 and live() == 0, 'the tile in time: no strip any more')
+end
+
+-- where none is laid: the guard brakes as before
+do
+  local function none(what, w, g, x, v)
+    reset()
+    local d = w.look(g, x or 120, 0, 10.2, v or 40, 0)
+    T.check(#S.list == 0 and live() == 0, 'none: ' .. what)
+    return d
+  end
+  T.check(none('an end on another bridge', world(valley), guard(FLAT, 1)) ~= nil, 'the guard brakes')
+  T.check(none('the far end not loaded', world(function(x) return x < 350 and valley(x) or nil end), guard(FLAT)) ~= nil,
+    'the guard brakes')
+  local w = world(valley)
+  w.state = function(ix) if ix == 1 then return 'missing', 'k' end return 'ready' end
+  none('one of its tiles there', w, guard({ 300, 0, 600, 0 }))
+  none('no dip', world(function() return 10 end), guard(FLAT))
+  none('the car just before it', world(valley), guard(FLAT), 294, 20)
+  none('a tunnel', world(valley), guard(FLAT, 3, true))
+  S.setEnabled(false)
+  local g = guard(FLAT)
+  T.check(world(valley).look(g, 120, 0, 10.2, 40, 0) ~= nil and #S.list == 0, 'switched off: as before')
+  S.setEnabled(true)
+end
+
+-- the ground at an end changes (another block): laid anew while the car is off it, never under it
+do
+  reset()
+  local up = 0
+  local w, g = world(function(x) return valley(x) + up end), guard(FLAT)
+  w.look(g, 120, 0, 10.2, 40, 0); rebuilt()
+  local function at(x) E.t = E.t + 0.3; S.step({ x = x, y = 0, z = 10.2, vx = 5, vy = 0 }, w.h) end
+  at(130); up = 0.4; at(132)
+  T.near(top(330, 0) or 0, 10.4, 1e-6, 'moved with the ground')
+  T.check(live() == 4 and E.due == 1 and not S.solid(S.list[1].id), 'the old one gone, its collision asked for again')
+  rebuilt(); at(320); up = 1; at(322)
+  T.near(top(330, 0) or 0, 10.4, 1e-6, 'not under the car')
+end
+
+-- a curved ramp that climbs: no notch at the outer edge of a corner, level across; two at a time
+do
+  reset()
+  local pts, r = {}, 60
+  for a = 0, 60, 10 do
+    pts[#pts + 1], pts[#pts + 2] = r * math.sin(math.rad(a)), r - r * math.cos(math.rad(a))
+  end
+  local sp = G._makeSpan(pts, 3)
+  local w = world(function(x, y) return (sp.pts[1] - x) ^ 2 + (sp.pts[2] - y) ^ 2 < 400 and x < 1 and 10
+    or (x > pts[#pts - 1] - 1 and 13 or 2) end)
+  S.want(sp, 100, 20, w.h)
+  T.check(#S.list == 1, 'laid')
+  for a = 0, 59, 1 do
+    for _, off in ipairs({ -5.5, 0, 5.5 }) do
+      local s, c = math.sin(math.rad(a)), math.cos(math.rad(a))
+      local z = top((r + off) * s, r - (r + off) * c)
+      T.check(z ~= nil and math.abs(z - (10 + 3 * a / 60)) < 0.35, 'whole on the curve at ' .. a .. ', ' .. off .. ': ' .. tostring(z))
+    end
+  end
+  local function other(i) return G._makeSpan({ 1000 * i, 0, 1000 * i + 40, 0 }, 3) end
+  local v = world(function(x) return x % 1000 > 2 and x % 1000 < 38 and 2 or 10 end)
+  S.want(other(2), 100, 20, v.h); S.want(other(3), 100, 20, v.h)
+  T.check(#S.list == 2, 'two at a time')
+  S.clear('another frame')
+  T.check(live() == 0, 'a new frame: none left')
+end
+
+T.done('test_deckstrip')

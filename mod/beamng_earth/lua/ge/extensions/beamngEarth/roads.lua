@@ -3505,7 +3505,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     if swapQuiet.frames <= 0 and swapQuiet.since() >= M.SWAP_QUIET_MS then swapQuiet = nil end
   end
   if next(M._kept) then M.handOver(false) end
-  local urgent = collisionDirty and (holdActive or M.extDue(extGap(), lastSpeed, sinceReload()) or M.urgentColliders()
+  local urgent = collisionDirty and (holdActive or M._stripDue or M.extDue(extGap(), lastSpeed, sinceReload()) or M.urgentColliders()
       or (#extBoxes > 0 and M.focusDue(extGap)) or M.lateUrgent()) and sinceReload() > M.URGENT_GAP_S * 1000
   local due = not swapQuiet and ((collisionDirty and sinceReload() > M.RELOAD_EVERY_S * 1000) or urgent
       or (deletesDirty and sinceReload() > M.RELOAD_DELETES_S * 1000))
@@ -3550,11 +3550,13 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     if madeColliders then M._contentNote('collision', cbox) end
     require('beamngEarth/perfsummary').note('collision')
     lastReloadAt, reloads = now(), reloads + 1
+    M._stripDue = nil
     collisionDirty, deletesDirty, sinceReload, extBoxes = false, false, stopwatch.new(), {}
     M.clearLate()
     if swapWait and not swapState.reloaded then swapState.reloaded, swapState.frames = true, 0 end
     if swapBack and not swapBack.reloaded then swapBack.reloaded, swapBack.frames = true, 0 end
     local ms = now() - t0
+    M.lastReloadMs = ms
     -- out of the frame's budget, not into the meshes' cost estimate (from PR #41: a ~40 ms rebuild in the roadWalk
     -- EMA held the next sidewalk and building meshes back as if each cost that much more)
     gov:chargeMotion(ms)
@@ -3631,6 +3633,10 @@ playerIn = function(boxes, what, t, footprints)
   for _, b in ipairs(boxes) do
     local inBox = p.x >= b[1] - r and p.x <= b[4] + r and p.y >= b[2] - r and p.y <= b[5] + r
     if what == 'deck' or M.DECK_PIECE_SET[what] then
+      -- (a temporary strip lies in it, the car on it or about to be: the deck may lie higher or lower; deckstrip.lua)
+      if M._strips and #M._strips.list > 0 and M._strips.deckHeld(b, function(q) return colliderPosition(q, t, what) end) then
+        return true
+      end
       -- Driving onto a late deck should make it immediately. Only hold below
       -- the surface, in the slab or within a car's height underneath it.
       local surf = b[3] + M.DECK_BOX_BELOW_M
@@ -4370,6 +4376,14 @@ end
 -- NEED_GAP_S after the last rebuild): trees made solid again round a car that turned back to them (BEHIND), or late.
 -- EXT_BOXES kept at most (more: merged into the last).
 M.EXT_BOXES = 64
+-- A temporary deck strip (deckstrip.lua) made: its object into the roads' group; its collision at the next rebuild,
+-- which is due at once (after a terrain swap's quiet frames).
+M._strips = require('beamngEarth/deckstrip')
+function M.addToGroup(o) group():addObject(o) end
+function M.stripCollision(box)
+  M._stripDue = true
+  M.requestCollision(box)
+end
 function M.requestCollision(box)
   markDirty('request')
   if type(box) ~= 'table' or type(box[1]) ~= 'number' then return end
@@ -4452,6 +4466,7 @@ function M.collisionRebuilt()
   -- that rebuild already made them solid: one held now leaves the physics at the next one
   local removed = noteNewColliders()
   lastReloadAt, reloads = now(), reloads + 1
+  M._stripDue, M.lastReloadMs = nil, nil      -- (a deck strip made before is solid with it, at no cost of its own)
   collisionDirty, deletesDirty, sinceReload, extBoxes = removed > 0, false, stopwatch.new(), {}
   M.clearLate()
   -- (a generation swap committed in this frame, before the terrain's own rebuild: its skins' collision is in it)

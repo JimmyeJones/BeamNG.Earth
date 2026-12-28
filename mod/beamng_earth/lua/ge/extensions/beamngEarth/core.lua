@@ -814,6 +814,7 @@ local function commitTeleport(msg)
   st.block, st.terrainPending, st.terrainErrorAt = { cx = tr.cx, cy = tr.cy }, nil, nil
   edgeguard.newFrame(st.guard)
   M._deckguard.newFrame(st.deck)
+  M._deckCtx.strip.clear('another frame')
   sendCommits(msg.anchorId, tr.cx, tr.cy)
   activateWorld()
   st.skyTimer, st.poseTimer = SKY_INTERVAL, POSE_INTERVAL -- refresh both right away
@@ -884,6 +885,7 @@ local function finishRebase()
   st.block, st.terrainPending, st.terrainErrorAt = tr and { cx = tr.cx, cy = tr.cy } or nil, nil, nil
   edgeguard.newFrame(st.guard)
   M._deckguard.newFrame(st.deck)
+  M._deckCtx.strip.clear('another frame')
   if tr then sendCommits(msg.anchorId, tr.cx, tr.cy)
   else net.send({ type = 'commit_anchor', anchorId = msg.anchorId }) end
   activateWorld()
@@ -2442,6 +2444,7 @@ function M._releaseHolds()
   endHold(dropHold)
   pcall(edgeguard.release, st.guard)
   pcall(M._deckguard.release, st.deck, simhold)
+  pcall(M._deckCtx.strip.clear, 'the level or the mod ends')
   simhold.reset()
 end
 
@@ -3150,8 +3153,20 @@ M._deckCtx = {
     return x >= x0 and x <= x1 and y >= y0 and y <= y1
   end,
   hold = require('beamngEarth/simhold'),
+  strip = require('beamngEarth/deckstrip'),       -- (a temporary strip over a bridge whose tile is late, bug 320)
 }
+M._deckCtx.stripCtx = { groundAt = M._deckCtx.groundAt, grid = roads.deckGrid, outside = M._deckguard._outside,
+  pointAt = M._deckguard._pointAt, cellsAlong = M._deckguard._cellsAlong }
+function M._deckStripStep()
+  local s, pl = M._deckCtx.strip, st.player
+  if #s.list == 0 or (pl and pl.camera) then return end
+  local ok, err = pcall(s.step, pl, M._deckCtx.stripCtx)
+  if ok then return end
+  log('E', 'beamngEarth', 'deck strips turned off: ' .. tostring(err))
+  pcall(s.setEnabled, false)
+end
 function M._deckGuardStep(dtReal, dtSim)
+  M._deckStripStep()
   local g, c = st.deck, M._deckCtx
   if M._deckFailed then return end
   local others = st.guard.pausedByUs or st.placeFrames or st.swap ~= nil
