@@ -185,6 +185,21 @@ T.check(at._items().he11c0 == nil and not onMap('he11c0'), 'lost low: gone from 
 T.check(at._items().h19h00 ~= nil and onMap('h19h00') and not at._items().h19h00.lowLost,
   'lost high: still moved along, and on the map')
 
+-- #113 ("or kind heli"): a helicopter lost HIGH is held and dropped too, not coasted - helis hover/maneuver, and a low
+-- one can lose signal where its AGL is unknown, so the ground/150 m rule alone would miss it.
+answer({ { h = 'heHIGH', f = 'N99HI', t = 'R44', c = 'A7', lat = LAT0 + 0.06, lon = LON0 + 0.01, g = false,
+  ts = NOW, ab = 2500, gs = 120, trk = 45, vs = 0 } })
+for _ = 1, 4 do at.onUpdate(0.25) end
+local hh = at._items().heHIGH
+T.check(hh and hh.kind and hh.kind:sub(1, 4) == 'heli', 'the aircraft is a helicopter: ' .. tostring(hh and hh.kind))
+T.check(hh and (hh.agl or 99999) >= at.MISSING_LOW_AGL_M, 'and it is NOT low (ground/150 m rule alone would miss it): agl ' .. tostring(hh and hh.agl))
+answer({})
+local hla, hlo = hh.lat, hh.lon   -- (where it was when it went missing; lowLost should freeze it here)
+at.onUpdate(1.0)
+T.check(hh.lowLost and hh.lat == hla and hh.lon == hlo, 'a helicopter lost high: held where it was, not coasted on')
+for _ = 1, math.ceil(at.MISSING_LOW_KEEP_S / 0.5) + 1 do at.onUpdate(0.5) end
+T.check(at._items().heHIGH == nil and not onMap('heHIGH'), 'a helicopter lost high: gone from world and map within seconds')
+
 -- off again: everything gone, the hooks out, no more requests, the credit gone
 at.setEnabled(false)
 T.check(at.onUpdate == nil and at.onPreRender == nil, 'off: hooks removed')

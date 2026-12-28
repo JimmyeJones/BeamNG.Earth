@@ -481,8 +481,11 @@ local function merge(list, srvNow)
   for id, it in pairs(items) do
     if not seen[id] and not it.missing then
       it.missing = clock
-      -- (on or near the ground: held where it is drawn, stateNow, and dropped after MISSING_LOW_KEEP_S)
-      it.lowLost = it.base.ground == true or (it.agl or 99999) < M.MISSING_LOW_AGL_M or nil
+      -- Held where it is drawn (stateNow) and dropped after MISSING_LOW_KEEP_S, rather than coasted for 45 s, when it
+      -- is on or near the ground, OR it is a helicopter at any height (#113): helis hover and maneuver, so coasting
+      -- slides them, and a low one can lose signal where its AGL is unknown (groundZ nil -> agl 99999 misses the band).
+      it.lowLost = it.base.ground == true or (it.agl or 99999) < M.MISSING_LOW_AGL_M
+        or (it.kind ~= nil and it.kind:sub(1, 4) == 'heli') or nil
     end
   end
 end
