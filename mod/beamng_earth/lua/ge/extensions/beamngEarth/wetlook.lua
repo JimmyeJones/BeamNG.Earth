@@ -53,7 +53,12 @@ M.CLASSES = {
   -- below dry, the sky's sheen outweighing a smaller drop, as on the terrain's streets; the gloss of concrete lower so
   -- the sheen does not turn it milky)
   asphalt = { 0.75, 0.75 },   -- mesh carriageways, decks, asphalt walks: dark and shiny wet
-  concrete = { 0.9, 0.45 },   -- sidewalks, curbs, slabs, setts, concrete decks
+  concrete = { 0.9, 0.45 },   -- sidewalks, slabs, setts, concrete decks
+  -- Curbs: mostly the vertical face (sidewalks.py's material 0: face and narrow cap). A face drains and holds no film,
+  -- so it darkens far less than a flat slab: at concrete's 0.9 a soaked or salt-wet road state left curbs at x 0.24,
+  -- near black edges along every snow-capped sidewalk and island (#194, the tester's winter picture); x 0.62 here
+  -- reads as a concrete face in shade.
+  curb = { 0.45, 0.45 },
   marking = { 0.1, 0.7 },     -- paint: hardly darker, glossy
   wall = { 0.25, 0.35 },      -- facades: rain wets them in streaks; a little
   roof = { 0.5, 0.6 },
@@ -64,9 +69,9 @@ M.CLASSES = {
 M.NAMES = {
   road_asphalt_2lane = 'asphalt', bne_bridge_asphalt = 'asphalt', bne_eu_asphalt_walk = 'asphalt',
   repair1_west_coast_usa = 'asphalt', road_crack = 'asphalt',
-  sidewalk_concrete = 'concrete', sidewalk1 = 'concrete', curbs = 'concrete', gutter1 = 'concrete',
+  sidewalk_concrete = 'concrete', sidewalk1 = 'concrete', curbs = 'curb', gutter1 = 'concrete',
   m_gm_concrete_plain = 'concrete', italy_sidewalk_tiles = 'concrete', italy_cobblestone = 'concrete',
-  bne_highway_concrete = 'concrete', bne_bridge_concrete = 'concrete', bne_deck_concrete = 'concrete', bne_eu_curb = 'concrete',
+  bne_highway_concrete = 'concrete', bne_bridge_concrete = 'concrete', bne_deck_concrete = 'concrete', bne_eu_curb = 'curb',
   tactile_indicator = 'marking', bne_eu_tactile = 'marking',
   line_white = 'marking', line_yellow = 'marking', line_dashed_long = 'marking', crossing_white = 'marking',
   roadmarkings1 = 'marking', bne_rail_xing_rubber = 'asphalt',
@@ -80,7 +85,7 @@ M.PREFIXES = {
 }
 -- ... and, for the materials of other sets the road tiles borrow (stock levels' sidewalks, curbs, pavers), words in the
 -- name (lower case; not our terrain layers bngEarth*, not glass, lights or signs)
-M.WORDS = { { 'sidewalk', 'concrete' }, { 'curb', 'concrete' }, { 'kerb', 'concrete' }, { 'pavement', 'concrete' },
+M.WORDS = { { 'sidewalk', 'concrete' }, { 'curb', 'curb' }, { 'kerb', 'curb' }, { 'pavement', 'concrete' },
   { 'paver', 'concrete' }, { 'cobble', 'concrete' }, { 'concrete', 'concrete' }, { 'asphalt', 'asphalt' },
   { 'crossing', 'marking' }, { 'marking', 'marking' } }
 -- (asphaltroad_track, skidmark, tirewear: the tyres' track decals, AsphaltRoad_track_skidmarks / _tirewear. The first

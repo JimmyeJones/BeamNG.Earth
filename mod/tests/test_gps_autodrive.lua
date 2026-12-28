@@ -1005,5 +1005,40 @@ do
  spawn,quatFromDir,log=oldSpawn,oldQuat,oldLog
 end
 
+-- #230: the route runs on a road the world leaves out (I-695 reopened in OpenStreetMap, still highway=construction in
+-- the map data): the AI followed the exit beside it and stood at its end for good. Held, standing and off the route:
+-- the route is planned again from the car, and the new one is driven.
+do
+  local f = fixture(nil, 2, 6, function(f)
+    f.route = { points = { { 0, 0 }, { 0, 0.04 } }, dist = 400, dur = 20 }     -- straight on, past j: not in the graph
+  end)
+  local requests = 0
+  local ask = beamngEarth_core.requestRoute
+  beamngEarth_core.requestRoute = function(...) requests = requests + 1; return ask(...) end
+  f.x, f.y, f.speed = 160, -60, 0           -- at the exit's end (s), 60 m off the route: no route road loaded near
+  f:step()
+  T.check(f.gps.waitsForRoad(), 'held: no road of the route near')
+  f:step(f.gps.HELD_REROUTE_S - 2)
+  T.check(requests == 0, 'not planned again at once (a graph may still load)')
+  f.route = { points = { { -0.006, 0.016 }, { -0.006, 0.04 } }, dist = 240, dur = 15 }   -- the new route: on s -> t
+  f.path = { 's', 't' }
+  local drives = #f.drives
+  f:step(3)
+  T.check(requests == 0, 'not within REROUTE_S of the last request')
+  f:step(f.gps.REROUTE_S - 10)
+  T.check(requests == 1 and f.gps.heldReroutes == 1, 'held long enough off the route: planned again from the car')
+  f:step(); f:step()
+  T.check(#f.drives > drives and not f.gps.waitsForRoad(), 'the new route is driven')
+  f:step(f.gps.HELD_REROUTE_S + 5)
+  T.check(requests == 1, 'driving again: no more re-plans')
+  beamngEarth_core.requestRoute = ask
+end
+do
+  local G = dofile(dir .. '/../beamng_earth/lua/ge/extensions/beamngEarth/gps.lua')
+  T.check(G.heldReroute(12, 20, 30, nil) and not G.heldReroute(12, 20, 30, 7) and not G.heldReroute(5, 20, 30, nil)
+    and not G.heldReroute(12, 3, 30, nil) and not G.heldReroute(12, 20, 5, nil) and G.heldReroute(12, 20, math.huge, nil),
+    'heldReroute: held long enough, off the route, not asked just now')
+end
+
 os.clock, package.loaded['beamngEarth/navgraph'] = savedClock, savedNav
 T.done('test_gps_autodrive')
