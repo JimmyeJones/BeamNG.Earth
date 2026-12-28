@@ -131,6 +131,7 @@ import v2host  # noqa: E402
 import smallorder as smallordermod  # noqa: E402
 import lowprio
 import needfirst  # noqa: E402
+import routeplan  # noqa: E402
 import memwatch as memwatchmod  # noqa: E402
 import serverlog  # noqa: E402
 import srvrestart as srvrestartmod  # noqa: E402
@@ -2004,6 +2005,7 @@ class Server:
                    if p is not None}.values():
             if hasattr(_p, "eta_hook"):
                 _p.eta_hook = self.job_eta
+        self.route_plan = None      # (plan_route: routeplan.Planner)
         self._ahead = {}            # (BNGE_AHEAD_JOBS, B of 163: aid -> AheadPlanner, the player's ahead-cell jobs)
         self.warm_cv = threading.Condition()
         self.warm_thread = None
@@ -5400,6 +5402,33 @@ class Server:
                 if done < want:
                     return True
         return False
+
+    def plan_route(self, anchor, x, y, vx, vy, tree=None, route=None):
+        """The road plans further along the car's way than warm_roads', a cell at a time in the prefetch lane's second
+        process (routeplan). route: the GPS route's line in the anchor's frame, or None. The cell given out, or None."""
+        bp = self.block_pools
+        if not routeplan.ON or AHEAD_JOBS or len(bp) <= LANE_PREFETCH or Server.block_shared(self) \
+                or getattr(bp[LANE_PREFETCH][0], "workers", 1) < 2 or self.anchors_preparing \
+                or not os.environ.get(plancachemod.RUN_ENV):
+            return None
+        rp = self.route_plan
+        if rp is None:
+            def submit(aid, c):
+                a = self.anchors.get(aid)
+                return None if a is None else bp[LANE_PREFETCH][0].submit_low(
+                    routeplan.plan_cell, a.id, a.lat, a.lon, c, self.out_dir)
+
+            def planned(aid, c):
+                a = self.anchors.get(aid)
+                g = None if a is None else self.grader_for(a)
+                return g is None or _ahead_planned(g, c)
+            rp = self.route_plan = routeplan.Planner(submit, planned)
+        if not rp.due(anchor.id):
+            return None
+        pts = routeplan.along(route, x, y) if route is not None and len(route) > 1 else []
+        pts = pts or routeplan.way(x, y, vx, vy, tree)
+        reach = self.layout.block * heightmap.SQUARE / 2 + gradingmod.T_MAX + 40.0
+        return rp.update(anchor.id, routeplan.cells(anchor.frame, pts, reach))
 
     def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
         """Queue the road plans of the cells the physics block will cover along the player's straight path
@@ -14324,6 +14353,10 @@ class Connection:
         first = self.bridge_lane(aid, tree)
         if aid == self.active and self.following:
             self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, first=first)
+            try:
+                self.s.plan_route(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, route=self.route_xy(aid))
+            except Exception as e:      # (only the head start is lost)
+                log.debug("plans along the route: %s: %s", type(e).__name__, e)
             self.s.warm_imagery(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.download_ahead(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.bake_sync(self.s.anchors[aid], *self.focus)
