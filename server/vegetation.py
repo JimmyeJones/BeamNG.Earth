@@ -64,7 +64,8 @@ VERSION = 37          #(the cached cells hold their groups: 14 for the regional 
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
                       # _leaf_typed; 36: no canopy bushes on mapped lots, #114, nothing round a helipad, #68; 37: a clear strip past
-                      # a fast open road's edge, OPEN_CLEAR_M, #198)
+                      # a fast open road's edge, OPEN_CLEAR_M, #198, none inside
+                      # a lot, LOT_EDGE_M, #114)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -138,6 +139,12 @@ RIPARIAN_BOX = (42.0, -10.0, 60.0, 30.0)
 RIPARIAN_M = 30.0
 HOT_DESERT_KOPPEN = (4,)
 HOT_DESERT_BOX = (22.0, -120.0, 38.5, -98.0)
+# The canopy trees inside a mapped parking lot (#114, Kroger Westlake 37.1189,-79.7190, Dec 28: small bare trees in the
+# middle of the stall rows and aisles; the canopy map's tops of a lot's island trees or lamp posts, metres off, where the
+# drawn lot has its stall rows): left out further in than LOT_EDGE_M from the lot's edge (its planted strips keep
+# theirs). Mapped trees (natural.py) stay. BNE_LOT_TREES=keep: as before.
+LOT_TREES_ON = os.environ.get("BNE_LOT_TREES", "drop") != "keep"
+LOT_EDGE_M = 3.0
 ROAD_CLEAR_M = 1.5          # trees kept this far off a road's edge (its width by class below)
 TREE_PIT_M = 0.4            # m past a road's edge (+ the push's 0.6) where a top over the road lands: a sidewalk's
                             # tree pit by the curb (pushed out of the full corridor, Boston Street's trees landed on the
@@ -938,6 +945,7 @@ class Vegetation:
         # squares, pedestrian areas and parking lots: no scattered bushes or rocks (a real tree there stays).
         # An orchard keeps its planted rows and loses the canopy's trees inside it.
         paved = np.zeros(h.shape, bool)
+        lots = np.zeros(h.shape, bool)      # (the mapped parking lots alone: no canopy tree inside one, LOT_EDGE_M)
         orchard = np.zeros(h.shape, bool)
         vines = np.zeros(h.shape, bool)
         lu = inf = None
@@ -949,6 +957,8 @@ class Vegetation:
             if inf is not None and len(inf) and inf.attrs.get("class") is not None:
                 _mask_polys(inf, paved, chm, 0.0,
                             select=np.isin(inf.attrs["class"].astype(str), ("parking", "bus_station", "apron")))   # (a bus station's yard, an apron: no bushes)
+                if LOT_TREES_ON:
+                    _mask_polys(inf, lots, chm, 0.0, select=inf.attrs["class"].astype(str) == "parking")
             if lu is not None and len(lu) and lu.attrs.get("class") is not None:
                 lclass = lu.attrs["class"].astype(str)
                 _mask_polys(lu, orchard, chm, 0.0, select=lclass == "orchard")
@@ -961,6 +971,9 @@ class Vegetation:
             tree, lcls = tree.take(keep), lcls[keep]
         if vines.any():             # (the vines' own canopy read as bushes all over a vineyard: its rows stand there)
             keep = _keep_off_mask(tree, vines, chm) | (tree.height >= VINE_TREE_M)
+            tree, lcls = tree.take(keep), lcls[keep]
+        if lots.any():              # (#114: no canopy tree in a lot's stall rows; its planted edge keeps them)
+            keep = _keep_off_mask(tree, lot_interior(lots, chm, (lat0 + lat1) / 2), chm)
             tree, lcls = tree.take(keep), lcls[keep]
         # (a clump moved off a road stays in this cell and off its buildings, water and decks: ClumpRoads)
         tree = clumps(tree, lcls, (lat0 + lat1) / 2,
@@ -1407,6 +1420,13 @@ FARM_BUSH_ALONG = 6.0
 FARM_BUSH_POLY = 500
 FARM_BUSH_CELL = 2000
 FARM_MIN_M2 = 800.0
+
+
+def lot_interior(lots, chm, lat):
+    """The pixels of the mapped parking lots' mask lots more than LOT_EDGE_M (ground metres) inside a lot's edge."""
+    gm = float(chm.dx) * max(0.05, float(dmath.cos(dmath.radians(min(abs(float(lat)), 85.0)))))
+    r = max(1, int(math.ceil(LOT_EDGE_M / gm)))
+    return lots & ~_dilate(~lots, r)
 
 
 def _keep_off_mask(items, mask, chm):
