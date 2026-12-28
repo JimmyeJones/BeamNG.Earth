@@ -59,4 +59,52 @@ end
 T.check(applied == 12, 'each tyre node gets one force-vector command')
 T.check(math.abs(fx) < 0.001 and math.abs(fy) < 0.001 and math.abs(fz) < 0.001,
   'the per-wheel impulse is balanced to avoid an additional net chassis translation')
+
+-- #227: snapshot the drivetrain at an edge hold and restore it on give-back, so a fast car resumes in its
+-- pre-hold gear and engine speed rather than a downshifted low gear that force-spins (and wrecks) the engine.
+-- Device-agnostic over the powertrain: an engine (combustion or electric) and, when present, a gearbox.
+local engine = {
+  name = 'mainEngine', outputAV1 = 260, outputAV2 = 260, lastOutputAV1 = 260, overRevDamage = 0.2,
+  deviceCategories = { engine = true },
+}
+local gearbox = { name = 'gearbox', gearIndex = 6, deviceCategories = { gearbox = true } }
+function gearbox:setGearIndex(index) self.gearIndex = index end
+powertrain = {
+  getDevicesByCategory = function(category)
+    if category == 'engine' then return { engine } end
+    if category == 'gearbox' then return { gearbox } end
+    return {}
+  end,
+}
+
+T.check(motion.holdDrivetrain() == true, '#227: the drivetrain (gear + engine speed) is snapshotted at the hold')
+-- while the car stands held, an automatic box downshifts and, on a naive give-back, the engine is force-spun;
+-- the engine carried 0.2 damage before the hold and the release transient drives it to 0.6
+gearbox.gearIndex, engine.outputAV1, engine.outputAV2, engine.lastOutputAV1, engine.overRevDamage = 1, 2600, 2600, 2600, 0.6
+T.check(motion.restoreDrivetrain() == true, '#227: the drivetrain is restored on give-back')
+T.check(gearbox.gearIndex == 6, '#227: the pre-hold gear (6th) is restored, not the downshifted 1st')
+T.check(engine.outputAV1 == 260 and engine.outputAV2 == 260 and engine.lastOutputAV1 == 260,
+  '#227: the pre-hold engine speed is restored (no overrev in a low gear)')
+T.check(engine.overRevDamage == 0.2,
+  '#227: overrev damage is set back to its pre-hold level (0.2 kept, the release transient to 0.6 undone)')
+T.check(motion.restoreDrivetrain() == false, '#227: a snapshot is used once (no double restore)')
+
+-- an electric car: an engine/motor device but no gearbox; restore the motor speed, treat the missing gearbox as fine
+local motor = { name = 'motor', outputAV1 = 300, deviceCategories = { engine = true } }
+powertrain = {
+  getDevicesByCategory = function(category)
+    if category == 'engine' then return { motor } end
+    return {}
+  end,
+}
+T.check(motion.holdDrivetrain() == true, '#227 electric: the motor speed is snapshotted with no gearbox')
+motor.outputAV1 = 5000
+T.check(motion.restoreDrivetrain() == true and motor.outputAV1 == 300,
+  '#227 electric: the motor speed is restored, the absent gearbox is no error')
+
+-- a vehicle with no reachable powertrain: nothing captured, give-back is a no-op (falls back to the wheel spin alone)
+powertrain = nil
+T.check(motion.holdDrivetrain() == false and motion.restoreDrivetrain() == false,
+  '#227: no powertrain is captured and restored safely as nothing')
+
 T.done('spawnMotion')
