@@ -111,7 +111,7 @@ MARK_LOOK = {"white": {"m": "line_runway_white", "tl": 6.4, "p": 2},      # mod:
 # GROUND_V: raise it when the same runway rows grade or smooth other ground (runwaygeom, airportsmooth): the far and
 # anchor items' area tag (area_tags). (No road plan reads the airport ground: the tunnels' raw ground leaves it out,
 # blockworker.ground(airports=False); #1588 unit G.)
-GROUND_V = 1
+GROUND_V = 2
 
 
 class AirportGrader:
