@@ -205,6 +205,50 @@ local function creepStep(dt)
     string.format('autodrive: rolling at idle (throttle %.3f), %s%s', tonumber(l.throttle) or 0, said, m and ', learned anew' or '')))
 end
 
+-- A held car stands still (bug 361, Chicago: a waiting car crept off an elevated road at 1-4 mph and fell). The stock
+-- stop mode brakes only while its update runs: setMode('stop') does not start it, so a hold on a car whose AI was off (not
+-- started yet, or its last stop done) braked nothing; and done, it leaves the car on the parking brake and looks no more.
+-- So a held car the stock AI is not braking is braked here: the parking brake at rest, the pedal too while it rolls.
+M.KEEP_ROLL = { 0.15, 0.05 }  -- m/s: rolling from here on, until slower than this
+M.KEEP_MS = 3                 -- m/s: faster, only once held KEEP_AFTER_S (a start whose roads come at once is not braked)
+M.KEEP_AFTER_S = 3
+M.KEEP_PARK_MS = 1            -- m/s: the parking brake only under this (faster, it would lock the wheels)
+M.KEEP_PEDAL = 0.5            -- (the stock stop's)
+-- Pure: s = { t (s held), rolling }; v the speed, along the speed forwards (< 0: backwards), arcade: the gearbox mode.
+-- Returns throttle, brake, parking brake, or nil (left alone).
+function M.keepStill(s, v, along, arcade, dt)
+  s.t = s.t + dt
+  if v >= M.KEEP_MS and s.t < M.KEEP_AFTER_S then return nil end
+  if v > M.KEEP_ROLL[1] then s.rolling = true elseif v < M.KEEP_ROLL[2] then s.rolling = false end
+  local park = v < M.KEEP_PARK_MS and 1 or 0
+  if not s.rolling then return 0, 0, 1 end
+  -- (arcade: the brake pedal drives backwards once the car stands or rolls back; there the throttle brakes)
+  if arcade and along < 0 then return M.KEEP_PEDAL, 0, park end
+  return 0, M.KEEP_PEDAL, park
+end
+local keep = nil              -- keepStill's state while held
+local stopDead = false        -- the stock stop mode was set with its update not running
+local function keepStep(dt)
+  if want ~= 'stop' then keep = nil; return end
+  if ai.mode == 'stop' and not stopDead or ai.mode == 'manual' or not (obj.getVelocity and obj.getDirectionVector) then return end
+  keep = keep or { t = 0 }
+  local vel, dir = obj:getVelocity(), obj:getDirectionVector()
+  local v = math.sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z)
+  local e = electrics and electrics.values or {}
+  local was = keep.rolling
+  local t, b, p = M.keepStill(keep, v, vel.x * dir.x + vel.y * dir.y + vel.z * dir.z, e.gearboxMode ~= 'realistic', dt)
+  if not t then return end
+  if keep.rolling and not was and not keep.said then
+    keep.said = true
+    obj:queueGameEngineLua(string.format("log('I', 'beamngEarth', %q)", string.format('autodrive: the held car rolls at '
+      .. '%.2f m/s, braked (AI %s, %s, gear %s, parking brake %s)', v, tostring(ai.mode), tostring(e.gearboxMode),
+      tostring(e.gear), tostring(e.parkingbrake))))
+  end
+  if keep.sent == t * 100 + b * 10 + p and p == (input.state and input.state.parkingbrake and input.state.parkingbrake.val or p) then return end
+  keep.sent = t * 100 + b * 10 + p
+  for k, x in pairs({ throttle = t, brake = b, parkingbrake = p }) do input.event(k, x, 'FILTER_AI', nil, nil, nil, 'ai') end
+end
+
 local function mine(mode)
   if want == nil then
     hookHand()
@@ -335,6 +379,7 @@ function M.updateGFX(dt)
     end
     if not want then return end
   end
+  keepStep(dt)
   since = since + dt
   if since < M.SAMPLE_S and not pulled then return end
   creepStep(since)
@@ -351,6 +396,7 @@ function M.updateGFX(dt)
     want = nil
     ended('mode')
   elseif want == 'stop' and ai.mode == 'manual' then
+    stopDead = false
     ai.setMode('stop')    -- ("Manual" picked while held: still held, the path comes when there is a road)
   end
 end
@@ -407,6 +453,7 @@ function M.hold()
   resetPath()
   if beamngEarth_oncomingPass then beamngEarth_oncomingPass.suspend() end
   if beamngEarth_maneuverClearance then beamngEarth_maneuverClearance.suspend() end
+  stopDead = ai.mode == 'disabled' or ai.mode == 'stop' and stopDead
   ai.setMode('stop')
   mine('stop')
 end
