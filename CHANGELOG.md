@@ -46,6 +46,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Motorway bridges whose laser heights are not in yet no longer climb steeply at their ends to clear a street or siding right beside the abutment (I-581 in Roanoke rose 4 m and fell again at 6 % at both ends, and damaged cars at 70 mph).
 - A main road keeps its slope where freeway ramps join or leave it at a shallow angle (US-11 at Natural Bridge dropped away and then ran flat for 9 m at such a point, and damaged a car at 69 mph).
 - No more bump where a bridge ends just before an exit (I-581 in Roanoke threw a car up there): the bridge's end and the few metres of road behind it now keep the road's own height instead of the slope beside the bridge.
+- Where the two directions of a motorway cross bridges side by side, the inner lanes no longer run into the guard rail between them, and the autodrive stays clear of it (I-581 in Roanoke). Where a motorway gets wider or narrower, its shoulders change width and its lanes stay as they are.
 - Two tunnels close beside each other: the outside wall of one no longer stands at the edge of the other's lane near the entrances.
 - Faster first visits in cities: planning the turn lanes at intersections takes about a quarter of the processor time it did (same roads as before).
 - Two tunnels close beside each other no longer have a piece of the one's front wall standing in the other (Airport Road at Roanoke, where cars drove into it).

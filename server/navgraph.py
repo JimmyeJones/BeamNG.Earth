@@ -727,15 +727,19 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     joint = psh if joint is None else np.asarray(joint, np.float64) + psh
             if joint is not None:
                 xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], joint)[:, :2]
-            offset = roads.driving_offset(spec)
-            if abs(offset) > 1e-6:
-                xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], offset)[:, :2]
-            names = [marks[v] for v in full]
             section_width = None
             if lanesections.profile(feats, i):
                 la, lon, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
                 section_width = roads.taper_widths(spec.width, roads.road_tapers(
                     feats, urban_fn, widths, left_hand)[i], lon, la)
+            offset = roads.driving_offset(spec)
+            shoulder = roads.taper_shoulder(spec, section_width)
+            if shoulder is not None:        # (a motorway's: its shoulders take the difference, as painted)
+                offset = roads.taper_offset(spec, section_width)
+                section_width = spec.width - w + section_width - 2. * shoulder
+            if np.any(np.abs(offset) > 1e-6):
+                xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], offset)[:, :2]
+            names = [marks[v] for v in full]
             # this road's edge attributes
             mid = 0.5
             driv = DRIVE[spec.cls][0]

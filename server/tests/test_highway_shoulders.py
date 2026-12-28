@@ -64,5 +64,55 @@ class HighwayShouldersTest(unittest.TestCase):
                 self.assertGreaterEqual(node[2], 20.)
 
 
+class TwinLanesTest(unittest.TestCase):
+    """I-581 in Roanoke (37.2769,-79.93646): three lanes 10.35 m wide widening to an 18 m deck, the other side's 12.9 m off."""
+    SP = roads.Spec(10.35, "paved", False, "motorway", True)._replace(lanes=3, dir=1)
+
+    def lines(self, sp, ws=None):
+        pts = np.c_[np.arange(5) * 10., np.zeros(5), np.zeros(5)]
+        out = roads.extras(sp, pts, -80., country='US', ws=ws, defer_dashes=True)
+        lane = [look.get('_source', p)[[0, -1], 1] for look, _w, p in out if look.get('kind') == 'lane']
+        edge = {look['side']: p[[0, -1], 1] for look, _w, p in out if look.get('kind') == 'edge'}
+        return sorted(lane, key=lambda v: v[0]), edge
+
+    def test_a_widening_goes_to_the_shoulders(self):
+        ws = np.array([10.35, 11.5, 14., 16.5, 18.])
+        for twin in (None, 12.9, -12.9):
+            sp = self.SP._replace(twin=twin)
+            lane, edge = self.lines(sp, ws)
+            deck_lane, deck_edge = self.lines(sp._replace(width=18.))
+            own_lane, own_edge = self.lines(sp)
+            for got, own, deck in zip(lane + [edge[1], edge[-1]], own_lane + [own_edge[1], own_edge[-1]],
+                                      deck_lane + [deck_edge[1], deck_edge[-1]]):
+                self.assertAlmostEqual(got[0], own[0], places=6)        # (its own at one end, the deck's at the other)
+                self.assertAlmostEqual(got[1], deck[1], places=6)
+            self.assertAlmostEqual(edge[1][1] - edge[-1][1], 12., places=6)
+
+    def test_lanes_keep_off_the_middle(self):
+        for direction in (1, -1):
+            for twin in (12.9, -12.9):
+                sp = self.SP._replace(width=18., dir=direction, twin=twin)
+                _lane, edge = self.lines(sp)
+                side = 1 if twin > 0 else -1
+                self.assertLessEqual(side * edge[side][0], 12.9 / 2 - roads.TWIN_LANE_M + 1e-6)
+                self.assertAlmostEqual(edge[1][0] - edge[-1][0], 12., places=6)
+                self.assertAlmostEqual((edge[1][0] + edge[-1][0]) / 2, roads.driving_offset(sp), places=6)
+        far = self.SP._replace(width=18.)
+        self.assertEqual(roads.driving_offset(far._replace(twin=30.)), roads.driving_offset(far))
+
+    def test_a_road_and_its_deck_have_one_distance(self):
+        def two_ways(gap):
+            return highway([[(0, 0), (400, 0)], [(400, gap), (0, gap)]])
+        sps = [self.SP._replace(width=18.), self.SP]
+        f = two_ways(12.9)
+        for sp in sps:
+            out = roads._twin_sides(f, [sp, sp])
+            self.assertAlmostEqual(abs(out[0].twin), 12.9, delta=.2)
+            self.assertAlmostEqual(abs(out[1].twin), 12.9, delta=.2)
+            self.assertGreater(out[0].twin, 0)          # (the other side on the left of each)
+            self.assertGreater(out[1].twin, 0)
+        self.assertIsNone(roads._twin_sides(two_ways(30.), sps)[0].twin)
+
+
 if __name__=='__main__':
     unittest.main()
