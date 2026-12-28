@@ -8733,6 +8733,57 @@ DECK_END_ROOM_LOOK_M = 12.0     # m of ground road the arriving grade is read ov
 DECK_END_ROOM_GRADE = 0.04      # ... at most
 
 
+# A short freeway deck the elevation data holds (its line even from abutment to abutment, both on the ground), over a
+# road the data shows no lower than the deck: the opening is not in the data, and the deck, 0 to 60 m from its ends, can
+# not climb over that road. It arched 3.3 m in 123 m to the clearance it could never reach, and I-95's ramps beside it
+# (39.24949, -76.68006, bug 348, 2026-12-28) threw a car at 78 mph; the lidar has such decks within 6 cm of the data. The
+# crossing asks nothing of the deck then. Never where the deck has the length to climb: a viaduct from touch-down to
+# touch-down looks the same in the data. BNE_DECK_HELD=off: as before.
+DECK_HELD_ON = os.environ.get("BNE_DECK_HELD", "on") != "off"
+DECK_HELD_GRADE = 0.06          # the steepest a freeway climbs to a crossing from its nearest abutment
+DECK_HELD_SAG_M, DECK_HELD_RISE_M = 1.0, 2.5    # m the data may lie under / over the straight line between a part's ends
+DECK_HELD_END_M = 1.5           # m the data and the road's ground at a free end, or a crossing under it, may differ by
+DECK_HELD_STEP_M = 2.0
+
+
+def deck_held(lines, crossings, raw_fn, ground_fn, clear):
+    """crossings [(part, arc, z[, clear])] under a freeway's chain without those its deck cannot climb over from its
+    nearest end, where the elevation data (raw_fn((n, 2)) -> heights) holds the deck itself; crossings itself where it does
+    not. Pure given the grounds."""
+    pts, raw, arcs = [], [], []
+    for ln in lines:
+        p = densify(np.asarray(ln, np.float64)[:, :2], DECK_HELD_STEP_M)
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))]
+        z = np.asarray(raw_fn(p), np.float64)
+        if not s[-1] > 0.0 or not np.isfinite(z).all():
+            return crossings
+        off = z - (z[0] + (z[-1] - z[0]) * (s / s[-1]))
+        if off.min() < -DECK_HELD_SAG_M or off.max() > DECK_HELD_RISE_M:
+            return crossings
+        pts.append(p)
+        raw.append(z)
+        arcs.append(s)
+    ends = np.array([p[k] for p in pts for k in (0, -1)])
+    ez = np.array([z[k] for z in raw for k in (0, -1)])
+    apart = dnp.hypot(*(ends[:, None] - ends[None]).transpose(2, 0, 1)) + np.eye(len(ends)) * 1e9
+    free = np.flatnonzero(apart.min(axis=1) > PIN_M)
+    if not len(free):
+        return crossings
+    g = np.asarray(ground_fn(ends[free]), np.float64)
+    if not np.isfinite(g).all() or float(np.abs(g - ez[free]).max()) > DECK_HELD_END_M:
+        return crossings
+    out = []
+    for c in crossings:
+        i, at, z = int(c[0]), float(c[1]), float(c[2])
+        here = float(dnp.interp(at, arcs[i], raw[i]))
+        q = np.array([dnp.interp(at, arcs[i], pts[i][:, k]) for k in (0, 1)])
+        room = float(dnp.hypot(*(ends[free] - q).T).min())
+        need = z + float(c[3] if len(c) > 3 and c[3] is not None else clear) - here
+        if abs(z - here) > DECK_HELD_END_M or need <= DECK_HELD_GRADE * room:
+            out.append(c)
+    return crossings if len(out) == len(crossings) else out
+
+
 def deck_end_room(lines, crossings, ground_fn, depth, speeds, pins=None):
     """crossings ([(part, arc m, height under, own clearance)]) with the clearance of those near an abutment of a fast road's
     part cut to what the deck climbs to there: the arriving road's grade going on into a vertical curve of
@@ -13359,6 +13410,17 @@ class BridgeProfiles:
                  for c, z in zip(rcr, rail_z)]
         pins = _ground_pins(lines, gl)          # (once: pure in lines and gl, which stay)
         base = self._portal_ground(self._landing_ground(lines, gl), lines)
+        raw_elev = self.__dict__.get("raw_elev")
+        if DECK_HELD_ON and raw_elev is not None and required and not rails and not water and all(
+                str(getattr(pool[k][0], "cls", "")) in FAST_DECK_CLASSES and not getattr(pool[k][0], "link", False)
+                for k in comp):
+            def raw_fn(q):
+                la, lo, _ = self.frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
+                return self.frame.geodetic_to_enu(la, lo, np.asarray(raw_elev(la, lo), np.float64))[2]
+            # (an abutment's own junction, at the deck's height, is no crossing under it: as before)
+            held = deck_held(lines, required, raw_fn, base, deck_road_clear(depth))
+            if held is not required:
+                required = held
         if DECK_END_ROOM_ON and (required or rails):
             own = [c if len(c) > 3 else (*c, RoadClear(deck_road_clear(depth))) for c in required]
             links = [None if getattr(pool[k][0], "link", False) or str(getattr(pool[k][0], "cls", "")) not in

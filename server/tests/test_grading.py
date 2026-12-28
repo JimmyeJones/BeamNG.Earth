@@ -1390,6 +1390,29 @@ class PortalWallTest(unittest.TestCase):
         np.testing.assert_array_equal(self.plans(bare, tunnel=False)["id000"].z,
                                       self.plans(bare, tunnel=False, on=False)["id000"].z)
 
+    def test_a_freeway_goes_in_level_under_a_low_hill(self):
+        # (bug 350: 4.7 m of hill at I-895's mouth in Baltimore, under the streets' limit: a hump 3 m high before it)
+        z = np.r_[100.0 - 0.03 * 2.0 * np.arange(60), 98.0, 101.0]
+        for cls in ("motorway", "trunk", "motorway_link"):
+            got = grading.portal_wall(z, True, 2.0, cls)
+            np.testing.assert_allclose(got, 100.0 - 0.06 * np.arange(62), atol=1e-6)
+            np.testing.assert_allclose(grading.portal_wall(z[::-1], False, 2.0, cls), got[::-1])
+        np.testing.assert_array_equal(grading.portal_wall(z, True, 2.0, "primary"), z)      # a street's: as it was
+        with unittest.mock.patch.object(grading, "PORTAL_WALL_FAST_ON", False):
+            np.testing.assert_array_equal(grading.portal_wall(z, True, 2.0, "motorway"), z)
+        even = 100.0 - 0.06 * np.arange(62)              # no hill at the mouth: nothing to lower
+        np.testing.assert_array_equal(grading.portal_wall(even, True, 2.0, "motorway"), even)
+
+    def test_the_hump_before_a_freeways_mouth_is_gone(self):
+        def last(cls, on):
+            f = features([[(-150, 0), (0, 0)], [(0, 0), (300, 0)]], [cls] * 2, flags=[(1, "is_tunnel")])
+            with unittest.mock.patch.object(grading, "PORTAL_WALL_FAST_ON", on):
+                g = grading.Grader(FRAME, FakeMD(f), self.ground(wall=4.0, climb=-0.02))
+                return {fid: p for fid, p in g._cell_plans(mapcells.cell_of(LAT, LON))}["id000"]
+        was, now = last("motorway", False), last("motorway", True)
+        self.assertGreater(float(np.diff(was.z).max()), 0.05, "before: the road climbed to the hill's edge")
+        self.assertLess(float(np.diff(now.z).max()), 0.005, "it falls evenly into the tunnel")
+
     def test_portal_wall_on_its_own(self):
         z = np.r_[np.full(20, 50.0), 55.0, 60.0]         # 2 m steps, a 10 m wall in the last 2 m
         got = grading.portal_wall(z, True, 2.0)

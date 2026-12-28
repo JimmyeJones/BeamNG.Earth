@@ -6557,6 +6557,7 @@ class Server:
             if kind == "bridges":
                 def setup(p):
                     p.wet = self.sea.depth if self.sea is not None else None    # (decks clear the water)
+                    p.raw_elev = getattr(getattr(self, "plan_store", None), "elev", None)   # (roads.deck_held)
                     p.infra_fn = lambda key: self.mapdata.cell(
                         key, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
                     p.water_fn = lambda key: self.mapdata.cell(

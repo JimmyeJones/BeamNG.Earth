@@ -503,6 +503,23 @@ APPROACH_MARGIN_M = 0.3     # m over the clearance (the deck profile's smoothing
 # decks beside I-95 raised 7-10 m over the ground as it was before, so they stood 15 m over the Beltway and their fill
 # lay over I-95's own lanes, 5-15 m off (bug 302, 2026-12-28).
 LIFT_DUG_ON = os.environ.get("BNE_LIFT_DUG", "on") != "off"
+# A motorway's or trunk's road, or their link's, goes on down from its deck's end, where the lidar measured that end over
+# it, at the deck's own grade until it meets the ground (deck_descent), through a fork too. The map ends the bridge
+# before the road is down: I-279's ramp in Pittsburgh (40.44015, -80.00870) comes down its deck at 5.5 % to 5.5 m over the
+# ground the next piece is read on, a line that meets the ground 100 m on; that piece, 47 m long, could not rise before
+# its fork, and the deck's last 50 m were pulled down onto it, 15 % at 60 mph (bug 348, 2026-12-28).
+FAST_MEASURED_ON = os.environ.get("BNE_FAST_MEASURED", "on") != "off"
+DESCENT_FALL_M = 40.0       # m of the deck's end its grade is read over ...
+DESCENT_FALL_MIN_M = 20.0   # ... at least (a shorter deck says none: the approach ramp as before)
+DESCENT_GRADE = 0.05        # the grade a flatter deck's road eases to ...
+DESCENT_BEND = 0.0006       # ... changing this much a metre (2.7 m/s2 at 150 mph)
+DESCENT_MAX_GRADE = 0.07    # a steeper deck's reading is taken as this
+DESCENT_MEET_M = 1.0        # m over and under the ground the line is rounded onto it
+DESCENT_LOOK_M = 160.0      # m of the deck from its end that must be one line, or its end's height raises no freeway ...
+DESCENT_BREAK_M = 1.5       # ... this far off what its grades either side of a gap or a step say (deck_line_breaks): I-95's
+                            # ramp in Baltimore (39.26747, -76.55972) read 15 m over its first 36 m, the structure over it,
+                            # and 9.8 m rising from 88 m on: its road, at 4 m, was raised 10 m to the other's height
+DESCENT_COS = 0.7           # a road leaving a fork goes on from its approach within this direction
 JUNCTION_RAISE_ON = os.environ.get("BNE_JUNCTION_RAISE", "on") != "off"   # an approach's junction rises with it
 JUNCTION_ZONE_M = 40.0      # m from an approach's junction a road's end makes it one of the junction's arms
 JR_CAPS = os.environ.get("BNE_JR_CAPS", "on") != "off"      # (its parts apart, for A/B: the junction's arms out of the caps,
@@ -543,6 +560,7 @@ JUNCTION_UNDER_CLASSES = {"motorway", "trunk"}     # ... over a road of these cl
 JUNCTION_MIN_LIFT = 3.0     # m: an inferred abutment lift this big (or more) raises its junction with it ...
 JUNCTION_STUB_M = 60.0      # an approach this short (abutment to junction) carries its ramp on through the junction
 APPROACH_SKIP = ("motorway", "trunk")   # never raised (their links are: _never_raised); the roads over them rise
+DESCENT_CLASSES = frozenset(c + e for c in APPROACH_SKIP for e in ("", "_link"))     # (a cell's names: FAST_MEASURED_ON)
 # A freeway's deck ending at a tunnel's portal keeps its end where the bore has it: another road meeting it there is not
 # raised by the clearance rules' inferred lift (_lift_approaches; measured, solved and water lifts still apply). A
 # one-lane service road joining the Fort Pitt Bridge's lower deck at its portal was raised 4.5 m, and its grading stood a
@@ -1395,17 +1413,28 @@ def field_heights(frame, elev, xy, r, sigma):
 PORTAL_WALL_ON = True      # a road's raw ground climbing a wall at a tunnel's mouth is not its road (portal_wall):
 PORTAL_WALL_M = 4.0         # a rise within this far of the portal (along the part) ...
 PORTAL_WALL_MIN_M = 5.0     # ... of this much or more over the ground's line beyond it (a structure's) ...
+# ... a freeway's (DESCENT_CLASSES) from this much on: it goes in level, and a hill 1.8 to 4.7 m over it at the mouth,
+# under that limit, was smoothed into its last 40 m: a hump 3 m high, a car in the air at 86 mph (bug 350, Baltimore's
+# I-895, 39.26421, -76.58992). Streets keep the limit: Porte Maillot's got steps from a lower one.
+# BNE_PORTAL_FAST=off: one limit for all.
+PORTAL_WALL_FAST_ON = os.environ.get("BNE_PORTAL_FAST", "on") != "off"
+PORTAL_WALL_FAST_M = 1.0
 PORTAL_WALL_BASE_M = 20.0   # ... that line fitted to this much of the road's ground from there on ...
 PORTAL_WALL_FIT_M = 0.5     # ... every sample of it within this of the line ...
 PORTAL_WALL_TREND = 0.15    # ... and the line's grade no steeper than this (a road's): the ground a road lies on
 
 
-def portal_wall(z, at_end, step):
+def portal_wall_min(cls):
+    """The least height (m) of a wall at a tunnel's mouth for a road of class cls (portal_wall, subsea._wall_at)."""
+    return PORTAL_WALL_FAST_M if PORTAL_WALL_FAST_ON and cls in DESCENT_CLASSES else PORTAL_WALL_MIN_M
+
+
+def portal_wall(z, at_end, step, cls=None):
     """A part's profile samples z (each step m apart) with the wall at one end lowered: at_end, its last sample is a
     tunnel's portal, else its first. Raw elevation at a mouth is the hill over the tube, its portal structure or a
     retaining wall: the road's own samples there stood on it, and the end held at its height raised the whole approach
     (a street's carriageway ramped 10 m up over its ground to the wall's top at Stuttgart's Heslach tunnel, the tube's
-    floor then climbing a 32 % stub to it). The wall: the portal's sample PORTAL_WALL_MIN_M or more over the line of
+    floor then climbing a 32 % stub to it). The wall: the portal's sample portal_wall_min(cls) or more over the line of
     the ground beyond PORTAL_WALL_M (PORTAL_WALL_BASE_M of it, even within PORTAL_WALL_FIT_M, no steeper than
     PORTAL_WALL_TREND): the samples nearer the portal are held no higher than that line carried on, the road graded
     through the wall from the ground before it. Otherwise z as it is (a road climbing into the hill, a mountainside's
@@ -1423,7 +1452,7 @@ def portal_wall(z, at_end, step):
     sl = float(((db - dm) * (zb - zm)).sum()) / var
     ref = zm + sl * (d - dm)
     if (abs(sl) > PORTAL_WALL_TREND or float(np.abs(zb - ref[base]).max()) > PORTAL_WALL_FIT_M
-            or q[0] - ref[0] < PORTAL_WALL_MIN_M):
+            or q[0] - ref[0] < portal_wall_min(cls)):
         return z
     q = q.copy()
     q[near] = np.minimum(q[near], ref[near])
@@ -1582,7 +1611,7 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             for at_end, n_ext in ((False, nb), (True, na)):
                 onto_deck = abut is not None and ABUT_FILL_ON and bool(abut[j][int(at_end)])
                 if portals[j][int(at_end)] and not n_ext and not onto_deck:
-                    zx = portal_wall(zx, at_end, step)
+                    zx = portal_wall(zx, at_end, step, spec.cls)
         ab = (False, False)
         if abut is not None and ABUT_FILL_ON:
             ab = (bool(abut[j][0]), bool(abut[j][1]))
@@ -5422,11 +5451,16 @@ class _Planner:
                     held.add(i)
                 elif JUNCTION_RAISE_ON and self._jr_at(e):
                     freeway_approach.add(i)     # (an overpass over a freeway: its ramp smoothed, ramp_envelope)
-                if not got[3] and not (len(got) > 5 and got[5]) and (_never_raised(specs[i]) or (
+                known = self._measured_end(e) if FAST_MEASURED_ON else False        # (a measured end, for a freeway too)
+                if not got[3] and not (len(got) > 5 and got[5]) and not known and (_never_raised(specs[i]) or (
                         len(main) and float(dnp.hypot(main[:, 0] - e[0], main[:, 1] - e[1]).min()) <= APPROACH_TOUCH_M)):
                     continue
                 lift, others = got[0], got[1]
                 zp = float(np.asarray(p.z, np.float64)[-1 if at_end else 0])
+                # (a freeway's line from its deck, first: a short piece may end at the deck's height and still lie 3 m
+                # low 15 m on, I-75/85 in Atlanta, 33.73713, -84.39185, a car landing there at 6 m/s: bug 355)
+                fall = self._descent_of(e) if known and specs[i].cls in APPROACH_SKIP else None
+                a = self._descent_add(p, at_end, float(got[4]), fall[0], 0.0, others) if fall is not None else None
                 if len(got) > 6 and got[5]:
                     # (crossings.ON: up to the solved end's height from the plan's own there)
                     lift = min(float(got[6]) - zp, APPROACH_MAX_LIFT)
@@ -5437,7 +5471,7 @@ class _Planner:
                     # point, which may lie down the cut the deck spans: Charles Street's approach over I-83 rose 2.2 m
                     # over its plan to a deck end measured at the street's height, 2026-10-29)
                     lift = min(float(got[4]) - zp, APPROACH_MAX_LIFT)
-                    if lift < APPROACH_MIN_LIFT:
+                    if lift < APPROACH_MIN_LIFT and a is None:
                         continue
                 else:
                     if PORTAL_END_HELD and not got[3] and self._freeway_portal(e):
@@ -5457,10 +5491,11 @@ class _Planner:
                 solved = len(got) > 6 and bool(got[5])
                 # (a motorway's or trunk's ramp at XS_FIXED_GRADE: a hump at 5 % on a freeway, Perth's Mitchell
                 # Freeway rising 3-4 m to each of its street bridges, the user 2026-11-01)
-                a = approach_add(p.xy, at_end, lift, p.half, others,
-                                 MEASURED_SIDE_RUN if measured or solved else SLOPE_RUN,
-                                 XS_FIXED_GRADE if solved and _never_raised(specs[i]) else None,
-                                 fill_z=p.z if APPROACH_FILL else None)
+                if a is None:
+                    a = approach_add(p.xy, at_end, lift, p.half, others,
+                                     MEASURED_SIDE_RUN if measured or solved else SLOPE_RUN,
+                                     XS_FIXED_GRADE if (solved or measured) and _never_raised(specs[i]) else None,
+                                     fill_z=p.z if APPROACH_FILL else None)
                 if not measured and not solved and not got[3]:
                     a = self._overhead_add(p.xy, p.z, a, np.asarray(e, np.float64)[:2])
                 _la, _lo, _ = self.frame.enu_to_geodetic(np.array([e[0]]), np.array([e[1]]), 0.0)
@@ -5476,6 +5511,8 @@ class _Planner:
                 np_.steep = getattr(p, "steep", False)
                 set_widen(np_, getattr(p, "widen", None))
                 plans[i] = (fid, np_)
+        if FAST_MEASURED_ON:
+            self._carry_descents(plans, specs, touch, held)
         before = [np.asarray(p.z, np.float64).copy() for _f, p in plans]
         if JUNCTION_RAISE_ON and JR_RAISE:
             self._raise_junctions(plans, specs, touch)
@@ -5491,6 +5528,131 @@ class _Planner:
                 ramp_envelope(plans, specs, changed, held, floor)
                 with self.lock:
                     self.__dict__.setdefault("_ramp_ctx", {})[str(key)] = (changed, held, floor)
+
+    def _descent_of(self, b):
+        """(the grade a measured fast deck comes down to its end b at, [(the far end of an approach there, its length m)]
+        whose road goes on past a fork) or None: _end_lift_raw noted it. A function of the map round the point."""
+        self._end_lift(np.asarray(b, np.float64))
+        with self.lock:
+            return self.__dict__.get("_descents", {}).get((round(float(b[0]) * 2), round(float(b[1]) * 2))) or None
+
+    def _measured_end(self, b):
+        """Is b the end of a deck the lidar measured, its road raised to it (_end_lift), and that end its own
+        (_note_descent)?"""
+        got = self._end_lift(np.asarray(b, np.float64))
+        if got is None or len(got) <= 4 or got[4] is None:
+            return False
+        with self.lock:
+            return self.__dict__.get("_descents", {}).get((round(float(b[0]) * 2), round(float(b[1]) * 2))) is not False
+
+    def _descent_add(self, p, at_end, top, fall, arc, others):
+        """m to add to plan p's vertices for the line coming down from a deck's end (height top, grade fall), arc m past
+        that end at p's own (deck_descent), clear of the roads others beside it as an approach ramp is; None: no line."""
+        xy = np.asarray(p.xy, np.float64)[:, :2]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        s = s[-1] - s if at_end else s
+        z = np.asarray(p.z, np.float64)
+        add = deck_descent(s[::-1] + arc, z[::-1], top, fall)[::-1] if at_end else deck_descent(s + arc, z, top, fall)
+        most = float(add.max())
+        if most < APPROACH_MIN_LIFT:
+            return None
+        # (the caps of an approach's fill alone: a ramp so long that it stays at its height)
+        cap = approach_add(xy, at_end, most, p.half, others, MEASURED_SIDE_RUN, 1e-6)
+        return None if cap is None else np.minimum(add, cap)
+
+    def _carry_descents(self, plans, specs, touch, held):
+        """The roads going on from a fork that an approach coming down from a measured fast deck runs into (_descent_of),
+        raised, in place, to that same line further on; their plans' indices into held. The line is a height, the same
+        for every arm and in every cell."""
+        ask = [(i, at_end) for i, (_f, p) in enumerate(plans)
+               if specs[i] is not None and specs[i].cls in APPROACH_SKIP and len(p.xy) >= 2
+               for at_end in (False, True) if not touch[i, int(at_end)]]    # (its other end may lead onto a bridge)
+        if not ask:
+            return
+        r = JUNCTION_STUB_M + JUNCTION_ZONE_M
+        try:
+            cands = self._ends_near([plans[i][1].xy[-1 if at_end else 0] for i, at_end in ask], r, APPROACH_TOUCH_M, r)
+        except Exception as ex:     # no line further on rather than no grading
+            _caught(ex)
+            log.debug("grading: descents past a fork: %s: %s", type(ex).__name__, ex)
+            return
+        for (i, at_end), cs in zip(ask, cands):
+            fid, p = plans[i]
+            e = np.asarray(p.xy[-1 if at_end else 0], np.float64)[:2]
+            best = None
+            for b in cs if cs is not None else ():
+                fall, got = self._descent_of(b), self._end_lift(b)
+                if fall is None or got is None:
+                    continue
+                for far, arc in fall[1]:
+                    if dnp.hypot(*(far - e)) <= APPROACH_TOUCH_M and (best is None or float(got[4]) > best[0]):
+                        best = float(got[4]), fall[0], arc
+            if best is None:
+                continue
+            # (a road beside it raised to a measured deck of its own stands on its own walls: the next ramp's carriageway,
+            # 0.1 m short of the room for both, took the whole raise off at the fork, a 2 m dip)
+            beside = [o for o in self._roads_beside(p.xy, e, APPROACH_MAX_LIFT)
+                      if not any(self._measured_end(np.asarray(o[0], np.float64)[j, :2]) for j in (0, -1))]
+            a = self._descent_add(p, at_end, *best, beside)
+            if a is None:
+                continue
+            np_ = Plan(p.xy, p.z + a, p.half, p.abut, p.cut, p.road_half)
+            np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
+            np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
+            np_.steep = getattr(p, "steep", False)
+            set_widen(np_, getattr(p, "widen", None))
+            plans[i] = (fid, np_)
+            held.add(i)
+
+    def _note_descent(self, bridge, xy, approaches, others, cls_of):
+        """_descent_of's answer for the measured fast deck bridge ending at xy, kept; -> others without the roads that go
+        on from a fork at an approach's far end (they rise with it). A road merging there keeps its height, so nothing
+        goes on past it: only where every fast road ending there leaves it. A deck whose measured line breaks near xy
+        (deck_line_breaks) is kept as False: that end's height may be another structure's."""
+        import roadz
+        b = roadsmod.densify(np.asarray(bridge, np.float64)[:, :2], roadsmod.DECK_STEP)     # (often mapped as two points)
+        z = roadz.PROVIDER.observed(self.frame, b, OBS_HALF_M, 1)
+        if z is None:
+            return others
+        z = np.asarray(z, np.float64)
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(b, axis=0).T))]
+        d = s[-1] - s if dnp.hypot(*(b[-1] - xy)) < dnp.hypot(*(b[0] - xy)) else s
+        near = np.isfinite(z) & (d <= DESCENT_LOOK_M)
+        if deck_line_breaks(d[near], z[near]):
+            log.debug("grading: measured deck end at %s: its line breaks near it, no freeway raised to it", xy)
+            with self.lock:
+                self.__dict__.setdefault("_descents", {})[round(float(xy[0]) * 2), round(float(xy[1]) * 2)] = False
+            return others
+        at = np.flatnonzero(np.isfinite(z) & (d <= DESCENT_FALL_M + OBS_END_M))
+        if not len(at) or float(d[at].max() - d[at].min()) < DESCENT_FALL_MIN_M:
+            return others
+        lo, hi = at[int(np.argmin(d[at]))], at[int(np.argmin(np.abs(d[at] - d[at].min() - DESCENT_FALL_M)))]
+        if float(d[hi] - d[lo]) < DESCENT_FALL_MIN_M:
+            return others
+        fall = float((z[hi] - z[lo]) / (d[hi] - d[lo]))
+        on, gone = [], set()
+        for line, _half in approaches:
+            ln = np.asarray(line, np.float64)[:, :2]
+            ln = ln if dnp.hypot(*(ln[0] - xy)) <= dnp.hypot(*(ln[-1] - xy)) else ln[::-1]
+            arc = float(dnp.hypot(*np.diff(ln, axis=0).T).sum())
+            if len(ln) < 2 or arc > JUNCTION_STUB_M:
+                continue
+            u = _heading(ln[::-1])
+            arms = []
+            for line_o, _h in others:
+                if cls_of.get(id(line_o)) not in DESCENT_CLASSES:
+                    continue
+                o = np.asarray(line_o, np.float64)[:, :2]
+                for q in (o, o[::-1]):
+                    if dnp.hypot(*(q[0] - ln[-1])) <= APPROACH_TOUCH_M:
+                        v = _heading(q)
+                        arms.append((id(line_o), -float(u[0] * v[0] + u[1] * v[1])))
+            if arms and min(c for _i, c in arms) >= DESCENT_COS:
+                on.append((ln[-1].copy(), arc))
+                gone |= {k for k, _c in arms}
+        with self.lock:
+            self.__dict__.setdefault("_descents", {})[round(float(xy[0]) * 2), round(float(xy[1]) * 2)] = (fall, on)
+        return [o for o in others if id(o[0]) not in gone]
 
     def _raise_junctions(self, plans, specs, touch):
         """The roads leaving a junction that a short approach (JUNCTION_STUB_M) runs into from a raised abutment, raised
@@ -9071,6 +9233,11 @@ class _Planner:
             seen = None
         if seen is not None:            # (a measured deck: its own end, not what the clearance rules would need)
             seen, target = seen
+            if FAST_MEASURED_ON and seen >= APPROACH_MIN_LIFT and str(
+                    (hc.get("bridge_cls") or [None] * len(hc["bridges"]))[hc["end_of"][int(hit[0])]]) in DESCENT_CLASSES:
+                others_all = self._note_descent(bridge, xy, approaches, others_all, {
+                    id(line): cls + "_link" if lk else cls for c in cs
+                    for (line, _h, cls), lk in zip(c["ground"], c.get("ground_link") or [False] * len(c["ground"]))})
             return None if seen < APPROACH_MIN_LIFT else (min(seen, APPROACH_MAX_LIFT), others_all, approaches, False,
                                                           target)
         if sol is not None:             # (crossings.ON: the bridge and the roads under it solved together)
@@ -12438,6 +12605,52 @@ def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, f
                                  float(grade or 0.0), float(APPROACH_MIN_LIFT), float(APPROACH_GRADE),
                                  float(APPROACH_MIN_RUN), float(APPROACH_MAX_RUN), float(APPROACH_GAP_M),
                                  float(APPROACH_CAP_GRADE), fz)
+
+
+def _heading(line, reach=12.0):
+    """The unit direction line (k, 2) leaves its first point in, over its first reach m. Pure."""
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+    k = min(int(np.searchsorted(s, reach)), len(line) - 1)
+    d = line[k] - line[0]
+    return d / max(float(dnp.hypot(d[0], d[1])), 1e-9)
+
+
+def deck_line_breaks(d, z):
+    """Do the heights z a deck was measured at, d m from its end, not make one line? Over each pair of neighbours (a gap,
+    too) the change must lie between what the grades before and after it (over 20 m, 8 at least) make of it, within
+    DESCENT_BREAK_M. Pure."""
+    d, z = np.asarray(d, np.float64), np.asarray(z, np.float64)
+    o = np.argsort(d, kind="stable")
+    d, z = d[o], z[o]
+    for i in range(len(d) - 1):
+        grades = []
+        for side in (np.flatnonzero(d[i] - d[:i + 1] <= 20.0), i + 1 + np.flatnonzero(d[i + 1:] - d[i + 1] <= 20.0)):
+            run = float(d[side[-1]] - d[side[0]])
+            if run >= 8.0:
+                grades.append(float(z[side[-1]] - z[side[0]]) / run)
+        gap = float(d[i + 1] - d[i])
+        lo, hi = (min(grades) * gap, max(grades) * gap) if grades else (0.0, 0.0)
+        if not lo - DESCENT_BREAK_M <= float(z[i + 1] - z[i]) <= hi + DESCENT_BREAK_M:
+            return True
+    return False
+
+
+def deck_descent(s, z, top, fall):
+    """m to add to a road's heights z at arcs s (m past a deck's end, rising) for it to go on down from the deck's height
+    there, top, at the deck's own grade fall (0 to DESCENT_MAX_GRADE; a flatter one easing to DESCENT_GRADE,
+    DESCENT_BEND a metre) until it meets the ground, rounded onto it over DESCENT_MEET_M; nothing past that point (a
+    valley further on is not filled), out by APPROACH_MAX_RUN. Pure."""
+    s, z = np.asarray(s, np.float64), np.asarray(z, np.float64)
+    g = min(max(float(fall), 0.0), DESCENT_MAX_GRADE)
+    ease = max(0.0, (DESCENT_GRADE - g) / DESCENT_BEND)         # (m the grade changes over)
+    t = np.minimum(s, ease)
+    d = top - g * s - 0.5 * DESCENT_BEND * t * t - DESCENT_BEND * ease * (s - t) - z
+    w = DESCENT_MEET_M if s[0] > 0.0 else min(DESCENT_MEET_M, max(float(d[0]), 1e-6))     # (exact at the deck's end)
+    add = np.where(d >= w, d, np.where(d <= -w, 0.0, (d + w) * (d + w) / (4.0 * w)))
+    under = np.flatnonzero(d <= -w)
+    if len(under):
+        add[under[0]:] = 0.0
+    return np.minimum(add, APPROACH_CAP_GRADE * np.maximum(0.0, APPROACH_MAX_RUN - s))
 
 
 def overhead_cap(s, z, add, over):
