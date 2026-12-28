@@ -323,7 +323,7 @@ def fault(lidar=False, here=False):
             if site is not None and b.sites is not None:
                 b.sites[site] = b.sites.get(site, 0) + 1
     if jobtrace.ON and st:          # (BNGE_JOBTRACE, tq457: its caller's file:line in each scope's sites, plan_end)
-        jobtrace.fault_sites(st, (Build, _Task))
+        jobtrace.fault_sites(st, (Build, _Task), 1, "lidar" if lidar else "ordinary")
     if orphan:
         if SITES:
             k = (threading.current_thread().name.split("_")[0], _site())

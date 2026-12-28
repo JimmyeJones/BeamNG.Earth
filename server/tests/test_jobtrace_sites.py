@@ -271,6 +271,28 @@ class FaultSiteTest(Traced):
         self.assertNotIn("sites_rest", rec)
         self.assertFalse(rec["whole"])
 
+    def test_plan_record_names_the_first_fault_and_why(self):
+        """Bug 360: the read a plan was short of, not only the lines that passed it on thousands of times."""
+        here = Path(__file__).name
+        with mock.patch.dict(jobtrace._why, clear=True):
+            for _ in range(2):
+                tok = jobtrace.plan_begin(KEY)
+                b = revisit.begin()
+                try:
+                    raise OSError("gone")
+                except OSError:
+                    revisit.fault(here=True)
+                    first = sys._getframe().f_lineno - 1
+                revisit.fault(lidar=True)
+                revisit.carry(50)
+                line_carry = sys._getframe().f_lineno - 1
+                revisit.end(b)
+                jobtrace.plan_end(tok, KEY, True, b, [])
+        want = [[f"{here}:{first}", "ordinary (OSError)"], [f"{here}:{first + 2}", "lidar"],
+                [f"{here}:{line_carry}", "passed on"]]
+        self.assertEqual([r["first"] for r in self.ef.of("plan")], [want, want])
+        self.assertEqual([[r["site"], r["why"]] for r in self.ef.of("fault")], want, "once a site in a process")
+
     def test_every_fault_of_a_plan_has_a_site(self):
         """Faults reaching a build by carry, a taken record (no sites: its taker's line), an expiry outside a scope
         and a pool task with no scope of the build's: its sites sum to n + lidar, each named; past SITES_TOP the plan

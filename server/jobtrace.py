@@ -423,7 +423,8 @@ def plan_end(tok, key, mine, b, got):
     A plan_begin token adds: pcpu (the process's CPU s while the window was open, every thread's), ntid (the OS thread
     id, the "cpu" samples' name for it) and, with /proc, rq (s this thread was runnable but waiting for a CPU).
     tq457: sites, the places its faults were said ([file:line, n], the most first, at most SITES_TOP: fault_sites),
-    when it had any; sites_rest, the faults at the sites past SITES_TOP (only when there are any)."""
+    when it had any; sites_rest, the faults at the sites past SITES_TOP (only when there are any); first, the first
+    SITES_FIRST sites said, each with why (_why_of; "taken": with a result made elsewhere)."""
     try:
         whole = b.n == 0 and b.lidar == 0
         short = ""
@@ -440,6 +441,7 @@ def plan_end(tok, key, mine, b, got):
                 more["sites"] = [[k, v] for k, v in top[:SITES_TOP]]
                 if len(top) > SITES_TOP:        # (every fault accounted: those at the sites left out, summed)
                     more["sites_rest"] = sum(v for _, v in top[SITES_TOP:])
+                more["first"] = [[k, _why.get(k, "taken")] for k in list(d)[:SITES_FIRST]]     # (d: in their order)
         except Exception:
             pass
         if len(tok) > 5:
@@ -1472,7 +1474,33 @@ def _site_add(b, site, n):
     d[k] = d.get(k, 0) + n
 
 
-def fault_sites(st, cls, n=1):
+SITES_FIRST = 5                 # ... and the first ones said, each with why (_why_of)
+WHY_MAX = 256                   # sites whose why is kept
+_why = {}                       # site -> why it was first said in this process
+
+
+def _why_of(site, why):
+    """The first fault at site in this process: a "fault" record (site, why: ordinary / lidar / passed on, the exception
+    being handled then, the files and lines that led there) and kept for the plan records' first sites. The most
+    frequent sites only pass on what an earlier read was short of (roads' chains 3972 times): this names that read
+    (bug 360)."""
+    if site in _why or len(_why) >= WHY_MAX:
+        return
+    _why[site] = why
+    e = sys.exc_info()[1]
+    if e is not None:
+        why += f" ({type(e).__name__})"
+    f, at = sys._getframe(3), []
+    while f is not None and len(at) < 6:
+        name = os.path.basename(f.f_code.co_filename)
+        if name not in _SITE_SKIP:
+            at.append(f"{name}:{f.f_lineno}")
+        f = f.f_back
+    _why[site] = why
+    _out("fault", {"site": site, "why": why, "path": at[1:], "job": getattr(_owner, "job", None)})
+
+
+def fault_sites(st, cls, n=1, why="passed on"):
     """(revisit.fault and revisit.carry, the trace on, past their counting) the place that said them (its caller's
     file:line, revisit.py's own frames passed over: _site_of) counted n times in each scope of st that is one of cls
     (revisit.Build and its pool tasks' revisit._Task: their slot jt), as their n / lidar counts grow. Never raises;
@@ -1482,6 +1510,7 @@ def fault_sites(st, cls, n=1):
         for b in st:
             if type(b) in cls:
                 _site_add(b, site, n)
+        _why_of(site, why)
     except Exception:
         pass
 
