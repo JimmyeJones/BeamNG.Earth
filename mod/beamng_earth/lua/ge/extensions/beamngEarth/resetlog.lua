@@ -7,8 +7,9 @@ local M = {}
 
 M.ASKED_S = 10          -- s a recover action may be held before the reset comes
 M.GAP_S = 10            -- s between two lines while resets go on: the ones between are counted
+M.TRACE_GAP_S = 10      -- s between call-stack lines for by-code resets (bug 306; they can come ~2/s)
 
-function M.new() return { askedAt = -math.huge, asks = 0, lineAt = -math.huge, n = 0, byPlayer = 0 } end
+function M.new() return { askedAt = -math.huge, asks = 0, lineAt = -math.huge, n = 0, byPlayer = 0, traceAt = -math.huge } end
 
 -- The game's reset or recover action was used.
 function M.asked(s, t) s.askedAt = t; s.asks = s.asks + 1 end
@@ -17,6 +18,17 @@ function M.asked(s, t) s.askedAt = t; s.asks = s.asks + 1 end
 function M.reset(s, t)
   s.n = s.n + 1
   if t - s.askedAt <= M.ASKED_S then s.byPlayer = s.byPlayer + 1 end
+end
+
+-- True when the reset just recorded (M.reset) came from code (no reset/recover action within ASKED_S)
+-- and no call stack has been logged within TRACE_GAP_S: core logs debug.traceback() then, to find what
+-- in the mod, the game or BeamMP is resetting the car (bug 306; the count line says only how many). The
+-- throttle keeps a ~2/s burst (the Hampton tunnel) to one stack every TRACE_GAP_S. Call after M.reset.
+function M.tracesByCode(s, t)
+  if t - s.askedAt <= M.ASKED_S then return false end        -- a reset/recover action was held: not by code
+  if t - s.traceAt < M.TRACE_GAP_S then return false end
+  s.traceAt = t
+  return true
 end
 
 -- The log's text when one is due, or nil. where: the place as text.

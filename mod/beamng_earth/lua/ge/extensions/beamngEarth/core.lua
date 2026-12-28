@@ -5257,7 +5257,15 @@ M.onVehicleDestroyed = function(id) M._psum.mod.note('despawn'); gps.onVehicleGo
 M.onVehicleActiveChanged = function(_, active) M._psum.mod.note(active and 'spawn' or 'despawn') end
 M.trackVehReset = function() if st.inOurLevel then M._resetlog.asked(M._resets, st.clock) end end
 M.onVehicleResetted = function(id)
-  if st.inOurLevel and id == M._vehId(require('beamngEarth/simhold').ownVehicle()) then M._resetlog.reset(M._resets, st.clock) end
+  if st.inOurLevel and id == M._vehId(require('beamngEarth/simhold').ownVehicle()) then
+    M._resetlog.reset(M._resets, st.clock)
+    -- bug 306: a reset with no reset/recover action behind it came from code, and the count line does not
+    -- say from where. Log the Lua call stack (throttled) so the originating frame shows when the reset is
+    -- driven synchronously from Lua (our placements, BeamMP, the game's career/recovery). Diagnostic only.
+    if M._resetlog.tracesByCode(M._resets, st.clock) then
+      log('I', 'beamngEarth', 'own car reset by code (no reset/recover action) - call stack:\n' .. debug.traceback('', 2))
+    end
+  end
 end
 M.onClientEndMission = onClientEndMission
 M.onExit = function() notePlayerPos(true); if st.inOurLevel then pcall(trees.saveShapes, true) end end           -- the game closing (a crash or a kill: the last periodic one)
