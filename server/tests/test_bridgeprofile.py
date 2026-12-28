@@ -354,6 +354,36 @@ class CausewayTest(unittest.TestCase):
         for _k, sc, floor, cc in bp._water([short]):
             self.assertAlmostEqual(floor, -10.0, delta=1e-9, msg="a short bridge's clearance as before: over the bed")
 
+    def test_a_ship_channel_in_wide_water_is_one_crest(self):
+        # the NASA Causeway at Titusville (NBI: 19.8 m over a 54.9 m span): 22 m was asked over all 865 m of the water,
+        # and the deck crested at 24 m on both sides of a level middle; a car at 60 mph left the road twice (bug 224)
+        import geodesy
+        frame = geodesy.EnuFrame(28.52714, -80.76425)
+        length = 915.0
+        s = np.linspace(0.0, length, 230)
+        line = np.c_[s, np.zeros(len(s))]
+        bp = roads.BridgeProfiles(frame, lambda key: None, lambda la, lo: np.zeros(np.shape(la)))
+
+        def ground(xy):
+            return np.interp(np.asarray(xy)[:, 0], [0, 25, 40, 440, length - 40, length - 25, length],
+                             [3.2, 0.5, -2.5, -4.0, -2.5, 0.5, 3.6])
+
+        def wet(la, lo):
+            x = np.asarray(frame.geodetic_to_enu(la, lo, 0.0)[0])
+            return np.where((x > 25.0) & (x < length - 25.0), 2.5, 0.0)
+        bp._ground, bp.wet = ground, wet
+        req = bp._water([line], 19.8, None, 54.9)
+        top = [f + c for _k, a, f, c in req if abs(a - 440.0) < 27.0]
+        self.assertTrue(top)
+        self.assertGreater(min(top), 21.5, "the ships' clearance over the channel")
+        self.assertLess(max(f + c for _k, a, f, c in req if a < 60.0), 8.0, "not at the shore")
+        z = roads.deck_profile([line], ground, req, clear=6.0, levels=[1], widths=[12.0])[0]
+        self.assertGreater(float(z[np.abs(s - 440.0) < 20.0].min()), 21.0)
+        self.assertLess(float(z.max()), 22.8)
+        crest = int(np.argmax(z))
+        self.assertLess(float(np.max(np.maximum.accumulate(z[:crest + 1]) - z[:crest + 1])), 0.1, "one climb")
+        self.assertLess(float(np.max(z[crest:] - np.minimum.accumulate(z[crest:]))), 0.1, "one descent")
+
 
 class OffWaterTest(unittest.TestCase):
     """A measured deck over water at the water's surface is the water (BridgeProfiles._off_water): a lake bridge whose

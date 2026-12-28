@@ -8985,7 +8985,13 @@ class _Planner:
                 most = bridgetypes.no_channel(self.frame, lines) if nav <= 0 else None      # (as the deck's own: _solve)
             except Exception:
                 most = None
-            req = ch._water(lines, nav, ch._depth(lines), **({} if most is None else {"most": most}))
+            kw = {} if most is None else {"most": most}
+            if nav > 0:                 # (over the channel only, as the deck's own: a causeway's shore is not raised)
+                try:
+                    kw["channel"] = bridgetypes.nav_span(self.frame, lines)
+                except Exception:
+                    pass
+            req = ch._water(lines, nav, ch._depth(lines), **kw)
             if not req:
                 return 0.0
             pts, need = [], []
