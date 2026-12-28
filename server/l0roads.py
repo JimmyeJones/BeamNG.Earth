@@ -11,7 +11,10 @@ smoothed with the grading's own per-class sigma (grading.profile_sigma, after a 
 shoulder laid flat across, the ground eased back beyond (grading's T_MIN..T_MAX at 1:SLOPE_RUN). The Rust kernel
 (earthfast.l0_flatten) costs tens of ms a block; the corridors' Python here about as much as the road paint's.
 
-Bridges and tunnels are left out (roads.ground_parts, as the paint): a deck over a valley is not laid into it.
+Bridges and tunnels are left out (roads.ground_parts, as the paint): a deck over a valley is not laid into it. A deck
+the elevation data holds itself (deck_in_ground: the ground goes on from abutment to abutment) is its road's, and pieces
+that go on in one another are one line (join_up): a profile is smoothed from one side alone at its ends, and past a bridge of the Baltimore-Washington Parkway it began 1.3 m over the ground, a 40 % ramp in the
+fast lane that threw a car over at 62 mph (2026-12-28, 346).
 Replaced cleanly: it only changes the provisional block's heights, which the graded block replaces as a whole.
 BNGE_L0_ROADS=0 turns it off (the provisional block as before).
 """
@@ -24,6 +27,7 @@ import numpy as np
 
 import fast
 import dmath
+import dnp
 
 log = logging.getLogger("earthd.l0roads")
 
@@ -39,6 +43,9 @@ BLEND_POW = float(os.environ.get("BNGE_L0_BLEND_POW", "2"))   # roads of one cla
 BLUR_M = float(os.environ.get("BNGE_L0_BLUR_M", "3"))   # m: the targets rounded over this (kinks at junction edges)
 JOIN_MAX_DZ_M = 1.5         # m: a road end this near a main road's height takes it (a bigger step: another level, a driveway
                             # ramp, left as it is; the grading's plans know more and snap up to JUNCTION_MAX_M)
+ON_COS = 0.9                # two pieces' directions where one goes on in the other
+ON_CORE_M = 4.0             # m their core half widths may differ by (the line takes the wider one)
+DECK_SAG_M, DECK_RISE_M = 1.0, 2.5      # m the ground under a deck may lie below / above the line between its ends
 
 
 def _params(spec):
@@ -51,10 +58,91 @@ def _params(spec):
     return core, float(sigma), float(median), max(rank, 0.0)
 
 
-def corridors(frame, feats_list, urban_fn, lat, lon):
+def deck_in_ground(p, height):
+    """Does the ground (height(x, y)) go on along deck p ((m, 2) ENU) from one end to the other, i.e. does the elevation
+    data hold the deck? Where the block ends on it, the part inside."""
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))]
+    if not s[-1] > 0.0:
+        return False
+    q = np.linspace(0.0, s[-1], int(s[-1] / STEP_M) + 2)
+    z = height(dnp.interp(q, s, p[:, 0]), dnp.interp(q, s, p[:, 1]))
+    on = np.flatnonzero(np.isfinite(z))
+    if len(on) < 3 or on[-1] - on[0] + 1 != len(on) or (on[0] > 0 and on[-1] < len(z) - 1):
+        return False
+    q, z = q[on], z[on]
+    off = z - (z[0] + (z[-1] - z[0]) * ((q - q[0]) / (q[-1] - q[0])))
+    return bool(off.min() >= -DECK_SAG_M and off.max() <= DECK_RISE_M)
+
+
+def join_up(lines):
+    """lines [(xy (m, 2), core, sigma, median, rank)] with those that go on in one another (the straightest
+    pair at each point, of one class) made one line each: [(xy, core, sigma, median, rank)]."""
+    def way(k, e):          # (the direction out of line k at its end e)
+        p = lines[k][0]
+        a, b = (p[1], p[0]) if e == 0 else (p[-2], p[-1])
+        x, y = float(b[0] - a[0]), float(b[1] - a[1])
+        n = max(math.sqrt(x * x + y * y), 1e-9)
+        return x / n, y / n
+    at = {}
+    for k, ln in enumerate(lines):
+        for e in (0, 1):
+            x, y = ln[0][-e]
+            at.setdefault((round(float(x), 1), round(float(y), 1)), []).append((k, e))
+    on = {}                 # (line, end) -> the (line, end) it goes on in
+    for here in at.values():
+        pairs = []
+        for n, (k, e) in enumerate(here):
+            for m, f in here[n + 1:]:
+                if m != k and lines[m][2:5] == lines[k][2:5] and abs(lines[m][1] - lines[k][1]) <= ON_CORE_M:
+                    (ax, ay), (bx, by) = way(k, e), way(m, f)
+                    c = -(ax * bx + ay * by)
+                    if c >= ON_COS:
+                        pairs.append((-c, (k, e), (m, f)))
+        for _c, a, b in sorted(pairs):
+            if a not in on and b not in on:
+                on[a], on[b] = b, a
+    out, done = [], set()
+    for k in range(len(lines)):
+        if k in done:
+            continue
+        a, seen = (k, 0), {k}                   # (back to the first piece of its line; a ring: from here)
+        while a in on and on[a][0] not in seen:
+            m, f = on[a]
+            seen.add(m)
+            a = (m, 1 - f)
+        m, e = a
+        xy, core = [], 0.0
+        while m not in done:
+            done.add(m)
+            p = lines[m][0] if e == 0 else lines[m][0][::-1]
+            xy.append(p if not xy else p[1:])
+            core = max(core, lines[m][1])
+            if (m, 1 - e) not in on:
+                break
+            m, e = on[m, 1 - e]
+        out.append((np.concatenate(xy), core, *lines[k][2:5]))
+    return out
+
+
+def height_of(u, xs, ys):
+    """height(x, y) of the lattice u (rows ys, columns xs): bilinear, NaN off it."""
+    sq = float(xs[1] - xs[0])
+
+    def height(x, y):
+        a, b = (np.asarray(x) - xs[0]) / sq, (np.asarray(y) - ys[0]) / sq
+        ok = (a >= 0) & (b >= 0) & (a <= len(xs) - 1) & (b <= len(ys) - 1)
+        i = np.clip(np.floor(a).astype(np.int64), 0, len(xs) - 2)
+        j = np.clip(np.floor(b).astype(np.int64), 0, len(ys) - 2)
+        f, g = a - i, b - j
+        z = (u[j, i] * (1 - f) + u[j, i + 1] * f) * (1 - g) + (u[j + 1, i] * (1 - f) + u[j + 1, i + 1] * f) * g
+        return np.where(ok, z, np.nan)
+    return height
+
+
+def corridors(frame, feats_list, urban_fn, lat, lon, height=None):
     """The ground roads of feats_list (the "roads" Features of the cells round the block, as surface.paint_roads takes
     them) near the block's points (lat, lon): (pts (m, 2) ENU of frame, starts (k + 1,), core, sigma, median, rank (k,)),
-    or None when there are none."""
+    or None when there are none. height(x, y): the block's ground, for the decks it holds (deck_in_ground; None: none)."""
     import roads as roadsmod
     import surface as surfacemod
     la0, la1 = float(np.min(lat)), float(np.max(lat))
@@ -62,7 +150,7 @@ def corridors(frame, feats_list, urban_fn, lat, lon):
     m_lat = MARGIN_M / 111320.0
     m_lon = m_lat / max(dmath.cos(math.radians((la0 + la1) / 2)), 1e-6)
     la0, la1, lo0, lo1 = la0 - m_lat, la1 + m_lat, lo0 - m_lon, lo1 + m_lon
-    rings, params = [], []
+    rings, params, decks = [], [], []
     seen = set()
     for feats in feats_list:
         if feats is None or len(feats) == 0:
@@ -80,7 +168,10 @@ def corridors(frame, feats_list, urban_fn, lat, lon):
                 continue
             seen.add(fid)
             prm = None
-            for ring in roadsmod.ground_parts(feats, i):     # (not bridges / tunnels)
+            parts = [(p, False) for p in roadsmod.ground_parts(feats, i)]       # (not bridges / tunnels)
+            if height is not None:
+                parts += [(p, True) for p in roadsmod.bridge_parts(feats, i)]   # (but see deck_in_ground)
+            for ring, deck in parts:
                 ring = np.asarray(ring, np.float64)
                 if len(ring) < 2:
                     continue
@@ -88,14 +179,23 @@ def corridors(frame, feats_list, urban_fn, lat, lon):
                     prm = _params(sp)
                 rings.append(ring[:, :2])
                 params.append(prm)
+                decks.append(deck)
     if not rings:
         return None
     ll = np.concatenate(rings)
     e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
-    pts = np.ascontiguousarray(np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1))
-    starts = np.zeros(len(rings) + 1, np.int64)
-    starts[1:] = np.cumsum([len(r) for r in rings])
-    p = np.asarray(params, np.float64)
+    en = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+    lines = []
+    for p, prm, deck in zip(np.split(en, np.cumsum([len(r) for r in rings])[:-1]), params, decks):
+        if not deck or deck_in_ground(p, height):
+            lines.append((p, *prm))
+    if not lines:
+        return None
+    lines = join_up(lines)
+    pts = np.ascontiguousarray(np.concatenate([ln[0] for ln in lines]))
+    starts = np.zeros(len(lines) + 1, np.int64)
+    starts[1:] = np.cumsum([len(ln[0]) for ln in lines])
+    p = np.asarray([ln[1:] for ln in lines], np.float64)
     return (pts, starts, np.ascontiguousarray(p[:, 0]), np.ascontiguousarray(p[:, 1]), np.ascontiguousarray(p[:, 2]),
             np.ascontiguousarray(p[:, 3]))
 
@@ -131,8 +231,9 @@ def post_for(frame, surface, cx, cy, size, stages=None):
             import roads as roadsmod
             feats, _ = surface.roads(keep["lat"], keep["lon"])
             feats = [roadsmod.standin_layer(f) for f in feats]      # (never waits: a stand-in block's)
-            cor = corridors(frame, feats, surface.urban, keep["lat"], keep["lon"]) if feats else None
             xs, ys = heightmap.sample_coords(cx, cy, size)
+            cor = (corridors(frame, feats, surface.urban, keep["lat"], keep["lon"], height_of(u, xs, ys)) if feats
+                   else None)
             n, dmax, joins = flatten_grid(u, xs, ys, cor) if cor is not None else (0, 0.0, 0)
         except fast.NativeMissing:
             raise
