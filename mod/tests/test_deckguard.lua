@@ -1154,4 +1154,63 @@ do
   log, spawn = realLog, realSpawn
 end
 
+-- bug 371 (Atlanta): a missing tile whose ground lies near the deck's level: no gap, but a kink the car must not take at
+-- 73 mph. The deck comes down at 7 % to x = 330; the ground from there on climbs at 3 %.
+do
+  local function kink(up)
+    local w = {}
+    w.deckAt = function(x) if x < 330 or w.ready then return 'ready' end return 'missing', 'g17_3_7' end
+    w.groundAt = function(x)
+      if x < 302 then return 12.1 + (300 - x) * 0.07 end
+      if x < 326 then return 4 end
+      return 10 + (x - 330) * up
+    end
+    return w
+  end
+  local DECK = { 12.1, 6, 10, 6, 10 - 30 * 0.07, 6 }
+  local function kguard()
+    local g = G.new()
+    G.onSpans(g, { anchorId = 1, spans = { SPAN }, abut = { 3 }, decks = { DECK } }, 1)
+    return g
+  end
+  local w, g = kink(0.03), kguard()
+  T.check(look(g, w, 200, 0, 19.6, 33) == nil and g.joint ~= nil, 'a kink at a missing tile: no gap, a joint')
+  local jt = g.joint or { d = 0, v = 0 }
+  T.check(jt.v > 9 and jt.v < 20, 'slowed to a speed the hit is harmless at: ' .. tostring(jt.v))
+  T.check(jt.d > 110 and jt.d <= 132, 'at the joint: ' .. tostring(jt.d))
+  T.check(G.waitKeys(g) and G.waitKeys(g)[1] == 'g17_3_7', 'its tile asked for')
+  T.check(G.waiting(g) == false, 'not waiting')
+  -- driven: the car is down to that speed at the joint, never stopped or held, and never set back
+  local x, v, held, calls = 200, 33, 0, 0
+  local veh = { applyClusterVelocityScaleAdd = function(_, _, s) v = v * s; calls = calls + 1 end }
+  local ctx = { clock = 0, dtSim = 0.02, dtReal = 0.02, anchorId = 1, getVeh = function() return veh end, force = true,
+    deckAt = w.deckAt, groundAt = w.groundAt, pl = { vehicleId = 1 },
+    hold = { paused = function() return false end, pause = function() held = held + 1 end } }
+  g = kguard(); g.vehId = 1
+  local at, low = nil, math.huge
+  while x < 420 and ctx.clock < 60 do
+    ctx.clock = ctx.clock + 0.02
+    v = math.min(33, v + 3 * 0.02)              -- (the AI on the throttle all the while)
+    local z = x < 330 and 10 + (330 - x) * 0.07 or w.groundAt(x)
+    ctx.pl.x, ctx.pl.y, ctx.pl.z, ctx.pl.vx, ctx.pl.vy = x, 0, z + 0.5, v, 0
+    G.update(g, ctx)
+    x = x + v * 0.02
+    if x >= 330 and not at then at = v end
+    low = math.min(low, v)
+  end
+  T.check(at and at <= jt.v + 1.5, 'at the joint at its speed: ' .. tostring(at))
+  T.check(low > 4 and held == 0 and calls > 0 and x >= 420, 'slowed, never stopped: ' .. tostring(low))
+  T.check(v > 25, 'past it: let go: ' .. tostring(v))
+  -- none where the ground carries the deck's line on, nor with the tile there
+  w = kink(-0.07)
+  w.groundAt = function(x) if x > 302 and x < 326 then return 4 end return 10 - (x - 330) * 0.07 end
+  g = kguard(); look(g, w, 200, 0, 19.6, 33)
+  T.check(g.joint == nil, 'ground along the deck\'s line: driven on at speed')
+  w = kink(0.03); w.ready = true
+  g = kguard(); look(g, w, 200, 0, 19.6, 33)
+  T.check(g.joint == nil, 'the tile is there: none')
+  -- a step up is slowed for as well
+  T.check(G._rideHit({ 10, 10, 10, 10.4, 10.4, 10.4 }, 33) > 3 and G._rideHit({ 10, 10, 10, 10 }, 33) == 0, 'a step, and flat ground')
+end
+
 T.done('test_deckguard')

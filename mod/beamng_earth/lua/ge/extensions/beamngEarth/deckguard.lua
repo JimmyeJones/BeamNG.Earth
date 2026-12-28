@@ -101,6 +101,16 @@ M.LIFT = true
 M.LIFT_LANE_M = 2.5         -- m: a player is lifted only if the car stood this near the span's line (an Autodrive car: any point under the deck, it follows its route)
 M.LIFT_MARGIN_M = 1.0       -- m beyond a deck's half width the held car still counts as under it
 
+-- Joint (bug 371, Atlanta 2026-12-28): a missing tile over ground NEAR the deck's level is no gap (under DROP_M), but the
+-- car leaves the last tile's deck for that ground at a kink: 3.3 m/s up at 73 mph broke it. There the guard does not stop
+-- the car, it slows it to the speed at which the hit stays under JOINT_HIT_MS.
+M.JOINT = true
+M.JOINT_HIT_MS = 1.5        -- m/s: the car's vertical speed changed upwards within JOINT_WIN steps, at most
+M.JOINT_WIN = 3             -- steps of SCAN_M one hit is summed over
+M.JOINT_OUT_M = 12          -- m before and after the missing stretch looked at too
+M.JOINT_MIN_MS = 5          -- m/s: never slowed below this for a joint (it is driven over, not waited at)
+M.JOINT_TEST_MS = 45        -- m/s: the joint judged at this speed at least (not the car's: slowed, it would be let go)
+
 local sqrt, min, max, abs, floor = math.sqrt, math.min, math.max, math.abs, math.floor
 local cos, sin, atan2, pi = math.cos, math.sin, math.atan2 or math.atan, math.pi
 
@@ -478,6 +488,95 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
   return nil
 end
 
+-- Pure: the hardest hit (m/s upwards, summed over JOINT_WIN steps) of a car at v m/s on the surface hs (its heights every
+-- SCAN_M, false where unknown: started anew there), and the first step of a hit over JOINT_HIT_MS. In the air it falls.
+local function rideHit(hs, v)
+  local dt = M.SCAN_M / v
+  local h, w, worst, first, air = nil, nil, 0, nil, false
+  local last = {}
+  for i = 1, #hs do
+    local p, hit = hs[i], 0
+    if not p then h, w, air = nil, nil, false
+    elseif not h then h = p
+    else
+      local slope = (p - h) / dt
+      if not w then w = slope; h = p
+      else
+        local fall = w - 9.81 * dt
+        local fz = h + (w + fall) / 2 * dt
+        if fz > p + 0.01 then h, w, air = fz, fall, true
+        else
+          if air then
+            -- (landing: the surface's own slope, not the way down to it)
+            local q = hs[i - 1]
+            slope = q and (p - q) / dt or 0
+          end
+          hit = max(0, slope - (air and fall or w))
+          h, w, air = p, slope, false
+        end
+      end
+    end
+    last[i] = hit
+    local sum = 0
+    for k = max(1, i - M.JOINT_WIN + 1), i do sum = sum + last[k] end
+    if sum > M.JOINT_HIT_MS and not first then first = i end
+    worst = max(worst, sum)
+  end
+  return worst, first
+end
+M._rideHit = rideHit
+
+-- The joint on span sp from a to b m along it (going dir): the surface the car will drive on -- a tile that is in: its
+-- deck (the planned height, else the solid surface, else the ends' line); a missing one, or off an end that lies on the
+-- ground: the block's ground -- and the speed it can be driven at. { u, v, key } or nil (none, or no slower than v).
+local function jointScan(sp, dir, a, b, grid, groundAt, surfaceAt, v)
+  local n = floor(abs(b - a) / M.SCAN_M)
+  local lo, hi, key = nil, nil, nil
+  for j = 0, n do
+    local fx, fy = grid.xy(pointAt(sp, a + dir * j * M.SCAN_M))
+    local st, k = grid.at(floor(fx), floor(fy))
+    if st == 'missing' then lo, hi, key = lo or j, j, key or k end
+  end
+  if not lo then return nil end
+  local m = floor(M.JOINT_OUT_M / M.SCAN_M)
+  -- (never behind the car: a is where it is, or the end it drives onto, whose approach counts)
+  local from = lo - m
+  if a > 0 and a < sp.len then from = max(0, from) end
+  local hs = {}
+  for j = from, hi + m do
+    local u = a + dir * j * M.SCAN_M
+    local h = nil
+    if u < 0 or u > sp.len then
+      local first = u < 0
+      if first and sp.abut0 or not first and sp.abut1 then
+        h = groundAt(outside(sp, first, first and -u or u - sp.len))
+      end
+    else
+      local x, y = pointAt(sp, u)
+      local fx, fy = grid.xy(x, y)
+      if grid.at(floor(fx), floor(fy)) == 'missing' then h = groundAt(x, y)
+      else
+        h = deckLevelAt(sp, u)
+        if not h then
+          h = levelAt(sp, u, groundAt)
+          local z = h and surfaceAt and surfaceAt(x, y, h + M.LEVEL_UP_M)
+          if z and abs(z - h) <= M.LEVEL_M then h = z end
+        end
+      end
+    end
+    hs[#hs + 1] = h or false
+  end
+  local top = max(M.JOINT_TEST_MS, v)
+  local worst, first = rideHit(hs, top)
+  if worst <= M.JOINT_HIT_MS then return nil end
+  local l, h = M.JOINT_MIN_MS, top
+  for _ = 1, 7 do
+    local mid = (l + h) / 2
+    if rideHit(hs, mid) <= M.JOINT_HIT_MS then l = mid else h = mid end
+  end
+  return { u = a + dir * max(0, from + first - 1 - M.JOINT_WIN) * M.SCAN_M, v = l, key = key }
+end
+
 -- Backstop scan (bug 325). The path arc (px, py; the car's heading and turn rate, so it follows the branch the car takes)
 -- is walked along the span the car rides until it leaves every span of the list. The road really goes on past that edge
 -- only where the span it left ends NOT abutted (its deck carries on in the air onto another deck); where the span lands
@@ -585,6 +684,7 @@ end
 -- (its place on the span), id (the span's), span, key (the tile), level (the deck's level there), at } or nil; returns it.
 function M.look(g, inp)
   g.stats.looks = g.stats.looks + 1
+  g.joint = nil
   local spans = g.spans
   local x, y, z, vx, vy = inp.x, inp.y, inp.z, inp.vx, inp.vy
   local v = sqrt(vx * vx + vy * vy)
@@ -704,7 +804,13 @@ function M.look(g, inp)
       local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
       if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
     end
-    if not gap then return nil end
+    if not gap then
+      if M.JOINT and not laid and not sp.tunnel then
+        local jt = jointScan(sp, dir, a, b, grid, groundAt, inp.surfaceAt, v)
+        if jt then e.joint = { d = max(0, (kin - 1) * step + (jt.u - uin) * dir), v = jt.v, key = jt.key, span = sp } end
+      end
+      return nil
+    end
     return { d = max(0, (kin - 1) * step + (gap.u - uin) * dir), x = gap.x, y = gap.y, id = sp.id, span = sp,
       key = gap.key, level = gap.level or (z - 0.5), at = inp.clock }
   end
@@ -715,6 +821,11 @@ function M.look(g, inp)
   -- was missing and the other loaded); otherwise -- no route, or an unclear pick -- it brakes only when EVERY branch in
   -- the corridor has the gap, since which way a free car goes cannot be told and a branch it does not take must not hold
   -- it. A single still-guarded branch is not a fork (atFork counts only the guarded ones): it falls through to 'ahead'.
+  -- (a joint on the car's own way: the one that asks for the lowest speed now)
+  local function joint(e)
+    local jt = e.joint
+    if jt and (not g.joint or jt.v * jt.v + 2 * M.A * jt.d < g.joint.v * g.joint.v + 2 * M.A * g.joint.d) then g.joint = jt end
+  end
   local forks = {}
   for _, e in ipairs(ins) do
     if g.released[e.sp.id] == nil then
@@ -726,6 +837,7 @@ function M.look(g, inp)
         if gp then e.gap = gp; f.gapped = f.gapped + 1; if not f.best or gp.d < f.best.d then f.best = gp end end
       else
         local gp = scanAt(e)
+        joint(e)
         if gp then
           gp.rule = (e.forkEnd and e.kin > 1) and 'ahead' or 'span'
           if not best or gp.d < best.d then best = gp end
@@ -736,6 +848,7 @@ function M.look(g, inp)
   for _, f in pairs(forks) do
     local pick = routeBranch(f.entries, inp.routeDir, f.nx, f.ny)
     if pick then
+      joint(pick)
       if pick.gap then                                   -- the route's own branch is gapped: brake for it (even if the other is loaded)
         pick.gap.rule = 'fork-route'
         if not best or pick.gap.d < best.d then best = pick.gap end
@@ -838,6 +951,37 @@ function M.brake(g, inp)
   return scale, hold
 end
 
+-- Pure: this frame's velocity scale for the joint ahead (1: none), as brake's: down to its speed where it begins.
+function M.jointScale(g, v, dt)
+  local jt = g.joint
+  if not jt or v <= 0 then return 1 end
+  dt = min(max(dt or 0, 0), M.MAX_DT)
+  jt.d = jt.d - v * dt
+  local cap = sqrt(jt.v * jt.v + 2 * M.A * max(0, jt.d))
+  if v <= cap then return 1 end
+  local need = (v * v - jt.v * jt.v) / (2 * max(0.1, jt.d))
+  return max(cap, v - (need > M.A_MAX and min(need, M.A_HARD) or M.A_MAX) * dt) / v
+end
+
+-- (update) slow the car for the joint ahead, no gap acting. Returns the mode.
+local function jointStep(g, ctx)
+  local jt, pl = g.joint, ctx.pl
+  if not jt then return 'clear' end
+  local v = sqrt((pl.vx or 0) ^ 2 + (pl.vy or 0) ^ 2)
+  local d = jt.d
+  local scale = M.jointScale(g, v, ctx.dtSim)
+  local veh = scale < 1 and ctx.getVeh and ctx.getVeh()
+  if not veh then return 'clear' end
+  if g.mode ~= 'slow' and M.DIAG and M._diagOk(g, 'joint', ctx.clock) then
+    log('I', 'beamngEarth', string.format('deck guard: slowing for the joint at a bridge\'s missing road tile %s, its ground '
+      .. 'near the deck\'s level (%.0f m ahead, %.0f m/s, to %.0f m/s)', tostring(jt.key), d, v, jt.v))
+  end
+  veh:applyClusterVelocityScaleAdd(-1, scale, 0, 0, 0)
+  g.stats.frames = g.stats.frames + 1
+  g.stats.lost = g.stats.lost + v * (1 - scale)
+  return 'slow'
+end
+
 -- Pure: does something hold a car at (x, y, z) (a place to set it back to)? The block's ground within SAFE_GROUND_M
 -- under it, or the road tile there in (grid as look's).
 function M.holds(grid, groundAt, x, y, z)
@@ -902,7 +1046,7 @@ end
 
 -- The road geotile keys the guard waits on now (pose.deckWait), or nil.
 function M.waitKeys(g)
-  local dg = g.danger
+  local dg = g.danger or g.joint
   if not dg or type(dg.key) ~= 'string' or not dg.key:match('^g%d+_') then return nil end
   return { dg.key }
 end
@@ -1115,7 +1259,7 @@ function M.update(g, ctx)
   if not (M.ON or ctx.force) or not pl or pl.camera or g.aid == nil or g.aid ~= ctx.anchorId then
     if g.held and M.DIAG then pcall(M._diagEnded, g, ctx.clock, 'the guard off, a free camera or another area') end
     M.release(g, ctx.hold)
-    g.danger, g.mode = nil, 'off'
+    g.danger, g.joint, g.mode = nil, nil, 'off'
     return g.mode
   end
   local clock = ctx.clock
@@ -1144,7 +1288,7 @@ function M.update(g, ctx)
     if g.held and M.DIAG then pcall(M._diagEnded, g, clock, 'no gap ahead any more: the tile came or the car left') end
     if wasDanger and not g.held and M.DIAG then pcall(M._diagLetGo, g, clock, wasDanger) end
     M.release(g, ctx.hold, true)
-    g.mode = 'clear'
+    g.mode = jointStep(g, ctx)
     return g.mode
   end
   local veh = ctx.getVeh and ctx.getVeh()
@@ -1169,7 +1313,7 @@ function M.update(g, ctx)
   if not g.danger then
     if g.held and M.DIAG then pcall(M._diagEnded, g, clock, 'no gap ahead any more: the tile came or the car left') end
     if wasDanger and not g.held and M.DIAG then pcall(M._diagLetGo, g, clock, wasDanger) end
-    M.release(g, ctx.hold, true); g.mode = 'clear'; return g.mode
+    M.release(g, ctx.hold, true); g.mode = jointStep(g, ctx); return g.mode
   end
   local h = ctx.hold
   if g.held then
@@ -1179,6 +1323,7 @@ function M.update(g, ctx)
     end
   end
   local scale, hold = M.brake(g, { v = v, dt = ctx.dtSim })
+  scale = min(scale, M.jointScale(g, v, ctx.dtSim))
   -- waiting at the line (or held): the give-up clock runs
   local atLine = (g.dNow or math.huge) <= M.STOP_M + 10 and abs(v) < M.WAIT_MS
   if atLine or g.held then
@@ -1226,6 +1371,7 @@ end
 -- gap, approach (the rescue's), riding and heading forgotten; the next look is the new car's.
 function M.switched(g, h, vehId)
   M.release(g, h)
+  g.joint = nil
   g.vehId, g.danger, g.dNow, g.ep, g.riding, g.released, g.theta, g.thetaT = vehId, nil, nil, nil, {}, {}, nil, nil
   g.waitS, g.resumedAt, g.nextLook = 0, nil, -math.huge
   if g.diag then g.diag.fid = nil end        -- (the diagnostics' last look: the old car's)
