@@ -3245,6 +3245,7 @@ M._deckCtx = {
   -- (our own car only: in BeamMP the camera may be on another player's)
   getVeh = simhold.ownVehicle,
   grid = roads.deckGrid,          -- (the road tiles, walked along a span: roads.lua)
+  solidAt = roads.deckSolidAt,    -- (bug 325: a present tile whose deck collider is not solid yet is still a gap)
   -- the block's ground (the terrain's height), nil off its collidable area (getTerrainHeight answers the base there)
   groundAt = function(x, y)
     local b = st.block
