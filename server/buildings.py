@@ -2174,6 +2174,36 @@ def _floor_under(ring, tunnels_xy, floors):
     return top
 
 
+def _tunnel_floors_in(ring, tunnels_xy, floors):
+    """The built floors (as _floor_under's; third: the width) of tunnels_xy whose carriageway runs under footprint
+    ring or 2 m round it (its centre can lie beside the building): (their points (n, 2), z (n,), half widths (n,)), None where there are none."""
+    edge = np.concatenate([ring, ring[:1]])
+    lines = [ln for ln in (np.asarray(t, np.float64)[:, :2] for t in tunnels_xy) if len(ln) >= 2]
+    P, Z, H = [], [], []
+    for d in floors:
+        xy = np.asarray(d[0], np.float64)[:, :2]
+        h = (float(d[2]) if len(d) > 2 and d[2] and np.isfinite(d[2]) else PASSAGE_W) / 2.0
+        near = max(2.0, h)
+        lo, hi = ring.min(0) - near, ring.max(0) + near
+        if len(xy) < 2 or (xy.max(0) < lo).any() or (xy.min(0) > hi).any():
+            continue
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        t = np.append(np.arange(0.0, s[-1], 2.0), s[-1])
+        p = np.stack([dnp.interp(t, s, xy[:, 0]), dnp.interp(t, s, xy[:, 1])], axis=1)
+        z = dnp.interp(t, s, np.asarray(d[1], np.float64))
+        k = ((p >= lo) & (p <= hi)).all(1) & np.isfinite(z)
+        p, z = p[k], z[k]
+        if not len(p):
+            continue
+        k = np.array([_inside(ring, q) or float(_seg_dist(q[None], edge)[0][0]) <= near for q in p], bool)
+        p, z = p[k], z[k]
+        # (the tunnel's anywhere along it: its open cut goes on past the mapped tunnel's end)
+        if not len(p) or not any((_seg_dist(xy, ln)[0] <= PORTAL_FLOOR_M).any() for ln in lines):
+            continue
+        P.append(p), Z.append(z), H.append(np.full(len(p), h))
+    return (np.concatenate(P), np.concatenate(Z), np.concatenate(H)) if P else None
+
+
 def _seg_dist(p, xy, z=None):
     """(the distance of each point p (n, 2) to polyline xy, z along it there or None)."""
     a, v = xy[:-1], np.diff(xy, axis=0)
@@ -4897,14 +4927,17 @@ def ground_pieces(frame, ring, x0, y0, elev):
     return (out, drop) if len(out) > 1 else ([ring], 0.0)
 
 
-def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None):
+def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None, tunnel_floors=None):
     """Buildings a road bridge runs through split round a PASSAGE_W wide way (Tower Bridge's road ran into its towers'
     stone and its Southern Gate, the user 2026-10-18: "the buildings are still in the middle of the bridge", "this
     building is still blocking the bridge"). With the decks' heights (decks: [(xy (k, 2), z (k,))] relative to the
     tile, ground_at(c (2,)) -> the ground under a footprint's centre): only where the deck passes through the
     building's height (a building under a viaduct stays whole): solid under the deck, the way PASSAGE_CLEAR over it,
     the whole footprint above. Without them, a bridge's own structure (bridge_part / bridge_masonry) starting within
-    PASSAGE_BOTTOM_M gets the way PASSAGE_H over its bottom (its deck: the part starts at the road)."""
+    PASSAGE_BOTTOM_M gets the way PASSAGE_H over its bottom (its deck: the part starts at the road). tunnel_floors(ring)
+    -> the tunnels' floors under the whole footprint, their open cuts' too (_tunnel_floors_in), None: none. The way is as
+    wide as all of them and clears the vault over the highest: the decks are asked at the footprint's centre, and a tunnel's road climbs toward
+    its mouth (Fort McHenry's east portal building, 60 m along it: its foot hung 3 m into the tubes, #304)"""
     R, A, L, M = [], [], [], []
     lines = [d[0] for d in decks] if decks else bridges_xy
     for ring, at, look, mh in zip(rings, attrs, looks, mins):
@@ -4962,13 +4995,22 @@ def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None)
             # over the deck, GitHub #1032)
             g_ = float(ground_at(ring, True) if at.get("portal") else ground_at(ring))
             dh_lo, dh_hi = z_lo - g_, z_hi - g_     # (a double-deck bridge: its lower deck's way too)
+            tf_ = None
+            tun_ = tunnel_floors(ring) if tunnel_floors is not None else None
+            if tun_ is not None:
+                on_ = np.abs(tun_[1] - zd) <= PASSAGE_STACK_M       # (not one far under or over that deck)
+                if on_.any():
+                    tf_ = float(tun_[1][on_].max())
+                    o_ = dnp.matmul(tun_[0][on_] - p0, nrm)
+                    lo_w = min(lo_w, float((o_ - tun_[2][on_]).min()) - PASSAGE_MARGIN_M)
+                    hi_w = max(hi_w, float((o_ + tun_[2][on_]).max()) + PASSAGE_MARGIN_M)
             if top <= dh_lo - PASSAGE_UNDER_M or mh >= dh_hi + PASSAGE_CLEAR:
                 if mh <= 0.5 and top > dh_lo - PASSAGE_UNDER_M and not at.get("portal"):
                     # on the ground over a tunnel, but its footprint reaches down into the cut at the mouth: its walls,
                     # carried to its lowest ground, closed the tube (the Monitor-Merrimac tunnel's north building, its
                     # walls across every lane of I-664). Its floor over the way then, its roof where it was
                     low_ = float(ground_at(ring, True))
-                    lift = z_hi + OVER_TUNNEL_CLEAR_M - low_
+                    lift = (z_hi if tf_ is None else max(z_hi, tf_)) + OVER_TUNNEL_CLEAR_M - low_
                     if lift > 0.5 and g_ + top > low_ + lift:
                         at = dict(at, portal=True, _tunnel_portal=True,
                                   height=g_ + top - low_ - (lift if own else 0.0))
@@ -4976,6 +5018,8 @@ def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None)
                 R.append(ring), A.append(at), L.append(look), M.append(mh)
                 continue                            # under the decks, or over their way
             low, cut = max(mh, dh_lo - 1.5), dh_hi + PASSAGE_CLEAR
+            if tf_ is not None:
+                cut = max(cut, tf_ + OVER_TUNNEL_CLEAR_M - g_)
         else:
             low, cut = mh, mh + PASSAGE_H
         cut = min(cut, top)
@@ -6646,7 +6690,10 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
             z = np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2], np.float64)
             return float(np.nanmin(z) if lowest else np.nanmax(z))     # (the decks' frame up)
-        rings, attrs, looks, mins = _passages(rings, attrs, looks, mins, bridges_xy, decks, ground_at)
+        floors_ = [*(decks or ()), *(open_floors or ())]
+        rings, attrs, looks, mins = _passages(
+            rings, attrs, looks, mins, bridges_xy, decks, ground_at,
+            (lambda r: _tunnel_floors_in(r, tunnels_xy, floors_)) if tunnels_xy and floors_ else None)
     if ROAD_PASSAGE_ON and passage_xy:     # a road mapped inside a building: a passage (a mall's covered way)
         rings, attrs, looks, mins = _road_passages(rings, attrs, looks, mins, passage_xy)
     shared = _shared_walls(rings)
@@ -8627,6 +8674,10 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                                                   classes=ML_ROAD_CLASSES),
                            rails_xy=rail_lines(frame, [c.layers.get("roads") for c in cds], x0, y0, size=x1 - x0),
                            ways_xy=way_lines(frame, [c.layers.get("roads") for c in cds], x0, y0, size=x1 - x0),
+                           # (a building over a tunnel lifted as the near tile's: its walls, SKIRT_LITE_M into the ground,
+                           # stood across the Fort McHenry Tunnel's lanes until the near tile was in, #304)
+                           tunnels_xy=tunnel_lines(frame, [c.layers.get("roads") for c in cds], x0, y0,
+                                                   size=max(x1 - x0, y1 - y0)),
                            carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0,
                                                              x1 - x0, urban_fn=urban_fn, widths=widths,
                                                              left_hand=left_hand),
