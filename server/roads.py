@@ -79,6 +79,12 @@ FIT_NEAR_M = 1500.0     # ... from the car at most, and not behind it
 REBUILD_DRIVING = 2
 REBUILD_MOVING_MS = 3
 DECK_EXTRA = 2
+# (bug 327, 2026-12-28: at a viaduct all four places were held for 76 s by tiles waiting for their map cells' plans, the
+# next tile on the car's route not asked for until the car was 270 m from it, and the car stood 25 s before it.) A tile in
+# flight for SLOW_S lets one more start beside the places: the next one along the car's way (way_next, earthd
+# Connection.way_tiles), WAY_EXTRA at a time at most. BNGE_WAY_EXTRA=0: none.
+SLOW_S = 15.0
+WAY_EXTRA = max(0, min(4, int(os.environ.get("BNGE_WAY_EXTRA", "2") or 0)))
 _HIDDEN = 1e18          # (a retry time no pose reaches: GeoTracker._pose_tiles)
 POSE_TICK_S = 1e-6      # a pose's time at least this much after the last one's (GeoTracker.on_pose: Windows' clock steps)
 # At speed the tiles reach along the car's path (the user, 2026-10-19: "Going high speeds the road texture can struggle
@@ -23199,11 +23205,23 @@ class GeoTracker:
             content = go in self.redo
             start(go, content, content or go not in self.skins, "auto" if content else None)
         flying = self.rebuilding & self.building if self.swap is None else set()
+        ways = self.__dict__.setdefault("way_going", set())     # (started beside the places, hidden as the rebuilds)
+        ways &= self.building
+        flying |= ways
         for k in getattr(self, "deck_first", None) or ():
             if (len(self.building) - len(flying) >= BUILD_PER_POSE and k not in self.building and k not in self.sent
                     and self.retry.get(k, 0.) <= now
                     and len(self.building) - len(flying) < BUILD_PER_POSE + DECK_EXTRA):
                 start(k, True, True, "auto")        # (as road_geo starts a tile the mod has not got)
+        if self.swap is None and len(self.building) - len(flying) >= BUILD_PER_POSE:
+            slow = sum(now - self.started.get(k, now) >= SLOW_S for k in self.building - flying)
+            for k in self.__dict__.get("way_next") or ():
+                if len(ways) >= min(slow, WAY_EXTRA):
+                    break
+                if k not in self.building and k not in self.sent and self.retry.get(k, 0.) <= now:
+                    start(k, True, True, "auto")
+                    ways.add(k)
+                    flying.add(k)
         was = {k: self.retry.get(k) for k in (*held, *flying)}
         self.building -= flying
         self.retry.update(dict.fromkeys(was, _HIDDEN))
@@ -23308,7 +23326,7 @@ class GeoTracker:
         if self.pool is None:
             from runtimeprofiler import TileJobs
             # (each waits for a road process: the build slots', the bridge tiles' past them and the rebuilds')
-            self.pool = TileJobs(2 * BUILD_PER_POSE + DECK_EXTRA, "roads-geo")
+            self.pool = TileJobs(2 * BUILD_PER_POSE + DECK_EXTRA + WAY_EXTRA, "roads-geo")
         self.clock = getattr(loop, "now", None) or time.monotonic
         now = self.clock()
         # (each pose's own time, later than the last one's: road_geo stamps the tiles this pose wants with it (wanted_at)
@@ -23365,7 +23383,7 @@ class GeoTracker:
                                   self._built(conn, a, kk, f, c, sk, m, g, e))
 
         def stuck():
-            for k in list(self.building | self.rebuilding):    # (a snapshot: a tile's done callback or a start can change it meanwhile)
+            for k in list(self.building | self.rebuilding | self.__dict__.get("way_going", set())):    # (a snapshot: a tile's done callback or a start can change it meanwhile)
                 t0 = self.started.get(k)
                 if t0 is not None and now - t0 > TILE_STUCK_S and k not in self.stuck_said:
                     self.stuck_said.add(k)

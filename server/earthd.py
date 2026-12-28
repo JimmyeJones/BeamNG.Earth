@@ -1058,6 +1058,7 @@ STANDIN_AHEAD = int(os.environ.get("BNGE_STANDIN_AHEAD", "3"))
 # built yet, 4.4 s each, while the server used ~3 of 16 cores, 2026-11-08), one on a small one (a Steam Deck's memory).
 # BNE_PREFETCH_PROCS sets it.
 PREFETCH_PROCS_CPUS = 12
+WAY_TILES_M = 800.0         # m along the car's way its next road tiles are looked for (Connection.way_tiles; within DROP_M)
 PREFETCH_PROCS_GB = 24.0
 # Server.start_workers: the worker processes started as the game begins to load our level (off: by their first jobs)
 START_WORKERS = os.environ.get("BNGE_START_WORKERS", "on").lower() not in ("off", "0", "false", "no")
@@ -14356,6 +14357,12 @@ class Connection:
         self.maybe_prefetch()
         self.send_ready_set()
         first = self.bridge_lane(aid, tree)
+        if roadsmod.WAY_EXTRA and self.road_geo:        # (read by the road tracker right after this, in the same pose)
+            try:
+                self.roads.way_next = self.way_tiles(aid, tree) if aid == self.active and self.following else []
+            except Exception as e:      # (only the head start is lost)
+                self.roads.way_next = []
+                log.debug("the road tiles along the way: %s: %s", type(e).__name__, e)
         if aid == self.active and self.following:
             self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, first=first)
             try:
@@ -14369,6 +14376,21 @@ class Connection:
             self.pads_refresh(aid)
             self.roads_refresh(aid)
             self.prov_refresh(aid)
+
+    def way_tiles(self, aid, tree):
+        """The road geotiles along the car's way, the nearest first (roads.GeoTracker way_next): WAY_TILES_M along its
+        GPS route (standing too), else along its likely way."""
+        import geotiles
+        anchor, (x, y) = self.s.anchors[aid], self.focus
+        route = self.route_xy(aid)
+        pts = routeplan.along(route, x, y, far=WAY_TILES_M, step=100.0) if route is not None else []
+        pts = pts or [p for p in routeplan.way(x, y, *self.vel, tree)
+                      if math.hypot(p[0] - x, p[1] - y) <= WAY_TILES_M]
+        if not pts:
+            return []
+        la, lo, _ = anchor.frame.enu_to_geodetic(np.array([p[0] for p in pts]), np.array([p[1] for p in pts]), 0.0)
+        gx, gy = geotiles.tile_of(la, lo)
+        return list(dict.fromkeys(zip(gx.tolist(), gy.tolist())))
 
     def _pose_nav(self, aid):
         if self.s.traffic and aid == self.active and not self.map_view and self.nav_may_start(aid):
