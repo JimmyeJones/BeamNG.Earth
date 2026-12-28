@@ -13896,6 +13896,9 @@ class BridgeProfiles:
                     key = ck
                 seen.add(key)
                 out.append((key if part_ids else self._part_id(key), self._drawn_spec(spec, feats, i), xy, z, lon))
+        used = self.__dict__.get("_nav_used")
+        if used is not None:            # (the decks a road tile draws: navdecks.save)
+            used.update(seen)
         return out
 
     def _drawn_spec(self, spec, feats, i):
@@ -16847,13 +16850,16 @@ class ChainView:
     def _parts(self, cells_feats, box, features=None, **kw):
         out = []
         for _r, (st, todo) in sorted(self._todo(cells_feats, box, features).items()):
+            shared = ()
+            if self.__dict__.get("before") is not None:
+                self.before(st)
+                shared = st.__dict__.get("_nav_drawn", ())      # (as the last tile drew them, this process's or not)
             if self.prefer is not None:
                 pst = self.prefer.store(st.region)
-                solved = [t for t in todo if pst._has(t[0])]    # (_has takes pst.lock itself: a Lock, not reentrant)
+                # (_has takes pst.lock itself: a Lock, not reentrant)
+                solved = [t for t in todo if t[0] not in shared and pst._has(t[0])]
                 out += self._map(pst, pst.parts_todo(solved, solved_only=True, **kw))
                 todo = [t for t in todo if t not in solved]
-            if todo and self.__dict__.get("before") is not None:
-                self.before(st)
             out += self._map(st, st.parts_todo(todo, **kw))
         return out
 

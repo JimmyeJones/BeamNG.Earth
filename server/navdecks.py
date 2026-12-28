@@ -7,7 +7,10 @@ graph. Now a job writes the decks it solved to the run's folder, and the next jo
 
 Two kinds of files (_KINDS), a JSON of the new parts of one store region (geotiles.CHAIN_Z, in that region's frame) each:
 "n", the decks the graph's own store solved (on the ground of the cells planned by then), and "d", those the road tiles'
-store solved (the drawn ones: they come before the graph's own).
+store solved (the drawn ones: they come before the graph's own). Of a deck two tiles drew, in two processes or again
+after a new solve, the one drawn LAST counts: a tile says which decks it draws (begin), its file has the time in its name,
+and it is written again when another process has shared decks of the region since. A deck solved with its chain but in no
+tile yet counts only while no tile has drawn it.
 
 What is shared is what such a reader takes from a solved part: its spec, line, heights, longitude and structural depth.
 Never the piers and trusses: the store the parts go into is the graph's alone ("nav_bridges"), no road tile, block or plan
@@ -19,13 +22,14 @@ import json
 import logging
 import os
 import threading
+import time
 
 import numpy as np
 
 log = logging.getLogger("earthd.navdecks")
 
 ON = os.environ.get("BNE_NAV_DECKS", "on").lower() not in ("off", "0", "false", "no")
-FORMAT = 1
+FORMAT = 2
 _KINDS = ("d", "n")             # (in the order they are read: the drawn decks first)
 _SERIAL = itertools.count()
 
@@ -44,6 +48,24 @@ def _folder():
 
 def _name(kind, h, region):
     return f"{kind}{h}_{int(region[0])}_{int(region[1])}_"
+
+
+def _new_path(folder, kind, h, region):
+    # (the time first: a region's files sort in the order they were written)
+    return os.path.join(folder, _name(kind, h, region) + f"{time.time_ns():020d}_{os.getpid()}_{next(_SERIAL)}.json")
+
+
+def _pid_of(name):
+    return name.split("_")[4]
+
+
+def begin(cs):
+    """A road tile begins in this process: the parts taken from cs's stores from here to the next save are drawn."""
+    if _folder() is None:
+        return
+    with cs.lock:
+        for st in cs.stores.values():       # (a store made meanwhile: blockworker._bridge_setup)
+            st._nav_used = set()
 
 
 def save(cs, kind="n"):
@@ -66,30 +88,42 @@ def _save(cs, kind):
     n = 0
     for region, st in stores:
         rows = []
+        # (another process shared decks of this region since: this tile's go after them)
+        other = None
+        if kind == "d" and st.__dict__.get("_nav_used"):
+            last = st.__dict__.get("_nav_last", "")
+            other = any(f > last and _pid_of(f) != str(os.getpid()) for f in map(os.path.basename, glob.glob(
+                os.path.join(glob.escape(at[0]), _name(kind, at[1], region) + "*.json"))))
         with st.lock:
-            told = st.__dict__.setdefault("_nav_told", set())
-            if len(told) == len(st.done) and told.issuperset(st.done):
-                continue
-            for k in sorted(k for k in st.done if k not in told):
-                spec, xy, z, lon = st.done[k]
-                told.add(k)
+            told = st.__dict__.setdefault("_nav_told", {})      # part key -> (what was shared, as drawn)
+            used = st.__dict__.get("_nav_used") or ()
+            for k in sorted(st.done):
+                part, was = st.done[k], told.get(k)
+                drawn_ = kind == "d" and k in used
+                if was is not None and was[0] is part and (not drawn_ or (was[1] and not other)):
+                    continue
+                told[k] = (part, drawn_)
+                spec, xy, z, lon = part
                 if type(xy) is not np.ndarray or type(z) is not np.ndarray:
                     continue            # (a shape rides on its line, roadshape: not said here)
                 rows.append((k, spec, xy, z, lon, st.__dict__.get("depth", {}).get(k),
-                             st.__dict__.get("short", {}).get(k, (0, 0))))
+                             st.__dict__.get("short", {}).get(k, (0, 0)), int(drawn_)))
+            if kind == "d":
+                st._nav_used = set()
         if not rows:
             continue
         data = {"specs": roads._specs_json([r[1] for r in rows]),
                 "parts": [[list(k), xy.tolist(), z.tolist(), float(lon), None if d is None else float(d),
-                           [int(note[0]), int(note[1])]] for k, _spec, xy, z, lon, d, note in rows]}
-        roads._run_facts_store(os.path.join(at[0], _name(kind, at[1], region) + f"{os.getpid()}_{next(_SERIAL)}.json"),
-                               data)
+                           [int(note[0]), int(note[1])], drawn_] for k, _spec, xy, z, lon, d, note, drawn_ in rows]}
+        path = _new_path(at[0], kind, at[1], region)
+        roads._run_facts_store(path, data)
+        st._nav_last = os.path.basename(path)
         n += len(rows)
     return n
 
 
 def _read(path):
-    """[(key, (spec, xy, z, lon), depth, (n, lidar))] of a file; None: not readable."""
+    """[(key, (spec, xy, z, lon), depth, (n, lidar), drawn by a tile)] of a file; None: not readable."""
     import roads
     try:
         with open(path, encoding="utf-8") as f:
@@ -97,8 +131,8 @@ def _read(path):
         specs = roads._specs_from(data["specs"], len(data["parts"]))
         if specs is None:
             return None
-        return [((k[0], k[1]), (sp, np.array(xy, np.float64), np.array(z, np.float64), lon), d, (note[0], note[1]))
-                for (k, xy, z, lon, d, note), sp in zip(data["parts"], specs)]
+        return [((k[0], k[1]), (sp, np.array(xy, np.float64), np.array(z, np.float64), lon), d, (note[0], note[1]),
+                 bool(tile)) for (k, xy, z, lon, d, note, tile), sp in zip(data["parts"], specs)]
     except (OSError, ValueError, KeyError, TypeError, IndexError) as e:      # (solved here then, as before)
         log.debug("decks %s: %s: %s", os.path.basename(path), type(e).__name__, e)
         return None
@@ -111,7 +145,7 @@ def load(st):
     if at is None:
         return 0
     read = st.__dict__.setdefault("_nav_read", set())
-    drawn = st.__dict__.setdefault("_nav_drawn", set())
+    have = st.__dict__.setdefault("_nav_drawn", {})     # the parts of "d" files -> drawn by a tile
     n = 0
     for kind in _KINDS:
         for path in sorted(glob.glob(os.path.join(glob.escape(at[0]), _name(kind, at[1], st.region) + "*.json"))):
@@ -119,13 +153,13 @@ def load(st):
             if name in read:
                 continue
             read.add(name)
-            if kind == "n" and name.split("_")[3] == str(os.getpid()):      # (this process's own)
+            if kind == "n" and _pid_of(name) == str(os.getpid()):       # (this process's own)
                 continue
             got = _read(path)
             with st.lock:
-                told = st.__dict__.setdefault("_nav_told", set())
-                for k, part, d, note in got or ():
-                    if k in drawn or (kind == "n" and k in st.done):
+                told = st.__dict__.setdefault("_nav_told", {})
+                for k, part, d, note, tile in got or ():
+                    if (k in have and not tile) or (kind == "n" and k in st.done):
                         continue
                     st.__dict__.setdefault("short", {}).pop(k, None)
                     if note[0] or note[1]:      # (before the part itself: never a part without its note)
@@ -134,9 +168,9 @@ def load(st):
                     st.__dict__.setdefault("depth", {}).pop(k, None)
                     if d is not None:
                         st.__dict__["depth"][k] = d
-                    told.add(k)
+                    told[k] = (part, False)
                     if kind == "d":
-                        drawn.add(k)
+                        have[k] = tile
                     n += 1
     return n
 
@@ -194,8 +228,7 @@ def _save_open(at, region, new):
                            [[pid, np.asarray(xy, np.float64)[:, :2].tolist(), np.asarray(z, np.float64).tolist(),
                              float(lon)] for pid, _sp, xy, z, lon in got]]
                           for k, (c, n, got) in sorted(new.items())]}
-        roads._run_facts_store(os.path.join(at[0], _name("t", at[1], region) + f"{os.getpid()}_{next(_SERIAL)}.json"),
-                               data)
+        roads._run_facts_store(_new_path(at[0], "t", at[1], region), data)
     except Exception as e:
         log.debug("tunnel floors not shared: %s: %s", type(e).__name__, e)
 
@@ -231,8 +264,8 @@ _lock = threading.Lock()
 
 
 def drawn(frame, box):
-    """[(id, xy (k, 2), z (k,), half width m)] of the drawn bridge decks (the road tiles' own solves) this run's
-    processes have finished, that meet box (x0, y0, x1, y1), all in frame's world (metres). Read only: nothing is
+    """[(id, xy (k, 2), z (k,), half width m)] of the drawn bridge decks (the road tiles' own solves, each as drawn
+    last) this run's processes have finished, that meet box (x0, y0, x1, y1), all in frame's world (metres). Read only: nothing is
     solved, downloaded or waited for; [] while there are none. The arrays are shared: not to be changed. Nothing new in
     the run's folder: one look at the folder's time and a pass over the decks' boxes."""
     at = _folder()
@@ -269,10 +302,11 @@ def _refresh(at):
         if name in s["files"]:
             continue
         s["files"][name] = True
-        region = tuple(int(v) for v in name.split("_")[1:3])
-        for k, part, _d, _note in _read(path) or ():
-            if (region, k) not in s["parts"]:       # (a part in two processes: the first read, one height a run)
-                s["parts"][(region, k)] = part
+        region, stamp = tuple(int(v) for v in name.split("_")[1:3]), name.split("_")[3]
+        for k, part, _d, _note, tile in _read(path) or ():
+            old = s["parts"].get(k)                 # (one entry whichever region's store gave it)
+            if old is None or (tile and stamp >= old[2]):
+                s["parts"][k] = (region, part, stamp if tile else "")
                 s["serial"] += 1
 
 
@@ -280,18 +314,18 @@ def _to_frame(frame, old):
     """Every part in frame's world, what old has of them as it is."""
     import geotiles
     import roads
-    out, maps, seen = {}, {}, set()
-    for (region, k), (spec, xy, z, _lon) in _seen["parts"].items():
-        if k in seen or spec is None or len(xy) < 2:      # (a chain adopted by a second region's store: once)
+    out, maps = {}, {}
+    for k, (region, part, _stamp) in _seen["parts"].items():
+        spec, xy, z, _lon = part
+        if spec is None or len(xy) < 2:
             continue
-        seen.add(k)
-        hit = old.get((region, k))
-        if hit is None:
+        hit = old.get(k)
+        if hit is None or hit[5] is not part:
             mp = maps.get(region)
             if mp is None:
                 mp = maps[region] = roads._Mapper(geotiles.frame(region[0], region[1], geotiles.CHAIN_Z), frame)
             p = mp.pts(np.c_[xy[:, :2], z])
             hit = (f"{k[0]}.{k[1]}", p[:, :2].copy(), p[:, 2].copy(), float(spec.width) / 2.0,
-                   (float(p[:, 0].min()), float(p[:, 1].min()), float(p[:, 0].max()), float(p[:, 1].max())))
-        out[(region, k)] = hit
+                   (float(p[:, 0].min()), float(p[:, 1].min()), float(p[:, 0].max()), float(p[:, 1].max())), part)
+        out[k] = hit
     return out

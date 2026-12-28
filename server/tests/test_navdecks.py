@@ -88,6 +88,32 @@ class NavDecksTest(unittest.TestCase):
         self.assertEqual(b.done[("g", 0)][2][0], 4.0)       # (its own solve before another graph's)
         self.assertEqual((b.depth, b.short), ({}, {}))
 
+    def test_the_deck_drawn_last_counts(self):
+        k, fr, box = ("f", 0), geotiles.frame(*REGION, geotiles.CHAIN_Z), (0, -50, 200, 50)
+        a, b, graph = _St({k: part(1.0)}), _St({k: part(2.0)}), _St()
+
+        def tile(st, pid, draws=True):
+            with mock.patch.object(navdecks.os, "getpid", return_value=pid):
+                navdecks.begin(_Cs(st))
+                if draws:
+                    st._nav_used.add(k)
+                n = navdecks.save(_Cs(st), "d")
+            navdecks.load(graph)
+            return n, graph.done[k][2][0], round(float(navdecks.drawn(fr, box)[0][2][0]), 6)
+        self.assertEqual(tile(a, 1), (1, 1.0, 1.0))
+        self.assertEqual(tile(b, 2, draws=False), (1, 1.0, 1.0))    # (solved, but in none of its tiles)
+        self.assertEqual(tile(b, 2), (1, 2.0, 2.0))
+        self.assertEqual(tile(b, 2), (0, 2.0, 2.0))                 # (the same again: no new file)
+        self.assertEqual(tile(a, 1), (1, 1.0, 1.0))                 # (the first process draws its own again)
+        a.done[k] = part(3.0)
+        self.assertEqual(tile(a, 1), (1, 3.0, 3.0))                 # (solved again: a retry)
+
+    def test_the_tile_says_which_decks_it_took(self):
+        st = roads.BridgeProfiles.__new__(roads.BridgeProfiles)
+        st.lock, st.done, st.CANON_LOAD, st._nav_used = threading.Lock(), {("f", 0): part(), ("g", 0): part()}, False, set()
+        st.parts_todo([(("f", 0), None, 0)])
+        self.assertEqual(st._nav_used, {("f", 0)})
+
     def test_a_damaged_file_and_no_run(self):
         navdecks.save(_Cs(_St({("f", 0): part()})))
         d = navdecks._folder()[0]
@@ -148,13 +174,17 @@ class NavDecksTest(unittest.TestCase):
 
     def test_the_view_asks_before_it_solves(self):
         own, asked = _St(), []
+        own._nav_drawn = {("f", 0): True}
+        other = _St({("f", 0): part()})                             # (this process's own tiles' older solve)
+        other._has = lambda k: True
         own.parts_todo = lambda todo, **kw: asked.append("solve") or []
         view = roads.ChainView.__new__(roads.ChainView)
-        view.prefer, view.before = None, lambda st: asked.append(st)
-        view._todo = lambda cells_feats, box, features=None: {0: (own, [("f", 0)])}
+        view.prefer, view.before = mock.Mock(store=lambda r: other), lambda st: asked.append(st)
+        other.parts_todo = lambda todo, **kw: asked.append(todo) or []
+        view._todo = lambda cells_feats, box, features=None: {0: (own, [(("f", 0), None, 0)])}
         view._map = lambda st, got: list(got)
         view._parts([], None)
-        self.assertEqual(asked, [own, "solve"])
+        self.assertEqual(asked, [own, [], "solve"])
 
 
 if __name__ == "__main__":

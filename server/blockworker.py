@@ -1777,6 +1777,7 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
 
 def _bridge_setup(p):
     st = _st()          # (the server's own process too: _profile_pins under BNE_ROADSHAPE=profile)
+    p._nav_used = set()                                  # (the parts taken from it: navdecks.begin)
     p.profile_bed_elev = getattr(getattr(st, "plan_store", None), "elev", None)
     sea = getattr(st, "sea", None)
     p.wet = sea.depth if sea is not None else None        # (decks clear the water: roads.water_clear)
@@ -1796,12 +1797,17 @@ def _bridges(aid, frame, elev):
     return view
 
 
-def _share_decks():
-    """The decks this process's road tiles have solved, for the run's AI graphs and the bridge list (navdecks)."""
+def _share_decks(begin=False):
+    """The decks this process's road tiles have solved, for the run's AI graphs and the bridge list (navdecks); begin:
+    a tile begins, the decks it takes from here on are the ones it draws."""
     if not _joint_built():
         import navdecks
         import roads as roadsmod
-        navdecks.save(_chain_store("bridges", roadsmod.BridgeProfiles, None, _bridge_setup), "d")
+        cs = _chain_store("bridges", roadsmod.BridgeProfiles, None, _bridge_setup)
+        if begin:
+            navdecks.begin(cs)
+        else:
+            navdecks.save(cs, "d")
 
 
 NAV_GRADED_M = 900.0        # m (Chebyshev) round the AI graph's centre where its ground is graded in full: the road tiles'
@@ -2553,6 +2559,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         bands = None
     elev.content_bands = bands
     P.elev = elev
+    _share_decks(begin=True)
     bridges = _bridges(None, frame, elev)
     if hasattr(tile, "box"):
         bridges, P.edges, P.met = _met_bridges(bridges, tile, cells, meet)
