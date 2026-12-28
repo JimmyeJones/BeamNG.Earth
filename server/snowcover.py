@@ -568,6 +568,10 @@ def water_classes(frame, x0, y0, size, px, md):
                         draw.polygon(to_px(pts[a:b]), fill=0)
                     drew = True
                 elif cls == WATER_MOVING:
+                    # a seasonal or underground stream is no open water: the water code draws none (riverlines,
+                    # seacarve), so the snow lies on it (it took the snow off a dry ditch and darkened it: #204)
+                    if _seasonal(f, i):
+                        continue
                     width = max(1, int(round(max(LINE_WIDTH_M.get(v, 0.0) for v in vals | {""}) * k))) \
                         if any(v in LINE_WIDTH_M for v in vals) else 0
                     if not width:
@@ -582,6 +586,19 @@ def water_classes(frame, x0, y0, size, px, md):
     if not drew:
         return None
     return np.asarray(im, np.uint8)
+
+
+def _seasonal(f, i):
+    """Is water line i of feats f intermittent or underground (a culvert, a tunnel): riverlines' rule, never drawn as
+    water there (riverlines.py, seacarve.py)?"""
+    inter = f.attrs.get("is_intermittent")
+    if inter is not None and i < len(inter) and bool(inter[i]):
+        return True
+    import riverlines
+    try:
+        return bool(riverlines.underground(f, i))
+    except Exception:
+        return False
 
 
 def masks(frame, x0, y0, size, px, surface=None, widths=None, md=None, pads=None):
