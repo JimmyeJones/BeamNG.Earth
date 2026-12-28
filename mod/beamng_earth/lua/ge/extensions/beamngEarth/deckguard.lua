@@ -43,6 +43,7 @@ M.LOOK_S = 0.25             -- s between two looks along the path
 M.STEP_M = 8                -- m between the path's samples
 M.LAT_M = 9                 -- m from a span's line the path counts as on it ...
 M.COS_MIN = 0.75            -- ... going along it (cos of the angle: ~41 deg)
+M.FORK_MARGIN = 0.05        -- the route's branch must beat the next by this much in heading to be picked (bug 325 fork); else all branches must be gapped
 M.END_M = 40                -- m from a span's end the path may enter it (farther in: it crosses it or passes under)
 M.LEVEL_M = 6               -- m: the car this near the deck's level is at it
 M.DECK_ON_M = 1.5           -- m: a set-back point is kept only if the surface under the car is this near the span's level (bug 331)
@@ -212,6 +213,39 @@ end
 
 local function inBox(b, x, y, m)
   return x >= b[1] - m and x <= b[3] + m and y >= b[2] - m and y <= b[4] + m
+end
+
+-- The unit direction leaving a fork node into one of its branches: along span e.sp in the travel sense e.dir, from the
+-- entry end toward the next point on the span. Used to tell which branch a route takes out of the fork.
+local function branchDir(e)
+  local sp, nn = e.sp, e.sp.n
+  local i1 = (e.dir > 0) and 1 or nn
+  local i2 = (e.dir > 0) and 2 or (nn - 1)
+  local dx, dy = sp.pts[2 * i2 - 1] - sp.pts[2 * i1 - 1], sp.pts[2 * i2] - sp.pts[2 * i1]
+  local l = sqrt(dx * dx + dy * dy)
+  if l < 1e-6 then return nil end
+  return dx / l, dy / l
+end
+
+-- Which branch of a fork a route takes: the entry whose heading out of the node (branchDir) aligns best with the route's
+-- own direction there -- routeDir(nx, ny) -> a world unit vector along the route toward the destination, or nil -- and
+-- clearly beats the next branch (COS_MIN and FORK_MARGIN). nil without a route, where the route does not pass the node,
+-- or when the pick is unclear: then every branch must have the gap, as before. So a car on a route brakes for the branch
+-- it will take even when the other branch is loaded, while a free car keeps the old all-branches rule.
+local function routeBranch(entries, routeDir, nx, ny)
+  if not routeDir then return nil end
+  local gx, gy = routeDir(nx, ny)
+  if not gx then return nil end
+  local best, bestc, second = nil, -1, -2
+  for _, e in ipairs(entries) do
+    local bx, by = branchDir(e)
+    if bx then
+      local c = bx * gx + by * gy
+      if c > bestc then second, bestc, best = bestc, c, e elseif c > second then second = c end
+    end
+  end
+  if best and bestc >= M.COS_MIN and (bestc - second) >= M.FORK_MARGIN then return best end
+  return nil
 end
 
 local entersAt, scanSpan
@@ -476,7 +510,9 @@ end
 -- Pure: one look along the path. inp = { clock, x, y, z, vx, vy, vehId, grid (the road tiles: xy(x, y) -> fractional
 -- cell, at(ix, iy) -> 'missing' | 'ready', key; roads.deckGrid) or deckAt(x, y) -> 'missing' | 'ready', key (pointGrid);
 -- groundAt(x, y) -> the block's ground height there or nil; surfaceAt(x, y, z) -> the solid surface right under a point
--- or nil, used only to keep a set-back point that has the deck under the wheels, bug 331 }. Sets g.danger = { d (m along the path to the gap), x, y
+-- or nil, used only to keep a set-back point that has the deck under the wheels, bug 331; routeDir(nx, ny) -> a world
+-- unit vector along the planned route toward the destination where it passes a fork node, or nil, used only to pick which
+-- branch of a fork a routed car takes }. Sets g.danger = { d (m along the path to the gap), x, y
 -- (its place on the span), id (the span's), span, key (the tile), level (the deck's level there), at } or nil; returns it.
 function M.look(g, inp)
   g.stats.looks = g.stats.looks + 1
@@ -561,8 +597,10 @@ function M.look(g, inp)
     e.forkEnd = not ((e.dir > 0 and sp.abut0) or (e.dir < 0 and sp.abut1))
     if e.forkEnd then
       local ex, ey = (e.dir > 0) and sp.pts[1] or sp.pts[2 * sp.n - 1], (e.dir > 0) and sp.pts[2] or sp.pts[2 * sp.n]
-      e.node = string.format('%.0f_%.0f', ex, ey)
-      atFork[e.node] = (atFork[e.node] or 0) + 1
+      e.node, e.nx, e.ny = string.format('%.0f_%.0f', ex, ey), ex, ey
+      -- count only branches still guarded here: a released one (given up, GIVE_UP_S) is not scanned below, so counting it
+      -- would stop a fork with one released branch from ever reaching 'every branch has the gap' (f.gapped < f.total)
+      if g.released[sp.id] == nil then atFork[e.node] = (atFork[e.node] or 0) + 1 end
     end
   end
   -- the gap on one entry (nil if none): from where the path drives onto the span (its end, when that is ahead) along it
@@ -589,17 +627,21 @@ function M.look(g, inp)
       key = gap.key, level = gap.level or (z - 0.5), at = inp.clock }
   end
   -- A span entered at its own end counts on its own (bug 325: a following deck chained onto from the one the car rides is
-  -- tagged 'ahead'). A fork's branches (2+ entered from the same end on another deck) are all scanned, but with no route
-  -- the guard brakes only when EVERY branch in the corridor has the gap -- the car falls whichever way; a branch not
-  -- taken never holds it. (A route picking the branch: still to come -- the route is not yet passed to the guard.)
+  -- tagged 'ahead'). A fork's branches (2+ still-guarded branches entered from the same end on another deck) are all
+  -- scanned and then decided together: when a route is passed in and it clearly takes one branch, the guard brakes for
+  -- THAT branch when it is gapped, even if the other branch is loaded (bug 325: a car on a route fell when its own branch
+  -- was missing and the other loaded); otherwise -- no route, or an unclear pick -- it brakes only when EVERY branch in
+  -- the corridor has the gap, since which way a free car goes cannot be told and a branch it does not take must not hold
+  -- it. A single still-guarded branch is not a fork (atFork counts only the guarded ones): it falls through to 'ahead'.
   local forks = {}
   for _, e in ipairs(ins) do
     if g.released[e.sp.id] == nil then
-      if e.forkEnd and atFork[e.node] > 1 then
+      if e.forkEnd and (atFork[e.node] or 0) > 1 then
         local f = forks[e.node]
-        if not f then f = { total = atFork[e.node], gapped = 0, best = nil }; forks[e.node] = f end
+        if not f then f = { total = atFork[e.node], gapped = 0, best = nil, entries = {}, nx = e.nx, ny = e.ny }; forks[e.node] = f end
+        f.entries[#f.entries + 1] = e
         local gp = scanAt(e)
-        if gp then f.gapped = f.gapped + 1; if not f.best or gp.d < f.best.d then f.best = gp end end
+        if gp then e.gap = gp; f.gapped = f.gapped + 1; if not f.best or gp.d < f.best.d then f.best = gp end end
       else
         local gp = scanAt(e)
         if gp then
@@ -610,7 +652,13 @@ function M.look(g, inp)
     end
   end
   for _, f in pairs(forks) do
-    if f.best and f.gapped >= f.total then
+    local pick = routeBranch(f.entries, inp.routeDir, f.nx, f.ny)
+    if pick then
+      if pick.gap then                                   -- the route's own branch is gapped: brake for it (even if the other is loaded)
+        pick.gap.rule = 'fork-route'
+        if not best or pick.gap.d < best.d then best = pick.gap end
+      end
+    elseif f.best and f.gapped >= f.total then           -- no route pick: brake only when every guarded branch has the gap
       f.best.rule = 'fork'
       if not best or f.best.d < best.d then best = f.best end
     end
@@ -928,7 +976,7 @@ function M.update(g, ctx)
     g.nextLook = clock + M.LOOK_S
     M.look(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = pl.vx or 0, vy = pl.vy or 0, vehId = pl.vehicleId,
       grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt, solidAt = ctx.solidAt,
-      surfaceAt = ctx.surfaceAt, roughAt = ctx.roughAt, strip = ctx.strip, stripCtx = ctx.stripCtx })
+      surfaceAt = ctx.surfaceAt, routeDir = ctx.routeDir, roughAt = ctx.roughAt, strip = ctx.strip, stripCtx = ctx.stripCtx })
     if M.DIAG then pcall(M._diagLook, g, clock, pl, ctx) end
   end
   -- (nothing ahead and no gap just passed: no engine call at all)

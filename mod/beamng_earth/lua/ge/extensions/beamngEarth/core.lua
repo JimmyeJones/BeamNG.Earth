@@ -3241,6 +3241,7 @@ end
 -- else or the car is being placed. Its engine calls (the vehicle, the velocity scale) only with a gap ahead.
 M._deckguard = require('beamngEarth/deckguard')
 M._deckFailed = false
+M._deckRoute = { version = nil, anchor = nil, points = nil, xs = {}, ys = {}, n = 0 }  -- the planned route in world x,y, cached by version (deck guard fork pick)
 M._deckCtx = {
   -- (our own car only: in BeamMP the camera may be on another player's)
   getVeh = simhold.ownVehicle,
@@ -3274,6 +3275,33 @@ M._deckCtx = {
     local d = ray(vec3(x, y, from), vec3(0, 0, -1), 300)
     if type(d) ~= 'number' or d >= 300 then return nil end
     return from - d
+  end,
+  -- the planned route's forward direction (a world unit vector) where it passes near a fork node (nx, ny), or nil: the
+  -- deck guard uses it to brake for the branch the route takes, not only when every branch is gapped (bug 325 fork). The
+  -- route's points are lat/lon; converted to this frame's world once per route version and cached (geodeticToWorld x,y
+  -- equals the frame the car's x, y are in). gps.lua owns the route; this only reads gps.route(). Asked only at a fork.
+  routeDir = function(nx, ny)
+    local a = st.anchor
+    if not a or not a.geodeticToWorld then return nil end
+    local r = gps.route()
+    if not r or not r.points or #r.points < 2 then return nil end
+    local c = M._deckRoute
+    if c.version ~= r.version or c.anchor ~= a or c.points ~= r.points then
+      local xs, ys = {}, {}
+      for i = 1, #r.points do local p = r.points[i]; xs[i], ys[i] = a:geodeticToWorld(p[1], p[2], 0) end
+      c.version, c.anchor, c.points, c.xs, c.ys, c.n = r.version, a, r.points, xs, ys, #r.points
+    end
+    local xs, ys, n = c.xs, c.ys, c.n
+    if n < 2 then return nil end
+    local jn, jd2 = nil, math.huge
+    for j = 1, n do local dx, dy = nx - xs[j], ny - ys[j]; local d2 = dx * dx + dy * dy; if d2 < jd2 then jd2, jn = d2, j end end
+    if not jn or jd2 > 400 then return nil end            -- the route does not pass within ~20 m of this fork node
+    for j = jn + 1, n do                                  -- the first route vertex clearly past the node: its heading onto the branch
+      local dx, dy = xs[j] - nx, ys[j] - ny
+      local l2 = dx * dx + dy * dy
+      if l2 >= 25 then local l = math.sqrt(l2); return dx / l, dy / l end
+    end
+    return nil
   end,
   -- is the block's ground there a provisional one's (terrain message "rough"): no tunnel's mouth is open in it yet?
   roughAt = function(x, y)
