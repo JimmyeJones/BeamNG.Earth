@@ -99,25 +99,47 @@ do
   T.check(fell(34.0, 35.296) ~= nil, 'surface more than 1 m under: a fall, set back')
 end
 
--- 6) bug 331, the deck-under-the-wheels hole: onSolidDeck answers for the TILE at (x,y), not for what the car rests on.
---    A car on the GROUND under a finished viaduct -- the viaduct's own tile ready and solid overhead -- passes the tile
---    check, and within LEVEL_M (6) the loose level test too, so the ground was recorded as the set-back place. The
---    surface right under the car (surfaceAt) must be within DECK_ON_M of the span's level for the point to be kept.
+-- 6) bug 331, deck-under-the-wheels, compared with the block's OWN GROUND, not the straight abutment line: onSolidDeck
+--    answers for the TILE at (x,y), so a car on the GROUND under a finished viaduct (its tile ready+solid overhead)
+--    passes it, and within LEVEL_M the loose level test too. The surface under the wheels must stand DECK_RISE_M (2 m)
+--    above the block's own ground to count as a deck.
 do
-  local w = rworld(400)
+  local w = rworld(400)                     -- valley ground 2 under the deck; tiles ready, not solid past x=400
   local function look2(g, sfn)
     return G.look(g, { clock = 0, x = 300, y = 0, z = 10, vx = 30, vy = 0,
       deckAt = w.deckAt, groundAt = w.groundAt, solidAt = w.solidAt, surfaceAt = sfn, vehId = 1 })
   end
-  local g = guard(); local d = look2(g, function() return 10 end)   -- surface at the deck level
+  local g = guard(); local d = look2(g, function() return 10 end)   -- surface 8 m above the ground: a deck
   T.check(d ~= nil, 'a gap is still found (surfaceAt only gates the set-back point, not detection)')
-  T.check(g.ep and g.ep.safe ~= nil, 'surface at the deck level (~10): the set-back point is kept')
-  g = guard(); look2(g, function() return 2 end)                     -- surface is the valley ground, 8 m under
-  T.check(g.ep and g.ep.safe == nil, 'surface 8 m under (ground beneath the viaduct): no set-back point recorded')
+  T.check(g.ep and g.ep.safe ~= nil, 'surface 8 m above the ground: a deck -- the point is kept')
+  g = guard(); look2(g, function() return 2 end)                     -- surface level with the ground: under the viaduct
+  T.check(g.ep and g.ep.safe == nil, 'surface level with the ground (ground beneath the viaduct): not kept')
+  g = guard(); look2(g, function() return 3.5 end)                   -- 1.5 m above the ground: not a deck
+  T.check(g.ep and g.ep.safe == nil, 'surface only 1.5 m above the ground: not a deck, not kept')
   g = guard(); look2(g, function() return nil end)                   -- no surface under the car at all
-  T.check(g.ep and g.ep.safe == nil, 'no surface under the car (over a void): no set-back point recorded')
+  T.check(g.ep and g.ep.safe == nil, 'no surface under the car (over a void): not kept')
   g = guard(); look2(g, nil)                                         -- no surfaceAt at all (tests / no engine)
   T.check(g.ep and g.ep.safe ~= nil, 'no surfaceAt available: the tile check alone keeps the point, as before')
+end
+
+-- 6b) a deck sagging 4 m below the straight abutment line: the line (best.level ~ 14) sits far above the real deck
+--     (z 10), so the OLD "surface within 1.5 m of best.level" test rejected this good place and a real fall there found
+--     none. Comparing the surface (10) with the block's own ground (2) keeps it. b4G's viaduct was exactly this -- 339
+--     fired because the real deck was >3 m under the line.
+do
+  local w = {                               -- abutment ground 14; valley 2; the real deck the car rides is at z 10
+    deckAt = function() return 'ready' end,
+    groundAt = function(x, y) if x <= 20 then return 14 end return 2 end,
+    solidAt = function(x, y) return x <= 400 end,
+  }
+  local g = G.new()
+  G.onSpans(g, { anchorId = 1, cx = 300, cy = 0, r = 1200, spans = { { 0, 0, 600, 0 } }, abut = { 1 } }, 1)
+  local d = G.look(g, { clock = 0, x = 300, y = 0, z = 10, vx = 30, vy = 0,
+    deckAt = w.deckAt, groundAt = w.groundAt, solidAt = w.solidAt, surfaceAt = function() return 10 end, vehId = 1 })
+  T.check(d ~= nil and d.level and d.level >= 13,
+    'the abutment line is ~14, well above the real deck z 10: level=' .. tostring(d and d.level))
+  T.check(g.ep and g.ep.safe ~= nil and g.ep.safe[3] == 10,
+    'the sagging deck (surface 8 m above the ground) is kept at z 10, not rejected by the line')
 end
 
 -- 7) the fallback when NO point qualifies (a first visit, the car already close to the gap, or only the ground under it

@@ -46,7 +46,7 @@ M.COS_MIN = 0.75            -- ... going along it (cos of the angle: ~41 deg)
 M.FORK_MARGIN = 0.05        -- the route's branch must beat the next by this much in heading to be picked (bug 325 fork); else all branches must be gapped
 M.END_M = 40                -- m from a span's end the path may enter it (farther in: it crosses it or passes under)
 M.LEVEL_M = 6               -- m: the car this near the deck's level is at it
-M.DECK_ON_M = 1.5           -- m: a set-back point is kept only if the surface under the car is this near the span's level (bug 331)
+M.DECK_RISE_M = 2           -- m: a set-back point is on a deck only if the surface under the car stands this far above the block's own ground (bug 331)
 M.LEVEL_UP_M = 4            -- m more over the abutments' line a car on it may be mid-span (a deck raised over a road)
 M.LEVEL_NEAR_M = 80         -- ... tested only this near the end it enters (farther, the road there may climb or fall)
 M.DROP_M = 2.0              -- m: the block's ground this far under the deck's level is a gap (less: driven on as ground)
@@ -699,13 +699,16 @@ function M.look(g, inp)
     -- below the deck. The deck must be solid there too, deckSolidAt: never a set-back onto a piece not solid yet.
     -- But onSolidDeck answers for the TILE at (x, y), not for what is under the wheels: a car on the GROUND under a
     -- finished viaduct, with the viaduct's own tile ready and solid overhead, passes it, and within LEVEL_M (6) the loose
-    -- level test too. So also ask the surface right under the car (one ray, only here, only where every other test passed)
-    -- and keep the point only when that surface is within DECK_ON_M of the span's level -- the deck under the wheels, not
-    -- metres below it. Where no ray is to be had (tests, no engine) the tile check stands alone, as before.)
+    -- level test too. So where a ray is to be had and the car is on this span, keep the point only when the surface right
+    -- under the wheels (one ray, only here) stands clearly above the block's OWN ground there (DECK_RISE_M) -- a deck, not
+    -- the ground under it. Compared with the ground, not with the straight abutment line (best.level): a real deck sags
+    -- 3 m and more below that line, so the line rejected most good places on a viaduct and a real fall found none. Off the
+    -- span, on the approach, the car stands on the road's own ground, which counts. No ray (tests, no engine): the tile
+    -- check stands alone, as before.)
     local onDeck = true
-    if inp.surfaceAt and best.level then
-      local surf = inp.surfaceAt(x, y, z)
-      onDeck = surf ~= nil and abs(surf - best.level) <= M.DECK_ON_M
+    if inp.surfaceAt and riding[best.id] then
+      local surf, gnd = inp.surfaceAt(x, y, z), groundAt and groundAt(x, y)
+      onDeck = surf ~= nil and gnd ~= nil and (surf - gnd) >= M.DECK_RISE_M
     end
     if best.d >= 3 and z >= best.level - M.LEVEL_M and (not ep.safe or best.d >= M.STOP_M + 3)
       and M.onSolidDeck(grid, inp.solidAt, x, y) and onDeck then
