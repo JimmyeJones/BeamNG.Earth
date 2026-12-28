@@ -148,6 +148,19 @@ class WatchTest(unittest.TestCase):
         budget.OVER, budget.LOW_FREE_GB, budget.LIMIT_MB, budget.OVER_LIMIT, budget.GATE_RELAXED = self.saved[1:]
         budget.ROOM_MB, budget.POOL_MB = None, {}
 
+    def test_autos_limit_grows_while_the_pc_has_memory_free(self):
+        """Bug 319: Auto's limit up to half more while the PC keeps its reserve; a player's Max RAM is held."""
+        a = _Pool([11])
+        a.name = "road tile"
+        mbs = {1: 1500, 11: 2900}
+        with mock.patch.object(budget, "TIER", "desktop"):
+            memwatch._state.update(setting=0.0, limit=12000.0)
+            self.assertEqual(self.w.step(mbs, 13000, 20000, [a]), "ok")
+            self.assertEqual(memwatch.status()["limitMB"], 18000)
+            self.assertNotEqual(self.w.step(mbs, 13000, 2500, [a]), "ok", "the free memory gone: the old limit")
+            memwatch._state.update(setting=12.0)
+            self.assertNotEqual(self.w.step(mbs, 13000, 20000, [a]), "ok", "set by the player")
+
     def test_a_burst_starts_only_where_it_fits(self):
         """Daytona session 2026-11-19: 7 far-tile burst processes (~0.7 GB each) started at 21-22 GB of a 24 GB limit
         took the server to 27.3 GB. The watchdog leaves the room and each pool's process size for the burst's check

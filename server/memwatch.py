@@ -319,7 +319,7 @@ def status():
         except Exception:
             s["total"] = 0.0
     auto = budget.limit_mb(setting=0.0)
-    lim = floored(s["limit"])
+    lim = max(floored(s["limit"]), s.get("grown") or 0.0) if not s["setting"] else floored(s["limit"])
     out = {"usedMB": round(s["total"] or 0.0), "limitMB": round(lim), "effMB": round(s["eff"] or lim),
            "autoMB": round(auto), "setting": s["setting"], "tier": s.get("tier") or budget.TIER,
            "processes": s["processes"], "sheds": s["sheds"], "rotations": s["rotations"], "peakMB": round(s["peak"]),
@@ -346,6 +346,8 @@ class _Watch:
         now = self.clock()
         with _lock:                 # (the limit and the setting it was made from: one read, set_setting changes both)
             limit, auto = floored(_state["limit"]), not _state["setting"]
+        if auto:                    # (Auto: more while the PC has it free, budget.auto_grown_mb)
+            limit = budget.auto_grown_mb(limit, total, avail)
         reserve = budget.LOW_FREE_GB * 1e9 / 2 ** 20
         cands, cells, sizes = [], [], {}
         track, execs = budget.shed_on(), {}
@@ -437,7 +439,7 @@ class _Watch:
                     budget.shed_retired(self.execs[id(p)][2])
                     self.execs[id(p)] = (p, None, [])
         with _lock:
-            _state.update(total=total, eff=eff, processes=len(mbs), avail=avail, action=action,
+            _state.update(total=total, eff=eff, grown=limit if auto else 0.0, processes=len(mbs), avail=avail, action=action,
                           peak=max(_state["peak"], total), tooLow=self.too_low_said)
             if action == "shed":
                 _state["sheds"] += 1

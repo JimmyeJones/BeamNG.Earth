@@ -735,8 +735,12 @@ def maybe_shed(ceiling=True, collect=True):
     elif mb >= SHED_FLOOR_MB:
         if priv is not None:
             total, n = tree_total()
-            if tree_should_shed(priv, total, n, TREE_MB):
-                why = f"server at {total:.0f} MB of {TREE_MB}"
+            most = TREE_MB
+            if total > most and not setting_gb() and not os.environ.get("BNGE_TREE_MB"):
+                free = free_gb()
+                most = auto_grown_mb(TREE_MB, total, free * 1e9 / 2 ** 20 if free is not None else None)
+            if tree_should_shed(priv, total, n, most):
+                why = f"server at {total:.0f} MB of {most:.0f}"
                 tree_sheds += 1
         if why is None and LOW_FREE_GB:
             free = free_gb()
@@ -946,6 +950,28 @@ def tree_early_mb(limit_mb, tier_name):
     if not limit_mb or tier_name != "desktop":
         return 0
     return int(TREE_EARLY_FRAC * limit_mb)
+
+
+# Auto grows with the memory that is really free (bug 319, I-95 through Baltimore, first visit, 2026-12-28): a 64 GB PC's
+# server dropped its caches 31 times in one drive at Auto's 18.4 GB while the PC had 12 GB free, and the map data read
+# again made the road late; with a 34 GB limit the car stood 31 s in the first 202 s, before that 294 of 660 s. So on the
+# desktop tier under Auto a budget may rise to AUTO_GROW_MAX times itself, as long as the PC keeps LOW_FREE_GB and
+# AUTO_KEEP_GB more free (for the game's own growth). Free memory gone: the budget is the old one at the same check, so a
+# PC with less RAM, or with other programs open, is held as before. A Max RAM the player set is never exceeded.
+AUTO_GROW = os.environ.get("BNGE_AUTO_GROW", "on").lower() not in ("off", "0", "false", "no")
+AUTO_GROW_MAX = 1.5
+AUTO_KEEP_GB = 3.0
+AUTO_GROW_MIN_MB = 8192      # (a smaller budget is a small machine's, or a test's: never raised)
+
+
+def auto_grown_mb(base_mb, total, avail_mb):
+    """base_mb (a limit or budget of Auto's, MB) raised by what the PC has free past its reserve, the server at `total`
+    MB and avail_mb free (None or negative: unknown, not raised)."""
+    if not (AUTO_GROW and total) or base_mb < AUTO_GROW_MIN_MB or avail_mb is None or avail_mb < 0 or TIER != "desktop" \
+            or LOW_FREE_GB <= 0:
+        return base_mb
+    keep = (LOW_FREE_GB + AUTO_KEEP_GB) * 1e9 / 2 ** 20
+    return max(base_mb, min(AUTO_GROW_MAX * base_mb, total + avail_mb - keep))
 
 
 def tree_should_shed(mine, total, n, budget_mb):

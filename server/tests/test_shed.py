@@ -398,6 +398,37 @@ class TreeBudgetTest(unittest.TestCase):
                 mock.patch.object(budget, "tree_total", return_value=(9000.0, 12)):
             self.assertFalse(budget.maybe_shed())
 
+    def test_auto_grows_with_the_free_memory(self):
+        """Bug 319 (I-95, Baltimore, 2026-12-28): a 64 GB PC dropped its caches at 18.4 GB with 12 GB free."""
+        g = budget.auto_grown_mb
+        with mock.patch.object(budget, "LOW_FREE_GB", 5.0), mock.patch.object(budget, "TIER", "desktop"):
+            keep = 8.0 * 1e9 / 2 ** 20
+            self.assertAlmostEqual(g(18432, 20000, 12000), 20000 + 12000 - keep)
+            self.assertEqual(g(18432, 20000, 40000), 1.5 * 18432, "half more at most")
+            self.assertEqual(g(18432, 19000, 6000), 18432, "the PC short: as before, never less")
+            self.assertEqual(g(18432, 19000, None), 18432)
+            self.assertEqual(g(18432, 19000, -1.0), 18432)
+            with mock.patch.object(budget, "AUTO_GROW", False):
+                self.assertEqual(g(18432, 20000, 40000), 18432)
+            with mock.patch.object(budget, "TIER", "small"):
+                self.assertEqual(g(5000, 5200, 40000), 5000)
+
+    def test_maybe_shed_under_auto_with_memory_free(self):
+        budget.SHED_MB, budget.LOW_FREE_GB, budget.TREE_MB = 0, 5.0, 18432
+        env = {k: v for k, v in os.environ.items() if k not in ("BNGE_TREE_MB", budget.SETTING_ENV)}
+
+        def shed(free, setting=None):
+            budget._last_shed = None
+            e = dict(env, **({budget.SETTING_ENV: setting} if setting else {}))
+            with mock.patch.dict(os.environ, e, clear=True), mock.patch.object(budget, "TIER", "desktop"), \
+                    mock.patch.object(budget, "memory_mb", return_value=1500.0), \
+                    mock.patch.object(budget, "tree_total", return_value=(20000.0, 20)), \
+                    mock.patch.object(budget, "free_gb", return_value=free):
+                return budget.maybe_shed()
+        self.assertFalse(shed(14.0), "12+ GB free: the caches stay")
+        self.assertTrue(shed(7.0), "the PC short of memory: dropped as before")
+        self.assertTrue(shed(14.0, setting="24"), "the player's own Max RAM is held")
+
     def test_the_servers_own_process_not_by_a_workers_ceiling(self):
         budget.SHED_MB, budget.LOW_FREE_GB, budget.TREE_MB = 1000, 0.0, 10000
         with mock.patch.object(budget, "memory_mb", return_value=2500.0), \
