@@ -179,6 +179,21 @@ do
   T.check(f:has('m', 1000) and not f:has('r', 500) and f.gps.autodrive(), 'the road came: the car goes on along it')
 end
 
+-- Where the loaded road ends at a junction (bug 340): the route's next sample lay within 25 m of the side road there, and
+-- the path ended a little way up it. A way back over the junction is not its way on.
+do
+  local f = drive(straight, 380)
+  local g = world()
+  g.cx, g.cy = 400, 0
+  g.nodes.x1, g.nodes.x2 = { 880, 14, 0, 4 }, { 890, 60, 0, 4 }
+  g.edges[#g.edges + 1] = { 'm875', 'x1', 0, 1, 1, 7, 1, 4 }
+  g.edges[#g.edges + 1] = { 'x1', 'x2', 0, 1, 1, 7, 1, 4 }
+  local nodes, _, _, _, ends = NG.toNodes(g, { -5000, -5000, 960, 5000 }, NG.EDGE_M, false, nil, 0, 0)
+  f:load(nodes, ends); f:step(3)
+  local last = f.path and f.path[#f.path]
+  T.check(nodes.x1 ~= nil and nodes.m950 == nil and last == 'm875', 'the path ends on the road, not up the side road: ' .. tostring(last))
+end
+
 -- pathAhead: the branch itself for other modules, from the car on; it says when it ends for want of the route's own road.
 do
   local f = drive(simplified, 380)

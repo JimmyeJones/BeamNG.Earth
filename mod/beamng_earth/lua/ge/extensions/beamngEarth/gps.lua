@@ -584,7 +584,8 @@ end
 
 -- Nearby projected samples need a nearby road connection too. Otherwise the next sample can jump onto a
 -- service road at the highway's loaded end, sending the planner back through a distant junction to reach it.
-function M.routeConnected(links, from, to, limit)
+-- rear: the node of from's edge the car came by; the way then goes on from the other end only, never back over it.
+function M.routeConnected(links, from, to, limit, rear)
   local a, b = from.segment, to.segment
   local la = math.sqrt((a[3] - a[1])^2 + (a[4] - a[2])^2)
   local lb = math.sqrt((b[3] - b[1])^2 + (b[4] - b[2])^2)
@@ -594,8 +595,9 @@ function M.routeConnected(links, from, to, limit)
   local function add(id, d)
     if d <= limit and (not distance[id] or d < distance[id]) then distance[id], pending[id] = d, d end
   end
-  if a[6] ~= 1 then add(a.a, from.t * la) end
-  if a[6] ~= -1 then add(a.b, (1 - from.t) * la) end
+  if a[6] ~= 1 and a.a ~= rear then add(a.a, from.t * la) end
+  if a[6] ~= -1 and a.b ~= rear then add(a.b, (1 - from.t) * la) end
+  if rear then distance[rear] = 0 end
   while next(pending) do
     local id, d = nil, math.huge
     for candidate, cost in pairs(pending) do if cost < d then id, d = candidate, cost end end
@@ -605,6 +607,16 @@ function M.routeConnected(links, from, to, limit)
     for other, length in pairs(links[id] or {}) do add(other, d + length) end
   end
   return false
+end
+
+-- Pure: the node of projection point's edge that it was entered by, coming from projection previous (nil: by direction).
+function M.rearNode(point, previous)
+  local s, p = point.segment, previous and previous.segment
+  if p and p ~= s and not (p.a == s.a and p.b == s.b or p.a == s.b and p.b == s.a) then
+    if s.a == p.a or s.a == p.b then return s.a end
+    if s.b == p.a or s.b == p.b then return s.b end
+  end
+  return (s[3] - s[1]) * point.dx + (s[4] - s[2]) * point.dy >= 0 and s.a or s.b
 end
 
 -- A loaded edge beyond a graph gap can continue this road even though no path joins them yet.
@@ -769,10 +781,10 @@ local function routeTarget(e, nodes, i, t)
   -- the one taken for it too: before the fork): the route leaves the graph there.
   local function backTo(m, either)
     local last = either and best and best.projection
-    local function before(p)
-      return M.routeConnected(links, p, m, M.LOOKAHEAD_M) and (not last or M.routeConnected(links, p, last, M.LOOKAHEAD_M))
+    local function before(p, rear)
+      return M.routeConnected(links, p, m, M.LOOKAHEAD_M, rear) and (not last or M.routeConnected(links, p, last, M.LOOKAHEAD_M))
     end
-    while #taken > 0 and not before(taken[#taken].projection) do table.remove(taken) end
+    while #taken > 0 and not before(taken[#taken].projection, taken[#taken].rear) do table.remove(taken) end
     best = taken[#taken]
     while #via > 0 and (not best or via[#via].s > best.s) do table.remove(via) end
     if not best and start and before(start) then
@@ -857,13 +869,15 @@ local function routeTarget(e, nodes, i, t)
     -- own here, the route stops before their fork.
     if #missing > 0 and start and previous then
       local lh = math.sqrt(hx * hx + hy * hy)
+      -- (a side road's way back over the junction it was entered by is no way on)
       local followed = d <= M.ON_GRAPH_M and bp or previous
+      local rear = d <= M.ON_GRAPH_M and M.rearNode(bp, previous) or nil
       local function wayOn(own)
         return function(q, dsq)
           local l = math.sqrt(q.dx * q.dx + q.dy * q.dy)
           return dsq <= M.ON_GRAPH_M^2 and q.t > 0 and q.t < 1 and q.dx * hx + q.dy * hy > 0.7 * l * lh
             and M.routeConnected(links, start, q, s - startS + 2 * M.ON_GRAPH_M)
-            and M.routeConnected(links, followed, q, M.LOOKAHEAD_M) == own
+            and M.routeConnected(links, followed, q, M.LOOKAHEAD_M, rear) == own
         end
       end
       local near = math.min(d, (M.nearestEdge(missing, x, y, hx, hy, wayOn(true))))
@@ -897,13 +911,14 @@ local function routeTarget(e, nodes, i, t)
           and M.routeConnected(segCache.links, best.projection, bp, s - best.s + 2 * M.ON_GRAPH_M)
         if corner and via[#via] ~= best then via[#via + 1] = best end
       end
+      local rear = previous and M.rearNode(bp, previous) or nil
       previous, previousS = bp, s
       previousDistanceSq = d * d
       px, py = x, y
       -- the target / waypoint itself on that edge (not the route's point, which can lie nearer the other carriageway:
       -- the game's planner went for that one, the wrong way up a one-way road, and asked for a U-turn; GitHub #180)
       if bp and not final then x, y = bp.x, bp.y end
-      best = { s = s, x = x, y = y, z = z, final = final, projection = bp, routeIndex = k }
+      best = { s = s, x = x, y = y, z = z, final = final, projection = bp, routeIndex = k, rear = rear }
       taken[#taken + 1] = best
       misses = 0
       if corner or s - lastVia >= M.VIA_M then via[#via + 1] = best; lastVia = s end
