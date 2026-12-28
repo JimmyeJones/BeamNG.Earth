@@ -212,6 +212,28 @@ do
   S.setEnabled(true)
 end
 
+-- bug 330: the ground drops 1.2 m right past the far end (the next tile still missing). The strip must carry on down to
+-- the real ground at a grade a car can take, not end in a 1.2 m cliff it drops off at speed (88 mph, 12718 damage).
+do
+  reset()
+  -- the valley under the span (ground 2), abutments at 10, and 1.2 m lower (8.8) past the far edge at x>366
+  local function dropG(x) if x > 366 then return 8.8 elseif x > 303 and x < 357 then return 2 else return 10 end end
+  local w, g = world(dropG), guard(FLAT)
+  w.look(g, 120, 0, 10.2, 40, 0); rebuilt()
+  T.check(#S.list == 1, 'a strip over the span')
+  -- along x past the far end: the biggest step of what the car drives on (max of ground and the strip's top)
+  local worst, last = 0, nil
+  for x = 358, 382, 1 do
+    local z = math.max(dropG(x), top(x, 0) or -math.huge)
+    if last then worst = math.max(worst, math.abs(z - last)) end
+    last = z
+  end
+  T.check(worst <= S.MAX_GRADE * S.STEP_M + 1e-6, 'no cliff past the end -- the ramp grade at most: ' .. worst)
+  T.near(top(376, 0) or 0, 8.8, 0.25, 'the strip has come down to the real ground ~8.8')
+  local mid = top(368, 0) or 0
+  T.check(mid > 8.9 and mid < 10, 'mid-ramp, between the deck and the ground: ' .. mid)
+end
+
 -- the ground at an end changes (another block): laid anew while the car is off it, never under it
 do
   reset()
