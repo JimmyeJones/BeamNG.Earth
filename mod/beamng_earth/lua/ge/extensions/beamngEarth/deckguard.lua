@@ -941,9 +941,15 @@ function M._diagSpans(g, clock, pl)
     if inBox(sp.box, pl.x, pl.y, M.LOOK_MAX_M) then
       near = near + 1
       if #parts < 12 then
-        parts[#parts + 1] = string.format('%s[%.0f,%.0f->%.0f,%.0f len%.0f abut%d%d%s]', tostring(sp.id),
+        local hstr = ''
+        if sp.dz then                                     -- server deck heights (DECK_HEIGHTS): how many arrived
+          local h = 0
+          for k = 1, sp.n do if sp.dz[k] then h = h + 1 end end
+          hstr = string.format(' h%d/%d', h, sp.n)
+        end
+        parts[#parts + 1] = string.format('%s[%.0f,%.0f->%.0f,%.0f len%.0f abut%d%d%s%s]', tostring(sp.id),
           sp.pts[1], sp.pts[2], sp.pts[2 * sp.n - 1], sp.pts[2 * sp.n], sp.len,
-          sp.abut0 and 1 or 0, sp.abut1 and 1 or 0, sp.tunnel and ' tun' or '')
+          sp.abut0 and 1 or 0, sp.abut1 and 1 or 0, sp.tunnel and ' tun' or '', hstr)
       end
     end
   end

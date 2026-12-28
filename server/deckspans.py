@@ -54,6 +54,8 @@ WAIT_KEYS = 8           # pose.deckWait: road geotile keys taken at most
 DECK_HEIGHTS = os.environ.get("BNGE_DECK_HEIGHTS", "1") != "0"
 DECK_NONE = -9999.0     # a sent point with no published deck under it: the mod falls back to the chord (|real z| << this)
 DECK_SIDE_M = 2.0       # m beyond a deck's half width a span point still counts as on it (map-tag vs shaped geometry)
+DECK_LOG_S = 30.0       # s: at most this often the deck-height tally line is logged (and only when its content changed)
+DECK_MS_WIN = 64        # recent make() times kept for the median / worst in that line
 
 # The bridge-ahead lane (tq304): a bridge's road tile on the car's path started before older queued tiles, so the guard
 # above seldom has to wait. Scheduling only: it names the tile in pose.deckWait (the native scheduler's deck_first rank)
@@ -496,6 +498,11 @@ class Spans:
         self.sent = None        # (aid, cx, cy, spans, abut, monotonic) last sent
         self.busy = False
         self.stats = {"made": 0, "sent": 0, "cells": 0, "ms": 0.0}
+        self._prof_fails = 0        # DECK_HEIGHTS: failed published-deck reads (the first at WARNING, then counted)
+        self._prof_warned = False
+        self._ms_win = []           # recent make() ms, for the tally line's median / worst
+        self._log_at = 0.0          # monotonic before which the tally is not logged again
+        self._log_key = None        # the last tally content logged (logged only when it changes)
 
     def due(self, aid, x, y, now=None):
         if self.busy or self.md is None:
@@ -531,8 +538,39 @@ class Spans:
                     out.append((xy[:, :2], z, float(spec.width) * 0.5))
             return out or None
         except Exception as e:
-            log.debug("deck heights: %s: %s", type(e).__name__, e)
+            self._prof_fails += 1
+            if not self._prof_warned:
+                self._prof_warned = True
+                log.warning("deck heights: first failure reading the published decks (further ones counted in the "
+                            "tally line, not logged): %s: %s", type(e).__name__, e, exc_info=True)
+            else:
+                log.debug("deck heights: %s: %s", type(e).__name__, e)
             return None
+
+    def _log_heights(self, nspans, decks):
+        """The deck-height tally, at most every DECK_LOG_S and only when it changed: spans, spans with a height, points
+        with a height, make's median / worst ms, read failures. Heights that silently never arrive make 345's lift and
+        the strip do nothing; without this line that is found weeks later, not on the drive it starts on."""
+        spans_h = pts_h = 0
+        for d in (decks or ()):
+            hit = False
+            for i in range(0, len(d), 2):
+                if d[i] != DECK_NONE:
+                    pts_h += 1
+                    hit = True
+            if hit:
+                spans_h += 1
+        key = (nspans, spans_h, pts_h, self._prof_fails)
+        now = time.monotonic()
+        if now < self._log_at or key == self._log_key:
+            return
+        self._log_at = now + DECK_LOG_S
+        self._log_key = key
+        win = sorted(self._ms_win)
+        med = win[len(win) // 2] if win else 0.0
+        worst = win[-1] if win else 0.0
+        log.info("deck heights: %d spans, %d with heights, %d points; make %.1f/%.1f ms med/worst; %d read failures",
+                 nspans, spans_h, pts_h, med, worst, self._prof_fails)
 
     def make(self, aid, frame, x, y, bridges=None):
         """The message for the car at (x, y) of anchor aid (a worker thread), or None: nothing new to send (the same
@@ -571,7 +609,13 @@ class Spans:
         shape = (msg["spans"], msg["tunnels"], msg.get("decks"))
         ends = (msg["abut"], msg["tunnelAbut"])
         self.stats["made"] += 1
-        self.stats["ms"] += (time.perf_counter() - t0) * 1000.0
+        ms = (time.perf_counter() - t0) * 1000.0
+        self.stats["ms"] += ms
+        if DECK_HEIGHTS:
+            self._ms_win.append(ms)
+            if len(self._ms_win) > DECK_MS_WIN:
+                del self._ms_win[0]
+            self._log_heights(len(msg["spans"]), msg.get("decks"))
         s = self.sent
         now = time.monotonic()
         if s is not None and s[0] == aid and s[3] == shape and s[4] == ends \
