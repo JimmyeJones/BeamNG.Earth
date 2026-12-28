@@ -225,6 +225,7 @@ local function resetState()
     serverBacklog = nil,     -- status.backlog of the server's last status (v1.4 M0), nil before / from v1.3.1
     anchorLatency = nil,     -- s from prepare_anchor to anchor_ready of the last rebase request (M4 stale rule)
     terrainLatency = nil,    -- s from prepare_terrain to terrain_ready of the last one (M4 follow re-check)
+    blockTimes = {},         -- recent request->committed times (follow.pushBlockTime; the adaptive look-ahead, 227 step 2)
     visibleDistance = nil,   -- LevelInfo.visibleDistance set for the horizon (M1h); nil = VISIBLE_DISTANCE
     flat = false,            -- the level-start flat block is loaded (centred on the origin), no anchor block yet
     serverNote = nil,        -- the network note in the server's last status ('offline' / 'degraded', banner.noteOf)
@@ -1919,7 +1920,13 @@ local function onMessage(msg)
     local r = p.refresh
     if r and r.terrainTicket and msg.terrainTicket and r.terrainTicket <= msg.terrainTicket then r = nil end
     p.ready, p.msg, p.refresh = true, r or msg, nil
-    if p.sentAt then st.terrainLatency = st.clock - p.sentAt; pcall(M._psum.mod.block, st.terrainLatency) end
+    if p.sentAt then
+      st.terrainLatency = st.clock - p.sentAt; pcall(M._psum.mod.block, st.terrainLatency)
+      -- feed the adaptive look-ahead (227 step 2): a high quantile of the recent build times becomes the
+      -- lead the next request aims for, so a fast car asks early enough that the block is ready in time
+      follow.pushBlockTime(st.blockTimes, st.terrainLatency)
+      follow.buildLeadS = follow.quantile(st.blockTimes, follow.LEAD_QUANTILE)
+    end
     st.terrainErrorAt = nil
   elseif t == 'terrain_refresh' then
     M._terrainFiles.received(msg)
