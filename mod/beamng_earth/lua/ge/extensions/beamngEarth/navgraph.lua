@@ -13,6 +13,7 @@ local localplayers = require('beamngEarth/localplayers')
 local overtake = require('beamngEarth/overtake')
 local controlled = {}
 
+M.WINDOW_M, M.MAX_EDGE_M = 1100, 82     -- the server's window round its centre, its longest edge and a bit (navgraph.py)
 M.EDGE_M = 60           -- graph nodes this far inside the block's ground box only
 M.MIN_GAP_S = 1.0
 -- m past the block's ground box (less EDGE_M) the graph's nodes are kept for the AI's route planning (GitHub #657 /
@@ -150,6 +151,7 @@ local pendingSignals = nil -- the clipped nodes whose signals go in next frame
 local started = false
 local respawnAll = false
 local lastGuard = -math.huge
+local ends = nil          -- what the applied graph leaves out at its rim (toNodes' fifth result)
 local cuts = {}         -- { x, y } of the applied graph's nodes that lost a road to the clip
 
 -- Pure: point inside box {x0, y0, x1, y1} shrunk by m (no box: anywhere).
@@ -300,7 +302,12 @@ end
 
 -- Pure-ish (needs vec3): the stock map's node table of graph g clipped to box b: {name = {pos, radius,
 -- links = {other = edge}}}, every edge shared by both ends (double-sided) with in/out nodes, positions and radii.
--- Returns nodes, node count, edge count and the cuts: { x, y } of each kept node with a road to a node left out.
+-- Returns nodes, node count, edge count, the cuts: { x, y } of each kept node with a road to a node left out, and what
+-- the graph does not show at its rim, for the GPS (gps.lua routeTarget: at a fork whose own branch was not loaded the
+-- other one was taken for the route, I-95 at I-395, 2026-12-28): { missing = the roads from a kept node to one left
+-- out, { from, to, x1, y1, z1, x2, y2, z2, way }, unsure = { [a] = { [b] = true } }: roads that begin (another width
+-- or lanes than the road leading there) so near the server's window's rim that a second one there may have been cut,
+-- rim = the roads that stop there: { from, last node } }.
 function M.toNodes(g, b, edgeM, leftHand, yieldEvery, halo, fastHalo)
   local nodes, nn, ne = {}, 0, 0
   local keep = {}
@@ -363,6 +370,53 @@ function M.toNodes(g, b, edgeM, leftHand, yieldEvery, halo, fastHalo)
       end
     end
   end
+  local missing, unsure, stops = {}, {}, {}
+  local rim = g.cx and g.cy and M.WINDOW_M - M.MAX_EDGE_M
+  local into = {}         -- (node near the rim -> the roads leading to it, by lanes and width)
+  local function near(n) return math.max(math.abs(n[1] - g.cx), math.abs(n[2] - g.cy)) > rim end
+  local function look(e) return tostring(e[4]) .. '/' .. tostring(e[5]) .. '/' .. tostring(e[8]) end
+  for _, e in ipairs(g.edges) do
+    step()
+    local a, bb = e[1], e[2]
+    local ka, kb = keep[a], keep[bb]
+    if (ka == nil) ~= (kb == nil) and g.nodes[a] and g.nodes[bb] then
+      local from, to = ka and a or bb, ka and bb or a
+      if ka or e[3] ~= 1 then
+        local p, q = g.nodes[from], g.nodes[to]
+        missing[#missing + 1] = { from, to, p[1], p[2], p[3], q[1], q[2], q[3], e[3] == 1 and 1 or 0 }
+        cut[from] = true
+      end
+    elseif rim and ka and kb then
+      if near(kb) then into[bb] = into[bb] or {}; into[bb][a] = look(e) end
+      if e[3] ~= 1 and near(ka) then into[a] = into[a] or {}; into[a][bb] = look(e) end
+    end
+  end
+  if rim then
+    local on = {}         -- (node near the rim -> the nodes its roads lead on to)
+    for _, e in ipairs(g.edges) do
+      step()
+      for k = 1, e[3] == 1 and 1 or 2 do
+        local a, bb = e[k], e[3 - k]
+        if keep[a] and keep[bb] and near(keep[a]) then
+          on[a] = on[a] or {}
+          on[a][bb] = true
+          local same = false
+          for other, l in pairs(into[a] or {}) do if other ~= bb and l == look(e) then same = true end end
+          if not same then
+            unsure[a] = unsure[a] or {}
+            unsure[a][bb], cut[a] = true, true
+          end
+        end
+      end
+    end
+    for id, froms in pairs(into) do
+      local from = next(froms)
+      if next(froms, from) == nil then
+        local go = next(on[id] or {})
+        if go == nil or (go == from and next(on[id], go) == nil) then stops[#stops + 1] = { from, id } end
+      end
+    end
+  end
   -- A clipped-away arm must not turn a junction into an apparent degree-two seam.
   for _, sg in ipairs(g.signals or {}) do
     if sg.j then cut[sg.j] = true end
@@ -370,7 +424,7 @@ function M.toNodes(g, b, edgeM, leftHand, yieldEvery, halo, fastHalo)
   end
   local removed, ids = M.compactShortEdges(nodes, cut, step)
   removed = removed + M.compactJunctionApproaches(nodes, cut, step, ids)
-  return nodes, nn - removed, ne - removed, cutList
+  return nodes, nn - removed, ne - removed, cutList, { missing = missing, unsure = unsure, rim = stops }
 end
 
 M.FOLLOW_MS = 8         -- m/s the player moves at least for a car ahead going its way to keep going (followsPlayer)
@@ -444,6 +498,7 @@ function M.onMessage(msg, currentAnchor)
             signals = type(g.signals) == 'table' and g.signals or {}, rules = type(g.rules) == 'table' and g.rules or nil,
             lines = type(g.lines) == 'table' and g.lines or nil,      -- (tunnel stretches: the minimap's, minimaproads)
             trafficProfile = type(g.trafficProfile) == 'table' and g.trafficProfile or nil,  -- (M.ADAPTIVE)
+            cx = tonumber(msg.cx), cy = tonumber(msg.cy),     -- (the window's centre)
             mph = g.mph }       -- (the country's speed signs: api.speedLimit)
   dirty = true
   return true
@@ -633,9 +688,9 @@ end
 local function apply(b, pre, moved)
   setRules()
   local tN = wall()
-  local nodes, nn, ne, cl
-  if pre then nodes, nn, ne, cl = pre[1], pre[2], pre[3], pre[4]
-  else nodes, nn, ne, cl = M.toNodes(graph, b, M.EDGE_M, M.rules.rightHandDrive, nil, M.HALO_M, M.fastHalo()) end
+  local nodes, nn, ne, cl, en
+  if pre then nodes, nn, ne, cl, en = pre[1], pre[2], pre[3], pre[4], pre[5]
+  else nodes, nn, ne, cl, en = M.toNodes(graph, b, M.EDGE_M, M.rules.rightHandDrive, nil, M.HALO_M, M.fastHalo()) end
   stats.nodesMs = wall() - tN         -- (the parts of an apply's frame: the hitch hunt, 2026-10-23)
   local ts = signalsSystem()
   -- before the reset: its onNavgraphReloaded would place the old instances on the new graph (research §2.8)
@@ -690,7 +745,7 @@ local function apply(b, pre, moved)
   local mr = rawget(_G, 'ui_apps_minimap_roads')
   if mr and mr.reset then pcall(mr.reset) end
   pendingSignals = ts and nodes or nil     -- next frame: a second, smaller hitch instead of one big one
-  cuts = cl
+  cuts, ends = cl, en
   stats.applies, stats.lastMs, stats.nodes, stats.edges = stats.applies + 1, wall() - t0, nn, ne
   stats.applyMs = wall() - tN
   stats.cuts = #cl
@@ -1433,7 +1488,9 @@ function M.transform(xf, anchorId)
       lines[i] = { x1, y1, x2, y2, l[5] }
     end
   end
-  graph = { anchor = anchorId, serial = graph.serial, nodes = nodes, edges = graph.edges, signals = graph.signals,
+  local cx, cy
+  if graph.cx and graph.cy then cx, cy = xf:apply(graph.cx, graph.cy, 0) end
+  graph = { anchor = anchorId, serial = graph.serial, cx = cx, cy = cy, nodes = nodes, edges = graph.edges, signals = graph.signals,
             rules = graph.rules, lines = lines, trafficProfile = graph.trafficProfile, mph = graph.mph, moved = true }
   dirty, urgent = true, true
   if applied then applied.box = nil end
@@ -1659,7 +1716,7 @@ local function clearStale(aid)
   ours = true
   local ok, err = pcall(map.reset, {})
   ours = false
-  applied, snap, cuts, pendingSignals = nil, nil, {}, nil
+  applied, snap, cuts, ends, pendingSignals = nil, nil, {}, nil, nil
   clears = clears + 1
   if not ok then
     log('E', 'beamngEarth', 'navgraph: map.reset (stale graph): ' .. tostring(err))
@@ -1747,7 +1804,7 @@ function M.update(aid, b, gov)
   local okA
   if not forced and sameAsApplied(pre, aid) then
     stats.skips = (stats.skips or 0) + 1      -- (the map has this graph: no reset, no onNavgraphReloaded)
-    cuts = pre[4]
+    cuts, ends = pre[4], pre[5]
     okA = true
   else
     okA = apply(b, pre, moved)
@@ -1790,6 +1847,9 @@ function M.applies() return stats.applies end
 -- kept from the map (gps.lua's edges) holds only while this stays: after a teleport the edges of the last place were
 -- looked up in the emptied map, an error every second until the new graph came, up to 40 s, with Autodrive standing.
 function M.changes() return stats.applies + clears end
+
+-- What the applied graph leaves out at its rim ({ missing, unsure, rim }, toNodes), or nil.
+function M.ends() return ends end
 
 -- Is the game's map the graph of anchor aid now (its nodes in that frame)?
 function M.appliedFor(aid) return applied ~= nil and applied.anchor == aid end
@@ -1839,7 +1899,7 @@ function M.reset()
   stillSince = {}
   seenAt = {}
   lastTeleport = {}
-  cuts = {}
+  cuts, ends = {}, nil
   M.restoreChoice()
   stats = { applies = 0, lastMs = 0, nodes = 0, edges = 0 }
   prep, waited = nil, 0
