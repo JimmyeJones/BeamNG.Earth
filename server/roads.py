@@ -16912,8 +16912,10 @@ class ChainView:
     def _parts(self, cells_feats, box, features=None, **kw):
         out = []
         for _r, (st, todo) in sorted(self._todo(cells_feats, box, features).items()):
-            shared = ()
+            shared, came = (), None
             if self.__dict__.get("before") is not None:
+                # where its parts came from (blockworker._navgraph says it)
+                came = self.__dict__.setdefault("came", dict.fromkeys(("drawn", "tiles", "kept", "here"), 0))
                 self.before(st)
                 shared = st.__dict__.get("_nav_drawn", ())      # (as the last tile drew them, this process's or not)
             if self.prefer is not None:
@@ -16922,6 +16924,11 @@ class ChainView:
                 solved = [t for t in todo if t[0] not in shared and pst._has(t[0])]
                 out += self._map(pst, pst.parts_todo(solved, solved_only=True, **kw))
                 todo = [t for t in todo if t not in solved]
+                if came is not None:
+                    came["tiles"] += len(solved)        # (this process's road tiles')
+            if came is not None:
+                for t in todo:      # (another process's tile, an earlier graph, solved now)
+                    came["drawn" if t[0] in shared else "kept" if st._has(t[0]) else "here"] += 1
             out += self._map(st, st.parts_todo(todo, **kw))
         return out
 

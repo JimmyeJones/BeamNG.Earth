@@ -183,8 +183,21 @@ class NavDecksTest(unittest.TestCase):
         other.parts_todo = lambda todo, **kw: asked.append(todo) or []
         view._todo = lambda cells_feats, box, features=None: {0: (own, [(("f", 0), None, 0)])}
         view._map = lambda st, got: list(got)
+        own._has = lambda k: True
         view._parts([], None)
         self.assertEqual(asked, [own, [], "solve"])
+        self.assertEqual(view.came, {"drawn": 1, "tiles": 0, "kept": 0, "here": 0})
+
+    def test_where_the_parts_came_from(self):
+        own, tiles = _St(), _St()
+        own._nav_drawn, own._has, own.parts_todo = {("a", 0): True}, lambda k: k[0] in "ab", lambda todo, **kw: []
+        tiles._has, tiles.parts_todo = lambda k: k[0] in "ac", lambda todo, **kw: []
+        view = roads.ChainView.__new__(roads.ChainView)
+        view.prefer, view.before = mock.Mock(store=lambda r: tiles), lambda st: 0
+        view._todo = lambda cells_feats, box, features=None: {0: (own, [((k, 0), None, 0) for k in "abcde"])}
+        view._map = lambda st, got: list(got)
+        view._parts([], None)
+        self.assertEqual(view.came, {"drawn": 1, "tiles": 1, "kept": 1, "here": 2})
 
 
 if __name__ == "__main__":

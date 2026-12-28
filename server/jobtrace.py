@@ -1544,6 +1544,16 @@ def plan_read(key, src):
         pass
 
 
+def nav_decks(aid, serial, came):
+    """(blockworker._navgraph) a "nav_decks" record: where the bridge parts of an AI graph came from (roads.ChainView
+    .came): drawn (read: another process's road tiles drew them), tiles (this process's road tiles solved them), kept
+    (solved for an earlier graph, here or read), here (solved now)."""
+    try:
+        _out("nav_decks", {"aid": int(aid), "serial": int(serial), **{k: int(v) for k, v in came.items()}})
+    except Exception:
+        pass
+
+
 def standin(key, layer, why):
     """(mapdata._decoded_layer: a layer decoded as a stand-in, _bnge_fallback) a "standin" record: cell, layer, why
     (fallback: the tiles failed, the parquet cell stood in; lanes: its lane sections not the run's, osm_tags maybe

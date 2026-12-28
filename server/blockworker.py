@@ -1899,6 +1899,11 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
         if bridges.before is not None:
             import navdecks
             navdecks.save(bridges.cs)       # (for the next graph, in whichever process it is made: bug 354)
+            came = bridges.__dict__.get("came") or {}
+            log.info("navgraph %d of anchor %d: bridge parts: %s", serial, aid,
+                     ", ".join(f"{n} {k}" for k, n in came.items()) or "none")
+            if jobtrace.ON:
+                jobtrace.nav_decks(aid, serial, came)
     except Exception as e:          # no decks: the graph follows the ground under bridges
         log.debug("navgraph decks: %s: %s", type(e).__name__, e)
     tun, open_tun = {}, {}
