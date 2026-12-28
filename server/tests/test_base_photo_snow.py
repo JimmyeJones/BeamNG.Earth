@@ -8,6 +8,7 @@ import itertools
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from collections import deque
 from types import SimpleNamespace
@@ -226,6 +227,90 @@ class BasePhotoSnowSnapshotTest(unittest.TestCase):
         with mock.patch.object(earthd.surfacemod, "ter_heights") as th:
             self.assertEqual(S._snow_layers(self.srv, self.anchor, 0.0, 0.0, info, None), 0)
             th.assert_not_called()
+
+
+
+class FinishedPhotoStaysTest(unittest.TestCase):
+    """Bug 193 (2026-12-28, Roanoke in snow): a block built again with its gas station pads went out with the stand-in
+    made before its snow was known, over the finished snowy photo in view: bare ground for 9 s."""
+    Q, G, B, R = "hm_1_0_0_base_q.jpg", "hm_1_0_0_base_g4.jpg", "hm_1_0_0_base.jpg", "hm_1_0_0_base_r73.jpg"
+
+    def server(self, base, shown=None, **old):
+        s = SimpleNamespace(hm={KEY: {"base": base, **old}} if base else {}, hm_inflight={}, roads_rebuild=set(),
+                            roads_need={}, retired=[], base_shown={KEY: shown} if shown else {}, sent=[],
+                            hm_committed=deque([KEY]), layout=SimpleNamespace(block=1), vfs_dir="v")
+        s.retire_terrain, s.evict_heightmaps = s.retired.extend, lambda fresh=None: None
+        s.hm_stem = lambda key: "hm_1_0_0"
+        s.base_name = lambda key, rev=0: S.base_name(s, key, rev)
+        s.quick_base_name = lambda key: S.quick_base_name(s, key)
+        s.note_base = s.base_shown.__setitem__
+        s.connections = [SimpleNamespace(send=s.sent.append,
+                                         loop=SimpleNamespace(call_soon_threadsafe=lambda f, *a: f(*a)))]
+        return s
+
+    def built(self, s, base):
+        f = concurrent.futures.Future()
+        f.set_result({"base": base, "zoom": 16, "seconds": 1.0, "zBase": 0.0, "maxHeight": 64.0, "q": 1.0})
+        S._hm_done(s, KEY, f)
+        return s.hm[KEY]
+
+    def late(self, s, name):
+        f = concurrent.futures.Future()
+        f.set_result((name, None, 0.0))
+        S._base_later(s, KEY, f)
+        return s.hm[KEY]
+
+    def test_a_rebuild_keeps_the_finished_photo(self):
+        for standin in (self.Q, self.G, "hm_1_0_0_base_q2.jpg", None):
+            s = self.server(self.R, self.R, old_bases=[self.B])
+            info = self.built(s, standin)
+            self.assertEqual(info["base"], self.R, standin)
+            self.assertEqual(info["old_bases"], [self.B], "their files still go with the block")
+
+    def test_its_own_new_photo_replaces_it(self):
+        s = self.server(self.R, self.R)
+        self.built(s, self.Q)
+        info = self.late(s, "hm_1_0_0_base_r80.jpg")
+        self.assertEqual(info["base"], "hm_1_0_0_base_r80.jpg")
+        self.assertEqual(info["old_bases"], [self.R])
+        self.assertEqual(s.sent[-1]["base"], "v/hm_1_0_0_base_r80.jpg")
+        self.assertEqual(self.built(self.server(self.R, self.R), self.B)["base"], self.B, "done with the block: taken")
+
+    def test_a_photo_that_came_before_the_block_is_kept(self):
+        """The new photo sent (base_shown) while the entry still was the old block's: that one, not the older."""
+        s = self.server(self.B, self.R)
+        self.assertEqual(self.built(s, self.Q)["base"], self.R)
+
+    def test_nothing_finished_yet_takes_the_standin(self):
+        self.assertEqual(self.built(self.server(None), self.Q)["base"], self.Q)
+        s = self.server(self.G, self.G)
+        self.assertEqual(self.built(s, self.Q)["base"], self.Q)
+        for standin in (self.Q, self.G):
+            self.assertEqual(self.late(self.server(standin, standin), self.R)["base"], self.R, standin)
+
+    def test_a_standin_from_before_the_snow_is_made_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = self.server(None)
+            s.out_dir, s.quick_lock, s.quick_made, s.quick_running, s.snow_gen = d, threading.Lock(), {}, {}, 3
+            anchor, made = SimpleNamespace(id=1), []
+
+            def make():
+                made.append(S.quick_base_name(s, KEY))
+                open(os.path.join(d, made[-1]), "w").close()
+                return made[-1]
+
+            def ask():
+                return S._quick_once(s, anchor, 0.0, 0.0, make)
+            self.assertEqual((ask(), ask(), len(made)), (self.Q, self.Q, 1))
+            s.snow_gen, s.snow_hist = 4, {4: ("other", None)}
+            with mock.patch.object(S, "_snow_block_changed", lambda *a: False):
+                self.assertEqual((ask(), len(made)), (self.Q, 1), "snow changed elsewhere: as it was")
+            s.snow_gen, s.snow_hist = 5, {4: ("other", None), 5: ("here", None)}
+            with mock.patch.object(S, "_snow_block_changed", lambda _s, fields, uni, key: fields == "here"):
+                again = ask()
+                self.assertEqual((ask(), len(made)), (again, 2), "made again once")
+            self.assertNotEqual(again, self.Q, "a file the game has read is never written again")
+            self.assertTrue(earthd.is_standin(again) and earthd.BASE_PHOTO.fullmatch(again), again)
 
 
 if __name__ == "__main__":

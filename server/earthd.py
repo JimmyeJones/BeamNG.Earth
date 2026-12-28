@@ -7200,8 +7200,12 @@ class Server:
                 loop.call_later(0.25, apply, left - 1)
                 return
             self.note_base(key, name)
-            if info is not None and (not info.get("base") or info["base"] == self.quick_base_name(key)):
+            was = info.get("base") if info is not None else None
+            if info is not None and (not was or is_standin(was) or was == self.quick_base_name(key)
+                                     or was == info.get("baseCarried")):
                 info["base"] = name
+                if info.pop("baseCarried", None) not in (None, name, self.base_name(key)):
+                    info.setdefault("old_bases", []).append(was)        # (the mod may show it a while: base_refresh)
                 Server._base_snow_recheck(self, key, info)      # (a late photo: the same re-check, on the loop)
                 if photo and info.get("layers") and info.get("ter") and key not in self.hm_committed:
                     # lawns only where the photo is green (_finish_heightmap), in time for a block not committed
@@ -7222,8 +7226,11 @@ class Server:
         ext = terraincache.PHOTO_EXT
         return self.hm_stem(key) + (f"_base{ext}" if not rev else f"_base_r{rev}{ext}")
 
-    def quick_base_name(self, key):
-        return self.hm_stem(key) + "_base_q" + terraincache.PHOTO_EXT
+    def quick_base_name(self, key, made=None):
+        """Block key's stand-in photo: the current one, or its made-th (made again after a snow change, under a new
+        name: a file the game has read is never written again; _quick_once)."""
+        n = getattr(self, "quick_again", {}).get(key, 0) if made is None else made
+        return self.hm_stem(key) + "_base_q" + (str(n) if n else "") + terraincache.PHOTO_EXT
 
     def _stand_in(self, anchor, cx, cy):
         """A requested block's stand-in photo made beside its heights (fast): from the far tiles' textures here when
@@ -7308,9 +7315,48 @@ class Server:
         """make() (a block's stand-in photo: its file name or None) once per block: a caller while it is being made
         waits for it (QUICK_SHARE_WAIT_S at most), one after takes the file made. The early stand-in, the provisional
         block's, the finished block's and _quick_later each made their own: up to 5 of one block, two at once, ~100
-        stand-ins at 2-9 s for 26 blocks of a 6 min drive (nyc_speed.py --cold, 2026-11-02)."""
+        stand-ins at 2-9 s for 26 blocks of a 6 min drive (nyc_speed.py --cold, 2026-11-02). One made before the
+        block's snow changed (or was known at all) is not taken again but made again, under a new name."""
         fast.require(578, "shared stand-in photo")
-        return fast._ef.standin_once(self, (anchor.id, cx, cy), make, QUICK_SHARE_WAIT_S, QUICK_MADE_KEPT)
+        key = (anchor.id, cx, cy)
+        gens = self.__dict__.setdefault("quick_gens", {})       # key -> the snow generation its stand-in was made in
+        now, had = getattr(self, "snow_gen", 0), self.quick_made.get(key)
+        if had and gens.get(key, now) != now:
+            changed = Server._snow_block_since(self, gens[key], key)
+            with self.quick_lock:
+                if self.quick_made.get(key) == had:             # (not made again meanwhile by another)
+                    if changed:
+                        del self.quick_made[key]
+                        again = self.__dict__.setdefault("quick_again", {})
+                        again[key] = again.get(key, 0) + 1
+                    else:
+                        gens[key] = now                         # (looked at: not again until the next change)
+
+        def noted():
+            gen = getattr(self, "snow_gen", 0)
+            name = make()
+            if name:
+                if len(gens) >= 4 * QUICK_MADE_KEPT:            # (one without a note is taken as it is)
+                    gens.clear()
+                gens[key] = gen
+            return name
+        return fast._ef.standin_once(self, key, noted, QUICK_SHARE_WAIT_S, QUICK_MADE_KEPT)
+
+    def _keep_photo(self, key, old, info):
+        """(_hm_done) Block key built again (its pads, its roads, a deck) with a stand-in or no photo yet, its own one
+        still being made: the finished photo it had stays until then (_base_later), the one the game shows where that
+        is a finished one. The user saw a snowy block turn bare for 9 s (2026-12-28, bug 193)."""
+        new = info.get("base")
+        if not old or (new and not is_standin(new)):
+            return
+        for name in (getattr(self, "base_shown", {}).get(key), old.get("base")):
+            if name and not is_standin(name):
+                info["base"] = info["baseCarried"] = name
+                break
+        else:
+            return
+        if old.get("old_bases"):            # (their files go with the block: evict_heightmaps)
+            info["old_bases"] = [*old["old_bases"], *info.get("old_bases", ())]
 
     def photo_in_vain(self, lane=None):
         """Whether a block's wait for its photo would only hold it up (PHOTO_LEARN_ON): the last PHOTO_LATE_N photos each
@@ -7797,6 +7843,7 @@ class Server:
                  info["seconds"], " ".join(f"{k} {v:.2f}" for k, v in info.get("stages", {}).items()),
                  info["zBase"], info["maxHeight"], round(1 / info["q"]))
         old = self.hm.get(key)
+        Server._keep_photo(self, key, old, info)
         self.hm[key] = info
         Server._base_snow_recheck(self, key, info)  # (a snow change between the photo's check and now: Codex r279-round2)
         if old and old.get("ter") != info.get("ter"):
@@ -7960,8 +8007,10 @@ class Server:
             getattr(self, "lots_photos", set()).discard(key)
             # its photos (the base, a refreshed one, the stand-in) with their packed copies in the game's terrain
             # texture cache
+            quick = [Server.quick_base_name(self, key, n)
+                     for n in range(1, getattr(self, "quick_again", {}).get(key, 0) + 1)]
             for name in sorted({self.base_name(key), info.get("base") or self.base_name(key), self.quick_base_name(key),
-                                *info.get("old_bases", ())}):
+                                *quick, *info.get("old_bases", ())}):
                 paths = private if GROUND_STANDIN.fullmatch(name) else reusable
                 paths.extend(self._base_paths(name))
             # (off the event loop: ~20-40 removals a block, each up to tens of ms on a busy btrfs disk. A build of the
@@ -10502,6 +10551,12 @@ def provisional_cells_ready(s, anchor, key):
                for k in cells)
 
 
+def is_standin(name):
+    """Is base photo file `name` a stand-in (from the far tiles, the imagery or the block's own ground layers), not the
+    block's own photo?"""
+    return bool(QUICK_STANDIN.fullmatch(name) or GROUND_STANDIN.fullmatch(name))
+
+
 def block_files(info):
     """The height, terrain and all mask files owned exclusively by this build. Photos have a separate lifetime."""
     return [n for n in (info.get("heightmap"), info.get("ter"), *(info.get("layers") or ())) if n]
@@ -10511,7 +10566,8 @@ def block_files(info):
 # A teleport's first block is built first without the road grading (make_provisional: the car is placed in ~5 s
 # instead of 15-60 s on a fresh place) and replaced by the graded one when that is built (terrain_refresh)
 GROUND_STANDIN = re.compile(r"hm_\d+_-?\d+_-?\d+_base_g\d+\.(?:jpg|png)")
-BASE_PHOTO = re.compile(r"hm_\d+_-?\d+_-?\d+_base(?:_q|_r\d+)?\.(?:jpg|png)")     # base_name, quick_base_name
+QUICK_STANDIN = re.compile(r"hm_\d+_-?\d+_-?\d+_base_q\d*\.(?:jpg|png)")
+BASE_PHOTO = re.compile(r"hm_\d+_-?\d+_-?\d+_base(?:_q\d*|_r\d+)?\.(?:jpg|png)")     # base_name, quick_base_name
 BLOCK_REVISION = re.compile(r"hm_\d+_-?\d+_-?\d+_\d+(?:\.ter|(?:_m\d+)?\.png)")
 PROVISIONAL_FIRST = os.environ.get("BNGE_PROVISIONAL", "1") != "0"
 PROVISIONAL_KEEP_S = 60.0   # existing grace for the separately updated ground stand-in photo
