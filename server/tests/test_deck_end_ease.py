@@ -114,8 +114,8 @@ class DeckEndRoomTest(unittest.TestCase):
     def test_a_fast_deck_climbs_from_its_end_in_comfort(self):
         got = roads.deck_end_room(self.LINE, self.crossings(), self.ground, 1.5, [110.0])
         r = (110.0 / 3.6) ** 2 / roads.DECK_END_ROOM_G
-        self.assertAlmostEqual(got[0][2] + got[0][3], 290.0 + 30.0 ** 2 / (2 * r), places=6)
-        self.assertAlmostEqual(got[1][2] + got[1][3], 290.0 + 12.0 ** 2 / (2 * r), places=6)
+        self.assertAlmostEqual(got[0][2] + got[0][3], 290.0 + (30.0 - roads.DECK_ROAD_HALF) ** 2 / (2 * r), places=6)
+        self.assertAlmostEqual(got[1][2] + got[1][3], 290.0, places=6, msg="its near side is over the end")
         self.assertIsInstance(got[1][3], roads.RoadClear)
         self.assertNotIsInstance(got[0][3], roads.RoadClear)
         self.assertEqual(got[2:], self.crossings()[2:], "far from the ends: their whole clearance")
@@ -123,6 +123,15 @@ class DeckEndRoomTest(unittest.TestCase):
         self.assertLess(np.abs(np.diff(z) / np.diff(self.LINE[0][:, 0])).max(), 0.025)
         z = roads.deck_profile(self.LINE, self.ground, self.crossings()[:3], clear=7.6, levels=[1.0], widths=[18.0])[0]
         self.assertGreater(np.abs(np.diff(z) / np.diff(self.LINE[0][:, 0])).max(), 0.04, "(as it was)")
+
+    def test_a_short_deck_over_a_road_near_its_end(self):
+        """I-581 by 37.27709,-79.93636: 102 m, a siding 28 m and a street 48 m from the end, 6 m down: it rose 5.6 %."""
+        line = [np.c_[np.linspace(0.0, 102.0, 52), np.zeros(52)]]
+        g = lambda xy: np.where(np.asarray(xy)[:, 0] < 1.0, 286.0, np.where(np.asarray(xy)[:, 0] > 101.0, 288.0, 280.7))
+        c = [(0, 48.0, 280.7, 7.6), (0, 28.0, 280.7, 7.6)]
+        steep = lambda c: np.abs(np.diff(roads.deck_profile(line, g, c, clear=7.6, levels=[1.0], widths=[18.0])[0]) / 2.0).max()
+        self.assertLess(steep(roads.deck_end_room(line, c, g, 1.5, [110.0])), 0.045)
+        self.assertGreater(steep(c), 0.05, "(as it was)")
 
     def test_a_car_still_fits_under_it(self):
         got = roads.deck_end_room(self.LINE, [(0, 20.0, 289.0, roads.RoadClear(7.6))], self.ground, 1.5, [110.0])
