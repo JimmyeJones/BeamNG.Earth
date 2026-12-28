@@ -1210,7 +1210,8 @@ class RoadZ:
                                        "busy": set(), "cv": threading.Condition(), "polled": 0.0,
                                        "t0": None, "last": None, "n": 0, "logged": True,
                                        "asks": collections.deque(), "poll": False,
-                                       "wanted": {}}    # (cell -> [last ask, failed reads]: asked by planning)
+                                       "wanted": {},    # (cell -> [last ask, failed reads]: asked by planning)
+                                       "since": {}, "waits": []}    # (cell -> when first asked for; s to its answer)
             return st
 
     def prefetch(self, keys, where=None):
@@ -1247,6 +1248,7 @@ class RoadZ:
                 if k not in st["queue"]:
                     added += 1
                 st["queue"][k] = min(st["queue"].get(k, float("inf")), st["seq"] + i)
+                st["since"].setdefault(k, time.monotonic())
             if not added:
                 continue
             if st["t0"] is None:
@@ -1293,6 +1295,7 @@ class RoadZ:
                 st["wanted"][k] = [now, 0]  # (dropped only past PREFETCH_WANT_FAR_M: _pf_next; asked again: renewed)
                 if k not in st["busy"]:
                     st["queue"].setdefault(k, st["seq"])
+                    st["since"].setdefault(k, now)
                 st["logged"] = False
                 if st["t0"] is None:
                     st["t0"] = now
@@ -1339,6 +1342,7 @@ class RoadZ:
                     d = float("inf")
                 if d > (PREFETCH_WANT_FAR_M if w is not None else PREFETCH_FAR_M):
                     del st["queue"][k]      # (the player is far from it now: asked again when near)
+                    st["since"].pop(k, None)
                     st["wanted"].pop(k, None)
                     st["failed"].pop(k, None)   # (not queued for a later try any more: prefetch_state)
                     continue
@@ -1364,10 +1368,13 @@ class RoadZ:
                                 and st.get("logged_n") != len(st["done"]) + len(st["failed"])):
                             st["logged"] = True
                             st["logged_n"] = len(st["done"]) + len(st["failed"])
+                            # (each cell's own wait, #187: "last" is the run's length, not a cell's delay)
+                            w = sorted(st["waits"]) or [0.0]
                             log.info("lidar prefetch: %d cells read, %d failed, last %.1f s after the first was asked "
-                                     "for (%d requests, %.1f MB)", len(st["done"]), len(st["failed"]),
+                                     "for (%d requests, %.1f MB); a cell's wait: median %.1f s, 9 in 10 under %.1f s, "
+                                     "longest %.1f s", len(st["done"]), len(st["failed"]),
                                      (st["last"] or st["t0"]) - st["t0"], self.stats["requests"],
-                                     self.stats["bytes"] / 1e6)
+                                     self.stats["bytes"] / 1e6, w[len(w) // 2], w[len(w) * 9 // 10], w[-1])
                         if not st["asks"]:
                             st["cv"].wait(PREFETCH_POLL_S)
                 st["busy"].add(k)
@@ -1378,6 +1385,7 @@ class RoadZ:
                 w = st["wanted"].get(k)
                 if ok:
                     st["done"][k] = st["last"]
+                    st["waits"].append(st["last"] - st["since"].pop(k, st["last"]))
                     st["failed"].pop(k, None)
                     st["wanted"].pop(k, None)
                 else:

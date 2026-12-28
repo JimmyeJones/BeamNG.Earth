@@ -8311,6 +8311,64 @@ DECK_END_TWIN_LEVEL = os.environ.get("BNE_DECK_END_TWIN", "on") != "off"   # twi
 _DECK_EASE_KMH = (110.0, 100.0, 80.0, 70.0, 60.0, 50.0, 30.0)     # (by _SPEED_RANK, where the road has no limit)
 
 
+# A deck not measured yet climbs from its abutment no faster than a car at its road's speed takes in comfort (#181): a
+# road or railway under it close to the abutment asked its whole clearance there, and Roanoke's I-581 rose 4 m in 80 m
+# and fell again at 6 % at both its ends, over a siding and a street 5 m under its abutments' height (the laptop's
+# drive, 2026-12-27: damage at 70 mph; the lidar's deck lies level). There the crossing keeps DECK_END_ROOM_HEAD m under
+# the girders at least; its whole clearance from where the climb reaches it. Fast roads only. BNE_DECK_END_ROOM=off.
+DECK_END_ROOM_ON = os.environ.get("BNE_DECK_END_ROOM", "on") != "off"
+DECK_END_ROOM_KMH = 80.0        # km/h: a slower road's deck climbs as before
+DECK_END_ROOM_G = 1.0           # m/s2 the climb pushes a car up with at that speed (its vertical curve: v^2 / this)
+DECK_END_ROOM_HEAD = 3.2        # m free under the girders at least
+DECK_END_ROOM_LOOK_M = 12.0     # m of ground road the arriving grade is read over
+DECK_END_ROOM_GRADE = 0.04      # ... at most
+
+
+def deck_end_room(lines, crossings, ground_fn, depth, speeds, pins=None):
+    """crossings ([(part, arc m, height under, own clearance)]) with the clearance of those near an abutment of a fast road's
+    part cut to what the deck climbs to there: the arriving road's grade going on into a vertical curve of
+    DECK_END_ROOM_G at speeds[part] km/h; depth + DECK_END_ROOM_HEAD at least; never raised. The kind of a clearance (a
+    RoadClear) stays. Pure given ground_fn."""
+    if not DECK_END_ROOM_ON or not crossings or speeds is None:
+        return crossings
+    fast_ = [v is not None and np.isfinite(v) and v >= DECK_END_ROOM_KMH for v in speeds]
+    if not any(fast_[c[0]] for c in crossings):
+        return crossings
+    nodes, edges, _ = _chain_graph(lines)
+    deg = np.zeros(len(nodes), int)
+    for a, b, _s in edges:
+        deg[a] += 1
+        deg[b] += 1
+    deg = _pin(nodes, deg, pins)
+    ends = {}                   # part -> [(end, the abutment's height, the grade arriving)]
+    for k in sorted({c[0] for c in crossings if fast_[c[0]]}):
+        ln = np.asarray(lines[k], np.float64)[:, :2]
+        out = []
+        for end, nd in ((0, edges[k][0]), (1, edges[k][1])):
+            p, q = (ln[0], ln[1]) if end == 0 else (ln[-1], ln[-2])
+            n = float(dnp.hypot(*(p - q)))
+            if deg[nd] != 1 or n < 1e-9:
+                continue
+            z = np.asarray(ground_fn(np.array([p, p + (p - q) / n * DECK_END_ROOM_LOOK_M])), np.float64).reshape(2)
+            if np.isfinite(z).all():
+                g = float(z[0] - z[1]) / DECK_END_ROOM_LOOK_M
+                out.append((end, float(z[0]), min(max(g, -DECK_END_ROOM_GRADE), DECK_END_ROOM_GRADE)))
+        ends[k] = out
+    got = []
+    for c in crossings:
+        k, at, z = c[0], float(c[1]), c[2]
+        clr = c[3] if len(c) > 3 else None
+        if z is not None and clr is not None and np.isfinite(z) and ends.get(k):
+            r = (float(speeds[k]) / 3.6) * (float(speeds[k]) / 3.6) / DECK_END_ROOM_G
+            most = min(ze + g * d + d * d / (2.0 * r)
+                       for end, ze, g in ends[k] for d in (at if end == 0 else float(edges[k][2][-1]) - at,))
+            new = max(min(float(clr), most - float(z)), min(float(clr), float(depth) + DECK_END_ROOM_HEAD))
+            if new < float(clr):
+                c = (*c[:3], type(clr)(new) if isinstance(clr, RoadClear) else new, *c[4:])
+        got.append(c)
+    return got
+
+
 def deck_end_speed(spec):
     """km/h of a deck part's road (spec: kmh, cls, link) for DECK_END_EASE: its limit, else its class's; a link's
     60 at most. Pure."""
@@ -12817,6 +12875,14 @@ class BridgeProfiles:
         rails = [(c[0], c[1], z, deck_road_clear(depth, ["rail"] if LEVEL_SPACING else None))
                  for c, z in zip(rcr, rail_z)]
         pins = _ground_pins(lines, gl)          # (once: pure in lines and gl, which stay)
+        base = self._portal_ground(self._landing_ground(lines, gl), lines)
+        if DECK_END_ROOM_ON and (required or rails):
+            own = [c if len(c) > 3 else (*c, RoadClear(deck_road_clear(depth))) for c in required]
+            links = [None if getattr(pool[k][0], "link", False) or str(getattr(pool[k][0], "cls", "")) not in
+                     FAST_DECK_CLASSES else deck_end_speed(pool[k][0]) for k in comp]
+            room = deck_end_room(lines, own + rails, base, DECK_FULL_DEPTH if depth is None else depth, links, pins)
+            required = [a if b is c else b for a, b, c in zip(required, room, own)]     # (untouched: as they were)
+            rails = room[len(own):]
         if cons_out is not None:
             # (RS S2b: each road / railway crossing's floor, its own clearance or the chain's, with its road's class)
             gcls = self.__dict__.get("_gcls", {})
@@ -12846,7 +12912,6 @@ class BridgeProfiles:
                                fast=fast, level_clear=level_clear)
             return deck_end_ease(lines, zs_, ground_fn, required + rails + water, deck_road_clear(depth), None, pins,
                                  speeds, [pool[k][0].width for k in comp], levels, level_clear)
-        base = self._portal_ground(self._landing_ground(lines, gl), lines)
         if crest is not None:
             base = _profile_ground_cache(base)
         zs = solve(base)
