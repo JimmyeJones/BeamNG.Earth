@@ -54,7 +54,7 @@ function M.watch(s, now, isOwn)
     wrapped[#wrapped + 1] = { t = t, name = name, f = f, w = w }
   end
   wrap(rawget(_G, 'spawn'), 'safeTeleport', 'spawn.safeTeleport')
-  wrap(rawget(_G, 'map'), 'safeTeleport', 'map.safeTeleport')
+  wrap(rawget(_G, 'map'), 'safeTeleport', 'safeTeleport (map)')
   wrap(_G, 'vehicleSetPositionRotation', 'vehicleSetPositionRotation')
 end
 -- (one wrapped again by someone else since stays: it only notes)
