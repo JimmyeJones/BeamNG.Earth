@@ -746,5 +746,79 @@ class MeasuredApproachGradeTest(unittest.TestCase):
         self.assertEqual(grading._measured_grade(xy, np.full(10, np.nan)), 0.0)
 
 
+class FreewayMeetsItsMeasuredDeckTest(unittest.TestCase):
+    """A motorway's deck the lidar measured coming down 5.5 % to 4.4 m over the ground its next piece of road is read on
+    (I-279 in Pittsburgh, 40.44015 N 80.00870 W, bug 348): the road rises to the deck, the deck is not pulled down on it."""
+
+    class Prov:
+        """The lidar's answers for the deck x -300..0 alone."""
+        enabled, lidar = True, True
+
+        def __init__(self, end):
+            self.end = end
+
+        def observed(self, frame, xy, half, level, name="", info=None, lidar_ground=False):
+            xy = np.asarray(xy, np.float64)
+            la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            x = np.asarray(FRAME.geodetic_to_enu(la, lo, 0.0)[0], np.float64)       # (asked in each cell's own frame)
+            z = np.where(x <= 0.1, FLAT + self.end - 0.055 * x, np.nan)
+            return z if level == 1 and np.isfinite(z).any() else None
+
+        def lidar_sources(self, key):
+            return ()
+
+        def gap_answers(self, keys, src="lidar"):
+            return {k: [] for k in keys}
+
+        def __getattr__(self, name):
+            raise AttributeError(name)
+
+    def heights(self, on, end=4.4, roads_=(((0, 0), (900, 0)),)):
+        import roadz
+        f = features([[(-900, 0), (0, 0)]] + [list(r) for r in roads_], ["motorway"] * (1 + len(roads_)),
+                     flags=[(0, "is_bridge", 600 / 900, 1.0)], ids=["deck"] + ["road%d" % i for i in range(len(roads_))])
+        x = np.arange(0.0, 700.0, 4.0)
+        la, lo, _ = FRAME.enu_to_geodetic(x, np.zeros(len(x)), 0.0)
+        with mock.patch.object(roadz, "PROVIDER", self.Prov(end)), mock.patch.object(grading, "FAST_MEASURED_ON", on):
+            g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+            return np.asarray(g.apply(la, lo, flat_elev(la, lo)), np.float64) - FLAT
+
+    def test_the_road_rises_to_the_deck(self):
+        was, now = self.heights(False), self.heights(True)
+        self.assertLess(was[2], 0.5, "(the bug: the road stays on the ground, 4.4 m under its deck)")
+        self.assertGreater(now[2], 3.9)
+        np.testing.assert_allclose(now[2:14], 4.4 - 0.055 * np.arange(8.0, 56.0, 4.0), atol=0.15, err_msg="the deck's line")
+        self.assertLess(np.abs(now[26:]).max(), 0.05, "on the ground from where the line meets it (80 m)")
+        self.assertLessEqual(np.abs(np.diff(now) / 4.0).max(), 0.06, "no steeper than its deck")
+
+    def test_through_a_fork(self):
+        # (its next piece 47 m long, then a fork, one arm straight on)
+        fork = (((0, 0), (47, 0)), ((47, 0), (900, 0)), ((47, 0), (200, 40), (900, 300)))
+        was, now = self.heights(False, roads_=fork), self.heights(True, roads_=fork)
+        self.assertLess(was[2], 0.5, "(the bug)")
+        np.testing.assert_allclose(now[2:14], 4.4 - 0.055 * np.arange(8.0, 56.0, 4.0), atol=0.2, err_msg="the deck's line")
+        self.assertLess(np.abs(now[26:]).max(), 0.05)
+
+    def test_never_into_a_merge(self):
+        # (a road coming from behind joins at 47 m: its height is its own)
+        merge = (((0, 0), (47, 0)), ((47, 0), (900, 0)), ((-400, -120), (47, 0)))
+        self.assertLess(np.abs(self.heights(True, roads_=merge)[13:]).max(), 0.3)
+
+    def test_the_line(self):
+        s = np.arange(0.0, 400.0, 2.0)
+        add = grading.deck_descent(s, np.zeros(200), 5.0, 0.05)
+        self.assertEqual(float(add[0]), 5.0)
+        np.testing.assert_allclose(add[:30], 5.0 - 0.05 * s[:30], atol=1e-9)
+        self.assertEqual(float(add[60:].max()), 0.0)
+        valley = np.where(s > 150.0, -30.0, 0.0)
+        self.assertEqual(float(grading.deck_descent(s, valley, 5.0, 0.05)[60:].max()), 0.0, "a valley is not filled")
+        level = grading.deck_descent(s, np.zeros(200), 5.0, 0.0)
+        self.assertLess(np.abs(np.diff(level, 2) / 4.0).max(), 0.0013, "a level deck's road bends down gently")
+        self.assertEqual(float(grading.deck_descent(s, -0.2 * s, 5.0, 0.05)[161:].max()), 0.0, "out by the longest ramp")
+
+    def test_a_deck_on_the_ground_raises_nothing(self):
+        np.testing.assert_allclose(self.heights(True, end=0.3), self.heights(False, end=0.3))
+
+
 if __name__ == "__main__":
     unittest.main()
