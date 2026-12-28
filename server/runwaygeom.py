@@ -89,8 +89,11 @@ END_GRADE_SPAN = 30.0       # m: the end grades (continued into the strip beyond
 GRADE_MARGIN = 0.0025       # a standard runway's local grade may exceed |overall| by this much
 BLEND_SLOPE = 0.25          # 1:4: the blend ramp's steepest added slope
 B_MIN, B_MAX = 20.0, 250.0  # m, blend width range
+END_FILL_M = (1.5, 4.0)     # m: ground past a runway's end this far under the strip (from .. to) is a bank the field ends
+END_FILL_FROM = (10.0, 40.0)    # on, not a dip to fill: it keeps its height, from .. to this far past the pavement
 PROTECT_M = 30.0            # m: a later runway fades out over this distance around an earlier one's pavement
 MAX_REACH = max(l.strip_half for l in LIMITS.values()) + B_MAX + 10.0   # m beyond the runway: footprints
+CROSS_WEIGHT = 100.0        # a runway's profile holds the pavement it crosses this much harder than the ground beside it
 TARGET_TOL = (10.0, 0.03)   # data end elevations agree with the DEM: |difference| <= max(10 m, 3 % L)
 TARGET_BIAS = 60.0          # m: larger data-DEM offsets are a datum or data error: DEM ends
 LAMBDAS = dnp.power(10.0, np.arange(18.0, -0.01, -0.25))     # tried from the stiffest down
@@ -196,9 +199,9 @@ def footprint_polygon(rw, frame, margin_m=None):
 
 
 # --- the longitudinal profile -------------------------------------------------------------------
-def _smooth(r, ds, lam):
-    """Whittaker smoother of r with both ends pinned to 0: argmin |x - r|^2 + lam |D2 x|^2 over the
-    interior, D2 the second difference / ds^2 (curvature, 1/m)."""
+def _smooth(r, ds, lam, weight=None):
+    """Whittaker smoother of r with both ends pinned to 0: argmin weight |x - r|^2 + lam |D2 x|^2 over the
+    interior, D2 the second difference / ds^2 (curvature, 1/m). weight: a station's (None: 1 each)."""
     n = len(r)
     if n < 3:
         return np.zeros(n)
@@ -208,9 +211,10 @@ def _smooth(r, ds, lam):
     d2[i, i], d2[i, i + 1], d2[i, i + 2] = 1.0, -2.0, 1.0
     d2 /= ds * ds
     di = d2[:, 1:-1]                    # x_0 = x_{n-1} = 0
-    a = np.eye(k) + lam * (dnp.matmul(di.T, di))
+    w = np.ones(k) if weight is None else np.asarray(weight, np.float64)[1:-1]
+    a = np.diag(w) + lam * (dnp.matmul(di.T, di))
     x = np.zeros(n)
-    x[1:-1] = dnp.solve(a, r[1:-1])
+    x[1:-1] = dnp.solve(a, w * r[1:-1])
     return x
 
 
@@ -258,11 +262,13 @@ def _end_level(s, d, at_le, span):
     return float(ym - k * xm)
 
 
-def plan(rw, elev_fn, order=0, dem_res=None):
+def plan(rw, elev_fn, order=0, dem_res=None, earlier=()):
     """The Plan of one runway over the elevation sampler elev_fn(lat, lon) (the DEM, or the field
     already graded by the runways before it: plan_group). dem_res: the DEM's native pixel size there
     (m; None = fine): above COARSE_DEM_M a steep runway's profile is kept stiffer, since the DEM's
-    shape there is mostly resampling steps."""
+    shape there is mostly resampling steps. earlier: the plans already in elev_fn; the profile meets their
+    pavement at its height (CROSS_WEIGHT), since the crossing itself stays theirs (apply's _protect): a stiff
+    profile fitted to the ground alone passed over it with a step (#221)."""
     ends = (rw.le.lat, rw.le.lon, rw.he.lat, rw.he.lon)
     if not all(math.isfinite(v) for v in ends):
         raise TooLong(f"runway {rw.key}: ends not finite")
@@ -281,6 +287,9 @@ def plan(rw, elev_fn, order=0, dem_res=None):
     # DEM of a real, crowned runway is lower at the edges); the median of the 5 resists a stray pixel
     crown_drop = (CROWN_PAVED if rw.paved else CROWN_UNPAVED) * (np.sqrt(ts * ts + CROWN_ROUND * CROWN_ROUND) - CROWN_ROUND)
     d = np.median(np.asarray(elev_fn(lat, lon), np.float64).reshape(n, len(ts)) + crown_drop, axis=1)
+    hold = None
+    if earlier:
+        hold = 1.0 + CROSS_WEIGHT * _protect(earlier, *g.latlon(s, np.zeros(n)))
     span = max(ds, min(50.0, L / 10.0))
     dem_le, dem_he = _end_level(s, d, True, span), _end_level(s, d, False, span)
     src = "dem"
@@ -306,7 +315,7 @@ def plan(rw, elev_fn, order=0, dem_res=None):
 
     def fit(rmin, gmax):
         def ok(i):
-            x = _smooth(r, ds, LAMBDAS[i])
+            x = _smooth(r, ds, LAMBDAS[i], hold)
             z = line + x
             curv = np.abs(np.diff(z, 2)) / (ds * ds) if n >= 3 else np.zeros(1)
             grade = np.abs(np.diff(z)) / ds
@@ -402,7 +411,12 @@ def _strip(p, s, t, dem):
     d = _paved_dist(g, s, t)
     zc = _core(p, s, t) + p.extension(s)
     k = g.limits.strip_slope * d
-    return np.clip(dem, zc - k, zc + k)
+    z = np.clip(dem, zc - k, zc + k)
+    # past the ends: the field's bank stays (#221: Roanoke's strips ran 8 m high over the streets below them)
+    past = np.maximum(np.maximum(-s, s - g.length), 0.0)
+    x = np.clip((past - END_FILL_FROM[0]) / (END_FILL_FROM[1] - END_FILL_FROM[0]), 0.0, 1.0)
+    y = np.clip((z - dem - END_FILL_M[0]) / (END_FILL_M[1] - END_FILL_M[0]), 0.0, 1.0)
+    return z + (x * x * (3.0 - 2.0 * x)) * (y * y * (3.0 - 2.0 * y)) * np.minimum(dem - z, 0.0)
 
 
 def _zone_weight(p, s, t):
@@ -489,7 +503,7 @@ def plan_group(runways, elev_fn, dem_res=None):
             continue
         done = tuple(plans)
         fn = elev_fn if not done else (lambda la, lo, done=done: apply(done, la, lo, elev_fn(la, lo))[0])
-        plans.append(plan(rw, fn, order=i, dem_res=dem_res))
+        plans.append(plan(rw, fn, order=i, dem_res=dem_res, earlier=done))
         i += 1
     return plans
 

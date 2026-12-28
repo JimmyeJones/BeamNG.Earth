@@ -111,7 +111,7 @@ MARK_LOOK = {"white": {"m": "line_runway_white", "tl": 6.4, "p": 2},      # mod:
 # GROUND_V: raise it when the same runway rows grade or smooth other ground (runwaygeom, airportsmooth): the far and
 # anchor items' area tag (area_tags). (No road plan reads the airport ground: the tunnels' raw ground leaves it out,
 # blockworker.ground(airports=False); #1588 unit G.)
-GROUND_V = 1
+GROUND_V = 2
 
 
 class AirportGrader:
@@ -227,8 +227,9 @@ class AirportGrader:
                     log.warning("airports: no smoothing for %s: %s",
                                 ", ".join(sorted({r.airport_ident for r in group})), e)
                     surf = None
-                ground = raw if surf is None else (lambda la, lo: surf.apply(la, lo, raw(la, lo)))
-                p = runwaygeom.plan_group(group, ground)                # (fitted on the smoothed ground)
+                # (fitted on the ground as measured: blurred, a runway on its own crown or crest was sunk 0.5 to 2 m
+                # under it, and the roads round it, planned on the DEM, stood out: #221; plan's own fit is smooth)
+                p = runwaygeom.plan_group(group, raw)
             except demmod.DemUnavailable as e:
                 # (a tile round the runway not to be had, say offline and never downloaded: no airport ground for now,
                 # short. Raised, it took every tile the group reaches with it, a far tile km away that had all its own

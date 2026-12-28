@@ -2842,7 +2842,7 @@ class AirportPlanGuardTest(unittest.TestCase):
             def sample(self, la, lo, zoom, progress=None):
                 la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
                 d2 = ((la - pla) * 111320.0) ** 2 + ((lo - plo) * 78715.0) ** 2
-                return 100.0 + 30.0 * np.exp(-d2 / 150.0 ** 2)
+                return 100.0 + 5.0 * np.exp(-d2 / 60.0 ** 2)     # (a hangar: a hill is no airfield, #221)
         dem = HumpDem()
         return (airportgrade.AirportGrader(one_runway(45.0, 7.0), dem), dem,
                 np.array([pla, pla + 0.0002]), np.array([plo, plo]))
