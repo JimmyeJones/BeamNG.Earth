@@ -1,13 +1,18 @@
 """Road and deck heights over whole drives, one rule set against another: run it before every change of PLANS_FORMAT.
 
     python tools/height_sweep.py run CACHE OUT.npz (--drive DMG10HZ.txt | --at "lat,lon,radius_m;...") [--budget S]
+                                                [--first-visit]
     python tools/height_sweep.py compare NEW.npz OLD.npz [--over M]
     python tools/height_sweep.py bends FILE.npz [--mph 105] [--worst N]
+    python tools/height_sweep.py kerbs FILE.npz [--step 0.15] [--worst N]
 
 run (a switch in the environment, BNE_FAST_MEASURED=off, gives the other side): on every road tile a drive's log passes,
 each ground road's graded height every 6 m, each deck's height every 4 m with what the lidar measured there, and the
-line over each end of a motorway's or trunk's deck, 60 m either way. compare: the places that moved, the elevation data
-or the lidar beside them. bends: the vertical acceleration at those ends. It reads and fills CACHE as the server does:
+line over each end of a motorway's or trunk's deck, 60 m either way. --first-visit: every cell planned and built without
+its lidar, as a server run does that has not fetched it yet (most of a first drive: 129 of 130 cells near Baltimore);
+the lidar is still what it is measured against. compare: the places that moved, the elevation data
+or the lidar beside them. bends: the vertical acceleration at those ends. kerbs:
+decks running side by side, edge to edge or overlapping in plan, whose heights differ by a step. It reads and fills CACHE as the server does:
 never give it a cache a server is using. One process; Baltimore's 60 tiles take 2 minutes."""
 import argparse
 import logging
@@ -73,7 +78,38 @@ def over_end(xy, z, lines, height):
     return h, p
 
 
+def without_lidar(roadz):
+    """Every question of a build whether its cells have their lidar answered as on a first visit: no, the rule, and a
+    fault (roadz.gap_answers' own answer then). -> the provider's observed() as it is, for measuring against."""
+    import mapcells
+    import revisit
+    prov = roadz.PROVIDER
+    asked, looking = prov.gap_answers, []
+
+    def gap_answers(keys, src="lidar"):
+        if looking or src != "lidar":
+            return asked(keys, src)
+        out = roadz.GapAnswers()
+        for k in keys:
+            k = mapcells.CellKey(int(k[0]), int(k[1]), int(k[2]))
+            out[k] = None if src in prov.lidar_sources(k) else []
+            if out[k] is None:
+                revisit.fault(lidar=True)
+        return out
+    prov.gap_answers = gap_answers
+
+    def look(*a):
+        looking.append(1)
+        try:
+            return prov.observed(*a)
+        finally:
+            looking.pop()
+    return look
+
+
 def run(args):
+    if args.first_visit:
+        os.environ["BNE_SWEEP_FIRST_VISIT"] = "1"       # (a key of its own: plans kept with their lidar are not read)
     import blockworker
     import geotiles
     import grading
@@ -82,6 +118,7 @@ def run(args):
     import roadz
     blockworker.init(args.cache, False, True, True, True, False, None, logging.ERROR, False, True)
     s, t0, ts = blockworker._s, time.time(), tiles_of(args)
+    measured = None if roadz.PROVIDER is None else without_lidar(roadz) if args.first_visit else roadz.PROVIDER.observed
     ground, gid, deck, did, ends, told, eid, seen, n, bad = [], [], [], [], [], [], [], set(), 0, 0
     for gx, gy in ts:
         if time.time() - t0 > args.budget:
@@ -137,10 +174,11 @@ def run(args):
                 seen.add(key)
                 at, p, arc = along(xy, DECK_M)
                 a, o, _ = f.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
-                lid = roadz.PROVIDER.observed(f, p, grading.OBS_HALF_M, 1) if roadz.PROVIDER is not None else None
+                lid = measured(f, p, grading.OBS_HALF_M, 1) if measured is not None else None
                 up = (p ** 2).sum(1) / 1.2742e7
                 deck.append(np.c_[np.asarray(a), np.asarray(o), np.interp(at, arc, z) + up,
-                                  np.full(len(p), np.nan) if lid is None else np.asarray(lid, np.float64) + up])
+                                  np.full(len(p), np.nan) if lid is None else np.asarray(lid, np.float64) + up,
+                                  np.full(len(p), part[1].width), np.full(len(p), len(deck))])
                 did += [name] * len(p)
                 if part[1].cls in FAST:
                     for k, (x_, z_) in enumerate(((xy, z), (xy[::-1], z[::-1]))):
@@ -151,8 +189,8 @@ def run(args):
                             # (the same line as measured: the lidar's on the deck, the elevation data's on the road)
                             j, m, t = int(END_M / DECK_M), np.isfinite(on[:, 0]), np.full(len(h), np.nan)
                             on_deck, on_road = m & (np.arange(len(h)) < j), m & (np.arange(len(h)) >= j)
-                            if on_deck.sum() > 1 and roadz.PROVIDER is not None:
-                                lid = roadz.PROVIDER.observed(f, on[on_deck], grading.OBS_HALF_M, 1)
+                            if on_deck.sum() > 1 and measured is not None:
+                                lid = measured(f, on[on_deck], grading.OBS_HALF_M, 1)
                                 if lid is not None:
                                     t[on_deck] = lid
                             a, o, _ = f.enu_to_geodetic(on[on_road, 0], on[on_road, 1], 0.0)
@@ -165,7 +203,7 @@ def run(args):
             bad += 1
             print("tile", gx, gy, type(e).__name__, str(e)[:120], flush=True)
     wide = 2 + 2 * int(END_M / DECK_M) + 1
-    np.savez(args.out, ground=np.vstack(ground or [np.zeros((0, 4))]), gid=np.array(gid), deck=np.vstack(deck or [np.zeros((0, 4))]),
+    np.savez(args.out, ground=np.vstack(ground or [np.zeros((0, 4))]), gid=np.array(gid), deck=np.vstack(deck or [np.zeros((0, 6))]),
              did=np.array(did), ends=np.vstack(ends or [np.zeros((0, wide))]),
              told=np.vstack(told or [np.zeros((0, wide - 2))]), eid=np.array(eid))
     print("%s: %d of %d tiles, %d failed; %d road points, %d deck points, %d fast deck ends, %.0f s" % (
@@ -225,6 +263,47 @@ def bends(args):
                                                  " ".join("%.2f" % x for x in h[k:k + 11])))
 
 
+def kerbs(args):
+    f = np.load(args.file)
+    d, name = f["deck"], f["did"]
+    if not len(d):
+        return print("no decks")
+    p = np.c_[d[:, 1] * 111320.0 * np.cos(np.radians(d[:, 0].mean())), d[:, 0] * 111320.0]
+    parts = [np.flatnonzero(d[:, 5] == k) for k in np.unique(d[:, 5])]
+    parts = [q for q in parts if len(q) > 1]
+    lo, hi = np.array([p[q].min(0) for q in parts]), np.array([p[q].max(0) for q in parts])
+    rows, beside = [], 0
+    for i, q in enumerate(parts):
+        for j in np.flatnonzero((lo <= hi[i] + 40).all(1) & (hi >= lo[i] - 40).all(1)):
+            r = parts[j]
+            if i == j:
+                continue
+            a, e = p[r][:-1], np.diff(p[r], axis=0)
+            t = np.clip(((p[q][:, None] - a) * e).sum(2) / np.maximum((e * e).sum(1), 1e-9), 0, 1)
+            off = np.hypot(*np.moveaxis(a + t[:, :, None] * e - p[q][:, None], 2, 0))
+            k = off.argmin(1)
+            n = np.arange(len(q))
+            inside = ~((k == 0) & (t[n, k] <= 0) | (k == len(e) - 1) & (t[n, k] >= 1))    # (beside it, not past its end)
+            u = np.gradient(p[q], axis=0)
+            c = np.abs((u * e[k]).sum(1)) / np.maximum(np.hypot(*u.T) * np.hypot(*e[k].T), 1e-9)
+            gap = off[n, k] - (d[q, 4] + d[r[0], 4]) / 2
+            z = d[r][k, 2] + t[n, k] * (d[r][k + 1, 2] - d[r][k, 2])
+            m = inside & (c > 0.94) & (gap < 1.0) & (np.abs(d[q, 2] - z) < 3.0)     # (more: one deck over the other)
+            beside += int(m.sum())
+            rows += [(abs(d[q[x], 2] - z[x]), q[x], name[q[x]], name[r[0]], gap[x]) for x in np.flatnonzero(m)
+                     if abs(d[q[x], 2] - z[x]) > args.step]
+    print("%s: %d deck points beside another deck within 1 m, %d with a step over %g m, %d over 0.5 m" % (
+        args.file, beside, len(rows), args.step, sum(r[0] > 0.5 for r in rows)))
+    rows.sort(key=lambda r: -r[0])
+    used, shown = [], 0
+    for h, x, a, b, gap in rows:
+        if shown >= args.worst or any(np.hypot(*(p[x] - u)) < 60 for u in used):
+            continue
+        used.append(p[x])
+        shown += 1
+        print("  %.5f,%.5f %.2f m between %s and %s, edges %.1f m apart" % (d[x, 0], d[x, 1], h, a, b, gap))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -235,6 +314,7 @@ if __name__ == "__main__":
     w.add_argument("--drive")
     w.add_argument("--at")
     p.add_argument("--budget", type=float, default=600.0)
+    p.add_argument("--first-visit", action="store_true")
     p = sub.add_parser("compare")
     p.add_argument("new")
     p.add_argument("old")
@@ -243,5 +323,9 @@ if __name__ == "__main__":
     p.add_argument("file")
     p.add_argument("--mph", type=float, default=105.0)
     p.add_argument("--worst", type=int, default=10)
+    p = sub.add_parser("kerbs")
+    p.add_argument("file")
+    p.add_argument("--step", type=float, default=0.15)
+    p.add_argument("--worst", type=int, default=10)
     a = ap.parse_args()
-    {"run": run, "compare": compare, "bends": bends}[a.cmd](a)
+    {"run": run, "compare": compare, "bends": bends, "kerbs": kerbs}[a.cmd](a)
