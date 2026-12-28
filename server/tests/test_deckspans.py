@@ -1,13 +1,20 @@
 """The bridges round the car for the mod's deck guard (deckspans.py, deck_spans; mod deckguard.lua)."""
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import deckspans  # noqa: E402
+import geotiles  # noqa: E402
+import navdecks  # noqa: E402
+import revisit  # noqa: E402
+from test_navdecks import REGION, _Cs, _St, part  # noqa: E402
 from test_roads import FRAME, features  # noqa: E402
 
 
@@ -148,6 +155,57 @@ class DeckHeightsTest(unittest.TestCase):
         self.assertNotIn("decks", m)
         spans, abut, decks = deckspans.near_chains(0.0, 0.0, [piece("a", [(0, 0), (60, 0)])])
         self.assertEqual(decks, [[]])
+
+
+class DecksFromAnotherProcessTest(unittest.TestCase):
+    """The deck heights now come from the decks the run's processes drew (navdecks.drawn), read from their files, not
+    from anchor.bridges -- which was the main process only and None under the workers, so the heights silently never
+    arrived (345's lift and the strip then did nothing in game). No bridges object anywhere here."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for p in (mock.patch.dict(os.environ, {"BNGE_PLAN_RUN": "1_1"}),
+                  mock.patch.object(revisit, "ON", True),
+                  mock.patch.object(revisit, "CACHE_DIR", self.tmp.name),
+                  mock.patch.object(deckspans, "DECK_HEIGHTS", True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.fr = geotiles.frame(*REGION, geotiles.CHAIN_Z)
+
+    def _other(self):
+        """Read as another process from here on (its own files skipped, the others' read)."""
+        p = mock.patch.object(navdecks.os, "getpid", return_value=os.getpid() + 1)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_profiles_reads_a_deck_another_process_drew(self):
+        navdecks.save(_Cs(_St({("f", 0): part(z=10.0, x=100.0, width=8.0)})), "d")
+        self._other()
+        prof = deckspans.Spans(None)._profiles(self.fr, 100.0, 0.0)   # no bridges: the switch reads the files
+        self.assertIsNotNone(prof)
+        self.assertEqual(len(prof), 1)
+        _xy, z, hw = prof[0]
+        self.assertEqual(hw, 4.0)                                     # half of the 8 m width
+        np.testing.assert_allclose(z, [10.0, 10.1])
+        m = deckspans.message(1, 100.0, 0.0, [piece("a", [(100.0, 0.0), (150.0, 0.0)])], profiles=prof)
+        self.assertIn("decks", m)                                     # and reaches the mod's message
+
+    def test_make_resends_when_a_deck_appears(self):
+        drew = []
+        s = deckspans.Spans(None)
+        s.aid = 7                                   # already this anchor: make() keeps the cells set here
+        s.cells = {"g17_1_2": [piece("a", [(100.0, 0.0), (150.0, 0.0)])]}
+        s.keys_near = lambda frame, x, y, r: ["g17_1_2"]
+        with mock.patch.object(deckspans, "LANE_ON", False), \
+                mock.patch.object(navdecks, "drawn", lambda frame, box: list(drew)):
+            m1 = s.make(7, self.fr, 100.0, 0.0)
+            self.assertIsNotNone(m1)
+            self.assertNotIn("decks", m1)           # no deck drawn yet: the chord stands
+            drew.append(("f.0", np.array([[100.0, 0.0], [150.0, 0.0]]), np.array([9.0, 9.0]), 4.0))
+            m2 = s.make(7, self.fr, 100.0, 0.0)
+            self.assertIsNotNone(m2)                # the deck appeared: re-sent though the spans did not change
+            self.assertIn("decks", m2)
 
 
 class WaitKeysTest(unittest.TestCase):

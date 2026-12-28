@@ -46,8 +46,8 @@ PROTO = 1               # hello.deckGuard: the mod's deck guard (deckguard.lua P
 WAIT_KEYS = 8           # pose.deckWait: road geotile keys taken at most
 
 # Planned deck heights + half widths per span (bug 345 / the strip / 339-331, 2026-12-28): the message also carries, per
-# span, each sent point's planned deck z and half width where a bridge profile is already published (roads
-# BridgeProfiles, the run's one height, 341) -- coarse (0.1 m), read only, never a re-solve (ChainView.parts_published).
+# span, each sent point's planned deck z and half width where a road tile has already drawn the deck (navdecks.drawn
+# reads those solves from the files every process writes -- read only, the run's one height, coarse 0.1 m, no re-solve).
 # The mod then uses the real deck instead of the straight abutment chord. Absent (switch off, an old server, or no plan
 # yet) it falls back to the chord, so old and new mod and server interwork either way. Kill switch BNGE_DECK_HEIGHTS=0
 # (read at import; blockcache._ENV_IGNORED: it changes no block, tile or plan byte, only this live message to the mod).
@@ -490,7 +490,6 @@ class Spans:
         self.md = mapdata
         self.aid = None
         self.cells = {}         # str(cell key) -> its pieces in the anchor's world
-        self.feats = {}         # str(cell key) -> its roads Features (for the published deck heights, DECK_HEIGHTS)
         self.tunnels = {}       # str(cell key) -> its tunnel pieces
         self.tiles = {}         # str(cell key) -> bridge_tiles of its pieces (LANE_ON only)
         self.lane = None
@@ -521,21 +520,20 @@ class Spans:
         dlo = r / (111320.0 * max(0.05, dmath.cos(math.radians(la))))
         return sorted(mapcells.cells_for_bbox(la - dla, lo - dlo, la + dla, lo + dlo), key=str)
 
-    def _profiles(self, bridges, x, y):
-        """[(xy (k, 2), z (k,), half width)] of the decks published round the car (ChainView.parts_published: read
-        only, retry=False, the run's one height), or None. Any failure -- a read while the grader writes, an old store,
-        feats of a shape it does not take -- gives None, and the chord stands (the guard is never worse than before)."""
+    def _profiles(self, frame, x, y):
+        """[(xy (k, 2), z (k,), half width)] of the bridge decks the run's processes have drawn round the car, or None.
+        navdecks.drawn reads the road tiles' own solves from the files every process writes, so the heights arrive under
+        the workers too; anchor.bridges was the main process only and None under them, so nothing ever came. Read only,
+        the arrays shared and never changed. Any failure gives None and the chord stands (never worse than before)."""
         try:
-            feats = [self.feats[sk] for sk in sorted(self.cells) if sk in self.feats]
-            if not feats:
-                return None
+            import navdecks
             box = (x - RADIUS_M, y - RADIUS_M, x + RADIUS_M, y + RADIUS_M)
             out = []
-            for _fid, spec, xy, z, _lon in bridges.parts_published(feats, box):
+            for _id, xy, z, half in navdecks.drawn(frame, box):      # shared arrays: read only
                 xy = np.asarray(xy, np.float64)
                 z = np.asarray(z, np.float64)
-                if spec is not None and xy.ndim == 2 and len(xy) >= 2 and len(z) == len(xy):
-                    out.append((xy[:, :2], z, float(spec.width) * 0.5))
+                if xy.ndim == 2 and len(xy) >= 2 and len(z) == len(xy):
+                    out.append((xy[:, :2], z, float(half)))
             return out or None
         except Exception as e:
             self._prof_fails += 1
@@ -574,16 +572,16 @@ class Spans:
 
     def make(self, aid, frame, x, y, bridges=None):
         """The message for the car at (x, y) of anchor aid (a worker thread), or None: nothing new to send (the same
-        spans round the same place). bridges (anchor.bridges, a roads.ChainView or None): the published deck heights."""
+        spans round the same place). bridges is accepted but no longer used -- the deck heights now come from the drawn
+        decks (navdecks.drawn, in _profiles), which the workers can read too; callers may stop passing it."""
         t0 = time.perf_counter()
         self.last = (aid, x, y, time.monotonic())
         if aid != self.aid:
-            self.aid, self.cells, self.feats, self.tunnels, self.tiles, self.lane = aid, {}, {}, {}, {}, None
+            self.aid, self.cells, self.tunnels, self.tiles, self.lane = aid, {}, {}, {}, None
         keys = self.keys_near(frame, x, y, RADIUS_M + CELL_MARGIN_M)
         want = {str(k) for k in keys}
         for sk in [sk for sk in self.cells if sk not in want]:
             del self.cells[sk]
-            self.feats.pop(sk, None)
             self.tunnels.pop(sk, None)
             self.tiles.pop(sk, None)
         for k in keys:
@@ -596,14 +594,13 @@ class Spans:
                 feats = self.md.layer_unkept(k, "roads", kind="background")
                 self.tunnels[sk] = cell_pieces(feats, frame, "tunnel")
                 self.cells[sk] = cell_pieces(feats, frame)
-                self.feats[sk] = feats
                 self.stats["cells"] += 1
             except Exception as e:      # (a cell that cannot be read: no spans from it)
                 log.debug("deck spans: cell %s: %s: %s", sk, type(e).__name__, e)
         pieces = [p for sk in sorted(self.cells) for p in self.cells[sk]]
         if LANE_ON:
             self.lane = self._lane(aid, frame, x, y)
-        profiles = self._profiles(bridges, x, y) if (DECK_HEIGHTS and bridges is not None) else None
+        profiles = self._profiles(frame, x, y) if DECK_HEIGHTS else None
         msg = message(aid, x, y, pieces, tunnels=[p for sk in sorted(self.tunnels) for p in self.tunnels[sk]],
                       profiles=profiles)
         shape = (msg["spans"], msg["tunnels"], msg.get("decks"))
