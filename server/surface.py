@@ -1029,43 +1029,6 @@ def unghost_square(rgb, frame, x0, y0, size, surface, widths=None):
     return photo_ghosts(rgb, frame, x0, y0, size, feats, surface.urban, widths)
 
 
-class _StandinRoads:
-    """A Surface's cached roads as a stand-in photo reads them: roads.standin_layer of each cell, so that nothing asked
-    of them waits for a neighbour cell, a download or the lidar. No lots, pads, measured widths or pavement (each would)."""
-
-    def __init__(self, surface):
-        self.surface, self.urban = surface, getattr(surface, "urban", None)
-
-    def roads(self, lat, lon):
-        feats, complete = self.surface.roads(lat, lon)
-        return [roadsmod.standin_layer(f) for f in feats], complete
-
-
-def paint_standin(rgb, frame, x0, y0, size, surface, snow=None, height_at=None):
-    """A stand-in photo (rgb over [x0, x0 + size]² of frame at the photo's size, its snow already on it) with the
-    carriageways of surface's cached cells painted in, simple as paint_square's, or rgb itself (nothing cached, an error:
-    logged). The far textures finer than PHOTO_ROADS_MAX_TEXEL carry their roads, coarser ones and the imagery's 10 m
-    satellite texels carry none: the road had the colour of the grass beside it until its full photo came (#311). snow:
-    the block's snow spec (snowcover), height_at its ground's heights: the painted road takes the full photo's plowed
-    look, the ground beside it stays as it was."""
-    if surface is None or not roadsmod.ROADS_IN_GROUND:
-        return rgb
-    try:
-        surf = _StandinRoads(surface)
-        out = paint_square(rgb, frame, x0, y0, size, surf, simple=True)
-        if snow is None or out is rgb:
-            return out
-        import snowcover
-        code = snowcover.road_classes(frame, x0, y0, size, rgb.shape[0], surf)
-        if code is None:
-            return rgb
-        white = np.asarray(snowcover.standin(snow, out, frame, x0, y0, size, height_at, road=code), np.uint8)
-        return np.where((np.asarray(code) > 0)[..., None], white, rgb)
-    except Exception as e:      # (the stand-in without its roads, as before)
-        log.info("stand-in photo: roads: %s: %s", type(e).__name__, e)
-        return rgb
-
-
 class PadsShort(Exception):
     """Surface.fuel_pads(strict=True): extra_pads (the runways) failed; rings: the pads collected before it (gas
     stations, bus yards), painted by the far-tile process with the render not kept (earthd.Server.tile_pads)."""

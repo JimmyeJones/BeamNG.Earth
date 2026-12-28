@@ -674,11 +674,11 @@ def apply(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=Non
 STANDIN_GRID = 33      # a stand-in's height grid: 32 m steps on a 1 km block (its texels are 4 m)
 
 
-def standin(spec, rgb, frame, x0, y0, size, height_at, road=None):
+def standin(spec, rgb, frame, x0, y0, size, height_at):
     """A block's stand-in photo (rgb over [x0, x0 + size]^2 of frame, the imagery alone) with the snow of spec, or rgb
-    itself (no spec, no heights, an error). height_at(lat, lon): the ground's height (the DEM's sample). road: its plow
-    classes (road_classes; surface.paint_standin), None: no road plowed. No water mask: a stand-in is never kept and
-    its own photo follows. Without it the stand-in was bare while the photos before and after it were white: the ground went white, bare for 10-80 s, white again (#193)."""
+    itself (no spec, no heights, an error). height_at(lat, lon): the ground's height (the DEM's sample). No road plowed
+    and no water mask: a stand-in is never kept and its own photo follows. Without it the stand-in was bare while
+    the photos before and after it were white: the ground went white, bare for 10-80 s, white again (#193)."""
     if spec is None:
         return rgb
     try:
@@ -687,7 +687,7 @@ def standin(spec, rgb, frame, x0, y0, size, height_at, road=None):
         xs = x0 + np.arange(n) * (size / (n - 1))
         ys = y0 + np.arange(n) * (size / (n - 1))
         _, U = heightmap.surface(frame, height_at, xs, ys)
-        return apply(spec, rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1), road)
+        return apply(spec, rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1))
     except Exception as e:          # (the stand-in without its snow, as before)
         import logging
         logging.getLogger("earthd.snowcover").debug("stand-in snow not applied: %s: %s", type(e).__name__, e)
