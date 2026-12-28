@@ -679,6 +679,7 @@
   "multiplayer.together.yes": "그곳으로 가기",
   "navigation.arrived": "{name} 도착",
   "navigation.autodriveBridge": "자동 주행 해제: 앞의 다리가 로드되지 않았습니다",
+  "navigation.autodriveTunnel": "자동 주행 해제: 앞의 터널은 아직 자동으로 지나갈 수 없습니다. 직접 운전해 주세요",
   "navigation.autodriveCar": "자동 주행 해제: 차량이 변경되었습니다",
   "navigation.autodriveMode": "자동 주행 해제: 다른 AI 모드가 선택되었습니다",
   "navigation.autodriveNeedsCar": "자동 주행에는 자신의 차량이 필요합니다",

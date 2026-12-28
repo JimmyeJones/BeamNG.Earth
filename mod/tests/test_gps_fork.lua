@@ -80,7 +80,7 @@ local function drive(line, x, y)
   local f = { now = 0, serial = 0, x = x, y = y or 0, speed = 25, held = 0, map = { nodes = {}, buildSerial = 0 } }
   os.clock = function() return f.now end
   package.loaded['beamngEarth/navgraph'] = { applies = function() return f.serial end, changes = function() return f.serial end,
-    ends = function() return f.ends end, setAutodrive = function() end }
+    ends = function() return f.ends end, tunnelLines = function() return f.lines end, setAutodrive = function() end }
   package.loaded[module] = function()
     return { path = {}, setupPathMultiWaypoints = function(self, pins)
       self.path = { { wp = pins[1], pos = f.map.nodes[pins[1]].pos } }
@@ -197,6 +197,33 @@ do
   f = drive(exit, 530, -0.5)
   f:load(graph(1600)); f:step(3)
   T.check(f:has('r', 700) and not f:has('m', 500), 'past the fork, nearer the road: on along the exit')
+end
+
+-- A tunnel the graph leaves out (navgraph.tunnelLines; Fort McHenry, 2026-12-28): the path ends at the last node before
+-- its portal. The car stops there, the player is told and gets it, still short of the portal; before that it drove on.
+do
+  local function closed(lines, reach, x)
+    local f = drive(straight, 380)
+    f.lines = lines
+    local nodes = graph(reach)
+    f:load(nodes, nil); f:step(3)
+    local before = f.path and f.path[#f.path]
+    f.x, f.speed = x, 0
+    f:step(3)
+    local early = f.gps.autodrive()
+    f:step(6)
+    return f, before, early
+  end
+  -- (the edge over the portal at 940 and the tube's own)
+  local tube = { { 875, 0, 950, 0, 1, 25 }, { 950, 0, 1025, 0, 1, 25 } }
+  local f, before, early = closed(tube, 900, 870)
+  T.check(before == 'm875', 'the path ends before the portal: ' .. tostring(before))
+  T.check(early, 'a moment to load first')
+  T.check(not f.gps.autodrive() and f.gps.status() ~= nil, 'handed back, the route stays')
+  T.check(closed(nil, 900, 870).gps.autodrive(), 'no tunnel: it waits for the road')
+  T.check(closed(tube, 900, 700).gps.autodrive(), 'far from the portal: it waits')
+  T.check(closed({ { 890, -40, 890, 40, 1, 25 } }, 900, 870).gps.autodrive(), 'a tunnel crossing under the road: not the route\'s')
+  T.check(closed(tube, 1600, 870).gps.autodrive(), 'a road over the tunnel, loaded: a stop there is not the end')
 end
 
 os.clock = savedClock

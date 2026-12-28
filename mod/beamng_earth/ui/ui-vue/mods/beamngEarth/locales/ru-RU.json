@@ -682,6 +682,7 @@
   "multiplayer.together.yes": "Отправиться туда",
   "navigation.arrived": "Вы прибыли: {name}",
   "navigation.autodriveBridge": "Автовождение отключено: мост впереди не загрузился",
+  "navigation.autodriveTunnel": "Автовождение отключено: оно пока не умеет ехать через тоннель впереди. Проедьте его сами",
   "navigation.autodriveCar": "Автовождение отключено: автомобиль сменён",
   "navigation.autodriveMode": "Автовождение отключено: выбран другой режим ИИ",
   "navigation.autodriveNeedsCar": "Для автовождения нужен ваш собственный автомобиль",

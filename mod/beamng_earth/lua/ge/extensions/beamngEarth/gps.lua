@@ -94,6 +94,10 @@ M.AUTO_RECOVER_M = 150    -- no progress after the path was given again either: 
 -- sets the car on or past one, nor anywhere the sea stands more than WET_M over the ground (sea.surfaceAt).
 M.FERRY_STOP_M = 60
 M.WET_M = 0.5
+-- A tunnel on the route that the road graph leaves out (navgraph.tunnelLines): the AI's path ends before its portal and
+-- nothing ever leads on. Stopped there for TUNNEL_WAIT_S within TUNNEL_STOP_M of it, the player is told and has the car
+-- (the Fort McHenry Tunnel, 2026-12-28: it waited for ever).
+M.TUNNEL_STOP_M, M.TUNNEL_WAIT_S = 45, 5
                           -- ahead along the route (wedged against a curb at a junction at 3 mph, the same drive; 40 m put it
                           -- back before the same junction six times)
 M.GRAPH_WAIT_S = 4      -- after this wait, hold and request the vehicle graph again (never submit a stale path)
@@ -167,6 +171,7 @@ local blockedAt = nil   -- os.clock() since the AI is held (WAIT_TELL_S); false:
 local autoPath = nil    -- the node ids last given to the AI
 local autoRoadPath = nil -- the same path including its rear endpoint, for underfoot edge continuity
 local surfaceGap = false
+local tunnelSince = nil  -- os.clock() since the car stands before a tunnel the graph leaves out
 local autoFinished = nil -- completed local endpoint: wait for a continuation instead of resubmitting it
 local autoSerial = nil  -- the graph (navgraph applies) they were taken from
 local autoForce = true -- restart after a stall/recovery, destination change or pause, even on the same path
@@ -1535,6 +1540,7 @@ function M.setAutodrive(on, brake, quiet)
   on = on and true or false
   if on == auto then return auto end
   surfaceGap=false
+  tunnelSince = nil
   autoSeen, blockedAt = nil, nil
   auto = on
   local ng = require('beamngEarth/navgraph')
@@ -1575,6 +1581,7 @@ local ENDS = {
   gone = { 'navigation.autodriveCar', 'Autodrive off: the car was changed', quiet = true },
   car = { 'navigation.autodriveCar', 'Autodrive off: the car was changed', brake = true },
   teleport = { 'navigation.autodriveTeleport', 'Autodrive off: the car was moved' },
+  tunnel = { 'navigation.autodriveTunnel', 'Autodrive off: it cannot drive through the tunnel ahead yet. Please drive through it yourself', brake = true },
   bridge = { 'navigation.autodriveBridge', 'Autodrive off: the bridge ahead has not loaded', brake = true },
 }
 function M.endAutodrive(why)
@@ -1852,6 +1859,37 @@ function M.ferryStop(ferries, dist, total, s)
   return a ~= nil and s >= a - M.FERRY_STOP_M
 end
 
+-- Pure: how far ahead of distance s along route e (x, y, cum) it enters one of the tunnel stretches lines, at most reach
+-- (0 in one); nil without one. Only a stretch along the route counts, not one crossing under it.
+function M.tunnelAhead(e, lines, s, reach)
+  if type(lines) ~= 'table' or #lines == 0 then return nil end
+  local here = M.routeSlice(e, s, s, 5)[1]
+  local x0, y0 = here[1], here[2]
+  local near = {}
+  for _, l in ipairs(lines) do
+    local r = reach + 10
+    if math.min(l[1], l[3]) <= x0 + r and math.max(l[1], l[3]) >= x0 - r
+      and math.min(l[2], l[4]) <= y0 + r and math.max(l[2], l[4]) >= y0 - r then near[#near + 1] = l end
+  end
+  if #near == 0 then return nil end
+  local pts = M.routeSlice(e, s, s + reach + 5, 5)
+  for k = 1, #pts - 1 do
+    local x, y = pts[k][1], pts[k][2]
+    local hx, hy = pts[k + 1][1] - x, pts[k + 1][2] - y
+    local hl = math.sqrt(hx * hx + hy * hy)
+    for _, l in ipairs(near) do
+      local dx, dy = l[3] - l[1], l[4] - l[2]
+      local ll = math.sqrt(dx * dx + dy * dy)
+      if ll > 0.1 and hl > 0.1 and math.abs(dx * hx + dy * hy) > 0.9 * ll * hl then
+        local t = ((x - l[1]) * dx + (y - l[2]) * dy) / (ll * ll)
+        local side = math.abs((x - l[1]) * dy - (y - l[2]) * dx) / ll
+        if t >= -2.5 / ll and t <= 1 + 2.5 / ll and side <= 8 then return (k - 1) * 5 end
+      end
+    end
+  end
+  return nil
+end
+
 -- Pure: the recovery's target distance (want, from here) kept FERRY_STOP_M short of the next ferry; nil when that is
 -- not ahead of here (the car at its terminal already: the recovery would set it over the water).
 function M.recoverLimit(ferries, dist, total, here, want)
@@ -2081,6 +2119,15 @@ local function step(anchor, player)
     if auto then
       local differentRoadLoaded, beside
       if nodes then tg, differentRoadLoaded, beside = routeTarget(e, nodes, i, t) end
+      -- Standing before a tunnel that is not in the graph, no path past its portal: the player's.
+      local before
+      if speed < 1 and not paused and physicsRunning and not (signalWaitAt and now - signalWaitAt < 2) then
+        local ok, ng = pcall(require, 'beamngEarth/navgraph')
+        before = M.tunnelAhead(e, ok and ng.tunnelLines and ng.tunnelLines(), progressS, M.TUNNEL_STOP_M)
+        if before and tg and tg.s > progressS + before + M.ON_GRAPH_M then before = nil end
+      end
+      tunnelSince = before and (tunnelSince or now) or nil
+      if tunnelSince and now - tunnelSince >= M.TUNNEL_WAIT_S then M.endAutodrive('tunnel') return end
       -- Beside the route on a road of its own it makes progress, and no path leads back: noticed here only.
       if tg and beside and off >= M.BESIDE_M and speed >= 2 and not paused and physicsRunning then
         besideSince = besideSince or now

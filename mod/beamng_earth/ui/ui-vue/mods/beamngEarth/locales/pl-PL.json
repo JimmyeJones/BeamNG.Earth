@@ -682,6 +682,7 @@
   "multiplayer.together.yes": "Przenieś mnie tam",
   "navigation.arrived": "Osiągnięto cel: {name}",
   "navigation.autodriveBridge": "Automatyczna jazda wyłączona: most z przodu nie został wczytany",
+  "navigation.autodriveTunnel": "Automatyczna jazda wyłączona: nie potrafi jeszcze przejechać przez tunel z przodu. Przejedź go samodzielnie",
   "navigation.autodriveCar": "Automatyczna jazda wyłączona: zmieniono pojazd",
   "navigation.autodriveMode": "Automatyczna jazda wyłączona: wybrano inny tryb SI",
   "navigation.autodriveNeedsCar": "Automatyczna jazda wymaga własnego pojazdu",
