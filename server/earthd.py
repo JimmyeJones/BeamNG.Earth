@@ -15341,7 +15341,8 @@ class Connection:
 
         async def run():
             try:
-                msg = await self.loop.run_in_executor(self.s.deck_pool, d.make, aid, frame, x, y)
+                msg = await self.loop.run_in_executor(self.s.deck_pool, d.make, aid, frame, x, y,
+                                                      getattr(anchor, "bridges", None))
                 if msg is not None and aid == self.active:
                     self.send(msg)
             except Exception as e:      # (no spans: the guard does nothing, as before it)

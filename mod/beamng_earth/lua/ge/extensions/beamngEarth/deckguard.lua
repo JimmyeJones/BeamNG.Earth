@@ -106,8 +106,11 @@ function M.new()
     stats = { looks = 0, dangers = 0, frames = 0, lost = 0, holds = 0, rescues = 0, giveUps = 0, spans = 0 } }
 end
 
--- A span from the message: pts { x1, y1, x2, y2, ... } (>= 2 points), abut bits (1 first end, 2 last end on the ground).
-local function makeSpan(flat, bits)
+local DECK_NONE_MIN = -9000     -- a deck point at or below this is the server's "no deck here" (deckspans.DECK_NONE)
+
+-- A span from the message: pts { x1, y1, x2, y2, ... } (>= 2 points), abut bits (1 first end, 2 last end on the ground),
+-- deck (optional) { z1, hw1, z2, hw2, ... }: the planned deck height and half width at each point (deckspans DECK_HEIGHTS).
+local function makeSpan(flat, bits, deck)
   if type(flat) ~= 'table' then return nil end
   local n = floor(#flat / 2)
   if n < 2 then return nil end
@@ -127,9 +130,25 @@ local function makeSpan(flat, bits)
     end
   end
   bits = tonumber(bits) or 0
-  return { pts = pts, n = n, cum = cum, len = cum[n], box = { x0, y0, x1, y1 },
+  local sp = { pts = pts, n = n, cum = cum, len = cum[n], box = { x0, y0, x1, y1 },
     abut0 = bits % 2 == 1, abut1 = floor(bits / 2) % 2 == 1,
     id = string.format('%.0f_%.0f_%.0f_%.0f', pts[1], pts[2], pts[2 * n - 1], pts[2 * n]) }
+  -- Planned deck heights + half widths per point (server deckspans DECK_HEIGHTS): sp.dz[k] / sp.hw[k], nil where no deck
+  -- is published under that point. Absent (an old server, the switch off, or no plan yet) -> nil, and levelAt's straight
+  -- abutment chord stands, exactly as before.
+  if type(deck) == 'table' and #deck >= 2 * n then
+    local dz, hw, any = {}, {}, false
+    for k = 1, n do
+      local z, w = tonumber(deck[2 * k - 1]), tonumber(deck[2 * k])
+      if z and z == z and z > DECK_NONE_MIN and abs(z) < 1e7 then
+        dz[k] = z
+        if w and w == w then hw[k] = w end
+        any = true
+      end
+    end
+    if any then sp.dz, sp.hw = dz, hw end
+  end
+  return sp
 end
 M._makeSpan = makeSpan
 
@@ -137,8 +156,9 @@ M._makeSpan = makeSpan
 function M.onSpans(g, msg, currentAnchor)
   if type(msg) ~= 'table' or msg.anchorId ~= currentAnchor or type(msg.spans) ~= 'table' then return false end
   local out, abut = {}, type(msg.abut) == 'table' and msg.abut or {}
+  local decks = type(msg.decks) == 'table' and msg.decks or {}
   for i, flat in ipairs(msg.spans) do
-    local sp = makeSpan(flat, abut[i])
+    local sp = makeSpan(flat, abut[i], decks[i])
     if sp then out[#out + 1] = sp end
   end
   local tabut = type(msg.tunnelAbut) == 'table' and msg.tunnelAbut or {}

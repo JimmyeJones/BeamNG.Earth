@@ -145,6 +145,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_CDAE_PLAIN", "BNGE_BAKE_FETCH", "BNGE_PRECACHE_LIDAR_WAIT", "BNGE_MCP_URL",
     # (the bridge-ahead lane's kill switch, deckspans.LANE_ON: only which road tile starts first, Codex r304 P1)
     "BNGE_BRIDGE_LANE",
+    # (deckspans.DECK_HEIGHTS: planned deck z + half width added to the deck_spans message to the mod; no block byte)
+    "BNGE_DECK_HEIGHTS",
     # (where the lock and claim files are: xproc.local_locks, the switch and its decision for the workers)
     "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT",
     # (one plan folder per run across a lane-service outage: plancache._folder_versions folds the outage's hpms identity

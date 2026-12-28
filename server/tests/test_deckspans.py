@@ -99,6 +99,57 @@ class MessageTest(unittest.TestCase):
         self.assertEqual(s[-2:], [499.0, 0.0])
 
 
+class DeckHeightsTest(unittest.TestCase):
+    """The planned deck z + half width per span point (DECK_HEIGHTS, bug 345 / strip / 339-331)."""
+
+    def _prof(self, pts, zs, halfw):
+        return (np.asarray(pts, np.float64), np.asarray(zs, np.float64), float(halfw))
+
+    def test_deck_at_interpolates_z_along_the_nearest_segment(self):
+        p = self._prof([(0, 0), (100, 0)], [10.0, 20.0], 5.0)
+        z, hw = deckspans._deck_at([p], 50.0, 0.0)
+        self.assertAlmostEqual(z, 15.0, places=3)
+        self.assertEqual(hw, 5.0)
+        z2, _ = deckspans._deck_at([p], 50.0, 6.0)      # 6 m off: within half width 5 + side 2
+        self.assertIsNotNone(z2)
+        z3, hw3 = deckspans._deck_at([p], 50.0, 20.0)   # well off the deck
+        self.assertIsNone(z3)
+        self.assertIsNone(hw3)
+
+    def test_message_carries_per_point_deck_z_and_half_width(self):
+        pts = [(0, 0), (30, 0), (60, 0)]
+        prof = [self._prof([(0, 0), (60, 0)], [8.0, 11.0], 4.0)]
+        m = deckspans.message(1, 0.0, 0.0, [piece("a", pts)], profiles=prof)
+        self.assertIn("decks", m)
+        self.assertEqual(len(m["decks"]), len(m["spans"]))
+        dd = m["decks"][0]
+        self.assertEqual(len(dd), 6)                    # 3 points -> [z, hw] each
+        self.assertAlmostEqual(dd[0], 8.0, places=1)
+        self.assertAlmostEqual(dd[2], 9.5, places=1)    # interpolated at the midpoint
+        self.assertAlmostEqual(dd[4], 11.0, places=1)
+        self.assertEqual([dd[1], dd[3], dd[5]], [4.0, 4.0, 4.0])
+
+    def test_a_point_past_the_deck_is_marked_none(self):
+        pts = [(0, 0), (60, 0), (120, 0)]               # the deck covers only 0..60
+        prof = [self._prof([(0, 0), (60, 0)], [8.0, 10.0], 4.0)]
+        m = deckspans.message(1, 0.0, 0.0, [piece("a", pts)], profiles=prof)
+        dd = m["decks"][0]
+        self.assertNotEqual(dd[0], deckspans.DECK_NONE)
+        self.assertEqual(dd[4], deckspans.DECK_NONE)    # 60 m past the deck end
+        self.assertEqual(dd[5], 0.0)
+
+    def test_decks_omitted_when_no_span_has_a_published_deck(self):
+        prof = [self._prof([(500, 500), (560, 500)], [8.0, 9.0], 4.0)]   # nowhere near the span
+        m = deckspans.message(1, 0.0, 0.0, [piece("a", [(0, 0), (60, 0)])], profiles=prof)
+        self.assertNotIn("decks", m)
+
+    def test_without_profiles_no_decks_field_old_behaviour(self):
+        m = deckspans.message(1, 0.0, 0.0, [piece("a", [(0, 0), (60, 0)])])
+        self.assertNotIn("decks", m)
+        spans, abut, decks = deckspans.near_chains(0.0, 0.0, [piece("a", [(0, 0), (60, 0)])])
+        self.assertEqual(decks, [[]])
+
+
 class WaitKeysTest(unittest.TestCase):
     def test_keys(self):
         self.assertEqual(deckspans.wait_keys(["g17_10_20", "g15_1_2", 5, "x_1_2"]), {(10, 20)})
