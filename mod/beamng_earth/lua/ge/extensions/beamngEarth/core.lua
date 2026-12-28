@@ -2851,6 +2851,7 @@ end
 -- The own car's resets in the log, with what asked for them (resetlog.lua; onVehicleResetted, trackVehReset below).
 M._resetlog = require('beamngEarth/resetlog')
 M._resets = M._resetlog.new()
+function M._resetWhy(reason) M._resetlog.because(M._resets, st.clock, reason) end      -- (gps.lua's own moves)
 function M._resetLine()
   if M._resets.n == 0 then return end
   local pl = st.player
@@ -5495,15 +5496,20 @@ M.onVehicleResetted = function(id)
     -- say from where. Log the Lua call stack (throttled) so the originating frame shows when the reset is
     -- driven synchronously from Lua (our placements, BeamMP, the game's career/recovery). Diagnostic only.
     if M._resetlog.tracesByCode(M._resets, st.clock) then
-      log('I', 'beamngEarth', 'own car reset by code (no reset/recover action) - call stack:\n' .. debug.traceback('', 2))
+      log('I', 'beamngEarth', 'own car reset by code (no reset/recover action) - ' .. M._resetlog.callerText(M._resets, st.clock)
+        .. '\ncall stack:\n' .. debug.traceback('', 2))
     end
   end
 end
 M.onClientEndMission = onClientEndMission
 M.onExit = function() notePlayerPos(true); if st.inOurLevel then pcall(trees.saveShapes, true) end end           -- the game closing (a crash or a kill: the last periodic one)
 M.onClientPostStartMission = onClientPostStartMission
-M.onExtensionLoaded = onExtensionLoaded
-M.onExtensionUnloaded = onExtensionUnloaded
+M.onExtensionLoaded = function(...)
+  M._resetlog.watch(M._resets, function() return st.clock end, function(id)
+    return st.inOurLevel and id == M._vehId(require('beamngEarth/simhold').ownVehicle()) end)
+  return onExtensionLoaded(...)
+end
+M.onExtensionUnloaded = function(...) M._resetlog.unwatch(); return onExtensionUnloaded(...) end
 
 M._trafficvisuals = require('beamngEarth/trafficvisuals')
 -- The modules the frame update calls every frame, required the first time and kept in M._<name> (a require a module a

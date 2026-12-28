@@ -268,7 +268,15 @@ function M.reset()
   if beamngEarth_oncomingPass then beamngEarth_oncomingPass.reset() end
   if beamngEarth_maneuverClearance then beamngEarth_maneuverClearance.onReset() end
 end
-M.onReset = M.reset
+-- (the car was reset: its path is asked for again at once, not after the 6 s of a stall, bug 364)
+M.RESET_ASK_S = 3             -- s at least between two such requests
+local resetAskAt = -math.huge
+function M.onReset()
+  M.reset()
+  if want ~= 'manual' or not obj or os.clock() - resetAskAt < M.RESET_ASK_S then return end
+  resetAskAt = os.clock()
+  obj:queueGameEngineLua(string.format("require('beamngEarth/gps').onCarReset(%d)", obj:getId()))
+end
 M.onExtensionUnloaded = M.reset
 
 -- The controls the player's again. The AI's last command zeroed them, and a key held down sends nothing new: what the
@@ -504,6 +512,150 @@ function M.arrive()
   ai.setMode('stop') -- service brakes first; the stock controller applies the parking brake at rest
 end
 
+-- A path given to a DRIVING car (bug 366: I-81, 103 mph). ai.driveUsingPath sets the mode anew: the AI's speed control,
+-- its parameters and its route start from nothing. The stock AI drops its route when the road graph is replaced
+-- (updateGFX), so then a path is needed, but not that: ai.setPath with the route built as its own waypoint start builds
+-- it (newManualPath: getPointNodePath, ego.currentSegment for the lane), in the mode it is in.
+M.LIVE_MIN_MS = 1             -- m/s: slower, a full start
+M.FORCE_KEEP_MS = 10          -- m/s: a forced path (a stall, a crawl) starts afresh under this
+M.CONT_M = 8                  -- m from the old path's line the new one's first nodes may lie: it goes on along it
+-- ai.lua's own route and ego, read from its update function (as findModel): route (nil: none), ego (nil: not found).
+function M.aiState(f)
+  local seen = {}
+  local function walk(fn, depth)
+    if seen[fn] or depth > 6 then return nil end
+    seen[fn] = true
+    local route, ego, has, subs = nil, nil, false, {}
+    for i = 1, 250 do
+      local k, v = debug.getupvalue(fn, i)
+      if not k then break end
+      if k == 'currentRoute' then route, has = v, true
+      elseif k == 'ego' and type(v) == 'table' and type(v.currentSegment) == 'table' then ego = v
+      elseif type(v) == 'function' then subs[#subs + 1] = v end
+    end
+    if has and ego then return route, ego end
+    for _, s in ipairs(subs) do
+      local r, e = walk(s, depth + 1)
+      if e then return r, e end
+    end
+  end
+  local ok, route, ego = pcall(walk, f, 0)
+  if ok then return route, ego end
+end
+
+-- Pure: does the path with the node places new go on along the one with the places old (its first two nodes on that
+-- line, in its direction)? By place: a rebuilt graph may name the same nodes anew.
+function M.continues(old, new)
+  if not old or not old[2] or not new[1] then return false end
+  local function on(p, from)
+    for i = from, #old - 1 do
+      local a, b = old[i], old[i + 1]
+      local dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+      local l2 = dx * dx + dy * dy
+      local t = l2 > 1e-8 and math.max(0, math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) or 0
+      if (p.x - a.x - t * dx) ^ 2 + (p.y - a.y - t * dy) ^ 2 <= M.CONT_M ^ 2 and math.abs(p.z - a.z - t * dz) <= 4 then
+        return i, t
+      end
+    end
+  end
+  local i, t = on(new[1], 1)
+  if not i then return false end
+  if not new[2] or i == #old - 1 and t >= 0.99 then return true end      -- (it begins at the old one's end)
+  local j, u = on(new[2], i)
+  if j then return j > i or u >= t end
+  -- (past the old one's end: the end must lie on the way)
+  local e, n1, n2 = old[#old], new[1], new[2]
+  local dx, dy = n2.x - n1.x, n2.y - n1.y
+  local l2 = dx * dx + dy * dy
+  local s = l2 > 1e-8 and ((e.x - n1.x) * dx + (e.y - n1.y) * dy) / l2 or 0
+  return s >= 0 and s <= 1 and (n1.x + s * dx - e.x) ^ 2 + (n1.y + s * dy - e.y) ^ 2 <= M.CONT_M ^ 2
+end
+
+local lastPos                 -- the places of lastPath's nodes
+local function places(ids, md)
+  local out = {}
+  for i, id in ipairs(ids) do
+    local p = md.positions and md.positions[id]
+    if not p then return nil end
+    out[i] = { x = p.x, y = p.y, z = p.z or 0 }
+  end
+  return out
+end
+
+-- The whole path for a car whose AI has no route (any more), built as the stock waypoint start does; every node and
+-- step of it in the graph of now, or nil. Returns it and the segment the car is on.
+local function rebuilt(ids, md)
+  if not md.getPointNodePath or not vec3 then return nil end
+  local f = obj:getFrontPosition()
+  local ok, p = pcall(md.getPointNodePath, md, vec3(f.x, f.y, f.z), ids[1], nil, nil, nil, nil, 1)
+  if not ok or type(p) ~= 'table' or not p[1] then return nil end
+  local a, b = p[1], p[2]
+  local out, first = {}, 1
+  if b then
+    local pa, pb = md.positions[a], md.positions[b]
+    if not pa or not pb then return nil end
+    local dx, dy, dz = pb.x - pa.x, pb.y - pa.y, (pb.z or 0) - (pa.z or 0)
+    local t = ((f.x - pa.x) * dx + (f.y - pa.y) * dy + (f.z - (pa.z or 0)) * dz) / math.max(1e-8, dx * dx + dy * dy + dz * dz)
+    if t > 0 and t < 1 then first = 2 end
+  end
+  for i = first, #p do out[#out + 1] = p[i] end
+  if out[#out] ~= ids[1] then return nil end
+  for i = 2, #ids do out[#out + 1] = ids[i] end
+  if not valid(out, md) then return nil end
+  return out, a, b
+end
+
+-- Why the path needs a full start (text), or nil and what to do: 'extend' / 'keep' with the suffix, 'path' with the path
+-- and its segment.
+local function inPlace(ids, md, version, force, speed, aggression, bypass, v)
+  if not lastPath then return 'the first path, or the car was reset' end
+  if ai.mode ~= 'manual' then return 'the AI in mode ' .. tostring(ai.mode) end
+  if v < M.LIVE_MIN_MS then return 'standing' end
+  if force and v < M.FORCE_KEEP_MS then return 'forced' end
+  if bypass or bypass ~= lastBypass then return 'passing' end
+  if speed ~= lastSpeed or aggression ~= lastAggression then return 'another speed' end
+  local route, ego = M.aiState(ai.updateGFX)
+  if not ego then return 'the AI not readable' end
+  if route and md == lastMap then
+    local suffix = M.extension(lastPath, ids)
+    if not suffix then return 'another way' end
+    return nil, #suffix > 1 and 'extend' or 'keep', suffix
+  end
+  local new = places(ids, md)
+  if not new or not M.continues(lastPos, new) then return 'another way' end
+  local path, a, b = rebuilt(ids, md)
+  if not path then return 'no way from the car to it' end
+  ego.currentSegment[1], ego.currentSegment[2] = a, b
+  return nil, 'path', path
+end
+
+-- The same path given to a standing car again and again (bug 364): after SAME_MAX starts that moved nothing, none for
+-- SAME_WAIT_S; what the AI does meanwhile is said.
+M.SAME_MAX = 2
+M.SAME_WAIT_S = 30
+M.SAME_M = 1
+local same = nil              -- { path, x, y, n, at }
+local function stuckAgain(ids, v)
+  local p, now, key = obj:getPosition(), os.clock(), table.concat(ids, ' ')
+  if v >= M.LIVE_MIN_MS or not same or same.path ~= key or (p.x - same.x) ^ 2 + (p.y - same.y) ^ 2 > M.SAME_M ^ 2
+      or now - same.at > M.SAME_WAIT_S then
+    same = { path = key, x = p.x, y = p.y, n = 1, at = now }
+    return false
+  end
+  local route = M.aiState(ai.updateGFX)
+  if same.n < M.SAME_MAX or ai.mode ~= 'manual' or not route then same.n, same.at = same.n + 1, now; return false end
+  if not same.said then
+    same.said = true
+    local l, e = input and input.lastInputs and input.lastInputs.ai or {}, electrics and electrics.values or {}
+    obj:queueGameEngineLua(string.format("log('W', 'beamngEarth', %q)", string.format('autodrive: the car stands after %d '
+      .. 'starts on the same path, not started again for %d s: AI target speed %s, throttle %s, brake %s, parking brake %s '
+      .. '(the car\'s %s), gear %s, ignition %s, rpm %s', same.n, M.SAME_WAIT_S, tostring(route.plan and route.plan.targetSpeed),
+      tostring(l.throttle), tostring(l.brake), tostring(l.parkingbrake), tostring(e.parkingbrake), tostring(e.gear),
+      tostring(e.ignitionLevel), tostring(e.rpm))))
+  end
+  return true
+end
+
 function M.drive(ids, version, force, speed, aggression)
   hookPanel()
   local md = mapmgr.mapData
@@ -520,7 +672,18 @@ function M.drive(ids, version, force, speed, aggression)
   local suffix = not force and bypass==lastBypass and ai.mode == 'manual' and md == lastMap and version == lastVersion
     and speed == lastSpeed and aggression == lastAggression and M.extension(lastPath, ids)
   local action
-  if suffix then
+  local v, why = 0, nil
+  if not suffix and obj and obj.getVelocity and obj.getPosition and obj.getFrontPosition then
+    local vel = obj:getVelocity()
+    v = math.sqrt(vel.x * vel.x + vel.y * vel.y)
+    local how, with
+    why, how, with = inPlace(ids, md, version, force, speed, aggression, bypass, v)
+    if how == 'path' then ai.setPath(with); action = 'path' elseif how then suffix = with end
+    if not action and not suffix and stuckAgain(ids, v) then return 'stuck' end
+  end
+  if action then
+    -- (given in place)
+  elseif suffix then
     if #suffix > 1 then ai.setPath(suffix); action = 'extend' else action = 'keep' end
   else
     -- In BeamNG 0.40, explicit path input leaves ego.currentSegment empty. The first plan then aims at the
@@ -535,18 +698,24 @@ function M.drive(ids, version, force, speed, aggression)
       args.path=ids;args.wpTargetList=nil;args.driveInLane='off'
       args.routeSpeed=math.min(3,top or 3);args.routeSpeedMode='limit'
     end
+    if why then
+      local e = electrics and electrics.values or {}
+      obj:queueGameEngineLua(string.format("log('I', 'beamngEarth', %q)", string.format('autodrive: full start at %.1f m/s '
+        .. '(%s; AI mode %s, gear %s, parking brake %s)', v, why, tostring(ai.mode), tostring(e.gear), tostring(e.parkingbrake))))
+    end
     ai.driveUsingPath(args)
     action = 'start'
   end
   -- The engine may extend its own path table in place; retain an independent copy of the requested suffix.
   lastPath = {}
   for i, id in ipairs(ids) do lastPath[i] = id end
+  lastPos = places(ids, md)
   lastMap, lastVersion, lastSpeed, lastAggression = md, version, speed, aggression
   if not beamngEarth_staticObstacles and extensions and extensions.load then
     extensions.load('beamngEarth_staticObstacles')
   end
-  if beamngEarth_staticObstacles then beamngEarth_staticObstacles.bindPath(lastPath,md,action=='start') end
-  if beamngEarth_oncomingPass then beamngEarth_oncomingPass.bindPath(md,action=='start') end
+  if beamngEarth_staticObstacles then beamngEarth_staticObstacles.bindPath(lastPath,md,action=='start' or action=='path') end
+  if beamngEarth_oncomingPass then beamngEarth_oncomingPass.bindPath(md,action=='start' or action=='path') end
   lastBypass=bypass
   mine('manual')
   return action
