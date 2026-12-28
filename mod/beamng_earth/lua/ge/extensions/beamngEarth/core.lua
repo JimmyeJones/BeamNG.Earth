@@ -3264,6 +3264,17 @@ M._deckCtx = {
     local d = ray(vec3(x, y, gz + 2), vec3(0, 0, -1), 6)
     return type(d) ~= 'number' or d >= 6
   end,
+  -- the solid surface (deck or ground) right under a point, nil when nothing is within 300 m below it (truly over a
+  -- void). One ray straight down from just over the car; the deck guard asks only when it is about to set a car back
+  -- (bug 339: a car on a solid deck must never be rescued, even where the straight abutment line is RESCUE_DROP above it).
+  surfaceAt = function(x, y, z)
+    local ray = rawget(_G, 'castRayStatic')
+    if not ray then return nil end
+    local from = (z or 0) + 2
+    local d = ray(vec3(x, y, from), vec3(0, 0, -1), 300)
+    if type(d) ~= 'number' or d >= 300 then return nil end
+    return from - d
+  end,
   -- is the block's ground there a provisional one's (terrain message "rough"): no tunnel's mouth is open in it yet?
   roughAt = function(x, y)
     local b, m = st.block, st.blockMsg

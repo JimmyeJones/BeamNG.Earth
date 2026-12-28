@@ -75,4 +75,28 @@ do
     'onSolidDeck: a missing deck tile is never a set-back place, however close the ground')
 end
 
+-- 5) bug 339: a car on a SOLID deck is never set back. The drop test in fell() is the straight line between the span's
+--    abutments; a real deck sags below it, so a car driving the solid deck at speed read as RESCUE_DROP under the line
+--    and was "rescued" (b4G: 81 and 73 mph, surface ~0.2 m under the car). A solid surface within SURFACE_HOLD_M under
+--    the car means it is on something, not falling.
+do
+  local g = G.new()
+  -- a 100 m span whose abutments sit at z=40; the drop test's line is at 40, while the car (on the real deck) is lower
+  G.onSpans(g, { anchorId = 1, cx = 2050, cy = 2277, r = 400, spans = { { 2000, 2277, 2100, 2277 } }, abut = { 3 } }, 1)
+  local sp = g.spans[1]
+  local function fell(surf, cz)
+    g.ep = { id = sp.id, span = sp, vehId = 1, safe = { 2010, 2277, 40, 0 }, confirmed = true, level = 40, untilT = 100 }
+    g.released, g.lastRescue = {}, nil
+    return G.fell(g, { clock = 10, x = 2051.78, y = 2277.72, z = cz, vx = 36, vy = 0,
+      groundAt = function() return 40 end, surfaceAt = surf and function() return surf end or nil, vehId = 1 })
+  end
+  T.check(fell(nil, 35.296) ~= nil, 'with no surface reading (old code) the car on the deck was set back -- the 339 bug')
+  T.check(fell(35.079, 35.296) == nil, '339 (1) b4G 307.45: surface 0.2 m under at 81 mph -- not set back')
+  T.check(fell(22.154, 22.355) == nil, '339 (2) b4G 406.76: surface 0.2 m under at 73 mph -- not set back')
+  T.check(fell(nil, 35.296) ~= nil, 'no surface at all (truly over a void): still set back')
+  T.check(fell(25, 35.296) ~= nil, 'surface 10 m under (a real fall): still set back')
+  T.check(fell(34.3, 35.296) == nil, 'surface just within 1 m under: held')
+  T.check(fell(34.0, 35.296) ~= nil, 'surface more than 1 m under: a fall, set back')
+end
+
 T.done('test_deck325_rescue')

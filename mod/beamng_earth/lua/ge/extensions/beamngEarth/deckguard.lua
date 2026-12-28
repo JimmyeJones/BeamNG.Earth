@@ -67,6 +67,7 @@ M.RESUME_GRACE_S = 5
 M.RESCUE_DROP = 3           -- m under the deck's level
 M.RESCUE_WINDOW_S = 10
 M.RESCUE_GAP_S = 1
+M.SURFACE_HOLD_M = 1        -- m: a solid surface this near under the car means it is on something, not falling (bug 339)
 M.SAFE_GROUND_M = 3         -- m: the block's ground this near under the car holds it (a place to set it back to) ...
                             -- ... or its road tile is in: a spot over the gap's own water or valley, its tile missing
                             -- too, was set back to and fallen from again every RESCUE_GAP_S for the whole window (the
@@ -713,9 +714,12 @@ function M.onSolidDeck(grid, solidAt, x, y)
 end
 
 -- Pure: the place to set the car back to ({ x, y, z, heading }) when it went into the gap anyway, or nil.
--- inp = { clock, x, y, z, vx, vy, groundAt, vehId (the car's: only the one that came up to the gap is set back) }: RESCUE_DROP under the deck's level where it is (its abutments' line), in
--- the span's corridor going along it, within RESCUE_WINDOW_S of the last gap seen on that span, which the car entered
--- at the deck's level (ep.confirmed: a look had it on the span, riding).
+-- inp = { clock, x, y, z, vx, vy, groundAt, surfaceAt (x,y,z -> the solid surface height right under a point, nil if
+-- none: bug 339), vehId (the car's: only the one that came up to the gap is set back) }: RESCUE_DROP under the deck's
+-- level where it is (its abutments' line), in the span's corridor going along it, within RESCUE_WINDOW_S of the last gap
+-- seen on that span, which the car entered at the deck's level (ep.confirmed: a look had it on the span, riding), AND
+-- with nothing solid within SURFACE_HOLD_M under it (339: a real deck sags below the straight abutment line the drop
+-- test uses, so a car driving fast on a solid deck read as fallen and was set back; a car on a surface never is).
 function M.fell(g, inp)
   local ep = g.ep
   if not ep or not ep.safe or inp.clock > (ep.untilT or -math.huge) then return nil end
@@ -731,6 +735,13 @@ function M.fell(g, inp)
   if inp.z >= (lz or ep.level) - M.RESCUE_DROP then return nil end
   local v = sqrt(inp.vx * inp.vx + inp.vy * inp.vy)
   if v >= M.MOVE_MIN and abs((inp.vx * sx + inp.vy * sy) / v) < M.COS_MIN then return nil end   -- (a road under it)
+  -- (339: a solid surface within SURFACE_HOLD_M under the car -- it is on something, not falling. One ray, only here,
+  -- where every cheaper test already says "fell". The drop test above is the straight line between the abutments; a real
+  -- deck sags below it, so a car driving the solid deck at speed was below the line by RESCUE_DROP and wrongly set back.)
+  if inp.surfaceAt then
+    local sz = inp.surfaceAt(inp.x, inp.y, inp.z)
+    if sz and sz >= inp.z - M.SURFACE_HOLD_M then return nil end
+  end
   local back = ep.back
   if back and (inp.x - back[1]) ^ 2 + (inp.y - back[2]) ^ 2 <= M.RESCUE_AGAIN_M * M.RESCUE_AGAIN_M then
     g.ep = nil                                      -- (fallen again where it was set back: let go, no loop)
@@ -926,7 +937,7 @@ function M.update(g, ctx)
   local th = g.theta or 0
   local v = vx * cos(th) + vy * sin(th)
   local rescue = M.fell(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = vx, vy = vy, groundAt = ctx.groundAt,
-    vehId = pl.vehicleId })
+    surfaceAt = ctx.surfaceAt, vehId = pl.vehicleId })
   if rescue then
     return setBack(g, ctx, veh, rescue, 'the car went into the gap of a bridge not loaded yet')
   end
