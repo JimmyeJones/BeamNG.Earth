@@ -1545,6 +1545,40 @@ def plan_read(key, src):
         pass
 
 
+_cycles = None                  # (Windows: this thread's cycles so far, cycles a second), or () where there are none
+
+
+def _cycles_make():
+    """thread_time counts whole clock ticks on Windows: a solve that slept or was put aside between them read 2.9 s of
+    its 14 (bug 354). Its cycle counter is exact."""
+    if os.name != "nt":
+        return ()
+    try:
+        import ctypes
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            hz = float(winreg.QueryValueEx(k, "~MHz")[0]) * 1e6
+        dll = ctypes.WinDLL("kernel32")
+        dll.GetCurrentThread.restype = ctypes.c_void_p
+        dll.QueryThreadCycleTime.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint64))
+
+        def read():
+            v = ctypes.c_uint64()
+            dll.QueryThreadCycleTime(dll.GetCurrentThread(), ctypes.byref(v))
+            return v.value
+        return (read, hz) if hz > 0 and read() > 0 else ()
+    except Exception:
+        return ()
+
+
+def _thread_s():
+    """This thread's CPU s."""
+    global _cycles
+    if _cycles is None:
+        _cycles = _cycles_make()
+    return _cycles[0]() / _cycles[1] if _cycles else time.thread_time()
+
+
 _chains = threading.local()     # .open: the chain solves open on this thread, the innermost last (chain)
 
 
@@ -1554,11 +1588,11 @@ def chain(fn, store, key, ends, adopt, comp, short, needed):
     part) name it; asked: the part asked for; job, key, plan: whose work it was (the job's kind and key, the cell whose
     plan was being made); how: solved, adopted (another store's, which has its own record), none, or the exception's
     name; whole (no window of a very long chain), published (its parts), n (its short reads), lidar, apart, rough
-    (cells of its that keep the heights they have without their lidar). CPU s of this thread, another store's solve
+    (cells of its that keep the heights they have without their lidar). CPU s of this thread (_thread_s), another store's solve
     inside it not counted: load (its cells read), adopt, solve (its heights with what they read), rest (piers,
     structure, publishing); heights: of solve, the profile alone. cpu: all four; wall: with everything inside."""
     stack = _chains.__dict__.setdefault("open", [])
-    me = {"phase": "load", "t": time.thread_time(), "cpu": {}, "inner": 0.0, "facts": {}}
+    me = {"phase": "load", "t": _thread_s(), "cpu": {}, "inner": 0.0, "facts": {}}
     c0, w0, how = me["t"], time.monotonic(), "none"
     stack.append(me)
     try:
@@ -1574,7 +1608,7 @@ def chain(fn, store, key, ends, adopt, comp, short, needed):
             chain_at(None)
             stack.pop()
             if stack:               # (the solve that asked for this one: not its own work)
-                stack[-1]["inner"] += time.thread_time() - c0
+                stack[-1]["inner"] += _thread_s() - c0
             w = _windows.get(threading.get_ident())
             f = me["facts"]
             _out("chain", {
@@ -1609,7 +1643,7 @@ def chain_at(phase, **facts):
         stack = getattr(_chains, "open", None)
         if not stack:
             return
-        me, now = stack[-1], time.thread_time()
+        me, now = stack[-1], _thread_s()
         me["cpu"][me["phase"]] = me["cpu"].get(me["phase"], 0.0) + now - me["t"] - me["inner"]
         me["t"], me["inner"] = now, 0.0
         me["facts"].update(facts)
@@ -1621,14 +1655,14 @@ def chain_at(phase, **facts):
 
 def chain_heights(fn, *a):
     """(roads.BridgeProfiles._solve) fn(*a), its CPU counted as the "heights" of this thread's chain solve."""
-    c0 = time.thread_time()
+    c0 = _thread_s()
     try:
         return fn(*a)
     finally:
         stack = getattr(_chains, "open", None)
         if stack:
             cpu = stack[-1]["cpu"]
-            cpu["heights"] = cpu.get("heights", 0.0) + time.thread_time() - c0
+            cpu["heights"] = cpu.get("heights", 0.0) + _thread_s() - c0
 
 
 def nav_decks(aid, serial, came):
