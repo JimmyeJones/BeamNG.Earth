@@ -8731,7 +8731,6 @@ class _Planner:
         cls = (hc.get("bridge_cls") or [None] * len(hc["bridges"]))[hc["end_of"][k]]
         return cls in APPROACH_SKIP
 
-    @_marked("_end_raw_cache", lambda self, xy: (float(xy[0]), float(xy[1])))
     def _fixed_decks(self, cs, spans):
         """[(line (k, 2), length m, half width m)] of the never-raised road decks (APPROACH_SKIP) of the cells cs that
         lower the roads under them (_lower_underpasses' single spans), but the bridge's own (spans)."""
@@ -8803,6 +8802,7 @@ class _Planner:
                     most = max(most, -float(dip[0]))
         return most
 
+    @_marked("_end_raw_cache", lambda self, xy: (float(xy[0]), float(xy[1])))
     def _end_lift_raw(self, xy):
         """_end_lift_raw_calc, kept per point: _end_lift_calc asks it for an abutment and for each abutment near it (its
         twins), and every one of those is asked again as an abutment of its own (448 calls for 203 points in a Las

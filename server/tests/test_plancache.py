@@ -1930,6 +1930,93 @@ class RoadStageTest(unittest.TestCase):
             src = inspect.getsource(fn.__closure__[[c for c in fn.__code__.co_freevars].index("fn")].cell_contents)
             self.assertIn(f'_marks_seen("{memo}"', src, name)
 
+    def test_every_kept_answer_is_marked_by_its_own_method(self):
+        """A method wrapped with _marked for a memory takes its entries out (_marks_seen, _memo_get), and every such
+        memory has its wrapped method: two methods put between the decorator and _end_lift_raw took its marks (bug 302)."""
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(grading))
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_Planner")
+        memos, wrapped = set(), set()
+        for fn in (f for f in cls.body if isinstance(f, ast.FunctionDef) and f.name not in ("_marks_at", "_marks_seen")):
+            read = {c.args[0].value for c in ast.walk(fn) if isinstance(c, ast.Call) and
+                    getattr(c.func, "attr", "") in ("_marks_seen", "_memo_get") and isinstance(c.args[0], ast.Constant)}
+            deco = {d.args[0].value for d in fn.decorator_list if isinstance(d, ast.Call) and
+                    getattr(d.func, "id", "") == "_marked"}
+            self.assertLessEqual(deco, read, fn.name)
+            memos |= read
+            wrapped |= deco
+        self.assertEqual(memos, wrapped)
+        self.assertGreater(len(wrapped), 10)
+
+    def test_a_short_lift_is_short_from_memory_too(self):
+        """An abutment's raw lift made on a short read says so again when it is read from memory (_end_lift_raw)."""
+        import revisit
+        f = features([[(-300, 20), (300, 20)]], ["residential"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        g = self.grader(FakeMD(f))
+        pl = g.store.planner_of_cell(self.cells(g, la, lo)[0])
+        made = []
+
+        def calc(planner, xy):
+            made.append(1)
+            revisit.fault()
+            return (1.0, [], [], False)
+        with mock.patch.object(grading._Planner, "_end_lift_raw_calc", calc):
+            for _ in range(2):
+                with revisit.scope() as b:
+                    pl._end_lift_raw(np.array([5.0, 7.0]))
+                self.assertTrue(b.n)
+        self.assertEqual(len(made), 1)
+
+    def test_a_dip_read_short_is_short(self):
+        """Each read of _dug_by (the ground at the deck's ends and under it, the ground past its ends, the survey's
+        deck) that falls short makes the lift asked with it short."""
+        import revisit
+        import roadz
+        f = features([[(-300, 20), (300, 20)]], ["residential"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        g = self.grader(FakeMD(f))
+        pl = g.store.planner_of_cell(self.cells(g, la, lo)[0])
+        deck = np.array([[0.0, -30.0], [0.0, 30.0]])
+        road = np.array([[-200.0, 0.0], [200.0, 0.0]])
+        state = {}
+
+        def elev(la_, lo_):
+            if state.get("elev") == "short":
+                revisit.fault()
+            elif state.get("elev"):
+                raise OSError("read failed")
+            return np.zeros(np.shape(la_))
+
+        def z_at(p):
+            if state.get("z_at"):
+                revisit.fault()
+            return np.zeros(len(p))
+
+        class Survey:
+            def observed(self_, *a, **k):
+                if state.get("survey") == "short":
+                    revisit.fault(lidar=True)
+                elif state.get("survey"):
+                    raise OSError("read failed")
+                return None
+        pl.elev = elev
+
+        def dug():
+            with revisit.scope() as b:
+                d = pl._dug_by([(deck, 60.0, 6.0)], road, (20.0, 0.0), [], {id(road): "primary"}, z_at)
+            return d, bool(b.n), bool(b.lidar)
+        with mock.patch.object(roadz, "PROVIDER", Survey()), mock.patch.object(grading, "UNDER_MEASURED_ON", True):
+            d, n, lidar = dug()
+            self.assertGreater(d, 3.0)
+            self.assertFalse(n or lidar)
+            for k, v, want in (("elev", "short", 1), ("elev", "raise", 1), ("z_at", "short", 1), ("survey", "raise", 1),
+                               ("survey", "short", 2)):
+                state.clear()
+                state[k] = v
+                self.assertTrue(dug()[want], (k, v))
+
     def test_malformed_survey_arrays_are_refused_or_short(self):
         """A survey's arrays that do not fit each other are refused where they come in (roadz.Lines: a data error,
         read again from the source); should such lines reach the kernels all the same, the ValueError / IndexError
