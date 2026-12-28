@@ -162,7 +162,7 @@ _ENV_IGNORED = frozenset({
     "BNGE_FAR_HOLD", "BNGE_FAR_HOLD_N", "BNGE_FAR_HOLD_CORES",
     # (far tiles, far buildings and trees after what a car waits for: when they are built, never what)
     "BNGE_NEAR_FIRST",
-    "BNGE_AUTO_GROW",
+    "BNGE_AUTO_GROW", "BNGE_START_FREE_MB",
     # (Windows: the far work's processes in the idle class: when it runs, never what it makes; lowprio.py)
     "BNGE_LOW_FAR",
     # (road plans further along the route in one more process: when a cell is planned, never what)

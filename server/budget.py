@@ -158,7 +158,38 @@ def limit_mb(gb=None, setting=None):
     if not mb and not setting:
         return 0.0
     import fast
-    return float(fast.ram_limit_mb(setting, mb))
+    mb = float(fast.ram_limit_mb(setting, mb))
+    return mb if setting else min(mb, start_cap_mb(mb))
+
+
+# Auto by the memory that is free when the server starts (bug 372, Chicago on a 32 GB PC, 2026-12-28): with 14.7 of its
+# 32.4 GB in use by the game and the rest, Auto's 19 GB (sized from the RAM alone) were not there. The parked car's
+# server held 15.5 GB, 2.5 GB stayed free, every worker dropped its caches again and again, and the game was paged out. So
+# Auto is at most what was free then, less LOW_FREE_GB and AUTO_KEEP_GB (the game takes its own back), and never cut
+# below START_LEAST_MB. Memory that comes free later raises it (auto_grown_mb). The server measures once, before its
+# workers start; they inherit it (START_ENV), so all have one limit. A Max RAM the player set is as before.
+START_ENV = "BNGE_START_FREE_MB"        # (earthd: MB free at its start; "off": Auto by the RAM alone)
+START_LEAST_MB = 11264.0                # (its whole-server budget, tree_early_mb, may still grow: AUTO_GROW_MIN_MB)
+
+
+def note_start_free():
+    """(earthd, before its first apply) The memory free now told to this server's processes, unless START_ENV is set."""
+    if not os.environ.get(START_ENV) and not os.environ.get("BNGE_TOTAL_GB"):
+        free = free_gb()
+        if free is not None:
+            os.environ[START_ENV] = f"{free * 1e9 / 2 ** 20:.0f}"
+
+
+def start_cap_mb(auto_mb):
+    """The most Auto's limit (auto_mb) may be by the memory free at the server's start (MB); auto_mb: no cap."""
+    try:
+        free = float(os.environ.get(START_ENV, ""))
+    except ValueError:
+        return auto_mb
+    if not free > 0:
+        return auto_mb
+    keep = (low_free_gb(total_gb()) + AUTO_KEEP_GB) * 1e9 / 2 ** 20
+    return min(auto_mb, max(START_LEAST_MB, free - keep))
 
 
 def tier(gb=None, setting=None):

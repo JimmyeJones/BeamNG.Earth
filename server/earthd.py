@@ -17306,7 +17306,11 @@ def run(ap, args):
         import tracemalloc
         tracemalloc.start(1)
     game_cpus = server_cpus = None
+    budget.note_start_free()                    # (before the first limit is made: Auto by what is free, bug 372)
     small = budget.apply()
+    if budget.LIMIT_MB:
+        log.info("memory: the server's limit %.0f MB, its processes' budget %.0f MB (%s MB free at the start)",
+                 budget.LIMIT_MB, budget.TREE_MB, os.environ.get(budget.START_ENV, "?"))
     machine_profile(args, small)
     if os.environ.get("BNGE_FAST_BASE_V"):     # (A/B: FAST_BASE_V in m/s)
         globals()["FAST_BASE_V"] = float(os.environ["BNGE_FAST_BASE_V"])
