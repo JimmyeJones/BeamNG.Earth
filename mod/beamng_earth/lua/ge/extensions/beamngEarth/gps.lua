@@ -81,6 +81,11 @@ M.AUTO_PROGRESS_M = 20    -- (a car circling at 4 mph to reach a waypoint it cou
 M.BESIDE_M, M.BESIDE_ROAD_M, M.BESIDE_S = 15, 6, 8     -- driving on another road at least this far beside the route, whose
                           -- own road is loaded within BESIDE_ROAD_M of its line, for this long: put on it (a service road
                           -- beside I-64, past the Hampton Roads tunnel's entrance and into the sea, 2026-12-27)
+M.SWITCH_M = 1.5          -- m a road must lie nearer the route's line than another to be the route's, where both are near
+M.BOX_M = 200
+M.DOUBT_M = 4             -- ... and than one that is not loaded: the server simplifies the line by as much (routing.py)
+M.FIT_SAMPLES = 5         -- route samples two roads under the car are compared over (SAMPLE_M apart)
+M.UNSURE_END_M = 82       -- a route that ends this near is followed to its end at the graph's rim too
 M.OTHER_LEVEL_M = 4       -- m of height between two of the route's samples' roads: another road over or under it
 M.AUTO_RECOVER_M = 150    -- no progress after the path was given again either: the car put on its own carriageway this far
 -- Ferries (Baltimore's Harbor Connector water taxi, 2026-12-20: an autodrive test ended in the harbour): the server
@@ -510,6 +515,55 @@ end
 
 local segCache = { nodes = nil, serial = nil, segs = {} }
 
+-- What the loaded graph leaves out at its rim (navgraph.lua ends), or nil.
+local function graphEnds()
+  local ok, ng = pcall(require, 'beamngEarth/navgraph')
+  return ok and ng.ends and ng.ends() or nil
+end
+
+-- Pure: the graph's edges for the route's matching: segs (edgeSegments), their links, and missing: the roads that lead
+-- out of a loaded node but are not loaded themselves (segments too; in no link), and where a road stops at the rim of
+-- the server's window, its next metres straight on. A road whose fork may have lost its
+-- other branch (ends.unsure) is no way on: out of the links, its segments marked (unsure = 1 from a to b, -1 back, 0 both).
+function M.routeGraph(nodes, ends)
+  local segs = M.edgeSegments(nodes)
+  local links, missing = M.routeLinks(segs), {}
+  local unsure = ends and ends.unsure or {}
+  for _, s in ipairs(segs) do
+    local there, back = unsure[s.a] and unsure[s.a][s.b], unsure[s.b] and unsure[s.b][s.a]
+    if there then links[s.a][s.b] = nil end
+    if back then links[s.b][s.a] = nil end
+    if there or back then s.unsure = there and back and 0 or (there and 1 or -1) end
+  end
+  for _, m in ipairs(ends and ends.missing or {}) do
+    if nodes[m[1]] and not nodes[m[2]] then
+      missing[#missing + 1] = { m[3], m[4], m[6], m[7], (m[5] + m[8]) / 2, m[9], a = m[1], b = m[2],
+        za = m[5], zb = m[8], missing = true }
+    end
+  end
+  for _, r in ipairs(ends and ends.rim or {}) do
+    local p, q = nodes[r[1]] and nodes[r[1]].pos, nodes[r[2]] and nodes[r[2]].pos
+    if p and q then
+      local dx, dy = q.x - p.x, q.y - p.y
+      local l = math.sqrt(dx * dx + dy * dy)
+      if l > 0.1 then
+        missing[#missing + 1] = { q.x, q.y, q.x + dx / l * M.UNSURE_END_M, q.y + dy / l * M.UNSURE_END_M, q.z or 0, 1,
+          a = r[2], b = false, za = q.z or 0, zb = q.z or 0, missing = true }
+      end
+    end
+  end
+  return segs, links, missing
+end
+
+-- Pure: does the loaded road end at the forward node of this projection (nothing leads on from it)?
+function M.roadEnds(links, point)
+  local s = point.segment
+  local on, back = s.b, s.a
+  if (s[3] - s[1]) * point.dx + (s[4] - s[2]) * point.dy < 0 then on, back = back, on end
+  for other in pairs(links[on] or {}) do if other ~= back then return false end end
+  return true
+end
+
 -- Directed distances on the local graph, shared by all of this update's route samples.
 function M.routeLinks(segs)
   local links = {}
@@ -583,14 +637,16 @@ function M.pointZ(point, nodes)
 end
 
 local besideSince = nil
+local startPath = nil     -- (the road the car starts on where two lie under it at a fork: the route's)
 local heldSince = nil     -- (held with no route target since: M.heldReroute)
 local function routeTarget(e, nodes, i, t)
   local serial = graphSerial()
-  if segCache.nodes ~= nodes or segCache.serial ~= serial then
-    segCache = { nodes = nodes, serial = serial, segs = M.edgeSegments(nodes) }
-    segCache.links = M.routeLinks(segCache.segs)
+  local ends = graphEnds()
+  if segCache.nodes ~= nodes or segCache.serial ~= serial or segCache.ends ~= ends then
+    segCache = { nodes = nodes, serial = serial, ends = ends }
+    segCache.segs, segCache.links, segCache.missing = M.routeGraph(nodes, ends)
   end
-  local segs = segCache.segs
+  local segs, links, missing = segCache.segs, segCache.links, segCache.missing
   local n = #e.x
   local s0 = e.cum[i] + t * (e.cum[i + 1] - e.cum[i])
   local hx, hy = e.x[i + 1] - e.x[i], e.y[i + 1] - e.y[i]
@@ -600,6 +656,53 @@ local function routeTarget(e, nodes, i, t)
   local differentRoadLoaded = false
   local beside = false            -- (on another road, the route's own loaded right under its line)
   local continuationLoaded = false
+  -- the route's point at distance s along it, and its direction there
+  local function lineAt(s)
+    local k = i
+    while k < n - 1 and e.cum[k + 1] < s do k = k + 1 end
+    local dx, dy, seg = e.x[k + 1] - e.x[k], e.y[k + 1] - e.y[k], e.cum[k + 1] - e.cum[k]
+    local f = seg > 0 and (s - e.cum[k]) / seg or 0
+    return e.x[k] + f * dx, e.y[k] + f * dy, dx, dy
+  end
+  -- Only the roads by the route ahead are looked at for its samples (boxes round every BOX_M of it): the whole graph,
+  -- thousands of roads, for each sample took most of this step.
+  local boxes, ahead = {}, {}
+  do
+    local from, to = s0, math.min(s0 + M.LOOKAHEAD_M, e.cum[n])
+    local k = i
+    while from < to do
+      local stop = math.min(from + M.BOX_M, to)
+      local x, y = lineAt(from)
+      local x1, y1 = lineAt(stop)
+      local b = { math.min(x, x1), math.min(y, y1), math.max(x, x1), math.max(y, y1) }
+      while k < n and e.cum[k] < stop do
+        if e.cum[k] > from then
+          b[1], b[2] = math.min(b[1], e.x[k]), math.min(b[2], e.y[k])
+          b[3], b[4] = math.max(b[3], e.x[k]), math.max(b[4], e.y[k])
+        end
+        k = k + 1
+      end
+      k = math.max(i, k - 1)
+      local r = M.ON_GRAPH_M + 1
+      b[1], b[2], b[3], b[4] = b[1] - r, b[2] - r, b[3] + r, b[4] + r
+      boxes[#boxes + 1] = b
+      from = stop
+    end
+    local function by(list)
+      local out = {}
+      for _, s in ipairs(list) do
+        local x, x1, y, y1 = s[1], s[3], s[2], s[4]
+        if x > x1 then x, x1 = x1, x end
+        if y > y1 then y, y1 = y1, y end
+        for _, b in ipairs(boxes) do
+          if x <= b[3] and x1 >= b[1] and y <= b[4] and y1 >= b[2] then out[#out + 1] = s; break end
+        end
+      end
+      return out
+    end
+    ahead, missing = by(segs), by(missing)
+  end
+  startPath = nil
   if auto then
     -- On-road, start on the car's actual edge, including elevation: the route line may be nearer a parallel road.
     local veh = playerVeh()
@@ -607,6 +710,33 @@ local function routeTarget(e, nodes, i, t)
     local a, b, routeA, routeB
     if p and h then
       a, b = M.edgeUnder(nodes, p.x, p.y, h.x, h.y, p.z, nil, autoRoadPath)
+      -- Two roads under the car just past a fork: it starts on the one the route follows from here.
+      local under = b and M.edgesUnder(segs, p.x, p.y, h.x, h.y, p.z, nodes) or {}
+      if #under > 1 then
+        local least, own = nil, nil
+        for _, u in ipairs(under) do
+          local _, _, from = M.nearestEdge({ u.segment }, p.x, p.y, h.x, h.y)
+          local sum, count = 0, 0
+          for k = 1, M.FIT_SAMPLES do
+            local s = s0 + k * M.SAMPLE_M
+            if s > e.cum[n] then break end
+            local x, y, dx, dy = lineAt(s)
+            local function reached(q, dsq)
+              return dsq <= M.ON_GRAPH_M^2 and M.routeConnected(links, from, q, k * M.SAMPLE_M + 2 * M.ON_GRAPH_M)
+            end
+            local d = from and math.min((M.nearestEdge(ahead, x, y, dx, dy, reached)),
+              (M.nearestEdge(missing, x, y, dx, dy, reached))) or math.huge
+            sum, count = sum + math.min(d, M.ON_GRAPH_M), count + 1
+          end
+          u.fit = count > 0 and sum / count or 0
+          if u.a == a and u.b == b then own = u end
+          if not least or u.fit < least.fit then least = u end
+        end
+        if least ~= own and (not own or least.fit < own.fit - 1) then
+          a, b = least.a, least.b
+          startPath = { a, b }
+        end
+      end
       local length = math.sqrt(hx * hx + hy * hy)
       if length > 0.1 then routeA, routeB = M.edgeUnder(nodes, rx, ry, hx / length, hy / length, p.z, M.ON_GRAPH_M) end
     end
@@ -626,6 +756,43 @@ local function routeTarget(e, nodes, i, t)
   local start, startS, previousDistanceSq = previous, previousS, d0 * d0
   local best = nil
   local via, lastVia, misses = {}, s0, 0
+  local taken, doubt, either = {}, nil, false     -- (the samples accepted so far; a road not loaded that may be the route's own)
+  local carSegment = previous and previous.segment
+  local px, py = rx, ry            -- (the last accepted sample's route point)
+  -- Back to the last sample from which the road that is not loaded can be reached (and, where either may be the route's,
+  -- the one taken for it too: before the fork): the route leaves the graph there.
+  local function backTo(m, either)
+    local last = either and best and best.projection
+    local function before(p)
+      return M.routeConnected(links, p, m, M.LOOKAHEAD_M) and (not last or M.routeConnected(links, p, last, M.LOOKAHEAD_M))
+    end
+    while #taken > 0 and not before(taken[#taken].projection) do table.remove(taken) end
+    best = taken[#taken]
+    while #via > 0 and (not best or via[#via].s > best.s) do table.remove(via) end
+    if not best and start and before(start) then
+      local s = start.segment            -- (up to the fork the road is still the route's)
+      local on = (s[3] - s[1]) * start.dx + (s[4] - s[2]) * start.dy >= 0 and 3 or 1
+      if math.sqrt((s[on] - start.x)^2 + (s[on + 1] - start.y)^2) > 8 then
+        best = { s = s0, x = start.x, y = start.y, z = M.pointZ(start, nodes) or 0, final = false, projection = start, routeIndex = i }
+      end
+    end
+  end
+  -- of the roads that are not loaded only those that begin on the route ahead matter
+  if #missing > 0 then
+    local near, reach = {}, math.min(s0 + M.LOOKAHEAD_M, e.cum[n])
+    for _, m in ipairs(missing) do
+      local k = i
+      while k < n and e.cum[k] < reach do
+        local ax, ay = e.x[k], e.y[k]
+        local dx, dy = e.x[k + 1] - ax, e.y[k + 1] - ay
+        local l2 = dx * dx + dy * dy
+        local f = l2 > 0 and math.max(0, math.min(1, ((m[1] - ax) * dx + (m[2] - ay) * dy) / l2)) or 0
+        if (ax + f * dx - m[1])^2 + (ay + f * dy - m[2])^2 <= M.ON_GRAPH_M^2 then near[#near + 1] = m; break end
+        k = k + 1
+      end
+    end
+    missing = near
+  end
   -- sample along the route every SAMPLE_M from the player's spot (the simplified route's vertices can be far apart)
   local s = s0
   local k = i
@@ -641,6 +808,12 @@ local function routeTarget(e, nodes, i, t)
     -- turned round across the highway to reach it, then circled at 4 mph (GitHub #180, reproduced on US-1, 2026-10-23)
     local function connected(bp, distanceSq)
       if distanceSq > M.ON_GRAPH_M^2 then return false end
+      -- (a road that begins at the graph's rim where the route's own may be cut off: not taken, but for the last metres)
+      local u = bp.segment.unsure
+      if u and bp.segment ~= carSegment and e.cum[n] - s > M.UNSURE_END_M
+        and (u == 0 or u * ((bp.segment[3] - bp.segment[1]) * bp.dx + (bp.segment[4] - bp.segment[2]) * bp.dy) > 0) then
+        return false
+      end
       if not previous or M.routeConnected(segCache.links, previous, bp, s - previousS + 2 * M.ON_GRAPH_M) then return true end
       if M.loadedContinuation(previous, bp, nodes) then continuationLoaded = true end
       -- A simplified route can lie nearer an exit for one sample. Do not let that tentative
@@ -649,10 +822,58 @@ local function routeTarget(e, nodes, i, t)
       -- line than the motorway in the tube, and the car left the motorway for it (Hampton Roads, 2026-12-27).
       local bz, pz = M.pointZ(bp, nodes), M.pointZ(previous, nodes)
       if bz and pz and math.abs(bz - pz) > M.OTHER_LEVEL_M then return false end
-      return distanceSq < previousDistanceSq and start
-        and M.routeConnected(segCache.links, start, bp, s - startS + 2 * M.ON_GRAPH_M)
+      if not (distanceSq < previousDistanceSq and start
+        and M.routeConnected(segCache.links, start, bp, s - startS + 2 * M.ON_GRAPH_M)) then return false end
+      -- The road followed so far only ends for now (the next piece is not loaded): another one from before the fork is
+      -- not its continuation, unless it lay as near the route there already.
+      if previous == start or not M.roadEnds(links, previous) then return true end
+      local d = M.nearestEdge(ahead, px, py, nil, nil, function(q, dsq)
+        return dsq <= M.ON_GRAPH_M^2 and M.routeConnected(links, start, q, previousS - startS + 2 * M.ON_GRAPH_M)
+          and M.routeConnected(links, q, bp, s - previousS + 2 * M.ON_GRAPH_M)
+          and not M.routeConnected(links, q, previous, M.SAMPLE_M)
+      end)
+      return d <= math.sqrt(previousDistanceSq) + M.SWITCH_M
     end
-    local d, z, bp = M.nearestEdge(segs, x, y, e.x[k + 1] - e.x[k], e.y[k + 1] - e.y[k], connected)
+    local d, z, bp = M.nearestEdge(ahead, x, y, e.x[k + 1] - e.x[k], e.y[k + 1] - e.y[k], connected)
+    local hx, hy = e.x[k + 1] - e.x[k], e.y[k + 1] - e.y[k]
+    -- The line is simplified (4 m): just past a fork it can lie nearer the exit than its own road. Where the two have
+    -- parted, the road that is clearly nearer wins, though the last sample was on the other.
+    if d <= M.ON_GRAPH_M and d > M.SWITCH_M and start and previous and previous ~= start then
+      local d2, z2, bp2 = M.nearestEdge(ahead, x, y, hx, hy, function(q, dsq)
+        if math.sqrt(dsq) >= d - M.SWITCH_M or q.segment.unsure then return false end
+        local qz, pz = M.pointZ(q, nodes), M.pointZ(previous, nodes)
+        if qz and pz and math.abs(qz - pz) > M.OTHER_LEVEL_M then return false end
+        return M.routeConnected(links, start, q, s - startS + 2 * M.ON_GRAPH_M)
+      end)
+      if bp2 then d, z, bp = d2, z2, bp2 end
+    end
+    -- The same for the roads that are not loaded: is another one than the way on of the road followed so far the route's
+    -- own here, the route stops before their fork.
+    if #missing > 0 and start and previous then
+      local lh = math.sqrt(hx * hx + hy * hy)
+      local followed = d <= M.ON_GRAPH_M and bp or previous
+      local function wayOn(own)
+        return function(q, dsq)
+          local l = math.sqrt(q.dx * q.dx + q.dy * q.dy)
+          return dsq <= M.ON_GRAPH_M^2 and q.t > 0 and q.t < 1 and q.dx * hx + q.dy * hy > 0.7 * l * lh
+            and M.routeConnected(links, start, q, s - startS + 2 * M.ON_GRAPH_M)
+            and M.routeConnected(links, followed, q, M.LOOKAHEAD_M) == own
+        end
+      end
+      local near = math.min(d, (M.nearestEdge(missing, x, y, hx, hy, wayOn(true))))
+      if doubt then                       -- (that road goes on straight: has it parted from the line by now?)
+        local q = doubt.segment
+        local ax, ay = q[3] - q[1], q[4] - q[2]
+        local side = math.abs((x - q[1]) * ay - (y - q[2]) * ax) / math.max(0.1, math.sqrt(ax * ax + ay * ay))
+        if side > near + M.DOUBT_M then doubt = nil end
+      end
+      local dm, _, m = M.nearestEdge(missing, x, y, hx, hy, wayOn(false))
+      if near > M.ON_GRAPH_M then m = nil end     -- (past what is known of the road followed: nothing to compare)
+      if m and dm < near - M.DOUBT_M then
+        doubt, either = m, false
+        break
+      elseif m and not doubt and dm <= near + M.DOUBT_M then doubt, either = m, true end
+    end
     local final = s >= e.cum[n] - 1e-6
     if d <= M.ON_GRAPH_M then
       -- Drop only waypoints on the abandoned branch; earlier pins must still guide the planner.
@@ -672,10 +893,12 @@ local function routeTarget(e, nodes, i, t)
       end
       previous, previousS = bp, s
       previousDistanceSq = d * d
+      px, py = x, y
       -- the target / waypoint itself on that edge (not the route's point, which can lie nearer the other carriageway:
       -- the game's planner went for that one, the wrong way up a one-way road, and asked for a U-turn; GitHub #180)
       if bp and not final then x, y = bp.x, bp.y end
       best = { s = s, x = x, y = y, z = z, final = final, projection = bp, routeIndex = k }
+      taken[#taken + 1] = best
       misses = 0
       if corner or s - lastVia >= M.VIA_M then via[#via + 1] = best; lastVia = s end
     elseif previous then
@@ -684,6 +907,7 @@ local function routeTarget(e, nodes, i, t)
     end
     if final then break end
   end
+  if doubt and not (best and best.final) then backTo(doubt, either) end
   if best then
     if via[#via] == best then via[#via] = nil end
     best.via = via
@@ -962,6 +1186,35 @@ function M.edgeUnder(nodes, px, py, hx, hy, pz, tolerance, path)
   if best then return best[1], best[2] end
 end
 
+-- Pure: every loaded road (a -> b, its segment) the car is on: running its way, within its own width and 2 m of height.
+function M.edgesUnder(segs, px, py, hx, hy, pz, nodes)
+  local out = {}
+  for _, s in ipairs(segs) do
+    local dx, dy = s[3] - s[1], s[4] - s[2]
+    local L = math.sqrt(dx * dx + dy * dy)
+    local way = dx * hx + dy * hy >= 0 and 1 or -1
+    if L > 0.1 and (dx * hx + dy * hy) * way > 0.5 * L and s[6] * way >= 0 then
+      local t = ((px - s[1]) * dx + (py - s[2]) * dy) / (L * L)
+      if t >= 0 and t <= 1 then
+        local side = math.abs((px - s[1]) * dy - (py - s[2]) * dx) / L
+        local e = side < 20 and M.edge(nodes, s.a, s.b)
+        if e then
+          local ra, rb = nodes[s.a].radius or 0, nodes[s.b].radius or 0
+          if type(e) == 'table' then
+            local rIn, rOut = e.inRadius, e.outRadius
+            if e.inNode == s.b then rIn, rOut = rOut, rIn end
+            ra, rb = rIn or ra, rOut or rb
+          end
+          if side < ra + t * (rb - ra) and math.abs((s.za or 0) + t * ((s.zb or 0) - (s.za or 0)) - (pz or s.za or 0)) <= 2 then
+            out[#out + 1] = { a = way > 0 and s.a or s.b, b = way > 0 and s.b or s.a, segment = s }
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
 -- Pure: join through the forward endpoint b of the edge a -> b beneath the car. BeamNG's manual-path AI
 -- drives toward path[1] from the car's position; a is behind the car, not an initial segment hint.
 -- If the planner starts beyond the junction, keep b so the AI does not cut across the corner.
@@ -1069,7 +1322,7 @@ local function driveArrowsPath(gm, nodes, target)
   local a, b
   if hl > 0.1 then
     -- A call before another argument yields only its first result in Lua: keep both edge endpoints.
-    a, b = M.edgeUnder(nodes, p.x, p.y, d.x / hl, d.y / hl, p.z, nil, autoRoadPath)
+    a, b = M.edgeUnder(nodes, p.x, p.y, d.x / hl, d.y / hl, p.z, nil, startPath or autoRoadPath)
   end
   local ids = M.pathNodes(gm.routePlanner.path, nodes, a, b)
   -- the planner's path can be older than the graph (planned before the last apply): a step that is no edge now
@@ -1249,7 +1502,7 @@ local function setArrows(key, target, tail, nodes, projections)
     local p, d = veh and veh:getPosition(), veh and veh:getDirectionVector()
     local hl = d and math.sqrt(d.x * d.x + d.y * d.y) or 0
     local a, b
-    if hl > 0.1 then a, b = M.edgeUnder(nodes, p.x, p.y, d.x / hl, d.y / hl, p.z, nil, autoRoadPath) end
+    if hl > 0.1 then a, b = M.edgeUnder(nodes, p.x, p.y, d.x / hl, d.y / hl, p.z, nil, startPath or autoRoadPath) end
     if not b then
       -- (no road this way under the car: one that only goes the other way? The player must turn round, and is told so)
       wrongWay = hl > 0.1 and M.edgeUnder(nodes, p.x, p.y, -d.x / hl, -d.y / hl, p.z) ~= nil
