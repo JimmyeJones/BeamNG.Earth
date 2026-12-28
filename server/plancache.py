@@ -26,6 +26,7 @@ import zipfile
 
 import numpy as np
 
+import lowprio
 import staging
 import xproc
 
@@ -729,6 +730,18 @@ class PlanCache:
         return os.path.join(self.dir, "stage", f"{int(key[0])}_{int(key[1])}_{int(key[2])}.stage")
 
     def stage_claim(self, key, wait_s=None, hold=True):
+        """_stage_claim; from before the claim is taken until stage_release this process is not low (lowprio)."""
+        k = ("stage", id(self), tuple(int(v) for v in key))
+        lowprio.hold(k)
+        mine = False
+        try:
+            got, mine = self._stage_claim(key, wait_s, hold)
+            return got, mine
+        finally:
+            if not mine:
+                lowprio.unhold(k)
+
+    def _stage_claim(self, key, wait_s=None, hold=True):
         """Before making cell key's road stage: ((plans, keeps, short), False) when a process of this run made it (now,
         or while we waited for it); (None, True) when this process makes it (stage_store, then stage_release);
         (None, False) when it makes it without the claim (a less urgent holder, a wait past wait_s, a damaged file).
@@ -793,6 +806,12 @@ class PlanCache:
         return os.path.exists(path) or bool(ef.stage_busy(path))
 
     def stage_release(self, key):
+        try:
+            self._stage_release(key)
+        finally:
+            lowprio.unhold(("stage", id(self), tuple(int(v) for v in key)))
+
+    def _stage_release(self, key):
         ef = _stage_ef()
         with self._lock:
             token = self._stage_tokens.pop(tuple(int(v) for v in key), 0)

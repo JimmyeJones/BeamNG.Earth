@@ -129,6 +129,7 @@ import streamleases
 import pools as poolsmod  # noqa: E402
 import v2host  # noqa: E402
 import smallorder as smallordermod  # noqa: E402
+import lowprio
 import needfirst  # noqa: E402
 import memwatch as memwatchmod  # noqa: E402
 import serverlog  # noqa: E402
@@ -6973,6 +6974,8 @@ class Server:
             tex["fin"] = fin
         Server._record_pack(self, name)        # (the block process writes its pack, or this one: pack_here)
         pack_here = bc7.gpu_ok()        # (this process's GPU, the server's one device: the block process has none)
+        # (a photo no car waits for, its block made ahead or in use already: after what one waits for, lowprio.py)
+        low = {"low": True} if lowprio.ON and Server.block_need(self, anchor.id, cx, cy) != needfirst.HELD else {}
         try:
             got = pool.submit(blockworker.base_photo, anchor.lat, anchor.lon, cx - size / 2 - BASE_SHIFT_M,
                               cy - size / 2 - BASE_SHIFT_M, size,
@@ -6980,7 +6983,7 @@ class Server:
                               os.path.join(self.out_dir, name),
                               (self.user_dir, f"{self.vfs_dir}/{name}", base_ao_vfs(self.base_px), BASE_AO),
                               fuel_pads=self.block_fuel_pads(anchor, cx, cy, size), out_px=self.base_px,
-                              allow_none=Server._none_ok(self, key), pack=not pack_here,
+                              allow_none=Server._none_ok(self, key), pack=not pack_here, **low,
                               **({"trees": getattr(self, "veg", None) is not None, "canopy": canopy_out is not None}
                                  if genground.ON else {})).result()
         except Exception as e:
@@ -16241,6 +16244,7 @@ async def main_async(args, restart=None):
     main_ident = threading.get_ident()
     import quickthread
     quickthread.everywhere()    # (no thread's start is waited for: neither here nor under a lock this loop wants)
+    lowprio.watch()         # (Windows: a far process that gets no CPU at all lifted)
     if LOOP_RAISE:          # (this thread: the event loop's)
         import budget
         try:

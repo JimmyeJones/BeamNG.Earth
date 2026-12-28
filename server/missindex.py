@@ -27,6 +27,8 @@ import os
 import threading
 import time
 
+import lowprio
+
 log = logging.getLogger("earthd.missindex")
 
 NAME = "_misses"                    # the column's index file
@@ -188,7 +190,8 @@ def _append(p, data):
     except FileNotFoundError:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         fd = os.open(p, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
-    locked = False
+    locked, up = False, lowprio.held()
+    up.__enter__()          # (others wait for the byte lock: up to ~10 s)
     try:
         if IS_WIN:
             import msvcrt
@@ -213,6 +216,7 @@ def _append(p, data):
             except OSError:
                 pass
         os.close(fd)
+        up.__exit__(None, None, None)
 
 
 def _notify(path, added):

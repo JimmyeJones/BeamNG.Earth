@@ -49,6 +49,7 @@ import time
 import uuid
 
 import jobtrace
+import lowprio
 
 log = logging.getLogger("earthd.xproc")
 
@@ -677,6 +678,11 @@ _MINE = threading.local()   # .held: the locks this thread took and holds (once'
 
 
 def _hold(lock, token):
+    lowprio.hold(lock)
+    _hold_(lock, token)
+
+
+def _hold_(lock, token):
     """lock now this process's: touched every HEARTBEAT_S until released. A lock's age was all STALE_S went by: a
     central London cell planned for longer than 120 s on a busy machine had its claim taken over by the processes
     waiting for it while its planner still worked (and its release then removed the new holder's lock), the cell
@@ -740,6 +746,9 @@ def _retry_pending():
             with _HELD_LOCK:
                 if _PENDING.get(lock) == token:
                     del _PENDING[lock]
+                gone = lock not in _HELD
+            if gone:                # (not taken again here meanwhile)
+                lowprio.unhold(lock)
 
 
 def _touch_held():
@@ -855,6 +864,14 @@ class _guard:
         self.ok = self.missing = False
 
     def __enter__(self):
+        lowprio.hold(self)
+        try:
+            return self._enter()
+        finally:
+            if self.fd is None:
+                lowprio.unhold(self)
+
+    def _enter(self):
         try:
             try:
                 fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
@@ -878,7 +895,10 @@ class _guard:
     def __exit__(self, *exc):
         if self.fd is not None:
             fd, self.fd = self.fd, None
-            _unlock(fd)
+            try:
+                _unlock(fd)
+            finally:
+                lowprio.unhold(self)
         return False
 
 
@@ -925,6 +945,12 @@ def take(lock, kind="demand"):
 
 
 def _take(lock, kind, work=None):
+    """_take_ with this process up (lowprio) from before the lock file is there; _hold keeps it up while it is ours."""
+    with lowprio.held():
+        return _take_(lock, kind, work)
+
+
+def _take_(lock, kind, work=None):
     """take of a lock file already where() it is (once's polls: mapped once, Codex 1672 r1 P3 #6); work: the work's
     path when the lock is not beside it (its folder made as before: its callers write their result there)."""
     try:
@@ -1236,15 +1262,22 @@ def release(lock):
     with _HELD_LOCK:
         token = _HELD.pop(lock, None)
         _TAKEN.pop(lock, None)
+    if _release(lock, token):
+        lowprio.unhold(lock)
+
+
+def _release(lock, token):
+    """release's lock file removed: True (or nothing to do); False: put off (_retry_pending: kept up till then)."""
     getattr(_MINE, "held", set()).discard(lock)
     if token is None:
-        return
+        return True
     with _guard(lock) as g:
         if g.ok and (_token_at(lock) != token or _remove(lock)):
-            return
+            return True
     with _HELD_LOCK:                # (its guard busy, or the remove failed: tried again by the heartbeat thread)
         _PENDING[lock] = token
     _WAKE.set()
+    return False
 
 
 def break_dead(lock, seen=None):

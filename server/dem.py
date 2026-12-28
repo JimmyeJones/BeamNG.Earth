@@ -37,6 +37,7 @@ import io
 import jobtrace
 import json
 import logging
+import lowprio
 import math
 import missindex
 import mtarchive
@@ -1596,7 +1597,9 @@ class Dem:
             # (one process fetches a pack, the others wait for its tiles on disk: a cold place's 25 packs were asked
             # 48 times by the server's processes at once, 2026-11-12)
             claim = os.path.join(self.cache_dir, "bngmt", release_dir(self.cdn_release), "claims", f"{pz}_{px}_{py}")
+            lowprio.hold(claim)     # (others wait for the pack)
             if not self._pack_claim(claim):
+                lowprio.unhold(claim)
                 got = self._pack_wait(path, miss(z, x, y)[1])
                 if got is not False:
                     self._count("bngmt:waited")
@@ -1608,6 +1611,7 @@ class Dem:
                     os.remove(claim)
                 except OSError:
                     pass
+                lowprio.unhold(claim)
 
     def _pack_claim(self, claim):
         """True: this process fetches the pack (its claim file made, or claims cannot be made here); False: another
@@ -1934,7 +1938,11 @@ class Dem:
             return got
         # (an endpoint session writes no mirror: the mirror is keyed by the pinned release alone, and a tile made from
         # an ancestor read off the endpoint carries no mark that would keep it out, revisit.endpoint_session)
+        up = ("mirror", id(self), key, threading.get_ident())
+        lowprio.hold(up)                # (others wait for the tile)
         claim = self._mirror_claim(key) if MIRROR_MB > 0 and not revisit.endpoint_session() else False
+        if not claim:
+            lowprio.unhold(up)
         if claim is None:               # another process is making it
             end = time.monotonic() + CLAIM_WAIT_S
             while time.monotonic() < end:
@@ -1963,6 +1971,7 @@ class Dem:
                     os.remove(xproc.where(self._mirror_path(key) + ".claim"))
                 except OSError:
                     pass
+                lowprio.unhold(up)
 
     def _mirror_claim(self, key):
         """True: this process makes key's tile (its claim file made); None: another one is (a claim younger than

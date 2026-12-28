@@ -32,6 +32,7 @@ from concurrent.futures import Future
 import numpy as np
 
 import fast
+import lowprio
 import mapgeom
 import revisit
 import roads as roadsmod
@@ -396,6 +397,17 @@ def _claim(k, force=False):
     """This process's marker that it makes part k (its path; "" without one), or None when another process's fresh
     marker is there."""
     path = _marker_path(k)
+    lowprio.hold(path)
+    got = None
+    try:
+        got = _claim_at(path, force)
+        return got
+    finally:
+        if not got:
+            lowprio.unhold(path)
+
+
+def _claim_at(path, force):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if not force:
@@ -418,6 +430,7 @@ def _release(path):
             os.remove(path)
         except OSError:
             pass
+        lowprio.unhold(path)
 
 
 def _await(k):

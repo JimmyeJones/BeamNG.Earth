@@ -159,6 +159,8 @@ _ENV_IGNORED = frozenset({
     # (far tiles, far buildings and trees after what a car waits for: when they are built, never what)
     "BNGE_NEAR_FIRST",
     "BNGE_AUTO_GROW",
+    # (Windows: the far work's processes in the idle class: when it runs, never what it makes; lowprio.py)
+    "BNGE_LOW_FAR",
     # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
     "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)

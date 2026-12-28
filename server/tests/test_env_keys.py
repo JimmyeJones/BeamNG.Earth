@@ -314,6 +314,7 @@ ENV_INVENTORY = {
     "BNGE_FAR_HOLD": (ROUTE, "earthd Server.far_limit (set by no start, default off): while a player waits for near work (near_waiting) on a server short of cores (far_cores), the far-tile pool is held to BNGE_FAR_HOLD_N jobs at once (held_far_limit) so near plans and blocks get the cores. When far tiles are built, never what: a far tile is the same bytes whenever it is made, and the far_gate holds only the START of new far jobs (a running one finishes) and never below one (DynGate). Only make_tile is behind far_gate; road tiles, signs, the nav graph and blocks are not held (163)"),
     "BNGE_AUTO_GROW": (ROUTE, "budget.auto_grown_mb (set by no start, default on): how much memory the server may hold under Auto before caches are dropped; a dropped cache is read again, the same bytes"),
     "BNGE_NEAR_FIRST": (ROUTE, "earthd Server.near_first (set by no start, default on): how many far tiles, far buildings and trees jobs start while a car drives or waits; the same jobs with the same arguments, only later"),
+    "BNGE_LOW_FAR": (ROUTE, "lowprio (set by no start, default on; Windows only): the far work's processes in the idle priority class while its jobs run; the same jobs with the same arguments"),
     "BNGE_FAR_HOLD_N": (ROUTE, "earthd far_limit (set by no start, default 2): far tiles built at once while BNGE_FAR_HOLD holds; scheduling only, as BNGE_FAR_HOLD"),
     "BNGE_FAR_HOLD_CORES": (ROUTE, "earthd far_limit (set by no start, default 8): the far hold applies only when the server's effective cores (far_cores) are this many or fewer, so a PC with cores to spare holds nothing; scheduling only, as BNGE_FAR_HOLD"),
     # --- keyed ---
@@ -455,7 +456,7 @@ NEW_ROUTE = frozenset({"BNGE_START_WORKERS", "BNGE_WARM_SPARE", "BNGE_LAG_LOG_MS
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
                        "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS", "BNGE_NEED_FIRST", "BNGE_SHED_PROBE",
                        "BNGE_HPMS_ONE_FOLDER", "BNGE_AHEAD_JOBS", "BNGE_FAR_HOLD", "BNGE_FAR_HOLD_N", "BNGE_FAR_HOLD_CORES",
-                       "BNGE_NEAR_FIRST", "BNGE_AUTO_GROW"})
+                       "BNGE_NEAR_FIRST", "BNGE_AUTO_GROW", "BNGE_LOW_FAR"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
