@@ -290,6 +290,23 @@ class WorldPropsTest(unittest.TestCase):
             self.assertAlmostEqual(r[6], wp.WATER_H * k, places=1)
             self.assertAlmostEqual(r[3], 5.0 + wp.WATER_LIFT * k, places=1)
 
+    def test_no_model_where_the_map_draws_the_tower(self):
+        # Launch Complex 39B's water tower (bug 229): a tank mapped 80.5-87.9 m up and its 2.4 m shaft, as buildings;
+        # the model stood under the tank as a second tower. Without a shaft, or beside the tank, the model stays.
+        infra = feats("infrastructure", [("w", (100.0, 120.0), {"class": "water_tower", "height": 80.5})], mg.POINT)
+        tank = ("tank", box(100.0, 120.0, 14.0, 14.0), {"class": "", "height": 87.9, "min_height": 80.5})
+        shaft = ("shaft", box(100.0, 120.0, 2.4, 2.4), {"class": "", "height": 80.5, "min_height": float("nan")})
+        away = ("tank", box(150.0, 120.0, 14.0, 14.0), tank[2])
+
+        def models(**layers):
+            md = FakeMD({"infrastructure": infra, **{k: feats(k, v, mg.POLYGON) for k, v in layers.items()}})
+            return len(self.by(wp.tile_props(FRAME, 0, 0, md, elev)[0], "watertower"))
+        self.assertEqual(models(buildings=[tank, shaft]), 0)
+        self.assertEqual(models(building_parts=[tank, shaft]), 0, "a building's parts")
+        self.assertEqual(models(buildings=[shaft]), 1, "no tank mapped")
+        self.assertEqual(models(buildings=[tank]), 1, "nothing under the tank")
+        self.assertEqual(models(buildings=[away, shaft]), 1, "a tank beside it")
+
     def test_containers_line_up_and_stay_out_of_buildings(self):
         rows, _ = self.rows()
         boxes = self.by(rows, "container")

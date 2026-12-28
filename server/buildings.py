@@ -28,6 +28,7 @@ import osmml
 import nycmassing
 import osmcolours
 import osmyears
+import openframes
 import radiodishes
 import ships
 import staging
@@ -1362,7 +1363,13 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                     facade=look, band=None, shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False,
                     steeple=False, porch=False, cls="pyramid", deck=False,
                     pitch=math.degrees(dmath.atan2(max(h - PYRAMID_PLINTH_M, 0.1), hw)))
-    if (town and style.name.startswith("us_") and cls in ELEVATOR_CLASSES and h is not None and h >= ELEVATOR_MIN_H
+    slender = bool(attrs.get("_slender")) and h is not None       # (a mapped shaft, leg or needle: slender_mapped)
+    if slender and openframes.is_strut(attrs, h):
+        look = custom_look(METALWALL, parse_color(attrs.get("facade_color")) or MAST_RGB)
+        return Spec(ring=ring, floors=1, floor_h=h, height=h, roof="flat", roof_mat=look, facade=look, band=None,
+                    shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False, steeple=False, porch=False,
+                    cls=openframes.STRUT, deck=False, pitch=None, slope_dir=float(attrs["roof_direction"]))
+    if (town and not slender and style.name.startswith("us_") and cls in ELEVATOR_CLASSES and h is not None and h >= ELEVATOR_MIN_H
             and nf is None and area <= ELEVATOR_MAX_M2 and h / math.sqrt(max(area, 1.0)) >= ELEVATOR_SLENDER
             and not (church or terminal or garage or part)):
         return Spec(ring=ring, floors=1, floor_h=h, height=h, roof="flat", roof_mat="bne_precast", facade="bne_precast",
@@ -1417,7 +1424,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # the ground to just over its roof is a chimney stack, a turret or a corner bay of the walls: The Plaza's eight
     # stacks and turrets, 86-93 m on 17-81 m² over its 85 m roof, were bare steel masts; streets.gl / Google Earth
     # comparison 2026-11-14)
-    if h is not None and np.isfinite(h) and (area <= MAST_MAX_M2 or (
+    if slender or h is not None and np.isfinite(h) and (area <= MAST_MAX_M2 or (
             area <= MAST_WIDE_M2 and str(attrs.get("facade_material") or "").lower() in MAST_MATERIALS
             and h / math.sqrt(max(area, 1.0)) >= MAST_SLENDER and not part)) \
             and h >= MAST_MIN_H and not attrs.get("bridge_part") \
@@ -1430,7 +1437,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                                        >= MAST_TOP_SHARE * float(attrs["building_height"]))))):
         # (a mast keeps the colour mapped on it: the Palace of Culture's spire, Warsaw, is mapped gold, #F2C200, and was
         # grey steel, 2026-11-17)
-        look = custom_look(METALWALL, parse_color(attrs.get("facade_color")) or MAST_RGB)
+        look = custom_look(CONCRETE if slender and str(attrs.get("facade_material") or "").lower() in MASONRY_MATERIALS
+                           else METALWALL, parse_color(attrs.get("facade_color")) or MAST_RGB)
         mroof = ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower())
         rh_m = mapped_roof_h(mroof, attrs.get("roof_height")) if mroof == "pyramidal" else None
         walls = max(h - rh_m, 1.0) if rh_m else h
@@ -4030,6 +4038,9 @@ def build(specs_and_ground, lite=False):
         if spec.cls in BRIDGE_CLASSES:
             _steel_frame(m, spec, gmin, mat_idx[spec.facade if spec.facade in LOOKS else STEEL], lite)
             continue
+        if spec.cls in openframes.CLASSES:
+            openframes.build(m, spec, gmin - FOUNDATION_M, _frame_top(spec, gmin, gmax), mat_idx[spec.facade])
+            continue
         if spec.cls == "ship":
             ships.draw(m, spec, gmin, gmax, mat_idx, lite)
             continue
@@ -4090,6 +4101,11 @@ def build(specs_and_ground, lite=False):
     return P, UV, T, M, MATERIALS, C
 
 
+def _frame_top(spec, gmin, gmax):
+    """The top (z) of an openframes structure."""
+    return base_z(spec, gmin, gmax) + float(spec.min_h or 0.0) + float(spec.height)
+
+
 def _steel_frame(m, spec, gmin, mat, lite=False, legs_only=False):
     """A bridge structure (BRIDGE_CLASSES) as an open steel frame on its oriented box: a leg at each corner, bracing
     along the short sides every STEEL_BAY_M (beside the decks running along them), cross beams over the long sides
@@ -4141,6 +4157,9 @@ def collision_mesh(specs_and_ground):
             continue
         if spec.cls in BRIDGE_CLASSES:          # its legs (the decks run between them)
             _steel_frame(m, spec, gmin, tok, True, legs_only=True)
+            continue
+        if spec.cls in openframes.CLASSES:
+            openframes.build(m, spec, gmin - FOUNDATION_M, _frame_top(spec, gmin, gmax), tok)
             continue
         if spec.cls == landmarks.LANDMARK:      # (its legs and decks: walked and driven under)
             landmarks.collision(m, spec, gmin, tok)
@@ -4206,6 +4225,15 @@ def _shared_walls(rings, tol=0.6):
     return np.asarray(fast._ef.shared_walls(coords, offs, np.ascontiguousarray(cents, np.float64),
                                             np.ascontiguousarray(rads, np.float64), order.astype(np.int64),
                                             float(tol)), np.int64)
+
+def slender_mapped(at, area):
+    """Whether a footprint under MIN_AREA_M2 (area m2, attributes at) is a mapped shaft, leg or needle: PART_TINY_TALL_M
+    or more from its bottom to its top by its own mapped height, on PART_TINY_M2 or more."""
+    h, mh = at.get("height"), at.get("min_height")
+    if area < PART_TINY_M2 or h is None or not np.isfinite(h) or str(at.get("height_src") or "") in MEAN_HEIGHT_SOURCES:
+        return False
+    return float(h) - (float(mh) if mh is not None and np.isfinite(mh) and mh > 0 else 0.0) >= PART_TINY_TALL_M
+
 
 def _part_heights(a, i):
     """A building part's (own height, its bottom) from its attributes, or None without a height."""
@@ -5404,7 +5432,8 @@ ROAD_CLEAR_SKIP_SUB = ("driveway", "parking_aisle", "drive-through")    # (a gar
 # of 282 and 679 m2, 4.0 and 4.9 m from the track's centre line, stood on its asphalt). Only the clearance: a raceway
 # is still not a road that lifts a building over it (THROUGH_CLASSES).
 ROAD_CLEAR_CLASSES = THROUGH_CLASSES | {"service", "raceway"}
-ROAD_CLEAR_SKIP_CLS = CANOPY_CLASSES | BRIDGE_CLASSES | {"ship", "toll_booth", landmarks.LANDMARK, radiodishes.CLS}
+ROAD_CLEAR_SKIP_CLS = CANOPY_CLASSES | BRIDGE_CLASSES | {"ship", "toll_booth", landmarks.LANDMARK, radiodishes.CLS} \
+    | set(openframes.CLASSES)
 
 
 def carriageway_segments(frame, road_layers, x0, y0, size=256.0, margin=60.0, urban_fn=None, widths=None,
@@ -5822,6 +5851,9 @@ def _hulls_nearby(frame, layers, x0, y0, x1, y1, water_xy, reach=ships.PIER_REAC
 # - a part under PART_MIN_M2 is left out unless it is PART_TINY_TALL_M tall (a needle, a statue; from PART_TINY_M2);
 # - the skyline draws a low building with parts (under SKY_PARTS_MIN_M) as its outline, but at its parts' mean height
 #   (by area) with the parts SKY_BODY_RISE times higher on it (sky_body): the Capitol was one 87.6 m box to its statue.
+# (a whole footprint under MIN_AREA_M2 likewise, slender_mapped: Launch Complex 39B's water tower is mapped as a tank
+# from 80.5 m up, its 2.4 m shaft and its legs, each a building of its own; without the shaft and the legs the tank hung
+# in the air: bug 229, 2026-12-28)
 PART_MIN_THICK_M = 0.05
 PART_MIN_M2 = 4.0
 PART_TINY_M2 = 0.25
@@ -6463,8 +6495,12 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 else:
                     at = dict(at, _parts_drawn=True)
             ring = clean_ring(np.stack([e - x0, n - y0], 1))
-            if ring is None or _area2(ring) / 2 < MIN_AREA_M2:
+            if ring is None or _area2(ring) / 2 < MIN_AREA_M2 and not (
+                    slender_mapped(at, _area2(ring) / 2) and "src_dataset" in a
+                    and str(a["src_dataset"][i]) == "OpenStreetMap"):
                 continue
+            if _area2(ring) / 2 < MIN_AREA_M2:
+                at = dict(at, _slender=True)
             if rails_xy and on_rail_bed(ring, rails_xy):        # (a building on a railway's bed: BNE_RAIL_XING)
                 continue
             is_ml = "src_dataset" in a and str(a["src_dataset"][i]) != "OpenStreetMap"
@@ -6918,7 +6954,8 @@ def collider_boxes(items, x0, y0):
     for spec, gmin, gmax in items:
         if deck_plan(spec, gmin, gmax) is not None:     # an open parking deck: driven into on purpose
             continue
-        if spec.cls in BRIDGE_CLASSES or spec.cls in (landmarks.LANDMARK, radiodishes.CLS):   # a frame: driven through
+        if spec.cls in BRIDGE_CLASSES or spec.cls in openframes.CLASSES \
+                or spec.cls in (landmarks.LANDMARK, radiodishes.CLS):                         # a frame: driven through
                                                                                               # between its legs
             continue
         r = spec.ring
@@ -8829,6 +8866,10 @@ def _sky_mesh(items, day=False):
         if spec.cls == radiodishes.CLS:
             radiodishes.build(m, spec, gmin, gmax, mi, uv, lite=True)
             continue
+        if spec.cls in openframes.CLASSES:
+            openframes.build(m, spec, gmin - FOUNDATION_M, _frame_top(spec, gmin, gmax),
+                             (mi, _sky_colour(spec.facade, 1.0)), uv)
+            continue
         ring = np.asarray(spec.ring, np.float64)[:, :2]
         if len(ring) < 3:
             continue
@@ -8929,7 +8970,9 @@ def _sky_simplify(items, copy=False):
         if copy:
             spec = copymod.copy(spec)
         ring = np.asarray(spec.ring, np.float64)
-        if len(ring) > 4 and abs(_area2(ring)) / 2 < SKY_BOX_AREA_M2:
+        if spec.cls in openframes.CLASSES:      # (drawn as its beams)
+            pass
+        elif len(ring) > 4 and abs(_area2(ring)) / 2 < SKY_BOX_AREA_M2:
             c, u, hl, hw = oriented_box(ring)
             v = np.array([-u[1], u[0]])
             ring = np.array([c - u * hl - v * hw, c + u * hl - v * hw, c + u * hl + v * hw, c - u * hl + v * hw])
@@ -8959,7 +9002,7 @@ def pack_meshes(items, style=None):
         # its own height rule (nine review rounds, each a new form 2-350 m off: mapped skillions, skeleton pyramids,
         # greenhouses, steeples ...): sloped, domed and steepled buildings keep the lite mesh, flat ones lose nothing.
         return (s.cls != landmarks.LANDMARK and not s.fr_house and s.cls not in BRIDGE_CLASSES and s.cls != "ship"
-                and s.cls not in CANOPY_CLASSES and s.cls != "toll_booth" and s.roof in (None, "flat")
+                and s.cls not in openframes.CLASSES and s.cls not in CANOPY_CLASSES and s.cls != "toll_booth" and s.roof in (None, "flat")
                 and not s.steeple)
     sky = [it for it in items if boxy(it[0]) and (style == "sky" or int(it[0].floors or 0) > PACK_SKY_FLOORS)]
     ids = {id(it) for it in sky}

@@ -41,6 +41,11 @@ WATER_H, WATER_LIFT = 26.16, -0.60
 # A water tower with a mapped height (Overture's height, else OSM's height=; GitHub #887: the one model stood for the
 # 45-60 m towers of big towns too) is the model scaled to it, within WATER_SCALE (whole: a taller tank is wider too).
 WATER_SCALE = (0.5, 2.4)
+# ... but none where the map draws the tower itself (_mapped_tower): a tank mapped from TANK_RAISED_M up over the tower's
+# point and something under it, from the ground to the tank (Launch Complex 39B's, bug 229: the model stood, 62.8 m of
+# the 80.5, under the mapped tank as a second tower, 2026-12-28).
+TANK_RAISED_M = 5.0
+TANK_GAP_M = 2.0            # m at most between what stands under the tank and the tank
 CONT_H = 2.59
 # dragbillboard: z 0..11.95, the poster centred near the origin and facing local +y.
 BILL_H, BILL_LIFT = 11.95, 0.0
@@ -78,6 +83,8 @@ def tile_props(frame, tx, ty, md, elev, lamps=None):
     if md is None:
         return [], set()
     x0, y0, x1, y1 = roads.tile_bbox(tx, ty)
+    # (made only when a water tower asks: the buildings' parts are read for nothing else here)
+    solids = _Once(lambda: _tower_solids(frame, blds + _layer(md, keys, "building_parts")))
     keys = roads.cells_of_tile(frame, tx, ty)
     infra = _layer(md, keys, "infrastructure")
     land = _layer(md, keys, "land_use")
@@ -95,7 +102,7 @@ def tile_props(frame, tx, ty, md, elev, lamps=None):
         if mapped is not None:
             _street_lamps(frame, feats, rows, (x0 - LAMP_NEAR_M, y0 - LAMP_NEAR_M, x1 + LAMP_NEAR_M, y1 + LAMP_NEAR_M),
                           mapped, squares)
-        _towers(frame, feats, rows, (x0, y0, x1, y1), placed)
+        _towers(frame, feats, rows, (x0, y0, x1, y1), placed, solids)
         _billboards(frame, feats, rows, (x0, y0, x1, y1), roads_xy, placed)
     for feats, rows in land:
         _containers(frame, feats, rows, (x0, y0, x1, y1), bld_rings, roads_xy, boxes)
@@ -105,7 +112,7 @@ def tile_props(frame, tx, ty, md, elev, lamps=None):
         try:
             for feats in towers.cells(keys) or ():
                 if feats is not None and len(feats):
-                    _towers(frame, feats, None, (x0, y0, x1, y1), placed)
+                    _towers(frame, feats, None, (x0, y0, x1, y1), placed, solids)
         except Exception as ex:
             log.warning("towers: %s: %s", type(ex).__name__, ex)
     osm = getattr(md, "billboard_osm", None)
@@ -521,7 +528,45 @@ def water_scale(feats, i):
     return float(min(max(h / WATER_H, WATER_SCALE[0]), WATER_SCALE[1]))
 
 
-def _towers(frame, feats, rows, box, placed):
+def _tower_solids(frame, layers):
+    """[(ring, top, bottom)] of these layers' footprints and parts with a mapped height of TANK_RAISED_M or more (m over
+    the ground): what a mapped water tower is made of."""
+    out = []
+    for feats, rows in layers:
+        top, low = feats.attrs.get("height"), feats.attrs.get("min_height")
+        if top is None:
+            continue
+        top = np.asarray(top, np.float64)
+        pick = np.flatnonzero(top >= TANK_RAISED_M)
+        if rows is not None:
+            pick = pick[np.isin(pick, rows)]
+        for i in pick.tolist():
+            if int(feats.kind[i]) != mapgeom.POLYGON:
+                continue
+            xy = _ring_xy(feats, i, frame)
+            if xy is not None and len(xy) >= 3:
+                b = float(low[i]) if low is not None else 0.0
+                out.append((np.asarray(xy, np.float64), float(top[i]), b if b == b and b > 0 else 0.0))
+    return out
+
+
+def _mapped_tower(solids, x, y):
+    """Whether the map draws the water tower at (x, y) itself: a raised tank over the point and a solid from the ground
+    up to it."""
+    from polygon import Path
+    for ring, _top, low in solids:
+        if low < TANK_RAISED_M:
+            continue
+        lo, hi = ring.min(0), ring.max(0)
+        if not (lo[0] <= x <= hi[0] and lo[1] <= y <= hi[1]) or not Path(ring).contains_points([[x, y]])[0]:
+            continue
+        if any(b <= TANK_GAP_M and t >= low - TANK_GAP_M and bool(((r >= lo) & (r <= hi)).all(1).any())
+               for r, t, b in solids):
+            return True
+    return False
+
+
+def _towers(frame, feats, rows, box, placed, solids=None):
     cls = _cls(feats)
     if cls is None:
         return
@@ -546,6 +591,8 @@ def _towers(frame, feats, rows, box, placed):
             continue
         if group == "celltower" and any(p["group"] == "celltower" and dnp.sq(p["x"] - x) + dnp.sq(p["y"] - y)
                                         < CELL_SAME_M * CELL_SAME_M for p in placed):
+            continue
+        if group == "watertower" and solids is not None and _mapped_tower(solids(), x, y):
             continue
         fid = ids[i] if ids is not None else (round(x, 1), round(y, 1))
         la, lo = _ll(frame, x, y)
