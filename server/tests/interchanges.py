@@ -40,6 +40,7 @@ SITES = {       # name: (GitHub issue, what was reported)
     "silistra_936": (936, "Aydemir, Silistra: a weird impassable bridge"),
     "italy_967": (967, "Italian freeway near Orte: an overpass at the same level as the road under it"),
     "m1_ireland_960": (960, "M1 Newry to Dublin: bridges too low, clipping into the road below"),
+    "arbutus_302": (None, "I-95 at I-695, Arbutus, Maryland: I-95 buried by its own ramps (a tester, 2026-12-27)"),
     "perth_915": (915, "Tonkin Highway x Morley Drive, Perth: the underpass and the overpass both at ground level"),
 }
 RADIUS_M = 400.0
@@ -257,6 +258,49 @@ def measure(name):
             "min_gap": round(min(gaps), 2) if gaps else None,
             "low": [dict(t) for t in dict.fromkeys(tuple((k, tuple(v) if isinstance(v, list) else v)
                                                          for k, v in x.items()) for x in low)]}
+
+
+def lane_steps(name, radius=450.0, step=6.0):
+    """[m]: every step metres along the motorways and trunks (not their links) on the ground within radius of the site,
+    how far their graded surface, to a metre inside either edge, departs from their middle's: a carriageway another road's
+    fill lies on."""
+    import grading
+    import revisit
+    import roads
+    with mock.patch.object(revisit, "ON", False):
+        site = load(name)
+        md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": site.cells.get(str(key))}))
+        store = grading.PlanStore(md, site.sample)
+        store.frame_of = lambda region: site.frame
+        grader = grading.Grader(site.frame, md, site.sample, store=store)
+        mid, across, half, seen = [], [], [], set()
+        for k in sorted(site.cells):
+            f = site.cells[k]
+            for i, sp in enumerate(roads.road_specs(f)):
+                if sp is None or sp.cls not in MAJOR or sp.link:
+                    continue
+                for ring in roads.ground_parts(f, i):
+                    xy = np.c_[mapgeom.enu_xy(f, site.frame, ring)]
+                    key = (str(f.ids[i]), len(xy), round(float(xy[0, 0])), round(float(xy[0, 1])))
+                    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+                    if key in seen or s[-1] < 2 * step:
+                        continue
+                    seen.add(key)
+                    ss = np.arange(4.0, s[-1] - 3.0, step)
+                    p, q = (np.c_[dnp.interp(t, s, xy[:, 0]), dnp.interp(t, s, xy[:, 1])] for t in (ss, ss + 1.0))
+                    d = (q - p) / np.maximum(dnp.hypot(*(q - p).T), 1e-9)[:, None]
+                    near = dnp.hypot(*p.T) < radius
+                    mid.append(p[near])
+                    across.append(np.c_[-d[near, 1], d[near, 0]])
+                    half.append(np.full(int(near.sum()), float(sp.width) / 2 - 1.0))
+        mid, across, half = np.concatenate(mid), np.concatenate(across), np.concatenate(half)
+        z = []
+        for t in np.linspace(-1.0, 1.0, 7):         # (the fourth: the middle)
+            p = mid + (t * half)[:, None] * across
+            la, lo, _ = site.frame.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
+            z.append(np.asarray(grader.apply(la, lo, site.sample(la, lo), grading.ROAD_LIFT), np.float64))
+        z = np.array(z)
+        return np.abs(z - z[3]).max(axis=0)
 
 
 def _cell_near(k, site, m):

@@ -76,5 +76,17 @@ class JunctionGapTest(unittest.TestCase):
         self.assertEqual(r["low"], [])
 
 
+class BuriedCarriagewayTest(unittest.TestCase):
+    """I-95 at I-695 in Arbutus, Maryland (bug 302): the ramps' decks beside I-95 were raised 7-10 m to clear the Beltway
+    where I-95's own decks had already lowered it 8 m, and an exit ramp for the end of I-95's deck it leaves from: their
+    fill lay on I-95's lanes, a cliff along one pavement and a trench one car wide."""
+
+    def test_ramps_leave_the_motorway_its_lanes(self):
+        steps = interchanges.lane_steps("arbutus_302")
+        self.assertGreater(len(steps), 500)
+        self.assertLess(float(steps.max()), 3.0)                # (10.0 m before, 66 places over 3 m)
+        self.assertLess(int((steps > 1.0).sum()), 15)           # (5 now, 70 of 546 places before)
+
+
 if __name__ == "__main__":
     unittest.main()
