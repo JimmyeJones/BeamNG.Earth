@@ -176,6 +176,55 @@ class OneLineTest(unittest.TestCase):
         self.assertEqual([len(g[0]) for g in got], [41])
 
 
+class UnderLidTest(unittest.TestCase):
+    """Where two roads cross at two heights the ground is the lower one's (357: elevation data that holds a block of
+    Atlanta's streets over the Downtown Connector; the first ground rose 8 m under a car standing below them)."""
+
+    def run_(self, ground, decks, on=True, line=((-240, 0), (240, 0))):
+        """The heights along y = 0 of a motorway there after the block's roads are laid in; decks: lines crossing it."""
+        import roads
+        xs, ys = heightmap.sample_coords(0.0, 0.0, 512)
+        X, Y = np.meshgrid(xs, ys)
+        u = ground(X, Y)
+
+        def lonlat(p):
+            la, lo, _ = FRAME.enu_to_geodetic(np.array([float(a) for a, _ in p]), np.array([float(b) for _, b in p]), 0.0)
+            return [(float(a), float(b)) for a, b in zip(lo, la)]
+        feats = features([list(line)] + [list(d) for d in decks], ["motorway"] + ["primary"] * len(decks))
+        la, lo, _ = FRAME.enu_to_geodetic(X, Y, 0.0)
+        with mock.patch.object(roads, "ground_parts", lambda f, i: [lonlat(line)] if i == 0 else []), \
+                mock.patch.object(roads, "bridge_parts", lambda f, i: [] if i == 0 else [lonlat(decks[i - 1])]), \
+                mock.patch.object(l0roads, "LID_ON", on):
+            cor = l0roads.corridors(FRAME, [feats], None, np.asarray(la), np.asarray(lo), l0roads.height_of(u, xs, ys),
+                                    (u, xs, ys))
+        l0roads.flatten_grid(u, xs, ys, cor)
+        return xs, u[int(np.flatnonzero(ys == 0.0)[0])]
+
+    DECKS = [((-20, -90), (-20, 90)), ((30, -90), (30, 90))]
+
+    def test_a_block_of_streets_over_a_motorway(self):
+        def block(x, y):        # (140 m of streets' level, 9 m up, on a motorway climbing at 2 %)
+            return 300.0 + 0.02 * x + 9.0 * np.clip((74.0 - np.abs(x)) / 6.0, 0.0, 1.0)
+        xs, was = self.run_(block, self.DECKS, on=False)
+        xs, now = self.run_(block, self.DECKS)
+        w = np.abs(xs) < 200
+        self.assertGreater(float(was[np.abs(xs) < 40].min()), 306.0, "before: the motorway on the streets' level")
+        self.assertLess(float(np.abs(now - 300.0 - 0.02 * xs)[w].max()), 0.5)
+
+    def test_one_deck_and_a_wall_off_the_block(self):
+        one = self.run_(lambda x, y: 300.0 + 7.0 * (np.abs(x) < 12), [((0, -60), (0, 60))])
+        self.assertLess(float(np.abs(one[1] - 300.0)[np.abs(one[0]) < 200].max()), 0.3)
+        xs, z = self.run_(lambda x, y: 300.0 + 8.0 * (x > 150), [((200, -60), (200, 60))])
+        self.assertLess(float(np.abs(z - 300.0)[(xs > 0) & (xs < 230)].max()), 0.3, "level on from the foot in sight")
+
+    def test_the_ground_stays_where_no_road_is_over_it(self):
+        for ground, decks in ((lambda x, y: 300.0 + 0.06 * np.abs(x), self.DECKS),           # a valley, a hill
+                              (lambda x, y: 300.0 - 0.06 * np.abs(x), self.DECKS),
+                              (lambda x, y: 300.0 + 9.0 * (np.abs(x) < 70), [((90, -90), (90, 90))]),
+                              (lambda x, y: 300.0 + 9.0 * (np.abs(x) < 70), [((-20, 40), (-20, 90))])):
+            np.testing.assert_array_equal(self.run_(ground, decks)[1], self.run_(ground, decks, on=False)[1])
+
+
 class MouthTest(unittest.TestCase):
     """No provisional ground closes a tunnel (349: the Fort McHenry Tunnel, a car into the hill in its tube)."""
     def setUp(self):

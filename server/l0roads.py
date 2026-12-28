@@ -15,6 +15,7 @@ Bridges and tunnels are left out (roads.ground_parts, as the paint): a deck over
 the elevation data holds itself (deck_in_ground: the ground goes on from abutment to abutment) is its road's, and pieces
 that go on in one another are one line (join_up): a profile is smoothed from one side alone at its ends, and past a bridge of the Baltimore-Washington Parkway it began 1.3 m over the ground, a 40 % ramp in the
 fast lane that threw a car over at 62 mph (2026-12-28, 346).
+Where roads cross at two heights the ground is the lower one's (under_lids): the data often holds the upper one.
 Replaced cleanly: it only changes the provisional block's heights, which the graded block replaces as a whole.
 BNGE_L0_ROADS=0 turns it off (the provisional block as before).
 """
@@ -46,6 +47,12 @@ JOIN_MAX_DZ_M = 1.5         # m: a road end this near a main road's height takes
 ON_COS = 0.9                # two pieces' directions where one goes on in the other
 ON_CORE_M = 4.0             # m their core half widths may differ by (the line takes the wider one)
 DECK_SAG_M, DECK_RISE_M = 1.0, 2.5      # m the ground under a deck may lie below / above the line between its ends
+LID_ON = os.environ.get("BNE_L0_LIDS", "on") != "off"     # the ground under a crossing deck is the lower road's (under_lids)
+LID_M, LID_RUN_M = 3.0, 10.0            # m the ground along a road falls within this many m where a deck in it ends
+LID_FOOT = 0.15                         # the grade it is off the wall again at
+LID_REACH_M = 150.0                     # m from the crossing to that wall at most
+LID_SIDE_M = 1.0                        # m beside the road's core taken down as well
+DIG_STEP = 5                            # stations of such a stretch to a piece of its digging
 
 MOUTH_DOWN, MOUTH_UP = 0.07, 0.04       # grades a tunnel's floor may leave its mouth at
 MOUTH_OUT_M = 8.0           # m before a tunnel's end its road's height is read over (the lowest)
@@ -82,7 +89,81 @@ def deck_in_ground(p, height):
     return bool(off.min() >= -DECK_SAG_M and off.max() <= DECK_RISE_M)
 
 
-def join_up(lines):
+def under_lids(p, height, decks):
+    """[(line (k, 2), its heights (k,))]: the stretches of the ground road p ((m, 2) ENU) that the elevation data hides
+    under a road crossing over it. The data holds the upper road (its deck, a whole block of streets): along the lower
+    one the ground climbs a wall of LID_M within LID_RUN_M, goes on up there and falls the same on the other side. From
+    foot to foot the road is the straight line between them; where one foot is off the block, level from the other.
+    decks (b (n, 2), e (n, 2)): the bridges' segments from b by e."""
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))]
+    if not s[-1] > 0.0:
+        return []
+    q = np.linspace(0.0, s[-1], int(s[-1] / STEP_M) + 2)
+    step = float(q[1])
+    pts = np.c_[dnp.interp(q, s, p[:, 0]), dnp.interp(q, s, p[:, 1])]
+    z = height(pts[:, 0], pts[:, 1])
+    run, reach = max(int(LID_RUN_M / step), 1), int(LID_REACH_M / step)
+    on = np.flatnonzero(np.isfinite(z))     # (the block's part of a long road)
+    if len(on) < 2:
+        return []
+    b, e = decks
+    lo, hi = pts[on].min(0), pts[on].max(0)
+    near = ((np.maximum(b, b + e) >= lo) & (np.minimum(b, b + e) <= hi)).all(axis=1)
+    if not near.any():
+        return []
+    a, r = pts[on[0]:on[-1]], np.diff(pts[on[0]:on[-1] + 1], axis=0)
+    e, w = e[near][:, None], b[near][:, None] - a[None]
+    den = r[:, 0] * e[..., 1] - r[:, 1] * e[..., 0]
+    den = np.where(np.abs(den) < 1e-9, np.inf, den)
+    t, v = (w[..., 0] * e[..., 1] - w[..., 1] * e[..., 0]) / den, (w[..., 0] * r[:, 1] - w[..., 1] * r[:, 0]) / den
+    over = np.unique(np.nonzero((t >= 0) & (t < 1) & (v >= 0) & (v <= 1) & (den != np.inf))[1]) + on[0]
+
+    def foot(k, way):       # (the first station off the wall going way (+-1) from k, or None: no wall there)
+        w = z[k::way][:reach + 2 * run]
+        bad = np.flatnonzero(~np.isfinite(w))
+        w = w[:bad[0]] if len(bad) else w
+        fall = np.flatnonzero(w[:-run] - w[run:] >= LID_M) if len(w) > run else ()
+        if not len(fall):
+            return None
+        g = np.diff(w[fall[0]:]) / step
+        first = int(np.argmin(g))               # (the steepest of it on: past the wall's top edge)
+        off = np.flatnonzero(g[first:] > -LID_FOOT)
+        return k + way * int(fall[0] + first + (off[0] if len(off) else len(g) - first))
+    got = []
+    for k in over.tolist():
+        if not np.isfinite(z[k]) or any(i <= k <= j for i, j, *_ in got):
+            continue
+        i, j = foot(k, -1), foot(k, 1)
+        if i is None and j is None:
+            continue
+        zi = z[j] if i is None else z[i]
+        zj = zi if j is None else z[j]
+        i, j = max(k - reach, 0) if i is None else i, min(k + reach, len(z) - 1) if j is None else j
+        if z[k] - (zi + (zj - zi) * ((k - i) / max(j - i, 1))) >= LID_M:
+            got.append((i, j, zi, zj))
+    return [(pts[i:j + 1], np.linspace(zi, zj, j - i + 1)) for i, j, zi, zj in got if j > i]
+
+
+def dig(u, xs, ys, line, z, half):
+    """u (the lattice's heights, in place) taken down to z along line within half m of it."""
+    x0, y0, sq = float(xs[0]), float(ys[0]), float(xs[1] - xs[0])
+    at = np.unique(np.r_[np.arange(0, len(line), DIG_STEP), len(line) - 1])
+    line, z = line[at], z[at]
+    for k in range(len(line) - 1):
+        (ax, ay), (bx, by) = line[k], line[k + 1]
+        i0, i1 = max(int((min(ax, bx) - half - x0) / sq), 0), min(int((max(ax, bx) + half - x0) / sq) + 2, len(xs))
+        j0, j1 = max(int((min(ay, by) - half - y0) / sq), 0), min(int((max(ay, by) + half - y0) / sq) + 2, len(ys))
+        if i1 <= i0 or j1 <= j0:
+            continue
+        X, Y = xs[None, i0:i1] - ax, ys[j0:j1, None] - ay
+        ex, ey = bx - ax, by - ay
+        t = np.clip((X * ex + Y * ey) / max(float(ex * ex + ey * ey), 1e-9), 0.0, 1.0)
+        w = u[j0:j1, i0:i1]
+        near = dnp.sq(X - t * ex) + dnp.sq(Y - t * ey) <= half * half
+        w[near] = np.minimum(w, z[k] + t * (z[k + 1] - z[k]))[near]
+
+
+def join_up(lines, core_m=ON_CORE_M):
     """lines [(xy (m, 2), core, sigma, median, rank)] with those that go on in one another (the straightest
     pair at each point, of one class) made one line each: [(xy, core, sigma, median, rank)]."""
     def way(k, e):          # (the direction out of line k at its end e)
@@ -101,7 +182,7 @@ def join_up(lines):
         pairs = []
         for n, (k, e) in enumerate(here):
             for m, f in here[n + 1:]:
-                if m != k and lines[m][2:5] == lines[k][2:5] and abs(lines[m][1] - lines[k][1]) <= ON_CORE_M:
+                if m != k and lines[m][2:5] == lines[k][2:5] and abs(lines[m][1] - lines[k][1]) <= core_m:
                     (ax, ay), (bx, by) = way(k, e), way(m, f)
                     c = -(ax * bx + ay * by)
                     if c >= ON_COS:
@@ -147,10 +228,11 @@ def height_of(u, xs, ys):
     return height
 
 
-def corridors(frame, feats_list, urban_fn, lat, lon, height=None):
+def corridors(frame, feats_list, urban_fn, lat, lon, height=None, grid=None):
     """The ground roads of feats_list (the "roads" Features of the cells round the block, as surface.paint_roads takes
     them) near the block's points (lat, lon): (pts (m, 2) ENU of frame, starts (k + 1,), core, sigma, median, rank (k,)),
-    or None when there are none. height(x, y): the block's ground, for the decks it holds (deck_in_ground; None: none)."""
+    or None when there are none. height(x, y): the block's ground, for the decks it holds (deck_in_ground; None: none).
+    grid (u, xs, ys): that ground itself, taken down in place to a road under others the data holds (under_lids)."""
     import roads as roadsmod
     import surface as surfacemod
     la0, la1 = float(np.min(lat)), float(np.max(lat))
@@ -193,9 +275,20 @@ def corridors(frame, feats_list, urban_fn, lat, lon, height=None):
     ll = np.concatenate(rings)
     e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
     en = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+    pieces = list(zip(np.split(en, np.cumsum([len(r) for r in rings])[:-1]), params, decks))
+    low = []                    # (the stretches under other roads: lines, no deck over them is in the ground)
+    over = [p for p, prm, deck in pieces if deck] if grid is not None and LID_ON else []
+    if over:
+        over = np.concatenate([p[:-1] for p in over]), np.concatenate([np.diff(p, axis=0) for p in over])
+        # (all that go on in one another, whatever their class and width: a wall is often on the next piece)
+        grounds = [(p, prm[0], 0.0, 0.0, 0.0) for p, prm, deck in pieces if not deck]
+        for p, half, *_ in join_up(grounds, math.inf):
+            low += [(q, z, half) for q, z in under_lids(p, height, over)]
+        for q, z, half in low:
+            dig(*grid, q, z, half + LID_SIDE_M)
     lines = []
-    for p, prm, deck in zip(np.split(en, np.cumsum([len(r) for r in rings])[:-1]), params, decks):
-        if not deck or deck_in_ground(p, height):
+    for p, prm, deck in pieces:
+        if not deck or deck_in_ground(p, height):       # (read after the digging: a deck over a road below is in none)
             lines.append((p, *prm))
     if not lines:
         return None
@@ -340,7 +433,8 @@ def post_for(frame, surface, cx, cy, size, stages=None):
             feats, _ = surface.roads(keep["lat"], keep["lon"])
             feats = [roadsmod.standin_layer(f) for f in feats]      # (never waits: a stand-in block's)
             xs, ys = heightmap.sample_coords(cx, cy, size)
-            cor = (corridors(frame, feats, surface.urban, keep["lat"], keep["lon"], height_of(u, xs, ys)) if feats
+            cor = (corridors(frame, feats, surface.urban, keep["lat"], keep["lon"], height_of(u, xs, ys),
+                             (u, xs, ys)) if feats
                    else None)
             n, dmax, joins = flatten_grid(u, xs, ys, cor) if cor is not None else (0, 0.0, 0)
         except fast.NativeMissing:
