@@ -5202,6 +5202,17 @@ def _near_any(pts, lines, r):
     return False
 
 
+def _slip_keep(ax0, ay0, ax1, ay1, bbox, dlo=0.0, dla=0.0):
+    """Mask of features whose lon/lat `bbox` ((n, 4): lon0, lat0, lon1, lat1) is NOT strictly disjoint from the slip
+    lane's box [ax0, ay0, ax1, ay1] widened by (dlo, dla). Touching boxes are kept (the comparison is strict, so an
+    edge shared with the slip lane's box is not disjoint), and a feature with a non-finite box (empty coordinates)
+    compares False in every term and so is kept -- both behave as the old full sweep did, which tested every feature.
+    dlo = dla = 0 gives the raw box _lines_cross rejects by; the ramp test widens by SLIP_RAMP_CLEAR_M."""
+    if not len(bbox):
+        return np.zeros(0, bool)
+    return ~((bbox[:, 2] < ax0 - dlo) | (bbox[:, 0] > ax1 + dlo) | (bbox[:, 3] < ay0 - dla) | (bbox[:, 1] > ay1 + dla))
+
+
 def _slip_lanes(feats, out):
     """out (_road_specs' list) with SLIP_LANES_ON's narrowing of the slip lanes between ordinary roads (a new list
     where one changed). The roads at its ends, across it and near it are read from every cell within
@@ -5217,6 +5228,14 @@ def _slip_lanes(feats, out):
     own = _ctx_index(feats)
     ll = np.asarray(feats.lonlat, np.float64)
     got = None
+    # The crossing and ramp-clearance tests below used to walk EVERY context feature for every candidate (the plan's
+    # hot spot: roads.py profile 2026-12-27, ~90% of _slip_lanes split about equally between building `others` and the
+    # crossing test). Instead, build the context's deduped feature list and its lon/lat boxes ONCE per distinct context
+    # (_context_layers returns the same layer objects for most candidates, so this is ~once per cell), then per
+    # candidate keep only the features whose box reaches the slip lane. The crossing box is the candidate's raw lon/lat
+    # bbox, exactly what _lines_cross rejects by, so dropping the rest changes nothing; the ramp box is widened by
+    # SLIP_RAMP_CLEAR_M (the metres _near_any clears by, back in lon/lat), so it only drops features _near_any skips.
+    _ctxcache = {}
     for j in cand:
         sp = out[j]
         mine = set(ends.get(j, ()))
@@ -5243,14 +5262,46 @@ def _slip_lanes(feats, out):
             continue
         joined = {_ctx_index(f)["ids"][k] for f, k in nb}
         a = ll[slice(*_feat_span(feats, j))]
-        others = [(f, k) for f, k in _ctx_feats(ctx, me) if _ctx_index(f)["ids"][k] not in joined]
-        if any(_lines_cross(a, np.asarray(f.lonlat, np.float64)[slice(*_feat_span(f, k))]) for f, k in others):
-            continue
         m = np.array([111320.0 * dmath.cos(math.radians(float(np.mean(a[:, 1])))), 110540.0])
+        ax0, ay0, ax1, ay1 = float(a[:, 0].min()), float(a[:, 1].min()), float(a[:, 0].max()), float(a[:, 1].max())
+        # ramp box: widen by SLIP_RAMP_CLEAR_M, converted metres->degrees OUTWARDS (smallest cos(lat) in the box, so
+        # highest lon/deg; +1e-9 deg guards the float equality) so _near_any never loses a feature it would clear
+        _cl = min(dmath.cos(math.radians(ay0)), dmath.cos(math.radians(ay1)))
+        dlo = SLIP_RAMP_CLEAR_M / (111320.0 * max(_cl, 1e-6)) + 1e-9
+        dla = SLIP_RAMP_CLEAR_M / 110540.0 + 1e-9
+        key = tuple(id(f) for f in ctx)
+        cc = _ctxcache.get(key)
+        if cc is None:                      # the context's features once: same (f, k) copies as _ctx_feats, same order
+            base = _ctx_feats(ctx, None)
+            bfids = [_ctx_index(f)["ids"][k] for f, k in base]
+            if base:
+                bbox = np.array([_feature_boxes(f)[k] for f, k in base], np.float64).reshape(-1, 4)
+                bramp = np.array([_ctx_index(f)["cls"][k].removesuffix("_link") in _RAMP_CLASSES
+                                  for f, k in base], bool)
+            else:
+                bbox, bramp = np.zeros((0, 4)), np.zeros(0, bool)
+            cc = _ctxcache[key] = (base, bfids, bbox, bramp)
+        base, bfids, bbox, bramp = cc
+        keep = _slip_keep(ax0, ay0, ax1, ay1, bbox)              # raw box -> the crossing test (as _lines_cross rejects)
+        keepw = _slip_keep(ax0, ay0, ax1, ay1, bbox, dlo, dla)   # widened box -> the ramp clearance test
+        crossed = False
+        for i in np.nonzero(keep)[0]:
+            if bfids[i] == me or bfids[i] in joined:
+                continue
+            f, k = base[i]
+            if _lines_cross(a, np.asarray(f.lonlat, np.float64)[slice(*_feat_span(f, k))]):
+                crossed = True
+                break
+        if crossed:
+            continue
         pts = (a - a[0]) * m
         pts = np.vstack([pts, 0.5 * (pts[:-1] + pts[1:])]) if len(pts) > 1 else pts
-        big = [(np.asarray(f.lonlat, np.float64)[slice(*_feat_span(f, k))] - a[0]) * m for f, k in others
-               if _ctx_index(f)["cls"][k].removesuffix("_link") in _RAMP_CLASSES]
+        big = []
+        for i in np.nonzero(keepw & bramp)[0]:
+            if bfids[i] == me or bfids[i] in joined:
+                continue
+            f, k = base[i]
+            big.append((np.asarray(f.lonlat, np.float64)[slice(*_feat_span(f, k))] - a[0]) * m)
         if _near_any(pts, big, SLIP_RAMP_CLEAR_M):
             continue
         if got is None:

@@ -922,7 +922,14 @@ def _warm_loop():
             with _planning() as ok:
                 if not ok:
                     return
+                if jobtrace.ON:     # (records only, B of 163: this ahead cell taken up / done by this block process;
+                    _k = job[1]     # a warmq push with no take means demand/inline made it first -- it sat unreached)
+                    jobtrace.emit("warmq", phase="take", cell="%d:%d:%d" % (_k.z, _k.x, _k.y))
                 job[0].warm(job[1])
+            if jobtrace.ON:
+                _k = job[1]
+                jobtrace.emit("warmq", phase="done", cell="%d:%d:%d" % (_k.z, _k.x, _k.y),
+                              s=round(time.perf_counter() - t0, 3))
             log.debug("road plans ahead: %s in %.2f s", job[1], time.perf_counter() - t0)
         except pools.Abandoned:
             log.debug("road plans ahead for %s: abandoned (a teleport left its place)", job[1])

@@ -806,6 +806,36 @@ ROAD_HUNG_EXTRA_S = 60.0
 WORKERS = 3                     # far-tile workers (--workers): while driving (FAR_DRIVE)
 FAR_DRIVE = 3
 FAR_MAX_DESKTOP = 10            # ... up to this many with the 3D map open / the loading boost (desktops, budget.py)
+# BNGE_FAR_HOLD (163): while a player waits for near work (a plan or block it needs now is in flight, or it is behind:
+# Server.near_waiting) on a server whose cores are scarce (FAR_HOLD_CORES or fewer the server really has:
+# Server.far_cores), hold the far-tile pool to FAR_HOLD_N jobs at once instead of its drive/boost limit -- the far
+# burst's 7 extra processes (ElasticPool, want=far_limit) never start, and far runs FAR_HOLD_N at a time through the
+# far_gate. Scheduling only: the far tiles built are the same bytes, only later. A far job already running finishes
+# (the gate holds new starts, not running ones); the far_gate never admits below one (DynGate max(1, ...)), so far
+# never stops and completes in a long drive (far tiles per minute stays well above zero: the A/B). The hold follows
+# whoever waits and lifts the moment no one does (then far is as today), so a PC with cores to spare, which does not
+# leave a player waiting, holds nothing. road tiles, signs, the nav graph and blocks are not behind far_gate, so none
+# of them is held. Off by default; its own switch, no plan or fact changes (route-only).
+FAR_HOLD = os.environ.get("BNGE_FAR_HOLD", "off").lower() not in ("off", "0", "false", "no")
+FAR_HOLD_N = max(1, int(os.environ.get("BNGE_FAR_HOLD_N", "") or 2))        # far tiles at once while the hold is on
+# hold only when the server's effective cores (Server.far_cores) are this many or fewer. Default 16: a drive's load
+# boost pins the server to sets of 6 (rough ground under the car), 10 or 12 (joining) cores on this 16-thread PC even
+# offline (earthd 163 A/B logs), and a real player without the game sits near 4; 16 fires across all of those while a
+# player waits, and a server with more than 16 effective cores has headroom (and near_waiting must also be true).
+FAR_HOLD_CORES = int(os.environ.get("BNGE_FAR_HOLD_CORES", "") or 16)
+
+
+def held_far_limit(base_limit, waits, cores, on=None, hold_n=None, hold_cores=None):
+    """The far-tile concurrency the far_gate should allow now: base_limit (far_limit's drive/boost value, as today),
+    or FAR_HOLD_N while the switch is on, a player waits (waits) and the server's cores are scarce (cores <=
+    FAR_HOLD_CORES). Never zero and never above base_limit (the hold only ever lowers; the gate's own max(1, ...)
+    keeps at least one far job running regardless). Pure, for the unit tests (no Server)."""
+    on = FAR_HOLD if on is None else on
+    hold_n = FAR_HOLD_N if hold_n is None else hold_n
+    hold_cores = FAR_HOLD_CORES if hold_cores is None else hold_cores
+    if on and waits and cores <= hold_cores:
+        return max(1, min(hold_n, base_limit))
+    return base_limit
 # The lean memory tiers (budget.tier: an 8 GB machine, a 4-6 GB one): their pools by LEAN_PROCS (main_async), the far
 # buildings in the road-tile process, the process counts machine_profile sets. BNGE_LEAN_POOLS=off: the small
 # profile's pools (a process per block lane, the far tiles' and the far buildings' own) with the lean caches and counts
@@ -877,6 +907,11 @@ FIRST_HELPERS = 2           # processes besides the first block's cells' own tha
                             # will ask for (blockworker.stages_first), of those still idle, one always left for others
 FIRST_FANOUT_CPUS = 8       # threads the server's processes may run on (server_threads) for plan_first to hand cells out
 WARM_SPLIT = os.environ.get("BNE_WARM_SPLIT", "on") != "off"     # (Server.warm_roads; off: both lanes plan ahead)
+AHEAD_JOBS = os.environ.get("BNGE_AHEAD_JOBS", "off") == "on"    # B of 163 (default off until a logged run supports it):
+# the ahead (warm) cells go to the plan lane as their own low-priority jobs, nearest first and capped (AheadPlanner),
+# instead of a block process's inline warm loop. The measured late cells (14:4711:6370: demanded at +38.5 s, planned
+# inline only at +73.9 s) waited for that loop; submit_low keeps a demand job from ever waiting behind them for a slot.
+AHEAD_JOBS_CAP = 3          # ahead cells kept in flight at once (nearest first); the rest wait and fill in as these finish
 PLAN_ELSEWHERE_S = 120.0    # s a cell's plans are waited for from there before they are made here after all
 # s before a provisional block's graded one is built again after its worker process died (Connection.graded_block: that
 # many tries more); the second past pools.RESPAWN_S, within which a broken pool is not made again
@@ -924,6 +959,8 @@ WARM_STEPS_S = (0.0, 10.0, 20.0, 30.0)   # s ahead on the player's straight path
 WARM_STEPS_MIN_M = (0.0, 400.0, 800.0, 1200.0)
 WARM_AROUND = 2000.0        # m: and every cell this close to the player (any heading), nearest first, behind later
 WARM_BEHIND_K = 2.0         # a cell behind the car counts this many times as far (warm_roads)
+ETA_MIN_SPEED = 8.0         # m/s: a standing or slow player's assumed speed for a job's ETA (eta_seconds / Server.job_eta;
+                            # no infinity, no divide by zero: the queue B of 163 orders by when the car reaches a cell)
 PREFETCH_START = 200.0      # m (Chebyshev) from the block centre before prefetching
 # A fast player (FAST_BASE_V) gets the chain of its next PREFETCH_CHAIN blocks prefetched, PREFETCH_PARALLEL at once: at
 # 500 mph the next block was asked for ~1.3 s before it was needed and took 0.5-3 s, so the game held its car for its
@@ -1294,6 +1331,28 @@ def warm_cell_key(frame, key, x, y, vx, vy):
     return d
 
 
+def eta_seconds(cla, clo, players):
+    """Seconds until the nearest of players reaches (cla, clo), or None if there is none. players: an iterable of
+    (frame, (fx, fy), (vx, vy)) in each player's own anchor frame. The time is along the heading at the player's
+    speed; a standing or slow player (at most ETA_MIN_SPEED) is given ETA_MIN_SPEED (never infinity, never a divide by
+    zero); a cell behind the car is the straight distance at that floor, so it orders after what lies ahead. The
+    smallest over the players (two at two places are each served). Read when a slot frees, never frozen: the car turns."""
+    best = None
+    for frame, (fx, fy), (vx, vy) in players:
+        try:
+            cx, cy, _ = frame.geodetic_to_enu(cla, clo, 0.0)
+        except Exception:
+            continue
+        dx, dy = float(cx) - float(fx), float(cy) - float(fy)
+        d = math.hypot(dx, dy)
+        v = math.hypot(vx, vy)
+        along = dx * vx + dy * vy
+        eta = along / (v * v) if (v > ETA_MIN_SPEED and along >= 0.0) else d / ETA_MIN_SPEED
+        if best is None or eta < best:
+            best = eta
+    return best
+
+
 def warm_first(keys, n_own, first):
     """keys (warm_roads' cells in order) with those of first (the bridge-ahead lane's cells, (z, x, y)) that are listed
     after the car's own n_own cells moved up to just after them, in first's order; the same cells, nothing added."""
@@ -1307,6 +1366,72 @@ def warm_first(keys, n_own, first):
     if not up:
         return keys
     return keys[:n_own] + up + [k for k in rest if k not in up]
+
+
+def _ahead_planned(g, c):
+    """(AheadPlanner.planned) cell c = (z, x, y) already planned here, or read in, or being made by another process
+    (its claim held): left out of the ahead jobs. A cell that becomes busy only after this still single-flights,
+    because plan_cell claims when it starts and skips a cell already planned."""
+    import mapcells as _mc
+    k = _mc.CellKey(int(c[0]), int(c[1]), int(c[2]))
+    try:
+        if g.planned(k):
+            return True
+        sh = getattr(g, "shared", None)
+        return bool(sh is not None and (sh.has(k) or sh.busy(k)))
+    except Exception:
+        return False
+
+
+class AheadPlanner:
+    """B of 163 (BNGE_AHEAD_JOBS, Server.warm_roads): the ahead (warm) cells of one player planned as their own
+    low-priority jobs in the plan lane, nearest first and capped, so a cell's plan can start before the car reaches
+    it instead of waiting in a busy block process's inline warm loop. submit (SlotPool.submit_low) hands a job to a
+    worker only when a slot is free of the demand jobs, so a demand job is never held behind these for a slot; the
+    claim is taken when a job starts (plan_cell -> _cell_plans), so a cell already planned or being planned is left
+    out and a job cancelled before it starts (its cell left the warm list) never claimed, leaving no lock (#174).
+
+    No server is needed to test it: submit(cell) -> future (or None to skip) and planned(cell) -> bool are given."""
+
+    def __init__(self, submit, cap, planned=None):
+        self._submit = submit               # (z, x, y) -> future, or None when not submitted
+        self._cap = max(1, int(cap))
+        self._planned = planned or (lambda c: False)    # cell already planned or claimed -> leave it out
+        self._inflight = {}                 # (z, x, y) -> future
+
+    def update(self, ordered):
+        """ordered: this player's warm cells as (z, x, y), nearest first. Drop (cancel) the jobs whose cell has left
+        the warm list, reap the finished, then fill the free capacity with the nearest cells not already in flight or
+        planned. Called once per pose; nearest first each time, so the cap slots follow the car."""
+        want = list(ordered)
+        wset = set(want)
+        for c, f in list(self._inflight.items()):
+            if c not in wset:               # left the warm list: a job not yet started cancels (never claimed, #174)
+                self._cancel(f)
+                self._inflight.pop(c, None)
+            elif f.done():                  # finished, failed or cancelled: reap so the slot can refill
+                self._inflight.pop(c, None)
+        for c in want:
+            if len(self._inflight) >= self._cap:
+                break
+            if c in self._inflight or self._planned(c):
+                continue
+            f = self._submit(c)
+            if f is not None:
+                self._inflight[c] = f
+
+    def drop_all(self):
+        """Cancel every ahead job (the player left, or the switch is going off): started ones finish, the rest cancel."""
+        for f in list(self._inflight.values()):
+            self._cancel(f)
+        self._inflight.clear()
+
+    @staticmethod
+    def _cancel(f):
+        try:
+            f.cancel()
+        except Exception:
+            pass
 
 
 def ahead_points(x, y, vx, vy, tree=None):
@@ -1793,6 +1918,14 @@ class Server:
         # hundreds of them queued ahead of the road tiles under the car, which drove on bare ground for minutes
         # (Sinaia 2026-10-15); falls back to the road pool
         self.far_bld_pool = far_bld_pool or road_pool
+        # (BNGE_JOBTRACE, and the ETA-order switch of 163 A: the pools read a job's ETA and centre through this. job_eta is
+        # only ever called once anchors and connections hold a player, long after here.)
+        for _p in {id(p): p for p in ([bp[0] for bp in self.block_pools]
+                                      + [self.road_pool, self.far_pool, self.far_bld_pool])
+                   if p is not None}.values():
+            if hasattr(_p, "eta_hook"):
+                _p.eta_hook = self.job_eta
+        self._ahead = {}            # (BNGE_AHEAD_JOBS, B of 163: aid -> AheadPlanner, the player's ahead-cell jobs)
         self.warm_cv = threading.Condition()
         self.warm_thread = None
         self.tile_workers = tile_workers
@@ -5198,11 +5331,31 @@ class Server:
         # road tiles waited for 4 of them, the prefetch lane's process beside it planning none; York PA, 2026-11-12)
         bp = self.block_pools
         split = WARM_SPLIT and len(bp) > LANE_PREFETCH and bp[LANE_PREFETCH][0] is not bp[LANE_REQUEST][0]
-        for lane, (_, q) in {id(q_): (n_, (p_, q_)) for n_, (p_, q_) in enumerate(self.block_pools)}.values():
-            try:
-                q.put_nowait((anchor.id, anchor.lat, anchor.lon, keys, split and lane == LANE_REQUEST))
-            except Exception as e:      # a full / closed queue only costs the lookahead
-                log.debug("road plans ahead: %s", e)
+        if jobtrace.ON:         # (records only, B of 163: when each ahead cell first enters the warm list and its rank,
+            seen = self.__dict__.setdefault("_warmq_seen", set())   # so a logged run shows how long a cell sat before a
+            for _i, _k in enumerate(keys):      # block process planned it, blockworker._warm_loop's warmq take/done)
+                _ck = "%d:%d:%d" % (_k.z, _k.x, _k.y)
+                if _ck not in seen:
+                    seen.add(_ck)
+                    jobtrace.emit("warmq", phase="push", cell=_ck, rank=_i, n=len(keys))
+        if AHEAD_JOBS and self.block_pools:     # B of 163: ahead cells as plan-lane jobs, not a block warm queue
+            lane = LANE_PREFETCH if split else LANE_REQUEST
+            pool = self.block_pools[lane][0]
+            ap = self._ahead.get(anchor.id)
+            if ap is None:
+                aid, alat, alon = anchor.id, anchor.lat, anchor.lon
+                ap = AheadPlanner(
+                    cap=AHEAD_JOBS_CAP,
+                    submit=lambda c, p=pool, i=aid, la=alat, lo=alon: p.submit_low(blockworker.plan_cell, i, la, lo, c),
+                    planned=lambda c, gr=g: _ahead_planned(gr, c))
+                self._ahead[anchor.id] = ap
+            ap.update([(k.z, k.x, k.y) for k in keys])
+        else:
+            for lane, (_, q) in {id(q_): (n_, (p_, q_)) for n_, (p_, q_) in enumerate(self.block_pools)}.values():
+                try:
+                    q.put_nowait((anchor.id, anchor.lat, anchor.lon, keys, split and lane == LANE_REQUEST))
+                except Exception as e:      # a full / closed queue only costs the lookahead
+                    log.debug("road plans ahead: %s", e)
         if self.road_pool is not None:      # road tiles plan in their processes: this one needs none ahead
             return
         with self.warm_cv:
@@ -5211,6 +5364,44 @@ class Server:
                 self.warm_thread = threading.Thread(target=self._warm_loop, name="roads-ahead", daemon=True)
                 self.warm_thread.start()
             self.warm_cv.notify()
+
+    def _job_centre(self, fn, args):
+        """(lat, lon) of a job's cell or block from its arguments, by kind, else None. For a plan it is the cell's
+        centre; for a terrain patch the middle of its box (the anchor's ENU); for anything else the anchor origin
+        (coarse: refined per kind when a kind needs it). Read only (job_eta), never changes a plan."""
+        try:
+            kind = jobtrace.kind_of(fn)
+            if kind in ("plan_cell", "plan_first"):
+                la, lo = args[3].center()
+                return (float(la), float(lo))
+            anchor = self.anchors.get(args[0])
+            if anchor is None:
+                return None
+            if kind == "terrain_patch":         # (aid, lat, lon, zoom, box, path): box in the anchor's ENU
+                x0, y0, x1, y1 = args[4]
+                la, lo, _ = anchor.frame.enu_to_geodetic((x0 + x1) / 2.0, (y0 + y1) / 2.0, 0.0)
+                return (float(la), float(lo))
+            return (float(args[1]), float(args[2]))     # the anchor origin
+        except Exception:
+            return None
+
+    def job_eta(self, fn, args):
+        """(seconds until the nearest player reaches this job's cell/block, (lat, lon) of it), or None. jobtrace's
+        queue record reads it (BNGE_JOBTRACE), and the waiting queue's order will (the ETA-order switch of 163 A).
+        Recomputed at each look, never frozen: the car turns. A standing player: eta_seconds' floor, not infinity."""
+        try:
+            c = self._job_centre(fn, args)
+            if c is None:
+                return None
+            players = []
+            for conn in list(self.connections):
+                aid = getattr(conn, "active", None)
+                anchor = self.anchors.get(aid) if aid is not None else None
+                if anchor is not None:
+                    players.append((anchor.frame, conn.focus, conn.vel))
+            return (eta_seconds(c[0], c[1], players), c)
+        except Exception:
+            return None
 
     def decisions_prefetch(self, lat, lon):
         """The shared decision archives' blocks round a new place (decisions.py: road plans and cell facts built and
@@ -8303,13 +8494,49 @@ class Server:
         (Connection.catch_up: the player drives and the ground or the roads near the car are behind): with it on, the
         far tiles took every far process, a burst of 6 more started at once (pools.ElasticPool) and kept for the
         drive, at ~0.65 GB each; far tiles took 546 CPU-s of a 200 km/h, 20 km drive to the road tiles' 202 and the
-        blocks' 182, and the burst 5.4 GB of a 10.6 GB peak at a 12 GB Max RAM (tools/routeprobe.py, I-81 2026-12-20)."""
+        blocks' 182, and the burst 5.4 GB of a 10.6 GB peak at a 12 GB Max RAM (tools/routeprobe.py, I-81 2026-12-20).
+
+        BNGE_FAR_HOLD lowers this to FAR_HOLD_N while a player waits for near work on a server short of cores
+        (held_far_limit): the far burst never starts and far runs FAR_HOLD_N at a time, so the near plans and blocks
+        the player is parked on get the cores. Scheduling only; off by default (then this is exactly as before)."""
         if any(getattr(c, "map_view", False) or getattr(c, "map_open", False) for c in self.connections):
-            return self.far_max
-        if getattr(self, "boost_on", False) and (CATCHUP_FAR or not any(getattr(c, "catchup", False)
-                                                                        for c in list(self.connections))):
-            return self.far_max
-        return self.far_drive
+            base = self.far_max
+        elif getattr(self, "boost_on", False) and (CATCHUP_FAR or not any(getattr(c, "catchup", False)
+                                                                          for c in list(self.connections))):
+            base = self.far_max
+        else:
+            base = self.far_drive
+        if not FAR_HOLD:
+            return base
+        return held_far_limit(base, self.near_waiting(), self.far_cores())
+
+    def far_cores(self):
+        """The CPU threads the server really has for its work now: the set it is pinned to while a player waits or the
+        boost is on (cpupin: wait_cpus, then lent_cpus, then server_cpus; these track the pin on Windows too, where
+        server_threads cannot), else the machine's threads (unpinned, e.g. offline). The far hold's core test reads
+        this, so a boost that widens the set (more cores while loading in the game) can lift the hold, and a big PC is
+        never held for nothing."""
+        for s in (getattr(self, "wait_cpus", None), getattr(self, "lent_cpus", None), getattr(self, "server_cpus", None)):
+            if s:
+                return len(s)
+        return server_threads()
+
+    def near_waiting(self):
+        """A player is behind (player_waits), or a block the player needs NOW is in flight in the request lane: the
+        signal the far hold follows (something the server already knows). Only LANE_REQUEST is read -- the prefetch
+        lane (warm/ahead blocks a player is not waiting on) is left out, so a steady drive's prefetch does not hold
+        far. Its low-priority jobs are subtracted too (demand = inflight - running low), so when the request and
+        prefetch lanes share one block pool, 2b's ahead jobs (submit_low) do not make C hold on its own ahead work.
+        The road pool is left out on purpose: it also runs the far buildings and the nav graph, not a clean near
+        signal."""
+        if self.player_waits():
+            return True
+        bp = self.block_pools
+        if bp and len(bp) > LANE_REQUEST and bp[LANE_REQUEST] and bp[LANE_REQUEST][0] is not None:
+            p = bp[LANE_REQUEST][0]
+            if (getattr(p, "inflight", 0) or 0) - (getattr(p, "_low_active", 0) or 0) > 0:
+                return True
+        return False
 
     def coarse_imagery(self):
         """The coarse cover's photos (FIRST_RAMP_CHAIN alone: one host, the whole world, raw), or None (not in this
