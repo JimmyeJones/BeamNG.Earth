@@ -12,6 +12,7 @@ import concurrent.futures
 import itertools
 import os
 import sys
+import tempfile
 import unittest
 from collections import deque
 from types import SimpleNamespace as NS
@@ -381,6 +382,92 @@ class BaseRefreshBackoff(unittest.TestCase):
                 mock.patch.object(earthd.Connection, "_base_backoff_probe", lambda *a: None):
             self.run_for(0.3)
         self.assertEqual((self.args, self.sent, self.s.hm[KEY]["base"], self.s.base_pending[KEY]), got)
+
+
+class SamePhotoNotSent(BaseRefreshBackoff):
+    """Bug 205 (2026-12-28): a photo made again with the bytes the game shows is never sent, two versions never take
+    turns without end, a final photo always goes out. (With the waits' own tests: each photo here a new one.)"""
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        s, self.removed, self.pictures = self.s, [], None      # (pictures: each render's bytes; None: a new one each)
+        s.out_dir, s.base_shown = tmp.name, {KEY: "hm_base_r0.jpg", KEY2: "hm2_base_r0.jpg"}
+        s.note_base = s.base_shown.__setitem__
+        s._base_paths = lambda name: [name]
+        s.remove_off_loop = self.removed.extend
+        made = s._base_elsewhere
+
+        def elsewhere(*a, **k):
+            name = made(*a, **k)
+            i = len(self.renders) - 1
+            if name is not None:
+                self.write(name, f"new {i}" if self.pictures is None else self.pictures[i % len(self.pictures)])
+            return name
+        s._base_elsewhere = elsewhere
+        self.write("hm_base_r0.jpg", "A")
+
+    def write(self, name, what):
+        with open(os.path.join(self.s.out_dir, name), "w") as f:
+            f.write(what)
+
+    def test_unchanged_never_sent(self):
+        self.pictures = ["A"]
+        self.run_for(200, dt=1.0)
+        self.assertGreater(len(self.renders), 4)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.s.hm[KEY]["base"], "hm_base_r0.jpg", "the one shown stays the block's")
+        self.assertNotIn("old_bases", self.s.hm[KEY])
+        self.assertEqual(self.removed, [n for _, _, n, _ in self.renders], "the copies' files go")
+
+    def test_two_versions_end(self):
+        self.pictures = ["B", "A"]
+        self.run_for(1200, dt=1.0)
+        self.assertGreater(len(self.renders), 15)
+        self.assertLessEqual(len(self.sent), 2 * earthd.BASE_SAME_SHOWN)
+        self.assertEqual(self.sent[-1]["base"], "v/" + self.s.hm[KEY]["base"])
+
+    def test_final_photo_goes_out(self):
+        """Shown twice before or not: the block's last photo is the one it keeps."""
+        self.pictures = ["B", "A"]
+        self.pending[KEY] = [frozenset({GEN})] * 14 + [frozenset()]
+        self.run_for(1200, dt=1.0)
+        self.assertEqual(len(self.renders), 15)
+        self.assertNotIn(KEY, self.s.base_stale)
+        with open(os.path.join(self.s.out_dir, self.s.hm[KEY]["base"])) as f:
+            self.assertEqual(f.read(), "B")
+        self.assertEqual(self.sent[-1]["base"], "v/" + self.s.hm[KEY]["base"])
+
+    def test_news_shows_an_old_version_again(self):
+        """Snow that came and went: the photo of before is news, not a turn."""
+        self.pictures = ["B", "A"]
+        self.run_for(1200, dt=1.0)
+        self.pictures = ["C"]
+        for picture in ("C", "A", "B"):
+            n = len(self.sent)
+            self.pictures = [picture]
+            self.s.snow_gen += 1
+            self.run_for(1.5)
+            self.assertEqual(len(self.sent), n + 1, picture)
+
+    def test_data_that_brings_nothing_keeps_the_wait(self):
+        """A tree cell built short is not ready and ready again every minute: the photo as it was each time, its wait
+        goes on doubling (before: back to 5 s each time)."""
+        self.pictures = ["A"]
+        self.run_for(36.0, dt=1.0)              # 0, 5, 15, 35: the next wait 40 s
+        self.ready = False
+        self.run_for(3.0, dt=0.5)
+        self.ready = True
+        self.run_for(50.0, dt=1.0)
+        t = self.times()
+        self.assertEqual(len(t), 5, t)          # (once for the news, then 60 s)
+
+    def test_shown_photo_unknown_is_sent(self):
+        """The game has another photo than the block's entry names: sent, the same bytes or not."""
+        self.pictures = ["A"]
+        self.s.base_shown[KEY] = "other.jpg"
+        self.pose()
+        self.assertEqual(len(self.sent), 1)
 
 
 class BaseStaleOrder(unittest.TestCase):

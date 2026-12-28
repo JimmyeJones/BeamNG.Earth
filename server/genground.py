@@ -431,7 +431,18 @@ def tree_floor(frame, x0, y0, size, px, veg, missing):
     cells, waiting = [], False
     for k in keys:
         if not veg.ready(k):
-            if not gave_up(k, TREES_LAYER):
+            last = getattr(veg, "last", None)
+            was = last(k) if last is not None else None
+            if was is not None:
+                # (built short of an input and due again: its trees as they were until the new ones are in, given up
+                # or not. Without them every retry drew the wood bare, then with its trees again: two photos in turn
+                # for good, each a hitch, 2026-12-28)
+                revisit.fault(here=True)
+                if not gave_up(k, TREES_LAYER):
+                    _ask_trees(veg, k)
+                    missing.append((k, TREES_LAYER))
+                cells.append(was)
+            elif not gave_up(k, TREES_LAYER):
                 _ask_trees(veg, k)      # (every cell it waits for asked at once)
                 missing.append((k, TREES_LAYER))
                 waiting = True

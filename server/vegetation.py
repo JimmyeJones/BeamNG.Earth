@@ -167,6 +167,7 @@ EDGE_CELL_M = 3.0
 EDGE_P = 0.4
 MEM_CELLS = 16
 SHORT_RETRY_S = 60.0         # a cell built short of an input (Vegetation._short) is built again after this
+WAS_CELLS = 8               # short cells kept past their time in memory (Vegetation.last)
 BUILD_SOON_MAX = 64          # cells build_soon keeps queued (the generated ground's blocks outside the warm-up)
 WARM_M = 1200.0              # cells within this of the player are built ahead (warm_around)
 WC = {"tree": 10, "shrub": 20, "grass": 30, "crop": 40, "built": 50, "bare": 60, "snow": 70,
@@ -440,6 +441,7 @@ class Vegetation:
         self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
         self._short_at = {}             # the _mem keys built short (_short): time.monotonic() when built
+        self._was = OrderedDict()       # the short cells dropped from _mem, until built again (last), WAS_CELLS of them
         self._lock = threading.Lock()
         self._cell_locks = {}
         self._tl = threading.local()    # per build thread: .short (a read the build made failed: _load keeps no cell)
@@ -472,13 +474,32 @@ class Vegetation:
             with self._lock:
                 self._mem[mk] = items
                 self._mem.move_to_end(mk)
+                self._was.pop(mk, None)
                 if short:
                     self._short_at[mk] = time.monotonic()
                 else:
                     self._short_at.pop(mk, None)
                 while len(self._mem) > MEM_CELLS:
-                    self._short_at.pop(self._mem.popitem(last=False)[0], None)
+                    gone, was = self._mem.popitem(last=False)
+                    if self._short_at.pop(gone, None) is not None:
+                        self._was_keep(gone, was)
             return items
+
+    def _was_keep(self, mk, items):
+        """(self._lock held) A short cell leaving memory: no file has it, so it is kept for last()."""
+        self._was[mk] = items
+        self._was.move_to_end(mk)
+        while len(self._was) > WAS_CELLS:
+            self._was.popitem(last=False)
+
+    def last(self, key):
+        """The Items cell key was last built with, for a cell built short that is due to be built again (ready() False
+        meanwhile), or None. Never builds. The block's photo is drawn with them: drawn without its trees it went back
+        and forth between two pictures at every retry (2026-12-28, bug 205)."""
+        mk = (self._folder(), int(key[1]), int(key[2]))
+        with self._lock:
+            got = self._mem.get(mk)
+            return got if got is not None else self._was.get(mk)
 
     def _mem_hit(self, mk):
         """(self._lock held) The cell kept in memory under mk, or None. A short one faults the taker's build (it is not
@@ -488,6 +509,7 @@ class Vegetation:
         at = self._short_at.get(mk)
         if at is not None:
             if time.monotonic() - at > SHORT_RETRY_S:
+                self._was_keep(mk, self._mem[mk])
                 del self._mem[mk]
                 del self._short_at[mk]
                 return None
