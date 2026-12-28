@@ -36,14 +36,18 @@ edge.inRadius=1.66;edge.outRadius=1.66
 close(G.recoveryOffset(nodes,p,1.1,false),.56,'narrow-road recovery keeps the full body within the road')
 edge.inRadius=.9;edge.outRadius=.9
 T.check(G.recoveryOffset(nodes,p,1.1,false)==nil,'recovery refuses a road narrower than the vehicle body')
--- A recovery onto a solid road surface under the sea (a harbour tunnel's deck) is not refused as water; bare ground
--- under the sea (no road found by the ray, the harbour floor) still is (bug 364, 2026-12-28).
+-- A recovery is set down under the sea only onto a tunnel's deck: the ray found a surface (onStatic), the point is in a
+-- tunnel we know (inTunnel), and that surface is at the graph edge's height (atEdge). castRayStatic finds the terrain
+-- too, so a surface alone is not a road: the open harbour floor (a surface, but not in a tunnel) and a tunnel whose deck
+-- tile has not come (in the tunnel, but the surface is the ground well below the edge) are both refused (bug 364).
 local savedWet = G.wetAt
 G.wetAt = function() return true end        -- the point is under the sea
-T.check(G.recoverWet(true, 0, 0, -30) == false, 'a road/tunnel surface under the sea is dry: recovery allowed')
-T.check(G.recoverWet(false, 0, 0, -30) == true, 'no road found under the sea (the harbour floor): still refused')
+T.check(G.recoverWet(true, true, true, 0, 0, -30) == false, 'a tunnel deck (in a tunnel, surface at edge height): recovery allowed')
+T.check(G.recoverWet(true, false, true, 0, 0, -30) == true, 'the open harbour floor (a surface, but not in a tunnel): refused')
+T.check(G.recoverWet(true, true, false, 0, 0, -30) == true, 'a tunnel whose deck tile is missing (surface well below the edge): refused')
+T.check(G.recoverWet(false, false, false, 0, 0, -30) == true, 'no surface found under the sea (bare submerged ground): refused')
 G.wetAt = function() return false end       -- the point is dry
-T.check(G.recoverWet(false, 0, 0, 5) == false, 'dry ground with no road: not refused')
-T.check(G.recoverWet(true, 0, 0, 5) == false, 'dry ground on a road: not refused')
+T.check(G.recoverWet(true, false, false, 0, 0, 5) == false, 'dry ground is never refused as water')
+T.check(G.recoverWet(false, false, false, 0, 0, 5) == false, 'dry ground with no surface found: not refused')
 G.wetAt = savedWet
 T.done('test_gps_recovery_lane')

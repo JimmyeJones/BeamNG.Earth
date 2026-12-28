@@ -1888,6 +1888,8 @@ end
 
 M.RECOVER_RAY_UP_M = 3.5    -- m over the chosen edge's graph height the recovery's ground ray starts (under a bridge's
                             -- clearance; the graph's height is within ~1.5 m of the drawn road, decks included)
+M.DECK_RAY_TOL_M = 1.5      -- m: a submerged ray surface this near the graph edge's height is a tunnel deck (at road
+                            -- level), not the harbour floor well below it (bug 364)
 
 -- Pure: the edge a recovery puts the car on near (x, y), the route's point ahead (heading hx2, hy2), the car's route
 -- position (rx, ry, heading hx, hy) at height pz, ahead m along the route: of the edges within ON_GRAPH_M drivable that
@@ -1999,12 +2001,15 @@ function M.wetAt(x, y, groundZ)
   return surface ~= nil and groundZ ~= nil and surface - groundZ > M.WET_M
 end
 
--- Pure: should a recovery at (x, y) be refused as open water? Not when the ray found a solid surface to set the car on
--- (onStatic): a harbour tunnel's deck is below the sea yet dry to drive on, so wetAt alone -- which sees every point
--- under the sea as wet, tunnels included -- wrongly refused it. Refuse only bare ground under the sea: no road found by
--- the ray, so the car would be left on submerged ground (the harbour floor), which must still be refused.
-function M.recoverWet(onStatic, x, y, groundZ)
-  return not onStatic and M.wetAt(x, y, groundZ)
+-- Pure: should a recovery at (x, y) be refused as open water? The recovery's ground ray (castRayStatic) finds the terrain
+-- too, not only roads, so a surface under the sea is not itself a road -- on the open harbour floor the ray finds the
+-- floor. A harbour tunnel's deck is below the sea yet dry to drive on, so the car may be set down under the sea only onto
+-- such a deck: when the ray found a surface (onStatic), the point is inside a tunnel we know (inTunnel, api.inTunnel),
+-- AND that surface sits at the graph edge's height (atEdge, within DECK_RAY_TOL_M -- the deck is at road level, the
+-- harbour floor well below). Any other point under the sea -- open water, or a tunnel whose deck tile has not come, so
+-- the ray finds the ground under or over it -- is refused, as wetAt alone did.
+function M.recoverWet(onStatic, inTunnel, atEdge, x, y, groundZ)
+  return M.wetAt(x, y, groundZ) and not (onStatic and inTunnel and atEdge)
 end
 
 -- The car put back on the road AUTO_RECOVER_M ahead along route e (from segment i, fraction t): on the graph edge nearest
@@ -2046,9 +2051,18 @@ recoverAhead = function(e, nodes, i, t)
   local pos = vec3(bp.x + bp.dy / hl * offset, bp.y - bp.dx / hl * offset, z + 2)
   local ray = rawget(_G, 'castRayStatic')
   local hit = ray and ray(vec3(pos.x, pos.y, z + M.RECOVER_RAY_UP_M), vec3(0, 0, -1), M.RECOVER_RAY_UP_M + 8)
-  local onStatic = hit and hit < M.RECOVER_RAY_UP_M + 8     -- a solid road surface to sit on (a harbour tunnel deck too)
-  if onStatic then pos.z = z + M.RECOVER_RAY_UP_M - hit + math.abs(half.z) + 0.3 end
-  if M.recoverWet(onStatic, pos.x, pos.y, z) then
+  local onStatic = hit and hit < M.RECOVER_RAY_UP_M + 8     -- the ray found a surface (the terrain too, not only roads)
+  local surface = onStatic and (z + M.RECOVER_RAY_UP_M - hit) or nil
+  if onStatic then pos.z = surface + math.abs(half.z) + 0.3 end
+  -- under the sea the car may be set down only onto a tunnel's deck: a surface was found, the point is in a tunnel we
+  -- know, and that surface is at the graph edge's height (the deck's), not the harbour floor well below it (bug 364)
+  local inTunnel = false
+  if onStatic then
+    local okApi, api = pcall(require, 'beamngEarth/api')
+    inTunnel = okApi and type(api.inTunnel) == 'function' and api.inTunnel(pos.x, pos.y, surface + 1) == true
+  end
+  local atEdge = onStatic and math.abs(surface - z) <= M.DECK_RAY_TOL_M
+  if M.recoverWet(onStatic, inTunnel, atEdge, pos.x, pos.y, z) then
     log('W', 'beamngEarth', string.format('autodrive: no recovery into the water at (%.0f, %.0f)', pos.x, pos.y))
     return false
   end
