@@ -78,6 +78,17 @@ class StreetTest(unittest.TestCase):
             for b in rows[i + 1:]:
                 self.assertGreater(abs(a[3] - b[3]) * 111320 * np.cos(np.radians(39.28)), sp - 1)
 
+    def test_a_street_in_other_letters_carries_its_latin_name(self):
+        # (bug 300: the overlay's font has no Arabic)
+        f = types.SimpleNamespace(
+            ids=np.array(["a", "b"]), part_off=np.array([0, 1, 2]), ring_off=np.array([0, 1, 2]),
+            lonlat=np.array([[55.26, 25.198], [55.28, 25.198], [55.26, 25.2], [55.28, 25.2]], np.float64),
+            coord_off=np.array([0, 2, 4]), attrs={"name": np.array(["شارع المستقبل", "Straße"]),
+                                                  "class": np.array(["residential", "residential"])})
+        rows = maplabels.street_labels([f], 25.199, 55.27, 16.0, 3000.0, {"شارع المستقبل": "Al Mustaqbal Street"})
+        self.assertEqual({tuple(r[9:]) for r in rows if r[1] == "شارع المستقبل"}, {("AL MUSTAQBAL ST",)})
+        self.assertEqual({len(r) for r in rows if r[1] != "شارع المستقبل"}, {9})
+
 
 class HoodTest(unittest.TestCase):
     def test_districts_without_residents_associations(self):

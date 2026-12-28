@@ -189,6 +189,7 @@ import imagery as imagerymod  # noqa: E402
 import matslots as matslotsmod  # noqa: E402
 import maptiles as maptilesmod  # noqa: E402
 import geocode as geocodemod  # noqa: E402
+import roadnames as roadnamesmod  # noqa: E402
 import stationindex as stationindexmod  # noqa: E402
 import routing as routingmod  # noqa: E402
 import updates as updatesmod  # noqa: E402
@@ -3089,6 +3090,15 @@ class Server:
                     md.cache_dir if md is not None else self.cache_dir, self.net,
                     reader=md.overture if md is not None else None)
             return pn
+
+    def road_names(self):
+        """The Latin names of roads named in other letters (roadnames.RoadNames), made at its first use."""
+        with self._place_names_lock:
+            rn = getattr(self, "_road_names", None)
+            if rn is None:
+                md = getattr(self, "mapdata", None)
+                rn = self._road_names = roadnamesmod.RoadNames(md.pmtiles if md is not None else None)
+            return rn
 
     def build_turbines_geo(self, gx, gy):
         """Mapped wind turbines through the existing geotile tracker, without building distant roads.
@@ -11388,9 +11398,17 @@ class Connection:
         if self.s.surface is not None:
             def street():
                 layers, _ = self.s.surface.roads(lat, lon)
-                return geocodemod.nearest_street(layers, lat, lon, routes=self.s.surface.road_routes(lat, lon))
+                return geocodemod.nearest_street(layers, lat, lon, routes=self.s.surface.road_routes(lat, lon),
+                                                 with_number=True)
             try:
-                out["street"] = await loop.run_in_executor(self.s.ui_pool, street)
+                out["street"], number = await loop.run_in_executor(self.s.ui_pool, street)
+                if not roadnamesmod.is_latin(out["street"]):    # (the mod's font may not have its letters)
+                    known, latin = await loop.run_in_executor(self.s.ui_pool, self._street_latin, out["street"], lat, lon,
+                                                              False)
+                    if latin or number:             # (no Latin name: the road's number)
+                        out["streetLatin"] = latin or number
+                    if not known:
+                        self.spawn(self._where_latin_later(out["id"], out["street"], lat, lon))
             except Exception as e:      # a cell being written, an odd feature: no street this time
                 log.debug("where: street: %s: %s", type(e).__name__, e)
         if msg.get("online"):
@@ -11404,6 +11422,54 @@ class Connection:
             except Exception as e:      # a damaged cell file, odd data: the bar shows the street alone
                 log.debug("where: place: %s: %s", type(e).__name__, e)
         self.send(out)
+
+    def _street_latin(self, name, lat, lon, fetch):
+        """(whether the cell's tile was at hand, the road name's Latin form or None) at (lat, lon) (roadnames.py)."""
+        known = True
+        for key in mapcells.cells_for_points([lat], [lon]):
+            names = self.s.road_names().cell(key, fetch)
+            if names is None:
+                known = False
+            elif name in names:
+                return True, names[name]
+        return known, None
+
+    async def _where_latin_later(self, rid, name, lat, lon):
+        """where()'s Latin street name when the cell's tile is not on disk: read as a background job, sent in a second
+        where_result of the same request (the mod drops it when a newer street came)."""
+        loop = asyncio.get_running_loop()
+        for _ in range(WHERE_PLACE_TRIES):
+            try:
+                _known, latin = await loop.run_in_executor(self.s.place_pool, self._street_latin, name, lat, lon, True)
+            except mapdatamod.DEFERRED:
+                await asyncio.sleep(WHERE_PLACE_RETRY_S)
+                continue
+            except Exception as e:      # offline, an odd tile: the bar shows the town alone
+                log.debug("where: Latin street name: %s: %s", type(e).__name__, e)
+                return
+            if latin:
+                self.send({"type": "where_result", "id": rid, "street": name, "streetLatin": latin})
+            return
+
+    def _latin_streets(self, keys, layers, fetch):
+        """({name: Latin name}, complete) of the road layers of the cells keys that have names in other letters."""
+        out, complete = {}, True
+        for key, layer in zip(keys, layers):
+            names = layer.attrs.get("name") if layer is not None else None
+            if names is None or all(roadnamesmod.is_latin(str(n)) for n in set(names)):
+                continue
+            try:
+                got = self.s.road_names().cell(key, fetch)
+            except mapdatamod.DEFERRED:
+                got = None
+            except Exception as e:      # (offline, an odd tile: those streets without)
+                log.debug("map labels: Latin street names: %s: %s", type(e).__name__, e)
+                got = {}
+            if got is None:
+                complete = False
+            else:
+                out.update(got)
+        return out, complete
 
     def on_map_focus(self, msg):
         """map_focus {anchorId, x, y, eye, seconds}: the 3D map's flight ends at (x, y) with the eye that high; until
@@ -11435,17 +11501,22 @@ class Connection:
                              ("places", maplabelsmod.POI_MIN_Z, maplabelsmod.POI_RADIUS_M)):
             if md is None or zoom < z0:
                 continue
-            cells = []
+            cells, keys = [], []
             for k in maplabelsmod.near_cells(lat, lon, min(r, radius)):
                 if md.has(k, layer) or fetch:
                     try:
                         cells.append(md.cell(k, layers=(layer,), kind="background").layers.get(layer))
+                        keys.append(k)
                     except mapdatamod.DEFERRED:
                         complete = False
                 else:
                     complete = False
             r = min(r, radius)
-            rows += (maplabelsmod.street_labels(cells, lat, lon, zoom, r) if layer == "roads"
+            latin = None
+            if layer == "roads":
+                latin, whole = self._latin_streets(keys, cells, fetch)
+                complete = complete and whole
+            rows += (maplabelsmod.street_labels(cells, lat, lon, zoom, r, latin) if layer == "roads"
                      else maplabelsmod.hood_labels(cells, lat, lon, r) if layer == "hoods"
                      else maplabelsmod.poi_labels(cells, lat, lon, r))
         return rows, complete

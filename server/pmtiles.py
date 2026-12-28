@@ -304,6 +304,11 @@ class Archive:
     def _tile_path(self, z, x, y):
         return os.path.join(self.dir, "tiles", str(z), str(x), f"{y}.mvt")
 
+    def kept(self, k):
+        """Tile k (z, x, y)'s bytes from memory or disk, or None: never a download."""
+        b = self.r.mem_get((self.theme, k))
+        return b if b is not None else _read(self._tile_path(*k))
+
     def tiles(self, zxys, kind):
         """{(z, x, y): tile bytes as stored (b"" when the archive has none)}: memory, disk, else the network, tiles
         near each other in the archive in one range."""
