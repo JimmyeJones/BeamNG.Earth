@@ -48,6 +48,33 @@ class ShedTest(unittest.TestCase):
     def tearDown(self):
         budget.SHED_MB, budget._shedders[:], budget.shed_count = self._old[0], self._old[1], self._old[2]
 
+    def test_a_process_that_plans_keeps_its_caches(self):
+        """Bug 354: a cell's plans took 162 s in a process shed twice while its threads made them."""
+        budget.SHED_MB, budget.LOW_FREE_GB = 1, 2.0
+        plans, now, free = [1], [1000.0], [9.0]
+        old = budget._busy
+        self.addCleanup(lambda: setattr(budget, "_busy", old))
+        self.addCleanup(lambda: setattr(budget, "_kept_since", None))
+        budget.register_busy(lambda: plans[0] > 0)
+        budget._kept_since = None
+        asked = mock.Mock(return_value=None)
+        with mock.patch.object(budget, "free_gb", lambda: free[0]), mock.patch.object(budget, "shed_asked", asked), \
+                mock.patch("time.monotonic", lambda: now[0]):
+            self.assertFalse(budget.maybe_shed())
+            asked.assert_not_called()               # (the watchdog's request stands)
+            now[0] += budget.PLAN_KEEP_S - 1
+            self.assertFalse(budget.maybe_shed())
+            now[0] += 2                             # (kept long enough)
+            self.assertTrue(budget.maybe_shed())
+            budget._last_shed, budget._kept_since = None, None
+            free[0] = 1.0                           # (the PC itself short of memory)
+            self.assertTrue(budget.maybe_shed())
+            budget._last_shed, free[0] = None, 9.0
+            self.assertFalse(budget.maybe_shed())
+            plans[0] = 0                            # (planned)
+            self.assertTrue(budget.maybe_shed())
+        self.assertEqual(len(self.calls), 3)
+
     def test_off(self):
         budget.SHED_MB = 0
         self.assertFalse(budget.maybe_shed())

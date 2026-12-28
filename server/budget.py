@@ -533,6 +533,39 @@ def register_shed(fn):
     _shedders.append(fn)
 
 
+# A worker's own threads plan road cells past its job's end (blockworker._planning), cells that other processes and the car
+# wait for. A shed between its jobs drops the map data they read: they read and decode it again (bug 354, Atlanta
+# 2026-12-28, 32 GB: one cell's plans took 162 s in a process shed twice meanwhile, five road tiles waiting for them).
+# So such a process sheds when they are done, PLAN_KEEP_S after it was first due at the latest; at once when the PC itself
+# is short of memory (LOW_FREE_GB).
+PLAN_KEEP_S = 120.0         # (0: off)
+_busy = None
+_kept_since = None
+
+
+def register_busy(fn):
+    """fn() -> True while threads of this process's own, outside its jobs, make what others wait for."""
+    global _busy
+    _busy = fn
+
+
+def _keep_for_plans():
+    """Does this process keep its caches for now (PLAN_KEEP_S)?"""
+    global _kept_since
+    import time
+    if _busy is None or PLAN_KEEP_S <= 0 or not _busy():
+        _kept_since = None
+        return False
+    if LOW_FREE_GB:
+        free = free_gb()
+        if free is not None and free < LOW_FREE_GB:
+            return False
+    now = time.monotonic()
+    if _kept_since is None:
+        _kept_since = now
+    return now - _kept_since < PLAN_KEEP_S
+
+
 _shed_probe = None
 
 
@@ -722,6 +755,8 @@ def maybe_shed(ceiling=True, collect=True):
     mb = memory_mb()
     if mb is None:
         return False
+    if _keep_for_plans():       # (before the request is taken as seen: it stands until then)
+        return False
     asked = shed_asked(mb)
     if asked and (_last_shed is None or time.monotonic() - _last_shed >= ASKED_MIN_S):
         _last_shed = time.monotonic()
@@ -877,6 +912,8 @@ def asked_idle_shed():
     if not lock.acquire(blocking=False):
         return False            # (a job runs: maybe_shed after it)
     try:
+        if _keep_for_plans():
+            return False
         mb = memory_mb()
         why = shed_asked(mb) if mb is not None else None
         if not why and mb is not None and _tree_attach() is not None:

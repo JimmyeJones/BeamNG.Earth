@@ -212,6 +212,7 @@ class _State:
         # the caches a worker over its memory ceiling drops between jobs (budget.maybe_shed: small machines)
         import budget
         budget.register_shed(self.dem.clear_memory)
+        budget.register_busy(lambda: _plans_begun[0] > 0)
         if md is not None:
             budget.register_shed(md.clear_memory)
         rw = getattr(self.widths, "__self__", None)
