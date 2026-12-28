@@ -848,6 +848,29 @@ CW_OVERLAP_MAX_M = 120.0  # m either side of a crossing two decks' clearance is 
 CW_OVERLAP_STEP_M = 12.0  # m between the points two overlapping decks' clearance is held at
 
 
+SAME_DECK_M = 0.25          # m: two deck lines this near each other along half the shorter one are one deck (_same_deck)
+
+
+def _same_deck(a, b):
+    """Whether two decks' lines (k, 2+) are the same deck's: copies of it, or pieces cut apart at a cell's edge, one along the
+    other for half the shorter one's length or more. Two pieces only meeting end to end, two decks leaving a fork and a
+    dual carriageway's twins are not. Pure."""
+    a, b = np.asarray(a, np.float64)[:, :2], np.asarray(b, np.float64)[:, :2]
+    if (a.min(0) > b.max(0) + SAME_DECK_M).any() or (b.min(0) > a.max(0) + SAME_DECK_M).any():
+        return False
+    la, lb = (float(dnp.hypot(*np.diff(p, axis=0).T).sum()) for p in (a, b))
+    if lb < la:
+        a, b, la, lb = b, a, lb, la
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(a, axis=0).T))]
+    n = max(4, min(64, int(la)))
+    t = (np.arange(n) + 0.5) * (la / n)             # (the middles of n equal parts: an end shared with b counts for none)
+    p = np.c_[dnp.interp(t, s, a[:, 0]), dnp.interp(t, s, a[:, 1])]
+    d = np.diff(b, axis=0)
+    f = np.clip(((p[:, None] - b[None, :-1]) * d[None]).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+    gap = p[:, None] - b[None, :-1] - f[..., None] * d[None]
+    return int((dnp.sq(gap).sum(2).min(1) <= SAME_DECK_M * SAME_DECK_M).sum()) * 2 >= n
+
+
 def _merge_span_chains(parts):
     """parts [(line (k, 2+), fixed, rail)] with every simple chain of them joined into one line: parts of the same
     (fixed, rail) whose ends meet within UNDER_CHAIN_JOIN_M at a node no other part's end reaches. Pure."""
@@ -8739,14 +8762,15 @@ class _Planner:
 
     def _fixed_decks(self, cs, spans):
         """[(line (k, 2), length m, half width m)] of the never-raised road decks (APPROACH_SKIP) of the cells cs that
-        lower the roads under them (_lower_underpasses' single spans), but the bridge's own (spans)."""
-        own = {id(b) for b in spans}
+        lower the roads under them (_lower_underpasses' single spans), but the bridge's own (spans: known by where they
+        run, _same_deck: each cell has its own copy of a deck across its edge, whole or a piece)."""
+        own = [np.asarray(b, np.float64)[:, :2] for b in spans if len(b) >= 2]
         parts, half = [], {}
         for c in cs:
             for b, cls, h in zip(c["bridges"], c.get("bridge_cls") or (), c.get("bridge_half") or ()):
-                if cls in APPROACH_SKIP and len(b) >= 2 and id(b) not in own:
+                if cls in APPROACH_SKIP and len(b) >= 2:
                     k = tuple(np.round(np.asarray(b, np.float64)[[0, -1], :2].ravel(), 1).tolist())
-                    if k not in half:
+                    if k not in half and not any(_same_deck(b, o) for o in own):
                         half[k] = float(h) if h > 0 else 4.0
                         parts.append((np.asarray(b, np.float64)[:, :2], True, False))
         wide = max(half.values(), default=4.0)

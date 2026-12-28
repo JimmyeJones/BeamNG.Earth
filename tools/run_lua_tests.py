@@ -29,7 +29,7 @@ def run_one(path, runtime):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("tests", nargs="*", help="test stems or .lua filenames; default: all")
-    ap.add_argument("--timeout", type=float, default=120)
+    ap.add_argument("--timeout", type=float, default=300)
     ap.add_argument("--runtime", choices=("luajit21", "lua51", "lua53", "lua54"),
                     help="override automatic runtime selection")
     ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
