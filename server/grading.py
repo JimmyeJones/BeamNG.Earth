@@ -498,6 +498,11 @@ RAIL_MIN_CROSS_M = 2.0      # m: ... and under a rail deck over a road with a he
                             # drivability ratchet's Compiegne roundabout dipped under a 7 m rail deck, 89 -> 113)
 APPROACH_FLAT_M = 20.0      # m from an abutment the deck needs its full clearance (beyond: it may fall at DECK_GRADE)
 APPROACH_MARGIN_M = 0.3     # m over the clearance (the deck profile's smoothing takes a little off near its ends)
+# A road a motorway's deck beside it already lowers (_lower_underpasses: a never-raised deck, the road under gives way)
+# asks no lift of an abutment for the height it has lost: I-695 dug 8 m under I-95 at Arbutus, Maryland, and the ramps'
+# decks beside I-95 raised 7-10 m over the ground as it was before, so they stood 15 m over the Beltway and their fill
+# lay over I-95's own lanes, 5-15 m off (bug 302, 2026-12-28).
+LIFT_DUG_ON = os.environ.get("BNE_LIFT_DUG", "on") != "off"
 JUNCTION_RAISE_ON = os.environ.get("BNE_JUNCTION_RAISE", "on") != "off"   # an approach's junction rises with it
 JUNCTION_ZONE_M = 40.0      # m from an approach's junction a road's end makes it one of the junction's arms
 JR_CAPS = os.environ.get("BNE_JR_CAPS", "on") != "off"      # (its parts apart, for A/B: the junction's arms out of the caps,
@@ -5355,6 +5360,10 @@ class _Planner:
         held = set()                    # (approaches onto a measured or solved deck: ramp_envelope leaves them be)
         freeway_approach = set()        # (approaches onto a deck over a freeway: ramp_envelope's seeds with the junctions')
         floor = [np.asarray(p.z, np.float64).copy() for _f, p in plans]     # (the plans before any ramp: its floor)
+        # (where a never-raised road itself comes off a deck: a link beginning there stays at its height. Raised for that
+        # deck alone, the exit ramp of I-95 at Arbutus lay 3.4 m high along the motorway's own lanes, bug 302)
+        main = pe[(ok & touch.reshape(-1) & np.repeat([_never_raised(s) if s is not None else False for s in specs], 2))
+                  if len(pe) else slice(0)] if LIFT_DUG_ON else pe[:0]
         for i, (fid, p) in enumerate(plans):
             if not touch[i].any():
                 continue
@@ -5378,7 +5387,8 @@ class _Planner:
                     held.add(i)
                 elif JUNCTION_RAISE_ON and self._jr_at(e):
                     freeway_approach.add(i)     # (an overpass over a freeway: its ramp smoothed, ramp_envelope)
-                if _never_raised(specs[i]) and not got[3] and not (len(got) > 5 and got[5]):
+                if not got[3] and not (len(got) > 5 and got[5]) and (_never_raised(specs[i]) or (
+                        len(main) and float(dnp.hypot(main[:, 0] - e[0], main[:, 1] - e[1]).min()) <= APPROACH_TOUCH_M)):
                     continue
                 lift, others = got[0], got[1]
                 zp = float(np.asarray(p.z, np.float64)[-1 if at_end else 0])
@@ -8722,6 +8732,77 @@ class _Planner:
         return cls in APPROACH_SKIP
 
     @_marked("_end_raw_cache", lambda self, xy: (float(xy[0]), float(xy[1])))
+    def _fixed_decks(self, cs, spans):
+        """[(line (k, 2), length m, half width m)] of the never-raised road decks (APPROACH_SKIP) of the cells cs that
+        lower the roads under them (_lower_underpasses' single spans), but the bridge's own (spans)."""
+        own = {id(b) for b in spans}
+        parts, half = [], {}
+        for c in cs:
+            for b, cls, h in zip(c["bridges"], c.get("bridge_cls") or (), c.get("bridge_half") or ()):
+                if cls in APPROACH_SKIP and len(b) >= 2 and id(b) not in own:
+                    k = tuple(np.round(np.asarray(b, np.float64)[[0, -1], :2].ravel(), 1).tolist())
+                    if k not in half:
+                        half[k] = float(h) if h > 0 else 4.0
+                        parts.append((np.asarray(b, np.float64)[:, :2], True, False))
+        wide = max(half.values(), default=4.0)
+        out = []
+        for b, _f, _r in _merge_span_chains(parts) if UNDER_CHAIN_ON else parts:
+            L = float(dnp.hypot(*np.diff(b, axis=0).T).sum())
+            if 2 * APPROACH_MIN_CROSS_M <= L <= UNDER_MAX_BRIDGE_M:
+                out.append((b, L, half.get(tuple(np.round(b[[0, -1]].ravel(), 1).tolist()), wide)))
+        return out
+
+    def _dug_by(self, decks, line, pt, limits, gcls_of, z_at):
+        """m the ground road line (k, 2) is lowered at its point pt by the never-raised decks (_fixed_decks) it crosses
+        under near there: the dip _lower_underpasses makes under each, as deep as it reaches along the road (under_dip)."""
+        import fast
+        cls = (gcls_of or {}).get(id(line))
+        if _cw.family(cls) is not None and CW_ON:
+            return 0.0
+        xy = np.asarray(line, np.float64)[:, :2]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        ab = np.diff(xy, axis=0)
+
+        def arc(p):
+            t = np.clip(((p - xy[:-1]) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0.0, 1.0)
+            j = int(np.argmin(dnp.norm(xy[:-1] + t[:, None] * ab - p, axis=1)))
+            return float(s[j] + t[j] * (s[j + 1] - s[j]))
+        at, most = arc(np.asarray(pt, np.float64)), 0.0
+        for b, L, half in decks:
+            for c in roadsmod._crossings_by([b], [xy])[0]:
+                arc_b, q = float(c[1]), np.asarray(c[2], np.float64)
+                if not APPROACH_MIN_CROSS_M <= arc_b <= L - APPROACH_MIN_CROSS_M:
+                    continue
+                ze = np.maximum(np.asarray(z_at(b[[0, -1]]), np.float64),
+                                [self._end_filled(b, False), self._end_filled(b, True)])
+                corridor = np.clip([arc_b - roadsmod.DECK_CLEAR_REACH_M, arc_b + roadsmod.DECK_CLEAR_REACH_M], 0.0, L)
+                deck = float(fast._ef.under_deck_reach(float(ze[0]), float(ze[1]), float(L), float(corridor[0]),
+                                                       float(corridor[1]), float(roadsmod.DECK_GRADE),
+                                                       float(APPROACH_FLAT_M), bool(UNDER_CLIMB)))
+                depth = roadsmod.deck_depth((roadsmod.drawn_span if cls in UNDER_DRAWN_CLASSES
+                                             else roadsmod.geom_span)([b]))
+                clear = float(roadsmod.crossing_clear(depth, cls)) if roadsmod.LEVEL_SPACING \
+                    else float(roadsmod.deck_road_clear(depth))
+                headroom = roadsmod.lower_clear([cls]) if roadsmod.LEVEL_SPACING else roadsmod.MIN_BRIDGE_HEADROOM_M
+                if UNDER_MEASURED_ON:
+                    mz = self._measured_corridor(b, self._under_footprint(b, arc_b, corridor, xy, q, half))
+                    if mz is not None:
+                        if mz >= deck - UNDER_MEASURED_TOL_M:
+                            clear -= max(0.0, headroom - UNDER_MEASURED_HEADROOM_M)
+                        deck = max(deck, mz)
+                sign = roadsmod.road_sign_at(limits, q)
+                if sign is not None:
+                    clear = float(roadsmod.signed_road_clear(sign, depth))
+                z = float(ground_under_deck(b, half, [(q, xy)], z_at)[0])
+                target = max(deck - clear - ROAD_LIFT, z - UNDER_MAX_DROP_M)
+                floor = seatiles.SEA_E + UNDER_SEA_M
+                if UNDER_SEA_ON and z >= floor:
+                    target = max(target, floor)
+                if target < z - 0.1:
+                    dip = under_dip(np.array([at - arc(q)]), z - target)
+                    most = max(most, -float(dip[0]))
+        return most
+
     def _end_lift_raw(self, xy):
         """_end_lift_raw_calc, kept per point: _end_lift_calc asks it for an abutment and for each abutment near it (its
         twins), and every one of those is asked again as an abutment of its own (448 calls for 203 points in a Las
@@ -8924,11 +9005,17 @@ class _Planner:
             bi = hc["end_of"][int(hit[0])]
             hs = hc.get("bridge_half") or ()
             bhalf = float(hs[bi]) if bi < len(hs) and hs[bi] > 0 else 4.0
-        for end, lift in bridge_lifts(bridge, bridges, ground, z_at, chain, rails, half=bhalf,
-                                      limits=limits, classes=ground_cls):
-            if dnp.hypot(*(end - xy)) <= APPROACH_TOUCH_M:
-                best = lift
-                break
+        def asked(dug=None):
+            for end, lift in bridge_lifts(bridge, bridges, ground, z_at, chain, rails, half=bhalf,
+                                          limits=limits, classes=ground_cls, dug=dug):
+                if dnp.hypot(*(end - xy)) <= APPROACH_TOUCH_M:
+                    return lift
+            return None
+        best = asked()
+        if LIFT_DUG_ON and UNDER_ON and best is not None:
+            decks = self._fixed_decks(cs, spans)
+            if decks:
+                best = asked(lambda line, pt: self._dug_by(decks, line, pt, limits, gcls_of, z_at))
         seen = self._observed_lift(bridge, xy, z_at)
         if seen is not None and seen[0] < APPROACH_MIN_LIFT and best is not None and best >= OBS_STALE_LIFT_M \
                 and (self._measured_over(bridge, z_at) or 0.0) < OBS_NO_DECK_M and self._crosses_freeway(bridge, cs):
@@ -11362,7 +11449,7 @@ def ground_under_deck(deck, half, crossings, z_at):
 
 
 def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(), under_z=None, half=None,
-                 limits=(), classes=None):
+                 limits=(), classes=None, dug=None):
     """[(end xy (2,), lift m)] of a bridge part (line (k, 2) ENU m): at each of its ends that no other bridge part
     continues from (an abutment), how far the ground there must be raised for the deck to clear every road crossing
     under it (roads.DECK_ROAD_CLEAR + APPROACH_MARGIN_M over the road, full height within APPROACH_FLAT_M of the end,
@@ -11375,7 +11462,9 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     m)] of the roads (roads.road_sign_at): a road under with one asks its limit under the girders (roads.signed_road_clear)
     instead. classes: per ground line its road class (roads.LEVEL_SPACING: each crossing asks the clearance of its own
     road's class, roads.crossing_clear, a railway's for a railway: the target BridgeProfiles._solve and the dip under it
-    ask at that crossing); None: roads.deck_road_clear's unknown. Pure given z_at and under_z."""
+    ask at that crossing); None: roads.deck_road_clear's unknown. dug(road's line, crossing xy) -> m, when given (with
+    half): how far other decks lower the road under there (_Planner._dug_by), taken off its ground. Pure given z_at,
+    under_z and dug."""
     per = roadsmod.LEVEL_SPACING and classes is not None
 
     def cls_of(g):
@@ -11420,6 +11509,8 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     if by is not None and nr:
         zu = np.asarray(zu, np.float64).copy()
         zu[:nr] = ground_under_deck(line, half, [(c[2], ground_lines[g]) for g, cs in enumerate(by) for c in cs], z_at)
+        if dug is not None:
+            zu[:nr] -= [dug(ground_lines[g], c[2]) for g, cs in enumerate(by) for c in cs]
     arcs = np.array([c[1] for c in cr], np.float64)
     import fast
     fast.require(194, "plan_bridges_joined")
@@ -11473,6 +11564,8 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
             ccls += [cls_of(g) for _c, _gl, g in got]
         if by is not None and got:
             zg = ground_under_deck(part, half, [(c[2], gl) for c, gl, _g in got], z_at)
+            if dug is not None:
+                zg = zg - np.array([dug(gl, c[2]) for c, gl, _g in got])
         else:
             zg = zu_at(np.array([c[2] for c, _gl, _g in got], np.float64).reshape(-1, 2)) if got else np.zeros(0)
         more += [np.asarray(c[2], np.float64) for c, _gl, _g in got]

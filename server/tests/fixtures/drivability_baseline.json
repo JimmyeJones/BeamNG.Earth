@@ -59,6 +59,81 @@
    }
   }
  },
+ "arbutus_302": {
+  "steps": 16,
+  "parts": {
+   "bridge:58082463-eeaa-4f31-863d-4b0e6386713c": {
+    "step_m": 0.0457,
+    "grade": 0.1141,
+    "lift_g": 1.5952
+   },
+   "bridge:8b890891-26e5-4155-b712-82405b6f8b5c~lanes903246999-1000000000": {
+    "step_m": 0.0511,
+    "grade": 0.0623,
+    "lift_g": 1.9393
+   },
+   "bridge:8e43959d-5a82-439b-bb70-4ea40d977068": {
+    "step_m": 0.0444,
+    "grade": 0.0444,
+    "lift_g": 1.1798
+   },
+   "bridge:9c767ae7-1e60-46b4-95d9-c0f5d91b115c": {
+    "step_m": 0.0293,
+    "grade": 0.087,
+    "lift_g": 0.8394
+   },
+   "bridge:c6d3b7d7-b6e1-44a2-8cfc-cf83536c08c4": {
+    "step_m": 0.01,
+    "grade": 0.01,
+    "lift_g": 0.2935
+   },
+   "ground:10e4e5a4-ae47-4a56-84d5-136fac4eac20": {
+    "step_m": 0.9239,
+    "grade": 0.0746,
+    "lift_g": 0.2865
+   },
+   "ground:18009e89-8378-466d-b5c3-2aca4e0f84a0": {
+    "step_m": 0.1432,
+    "grade": 0.0486,
+    "lift_g": 0.4399
+   },
+   "ground:58082463-eeaa-4f31-863d-4b0e6386713c": {
+    "step_m": 0.0172,
+    "grade": 0.115,
+    "lift_g": 0.4882
+   },
+   "ground:62353e45-a344-40d1-8057-0015fb78a622": {
+    "step_m": 0.0065,
+    "grade": 0.0474,
+    "lift_g": 0.4528
+   },
+   "ground:80236454-bf53-49c5-a3d7-16501d96591f": {
+    "step_m": 0.0469,
+    "grade": 0.0924,
+    "lift_g": 0.5769
+   },
+   "ground:bb384314-cab0-4521-b74c-128dc1a3f9ba": {
+    "step_m": 0.1166,
+    "grade": 0.027,
+    "lift_g": 0.4697
+   },
+   "ground:c6d3b7d7-b6e1-44a2-8cfc-cf83536c08c4": {
+    "step_m": 0.0804,
+    "grade": 0.089,
+    "lift_g": 0.8499
+   },
+   "ground:c8d7ac2c-77ef-4506-bbc9-af39aa72dd58": {
+    "step_m": 0.0091,
+    "grade": 0.0452,
+    "lift_g": 0.6026
+   },
+   "ground:ec3c6c54-e17f-4ec4-a527-77a5222e6a2e": {
+    "step_m": 0.0126,
+    "grade": 0.0871,
+    "lift_g": 0.7545
+   }
+  }
+ },
  "bologna_929": {
   "steps": 6,
   "parts": {
@@ -1404,22 +1479,22 @@
   "parts": {}
  },
  "prague_924": {
-  "steps": 49,
+  "steps": 48,
   "parts": {
    "bridge:2a2d9a62-b690-4877-bdb5-7ff39d10583e": {
-    "step_m": 0.0745,
-    "grade": 0.1202,
-    "lift_g": 1.5915
+    "step_m": 0.0417,
+    "grade": 0.0548,
+    "lift_g": 0.4164
    },
    "bridge:51d3106d-e3ec-481c-8509-36c141aff00c": {
-    "step_m": 0.0752,
-    "grade": 0.1271,
-    "lift_g": 1.2709
+    "step_m": 0.042,
+    "grade": 0.0558,
+    "lift_g": 0.4193
    },
    "bridge:a9b6b6ce-cfb8-408e-85f6-194b29a38aae": {
-    "step_m": 0.0258,
-    "grade": 0.0602,
-    "lift_g": 0.5322
+    "step_m": 0.0174,
+    "grade": 0.0539,
+    "lift_g": 0.3708
    },
    "ground:1071688e-383a-4285-b6f8-332575344e0e": {
     "step_m": 0.0156,
@@ -1432,9 +1507,9 @@
     "lift_g": 0.9237
    },
    "ground:2a2d9a62-b690-4877-bdb5-7ff39d10583e": {
-    "step_m": 0.1099,
-    "grade": 0.0793,
-    "lift_g": 0.2877
+    "step_m": 0.0524,
+    "grade": 0.0862,
+    "lift_g": 0.2926
    },
    "ground:35170e33-ac11-49df-a526-694605bbad8f": {
     "step_m": 1.0797,
