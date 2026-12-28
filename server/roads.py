@@ -8360,8 +8360,10 @@ def deck_end_room(lines, crossings, ground_fn, depth, speeds, pins=None):
         clr = c[3] if len(c) > 3 else None
         if z is not None and clr is not None and np.isfinite(z) and ends.get(k):
             r = (float(speeds[k]) / 3.6) * (float(speeds[k]) / 3.6) / DECK_END_ROOM_G
-            most = min(ze + g * d + d * d / (2.0 * r)
-                       for end, ze, g in ends[k] for d in (at if end == 0 else float(edges[k][2][-1]) - at,))
+            # (the clearance is held from the crossing's near side on: the climb is the comfortable one to there)
+            hold = max(DECK_ROAD_HALF, DECK_CLEAR_REACH_M if isinstance(clr, RoadClear) else 0.0)
+            most = min(ze + g * d + d * d / (2.0 * r) for end, ze, g in ends[k]
+                       for d in (max((at if end == 0 else float(edges[k][2][-1]) - at) - hold, 0.0),))
             new = max(min(float(clr), most - float(z)), min(float(clr), float(depth) + DECK_END_ROOM_HEAD))
             if new < float(clr):
                 c = (*c[:3], type(clr)(new) if isinstance(clr, RoadClear) else new, *c[4:])
