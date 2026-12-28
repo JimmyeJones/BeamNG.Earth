@@ -220,7 +220,7 @@ def _deck_at(profiles, x, y):
         px, py = a[:, 0] + t * ab[:, 0], a[:, 1] + t * ab[:, 1]
         d2 = dnp.sq(px - x) + dnp.sq(py - y)
         j = int(np.argmin(d2))
-        dj = float(d2[j]) ** 0.5
+        dj = math.sqrt(float(d2[j]))
         if dj <= hw + DECK_SIDE_M and dj < bd:
             bz = float(z[j] + t[j] * (z[j + 1] - z[j]))
             bhw, bd = hw, dj
