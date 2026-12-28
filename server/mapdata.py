@@ -2193,6 +2193,9 @@ class MapData:
         try:
             t0 = time.perf_counter()
             import hpms
+            if layer == "roads" and getattr(self, "hpms", None) is not None:
+                # (the run's first contact, before anything is made or keyed with the lane counts: hpms.Source.ready)
+                self.hpms.ready(mapcells.cell_of(*_key(key).center(), hpms.ZOOM), kind)
             lanes0 = hpms.identity(self) if layer == "roads" else None
             read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
             st0 = self.layer_stamp(key, layer) if layer in STAMPED_LAYERS else None

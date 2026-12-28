@@ -244,6 +244,70 @@ class HpmsTest(unittest.TestCase):
         self.assertEqual(f.attrs["osm_lanes"].tolist(), [4.0])
         self.assertEqual(len(s.fetcher.urls), 1)
 
+    def first_contact(self, answer_s):
+        """A source of a run of its own whose service answers after answer_s, asked once by a layer (WAIT_S 0.2)."""
+        run = tempfile.TemporaryDirectory()
+        self.addCleanup(run.cleanup)
+        s = self.src([row(ll((0, 0), (200, 0)), 4)])
+        s.session, real = run.name, s.fetcher.get
+
+        def slow(url, **k):
+            time.sleep(answer_s)
+            return real(url, **k)
+        s.fetcher.get = slow
+        key = mapcells.cell_of(LAT, LON, hpms.ZOOM)
+        t0 = time.monotonic()
+        s.ready(key, wait=0.2)
+        return s, key, time.monotonic() - t0
+
+    def test_first_contact_in_time_is_used(self):
+        s, key, _t = self.first_contact(0.0)
+        self.assertEqual(s.identity(), hpms.VERSION)
+        got, ok = s.tiles([key])
+        self.assertTrue(ok and len(got[key].seg))
+
+    def test_first_contact_late_settles_the_run_and_serves_the_next(self):
+        s, key, took = self.first_contact(1.0)
+        self.assertLess(took, 0.8)
+        out = s.identity()
+        self.assertNotEqual(out, hpms.VERSION)
+        t0 = time.monotonic()
+        for _ in range(3):                      # (a layer and its neighbours: none waits, none is a stand-in)
+            self.assertEqual(s.tiles([key], wait=5.0), ({key: None}, True))
+        self.assertLess(time.monotonic() - t0, 0.5)
+        end = time.monotonic() + 10
+        while not os.path.exists(s.path(key)) and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(s.tiles([key])[0], {key: None}, "one road, one width for the whole run")
+        other = self.src([])
+        other.session = s.session
+        self.assertEqual((other.identity(), other.tiles([key])[0]), (out, {key: None}), "nor in another process")
+        after = self.src([], ValueError("not asked"))
+        self.assertEqual(after.identity(), hpms.VERSION)
+        self.assertTrue(len(after.tiles([key])[0][key].seg), "the next run has it")
+
+    def test_a_quick_refusal_starts_the_time_anew(self):
+        s = self.src([], ValueError("busy"))
+        key = mapcells.cell_of(LAT, LON, hpms.ZOOM)
+        s.ready(key, wait=0.2)
+        time.sleep(0.3)
+        s.fetcher.err, s.fetcher.rows = None, [row(ll((0, 0), (200, 0)), 4)]
+        s.ready(key, wait=0.2)
+        self.assertEqual(s.identity(), hpms.VERSION)
+
+    def test_a_service_that_answered_lately_is_not_given_up(self):
+        a, _k, _t = self.first_contact(0.0)
+        s, key, _t = self.first_contact(0.0)
+        os.remove(s.path(key))
+        with open(os.path.join(s.root, "12_1_1.bin"), "wb"):
+            pass                                # (another process's block, just in)
+        s._answered = False
+        s._mem.clear()
+        s.fetcher.get = lambda url, **k: time.sleep(1.0) or a.fetcher.get(url)
+        s._asked = None
+        s.ready(key, wait=0.1)
+        self.assertEqual(s.identity(), hpms.VERSION)
+
     def test_offline_is_no_fault(self):
         s = self.src([], netfetch.Offline("offline"))
         for _ in range(5):

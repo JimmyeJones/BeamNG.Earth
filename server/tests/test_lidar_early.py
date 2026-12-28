@@ -101,5 +101,19 @@ class Order(unittest.TestCase):
             self.assertEqual(self.rz._pf_next(self.st) is not None, want, (n, after))
 
 
+class Said(unittest.TestCase):
+    def test_each_cell_is_said_once_with_time_and_asker(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"BNGE_PLAN_RUN": f"1_{int(time.time()) - 7}"}):
+            with self.assertLogs("earthd.oneheight", "INFO") as got:
+                oneheight.settle(d, (14, 5, 6), True)
+                oneheight.settle(d, (14, 5, 6), False)
+                oneheight.settle(d, (14, 5, 7), False)
+        self.assertEqual(len(got.output), 2)
+        self.assertRegex(got.output[0], r"cell 14/5/6 settled ROUGH at [78]\.\d s, asked by test_lidar_early\.test_each")
+        self.assertIn("settled with its lidar", got.output[1])
+
+
 if __name__ == "__main__":
     unittest.main()
