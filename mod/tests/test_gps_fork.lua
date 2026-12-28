@@ -179,6 +179,26 @@ do
   T.check(f:has('m', 1000) and not f:has('r', 500) and f.gps.autodrive(), 'the road came: the car goes on along it')
 end
 
+-- pathAhead: the branch itself for other modules, from the car on; it says when it ends for want of the route's own road.
+do
+  local f = drive(simplified, 380)
+  T.check(f.gps.pathAhead() == nil, 'no path yet')
+  f:load(graph(560)); f:step(3)
+  local a = f.gps.pathAhead()
+  T.check(a and a.fork and a[#a].id == 'm500' and a[1].id == 'm400' and a[1].x == 400 and a[1].y == 0,
+    'up to the fork, from the car on, and why it ends there: ' .. tostring(a and a.fork) .. ' ' .. tostring(a and a[1].id) .. ' ' .. tostring(a and a[#a].id))
+  f:load(graph(1600)); f:step(2)
+  f.x = 590
+  a = f.gps.pathAhead()
+  T.check(a and not a.fork and a[1].id == 'm650', 'the road came: past the fork along it: ' .. tostring(a and a[1].id))
+  for _, n in ipairs(a or {}) do T.check(n.id:sub(1, 1) == 'm', 'no node of the exit') end
+  f.map.nodes = {}
+  T.check(f.gps.pathAhead() == nil, 'its nodes gone from the graph: none')
+  f:load(graph(1600)); f:step(2)
+  f.gps.setAutodrive(false)
+  T.check(f.gps.pathAhead() == nil, 'Autodrive off: none')
+end
+
 -- Everything loaded: the simplified line nearer the exit does not lead into it; a route that takes the exit does.
 do
   local f = drive(simplified, 380)

@@ -167,6 +167,7 @@ local autoSeen = nil    -- { lat, lon, speed, at }: that car at the last check (
 local wrongWay = false  -- held because the road under the car only goes the other way
 local blockedAt = nil   -- os.clock() since the AI is held (WAIT_TELL_S); false: told
 local autoPath = nil    -- the node ids last given to the AI
+local autoFork = false  -- they end before a fork: the route's own road from there is not loaded (routeTarget)
 local autoRoadPath = nil -- the same path including its rear endpoint, for underfoot edge continuity
 local surfaceGap = false
 local tunnelSince = nil  -- os.clock() since the car stands before a tunnel the graph leaves out
@@ -912,7 +913,25 @@ local function routeTarget(e, nodes, i, t)
     end
     if final then break end
   end
-  if doubt and not (best and best.final) then backTo(doubt, either) end
+  if doubt and not (best and best.final) then
+    backTo(doubt, either)
+    if best then best.fork = true end
+  elseif best and not best.final and best.projection then
+    -- (or the road simply stops there: another one leads on that is loaded, and the route's own is not, or that one
+    -- may be another road: unsure)
+    local q = best.projection.segment
+    local forward = (q[3] - q[1]) * best.projection.dx + (q[4] - q[2]) * best.projection.dy >= 0
+    local at, from = forward and q.b or q.a, forward and q.a or q.b
+    local gone = false
+    for _, m in ipairs(missing) do if m.a == at and m.b ~= from then gone = true; break end end
+    local ends = graphEnds()
+    local unsure = ends and ends.unsure and ends.unsure[at] or {}
+    if nodes[at] then
+      for to, edge in pairs(nodes[at].links or {}) do
+        if to ~= from and (gone or unsure[to]) and nodes[to] and not (edge.oneWay and edge.inNode and edge.inNode ~= at) then best.fork = true; break end
+      end
+    end
+  end
   if best then
     if via[#via] == best then via[#via] = nil end
     best.via = via
@@ -1373,6 +1392,7 @@ local function driveArrowsPath(gm, nodes, target)
   veh:queueLuaCommand(M.aiCommand(ids))
   M.trace('path', ids, nodes, p)
   autoPath, autoSerial, stillSince = ids, graphSerial(), nil
+  autoFork = target ~= nil and target.fork == true
   autoRoadPath = { a } -- the rear node is context only; the vehicle still drives toward b first
   for _, id in ipairs(ids) do autoRoadPath[#autoRoadPath + 1] = id end
   autoForce, autoBlocked, wrongWay = false, false, false
@@ -1423,6 +1443,28 @@ function M.beforeGraph(oldNodes)
   local k = M.pathIndexAt(autoPath, oldNodes, p.x, p.y)
   if not k then return nil end
   return { ids = M.validFrom(autoPath, k, { oldNodes }), full = #autoPath - k + 1 }
+end
+
+-- Autodrive's planned road from the car on, for other modules (the bridge guard): { { id, x, y, z }, .. , fork = bool },
+-- the graph nodes still ahead in the world's coordinates, the first the end of the edge the car is on. The route's line
+-- (M.route) is simplified and can lie nearer another branch past a fork; this is the branch itself. fork: the path ends
+-- where it does because the route's own road from there is not loaded yet, whatever else is. nil without Autodrive or
+-- before its first path.
+function M.pathAhead()
+  local m = rawget(_G, 'map')
+  local nodes = m and m.getMap and m.getMap()
+  nodes = nodes and nodes.nodes
+  local ids = autoRoadPath      -- (with the rear node of the edge the path began on)
+  local veh = auto and ids and nodes and playerVeh()
+  if not veh then return nil end
+  local p = veh:getPosition()
+  local out = { fork = autoFork }
+  for k = (M.pathIndexAt(ids, nodes, p.x, p.y) or 0) + 1, #ids do
+    local n = nodes[ids[k]]
+    if not n then out.fork = false; break end      -- (a newer graph without it: the rest is planned again in a moment)
+    out[#out + 1] = { id = ids[k], x = n.pos.x, y = n.pos.y, z = n.pos.z }
+  end
+  return #out > 0 and out or nil
 end
 
 -- Do not reset the AI on its old map just before the new one arrives. An intact path can finish the handoff;
