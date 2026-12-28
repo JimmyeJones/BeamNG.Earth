@@ -68,6 +68,7 @@ READ_TIMEOUT_S = 10
 
 FILE_WORKERS = 12           # map tile files built at once (network-bound; netfetch caps each host: USGS 12, EOX 6)
 RETRY_S = 4.0               # a tile that failed or has no imagery is asked again only after this
+DIAG_EVERY_S = 5.0          # bug 222: how often, at most, request() logs the dark-map diagnostic summary while asking
 # The tile files kept (2026-10-16: ~8k files in ~1.2k folders after a night of map use, every layer, never removed;
 # the game watches its user folder): beyond MAX_FILES the oldest go, one at a time PRUNE_GAP_S apart (the game's file
 # watcher never sees a burst), when the server starts and after every PRUNE_EVERY new tiles. The map asks again for a
@@ -726,6 +727,15 @@ class TileFiles:
         self._cert_lock = threading.Lock()
         self._certified = None                      # (_certify: whether final "sat" tiles may be written, once a run)
         self._pruning = False
+        # bug 222: the world map went dark (no aerial pictures) for 20-30 s during a long teleport (Roanoke -> Titusville,
+        # seen 2026-12-28). Which candidate it is - the tiles queued behind the world's loading, slow downloads, or no
+        # imagery there (404) - is not clear from the code, so request() logs a throttled summary while the map is asking:
+        # how many are queued and building, and since the last line how many were built / already had / missing (404) /
+        # failed (503) / dropped, with the slowest single build. High missing/failed points to the imagery (404); a long
+        # slowest build with little missing points to the fetch (queued behind the world, or slow downloads).
+        self._diag_t = self.clock()
+        self._diag_stats = dict(self.stats)
+        self._diag_slow = 0.0
 
     def request(self, keys):
         """keys: [(layer, z, x, y)], the most wanted first. Never blocks (no file access here)."""
@@ -742,6 +752,25 @@ class TileFiles:
         for _ in range(n):
             self.pool.submit(self._work)
         self._maybe_prune()
+        self._diag_log()
+
+    def _diag_log(self):
+        """bug 222: a throttled INFO summary, emitted while the map is asking (request()), to tell apart the dark-map
+        candidates (tiles queued behind the world's loading / slow downloads / no imagery there). Deltas since the last
+        line: high missing/failed is the imagery (404/503); a long slowest build with little missing is the fetch."""
+        now = self.clock()
+        with self._lock:
+            interval = now - self._diag_t
+            if interval < DIAG_EVERY_S:
+                return
+            queued, running = len(self._want), len(self._running)
+            cur, prev, slow = dict(self.stats), self._diag_stats, self._diag_slow
+            self._diag_stats, self._diag_slow, self._diag_t = cur, 0.0, now
+        d = {k: cur[k] - prev.get(k, 0) for k in cur}
+        if queued or running or any(d.values()):
+            log.info("map tiles: queued=%d building=%d; +built=%d had=%d missing=%d failed=%d dropped=%d over %.0fs, "
+                     "slowest build %.1fs", queued, running, d.get("built", 0), d.get("had", 0), d.get("missing", 0),
+                     d.get("failed", 0), d.get("dropped", 0), interval, slow)
 
     def _digest(self):
         cd = getattr(self.maptiles, "chain_digest", None)
@@ -814,16 +843,19 @@ class TileFiles:
                     return
                 key = self._want.pop(0)
                 self._running.add(key)
-            ok = False
+            ok, t0 = False, self.clock()
             try:
                 ok = self._build(key)
             except Exception:                   # never lose a worker over one tile
                 log.exception("map tile %s failed", key)
             finally:
+                dt = self.clock() - t0
                 with self._lock:
                     self._running.discard(key)
                     if not ok:
                         self._failed[key] = self.clock()
+                    if dt > self._diag_slow:    # bug 222: the slowest single build since the last diagnostic summary
+                        self._diag_slow = dt
             cb = self.on_ready
             if cb is not None:
                 try:
