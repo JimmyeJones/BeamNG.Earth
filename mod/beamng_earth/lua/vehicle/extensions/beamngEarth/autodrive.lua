@@ -154,47 +154,55 @@ function M.takeover(was, now)
   if math.abs(now.steering) >= M.STEER and math.abs(now.steering - was.steering) >= M.STEER then return 'steering' end
 end
 
--- Rolling at idle (bug 326, I-95, 2026-12-28): the AI wants 40 m/s and the car rolls at 3.5 m/s for minutes. ai.lua lets
--- go of the throttle at once when its grip, understeer or oversteer factor drops for a single frame, and takes it back at
--- 0.2 a second: on the ground's small steps at low speed the throttle never got past 0.04. (A stop for traffic, a light or
--- a bend brakes; this does not.) So a car of ours that rolls like that for CREEP_S gets those three limits off until it is
--- under way (CREEP_OUT_MS), CREEP_PUSH_S at most, then as they were.
-M.CREEP_S, M.CREEP_PUSH_S = 3, 8
+-- Rolling at idle (bug 326, I-95, 2026-12-28): the AI wants 40 m/s and the car rolls at 3.5 m/s for minutes with the
+-- throttle at 0.02. ai.lua learns a line "acceleration = weight * throttle + bias" from the car (throttleAccModel) and
+-- asks it for its throttle; with one point only to learn from (a steady throttle) the line's slope is never corrected.
+-- Its own limits for grip and steering were not the cause (switched off in drive b4D: nothing changed). So a car of ours
+-- that rolls like that for CREEP_S gets that line back as it was at the start, and again every CREEP_S while it lasts.
+-- (A stop for traffic, a light or a bend brakes; this does not.)
+M.CREEP_S = 3
 M.CREEP_MS = { 0.5, 6 }
-M.CREEP_OUT_MS = 12
-M.CREEP_THROTTLE = 0.1
--- Pure: s = { t, push } (s of rolling, s of pushing); v m/s, the AI's throttle and brake. Returns the state and whether the
--- limits are to be off now.
+M.CREEP_THROTTLE = 0.15
+-- Pure: s = { t } (s of rolling); v m/s, the AI's throttle and brake. Returns the state and whether to reset now.
 function M.creep(s, v, throttle, brake, dt)
   s = s or { t = 0 }
-  if s.push then
-    s.push = s.push + dt
-    if v >= M.CREEP_OUT_MS or s.push >= M.CREEP_PUSH_S or brake > 0.05 then return { t = 0 }, false end
-    return s, true
-  end
   if v > M.CREEP_MS[1] and v < M.CREEP_MS[2] and throttle < M.CREEP_THROTTLE and brake <= 0.05 then s.t = s.t + dt else s.t = 0 end
-  if s.t >= M.CREEP_S then return { t = 0, push = 0 }, true end
+  if s.t >= M.CREEP_S then return { t = 0 }, true end
   return s, false
 end
-local creepState, creepOff = nil, false
-local LIMITS = { 'throttleTcs', 'understeerThrottleControl', 'oversteerThrottleControl' }
+-- The AI's throttle line, a local of ai.lua: found from its update function through the functions it calls (reading
+-- upvalues is allowed in the vehicle's sandbox), or nil.
+function M.findModel(f)
+  local seen = {}
+  local function walk(fn, depth)
+    if seen[fn] or depth > 6 then return nil end
+    seen[fn] = true
+    for i = 1, 250 do
+      local k, v = debug.getupvalue(fn, i)
+      if not k then return nil end
+      if k == 'throttleAccModel' and type(v) == 'table' and v.reset and v.weight then return v end
+      if type(v) == 'function' then
+        local got = walk(v, depth + 1)
+        if got then return got end
+      end
+    end
+  end
+  local ok, m = pcall(walk, f, 0)
+  return ok and m or nil
+end
+local creepState = nil
 local function creepStep(dt)
-  if not (ai.setParameters and obj.getVelocity) then return end
-  local off = false
-  if want == 'manual' and ai.mode == 'manual' then
-    local l = input and input.lastInputs and input.lastInputs.ai or {}
-    local v = obj:getVelocity()
-    creepState, off = M.creep(creepState, math.sqrt(v.x * v.x + v.y * v.y), tonumber(l.throttle) or 0, tonumber(l.brake) or 0, dt)
-  else creepState = nil end
-  if off or creepOff then       -- (while off: again each time, a new path sets them back)
-    local set = {}
-    for _, k in ipairs(LIMITS) do set[k] = off and 'off' or 'on' end
-    ai.setParameters(set)
-  end
-  if off and not creepOff then
-    obj:queueGameEngineLua("log('I', 'beamngEarth', 'autodrive: rolling at idle, the AI\\'s throttle limits are off until it drives')")
-  end
-  creepOff = off
+  if not (obj.getVelocity and want == 'manual' and ai.mode == 'manual') then creepState = nil; return end
+  local l = input and input.lastInputs and input.lastInputs.ai or {}
+  local v = obj:getVelocity()
+  local now
+  creepState, now = M.creep(creepState, math.sqrt(v.x * v.x + v.y * v.y), tonumber(l.throttle) or 0, tonumber(l.brake) or 0, dt)
+  if not now then return end
+  local m = ai.updateGFX and M.findModel(ai.updateGFX)
+  local said = m and string.format('throttle line %.3g x %+.3g', m.weight, m.bias) or 'its throttle line not found'
+  if m then m:reset() end
+  obj:queueGameEngineLua(string.format("log('I', 'beamngEarth', %q)",
+    string.format('autodrive: rolling at idle (throttle %.3f), %s%s', tonumber(l.throttle) or 0, said, m and ', learned anew' or '')))
 end
 
 local function mine(mode)
