@@ -21,6 +21,8 @@
 --           tile is in; the player may resume by hand (no new hold for RESUME_GRACE_S)
 --   rescue  it went over anyway and is RESCUE_DROP under the deck's level, in the span's corridor, within RESCUE_WINDOW_S:
 --           set back where it last was on the approach (as edgeguard.lua: spawn.safeTeleport, no reset)
+--   strip   (bug 320) where it can, deckstrip.lua lays a plain temporary strip over the whole bridge first (inp.strip), for
+--           a dip of any depth: once that is solid there is no gap and nothing is braked
 -- The tile comes (roads.deckAt 'ready': its content in; making its collider solid in time is roads.lua's own job, its
 -- NEED / URGENT rebuilds): the guard lets go at once. A car stopped at the line GIVE_UP_S: let go for that span (the
 -- player's choice). While it waits the pose names the tile (pose.deckWait): the server builds it first.
@@ -177,6 +179,7 @@ local function outside(sp, first, m)
   if l < 1e-6 then return ex, ey end
   return ex + dx / l * m, ey + dy / l * m
 end
+M._outside = outside
 
 -- The ground's height at an end. A tunnel's: MOUTH_OUT_M before it, where the road is in the open: at the end itself a
 -- provisional block has the top of the hill (Hampton Roads: 3 m, the road at -4), and no car seemed to come in there.
@@ -216,6 +219,7 @@ local function pointAt(sp, u)
   end
   return p[2 * sp.n - 1], p[2 * sp.n]
 end
+M._pointAt = pointAt
 
 -- Does the path drive onto span sp at its sample k (going d along it, u m along it there)? On it now (k == 1): entered
 -- at its level before (riding), or at its known level (LEVEL_M under to LEVEL_M + LEVEL_UP_M over the abutments' line;
@@ -505,7 +509,9 @@ function M.look(g, inp)
       -- the first tile, then drove into the second one's gap. inCut (CUT_M = 0.5 m, or no ground under the car) starts the
       -- floor scan as soon as the descent drops the car into the cut, while excluding a car on a road over the tunnel
       -- (z ~ ground). Approaching cars (kin > 1) are unchanged: they keep the mouth / openAt entry test.
-      local gap = scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, inCut and e.kin == 1)
+      local laid = inp.strip and not sp.tunnel and kin > 1
+        and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx) or inp.strip and inp.strip.solid(sp.id)
+      local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, inCut and e.kin == 1) or nil
       if sp.tunnel and inp.roughAt and not (under and e.kin == 1) then
         local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
         if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
@@ -751,7 +757,7 @@ function M.update(g, ctx)
     g.nextLook = clock + M.LOOK_S
     M.look(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = pl.vx or 0, vy = pl.vy or 0, vehId = pl.vehicleId,
       grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt,
-      roughAt = ctx.roughAt })
+      roughAt = ctx.roughAt, strip = ctx.strip, stripCtx = ctx.stripCtx })
     if M.DIAG then pcall(M._diagLook, g, clock, pl, ctx) end
   end
   -- (nothing ahead and no gap just passed: no engine call at all)

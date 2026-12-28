@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+<asset><contributor><authoring_tool>BeamNG.Earth: a unit box for deckstrip.lua (x 0..1, y -0.5..0.5, z -1..0)</authoring_tool></contributor><unit meter="1" name="meter"/><up_axis>Z_UP</up_axis></asset>
+<library_effects>
+<effect id="bne_deck_concrete-fx"><profile_COMMON><technique sid="common"><lambert><diffuse><color>0.6 0.6 0.6 1</color></diffuse></lambert></technique></profile_COMMON></effect>
+</library_effects>
+<library_materials>
+<material id="bne_deck_concrete-mat" name="bne_deck_concrete"><instance_effect url="#bne_deck_concrete-fx"/></material>
+</library_materials>
+<library_geometries>
+<geometry id="strip_L8-g"><mesh>
+<source id="strip_L8-g-p"><float_array id="strip_L8-g-p-a" count="72">0 -0.5 0 1 -0.5 0 1 0.5 0 0 0.5 0 0 -0.5 -1 0 0.5 -1 1 0.5 -1 1 -0.5 -1 0 -0.5 -1 1 -0.5 -1 1 -0.5 0 0 -0.5 0 0 0.5 -1 0 0.5 0 1 0.5 0 1 0.5 -1 0 -0.5 -1 0 -0.5 0 0 0.5 0 0 0.5 -1 1 -0.5 -1 1 0.5 -1 1 0.5 0 1 -0.5 0</float_array><technique_common><accessor source="#strip_L8-g-p-a" count="24" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+<source id="strip_L8-g-n"><float_array id="strip_L8-g-n-a" count="72">0 0 1 0 0 1 0 0 1 0 0 1 0 0 -1 0 0 -1 0 0 -1 0 0 -1 0 -1 0 0 -1 0 0 -1 0 0 -1 0 0 1 0 0 1 0 0 1 0 0 1 0 -1 0 0 -1 0 0 -1 0 0 -1 0 0 1 0 0 1 0 0 1 0 0 1 0 0</float_array><technique_common><accessor source="#strip_L8-g-n-a" count="24" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+<source id="strip_L8-g-t"><float_array id="strip_L8-g-t-a" count="48">0 0 10 0 10 3 0 3 0 0 0 3 10 3 10 0 -0.5 -0.2 9.5 -0.2 9.5 0 -0.5 0 0.5 -0.2 0.5 0 10.5 0 10.5 -0.2 -0.5 -0.2 -0.5 0 0.5 0 0.5 -0.2 9.5 -0.2 10.5 -0.2 10.5 0 9.5 0</float_array><technique_common><accessor source="#strip_L8-g-t-a" count="24" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common></source>
+<vertices id="strip_L8-g-v"><input semantic="POSITION" source="#strip_L8-g-p"/></vertices>
+<triangles count="12" material="bne_deck_concrete-mat"><input semantic="VERTEX" source="#strip_L8-g-v" offset="0"/><input semantic="NORMAL" source="#strip_L8-g-n" offset="1"/><input semantic="TEXCOORD" source="#strip_L8-g-t" offset="2" set="0"/><p>0 0 0 1 1 1 2 2 2 0 0 0 2 2 2 3 3 3 4 4 4 5 5 5 6 6 6 4 4 4 6 6 6 7 7 7 8 8 8 9 9 9 10 10 10 8 8 8 10 10 10 11 11 11 12 12 12 13 13 13 14 14 14 12 12 12 14 14 14 15 15 15 16 16 16 17 17 17 18 18 18 16 16 16 18 18 18 19 19 19 20 20 20 21 21 21 22 22 22 20 20 20 22 22 22 23 23 23</p></triangles>
+</mesh></geometry>
+</library_geometries>
+<library_visual_scenes><visual_scene id="scene" name="scene">
+<node id="base00" name="base00"><node id="start01" name="start01">
+<node id="strip_L8" name="strip_L8"><instance_geometry url="#strip_L8-g"><bind_material><technique_common><instance_material symbol="bne_deck_concrete-mat" target="#bne_deck_concrete-mat"/></technique_common></bind_material></instance_geometry></node>
+</node><node id="collision-1" name="collision-1"/></node>
+</visual_scene></library_visual_scenes>
+<scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>

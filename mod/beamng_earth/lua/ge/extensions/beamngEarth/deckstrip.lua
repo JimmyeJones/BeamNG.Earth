@@ -1,0 +1,320 @@
+-- A temporary strip over a bridge whose road tile is late (bug 320, 2026-12-28). A deck is part of its road tile; the
+-- terrain block comes first, with the dip or the gap under it. The deck guard (deckguard.lua) brakes before a deep gap,
+-- and drove on over a shallow one as ground: I-95 at 39.25679,-76.67570, an empty cache, 90 mph, ground 0.2 to 1.6 m under
+-- the deck with steps in it, damage 12600. The game adapts to the player: no stop, no crash.
+--
+-- So before the car comes to such a bridge a plain grey strip is laid from end to end: boxes along the span's points,
+-- their tops on the straight line between the ground at its two ends. The guard's look ahead asks for it (M.want: a span
+-- the car's path drives onto, not a tunnel) and does not brake once it is solid (M.solid). Only where
+--   both ends stand on ground that is loaded (else the guard brakes as before),
+--   no road tile of the span is there yet (part of a deck, beside a strip, could lie higher or lower: a step),
+--   the ground dips DIP_M or more under the line, and the car is AHEAD_M or more before it, never on it.
+-- MAX of them at a time.
+--
+-- The tile comes: its deck may lie higher or lower than the line, so it becomes solid (roads.lua playerIn, M.deckHeld)
+-- only when the car is not on the strip nor about to be (KEEP_S); then the strip goes. The ground at an end changes
+-- (another block): the strip is laid anew, only while the car is off it. Its collision comes with one rebuild of
+-- roads.lua (M._stripDue), at once.
+--
+-- One log line a strip, when it goes: made, solid, driven on, why it went, ms of its collision rebuild.
+-- Off: require('beamngEarth/deckstrip').setEnabled(false). Pure but for M.engine: mod/tests/test_deckstrip.lua.
+local geodesy = require('beamngEarth/geodesy')
+
+local M = {}
+
+M.ON = true
+M.MAX = 2
+M.WIDTH_M = 12
+M.THICK_M = 0.6
+M.DIP_M = 0.15              -- m: ground this far under the line somewhere on the span
+M.MIN_LEN_M = 4
+M.MAX_LEN_M = 600
+M.MAX_GRADE = 0.12          -- the line steeper than this: an end's ground is no road's
+M.AHEAD_M = 20              -- m before the span's end the car must still be
+M.MIN_MS = 3                -- m/s: slower (or parked) the guard alone
+M.OUT_M = { 6, 16 }         -- m before an end: its road's height and slope are read there, where the block's dip has not
+M.END_RISE_M = 1.0          -- begun yet; the end is taken this much over its own ground at most
+M.LIP_M = 0.02              -- m the strip's first edge lies under the ground it starts on
+M.STEP_M = 2                -- m between the points looked at along the span
+M.CHECK_S = 0.25
+M.MOVED_M = 0.05            -- m: an end's ground moved by more: laid anew
+M.KEEP_S = 4                -- s of driving to the strip: kept, its tile's deck held
+M.NEAR_M = 6                -- m round it: on it
+M.FAR_M = 400               -- m behind or beside: goes, its tile or not
+M.HOLD_STEP_M = 4
+M.SHAPE = '/levels/beamng_earth/art/shapes/beamngEarth/bne_deck_strip.dae'      -- (a unit box: x 0..1, y -0.5..0.5, z -1..0)
+
+local sqrt, min, max, abs, floor, ceil = math.sqrt, math.min, math.max, math.abs, math.floor, math.ceil
+
+-- The engine's part: make(piece) -> the object's id, drop(id), rebuild(box) asks for the collision rebuild, reloads()
+-- -> how many ran so far, reloadMs() -> the last one's ms, now() -> s.
+M.engine = {
+  make = function(p)
+    local o = createObject('TSStatic')
+    o:setField('shapeName', 0, M.SHAPE)
+    o:setField('collisionType', 0, 'Visible Mesh')
+    o:setField('decalType', 0, 'None')
+    o:setField('dynamic', 0, 'true')
+    o.canSave = false
+    o:setScale(vec3(p.len, p.width, M.THICK_M))
+    o:setPosRot(p.x, p.y, p.z, p.q[1], p.q[2], p.q[3], p.q[4])
+    if o:registerObject('') == false then error('could not register the strip') end
+    require('beamngEarth/roads').addToGroup(o)
+    return o:getID()
+  end,
+  drop = function(id)
+    local o = scenetree.findObjectById(id)
+    if o then o:delete() end
+  end,
+  rebuild = function(box) require('beamngEarth/roads').stripCollision(box) end,
+  gone = function(box) require('beamngEarth/roads').requestCollision(box) end,     -- (as a road's collider: no hurry)
+  reloads = function() return require('beamngEarth/roads').reloads() end,
+  reloadMs = function() return require('beamngEarth/roads').lastReloadMs or 0 end,
+  now = os.clock,
+  log = function(s) log('I', 'beamngEarth', s) end,
+}
+
+M.list = {}                 -- the strips there are
+M.stats = { made = 0, driven = 0, failed = 0 }
+
+function M.setEnabled(on)
+  M.ON = on ~= false
+  if not M.ON then M.clear('switched off') end
+end
+
+-- Pure: the road's height at a span's end (first or last), and OUT_M[1] before it: the ground there and, where the block
+-- dips already before the end, the road's own slope carried on to it. outside(sp, first, m) -> x, y (deckguard.lua's).
+-- nil where any of the ground is not loaded.
+function M.endHeights(sp, first, groundAt, outside)
+  local x0, y0 = outside(sp, first, 0)
+  local x1, y1 = outside(sp, first, M.OUT_M[1])
+  local x2, y2 = outside(sp, first, M.OUT_M[2])
+  local g0, g1, g2 = groundAt(x0, y0), groundAt(x1, y1), groundAt(x2, y2)
+  if not (g0 and g1 and g2) then return nil end
+  local on = g1 + (g1 - g2) * M.OUT_M[1] / (M.OUT_M[2] - M.OUT_M[1])
+  return min(max(g0, on), g0 + M.END_RISE_M), g1, x1, y1
+end
+
+-- Pure: the strip's line { x, y, z, ... } over span sp, or nil and why there is none.
+function M.line(sp, groundAt, outside)
+  if sp.tunnel then return nil, 'a tunnel' end
+  if not (sp.abut0 and sp.abut1) then return nil, 'an end on another bridge' end
+  if sp.len < M.MIN_LEN_M or sp.len > M.MAX_LEN_M then return nil, 'its length' end
+  local za, ga, ax, ay = M.endHeights(sp, true, groundAt, outside)
+  local zb, gb, bx, by = M.endHeights(sp, false, groundAt, outside)
+  if not za or not zb then return nil, 'the ground of an end not loaded' end
+  if abs(zb - za) > M.MAX_GRADE * sp.len then return nil, 'its ends too far apart in height' end
+  local pts = { ax, ay, ga - M.LIP_M }
+  local p, n = sp.pts, sp.n
+  for k = 1, n do
+    pts[#pts + 1], pts[#pts + 2], pts[#pts + 3] = p[2 * k - 1], p[2 * k], za + (zb - za) * sp.cum[k] / sp.len
+  end
+  pts[#pts + 1], pts[#pts + 2], pts[#pts + 3] = bx, by, gb - M.LIP_M
+  return pts, za, zb
+end
+
+-- Pure: the deepest the ground lies under the line from za to zb along span sp (m; an unknown ground: deep).
+function M.dip(sp, za, zb, groundAt, pointAt)
+  local worst = 0
+  local m = max(1, ceil(sp.len / M.STEP_M))
+  for j = 0, m do
+    local u = sp.len * j / m
+    local x, y = pointAt(sp, u)
+    local g = groundAt(x, y)
+    if not g then return math.huge end
+    worst = max(worst, za + (zb - za) * u / sp.len - g)
+  end
+  return worst
+end
+
+-- Pure: line pts as boxes { x, y, z (the start of its top's middle line), len, width, q (the engine's quaternion) }, each
+-- a little longer than its stretch where the line turns, so that the outer edge has no notch.
+function M.pieces(pts, width)
+  width = width or M.WIDTH_M
+  local out, n = {}, floor(#pts / 3)
+  local dir = {}
+  for k = 1, n - 1 do
+    local dx, dy, dz = pts[3 * k + 1] - pts[3 * k - 2], pts[3 * k + 2] - pts[3 * k - 1], pts[3 * k + 3] - pts[3 * k]
+    local h = sqrt(dx * dx + dy * dy)
+    dir[k] = { dx, dy, dz, h, sqrt(h * h + dz * dz) }
+  end
+  local function turn(a, b)         -- (m of overlap at the corner from piece a to b)
+    if not a or not b or a[4] < 0.05 or b[4] < 0.05 then return 0 end
+    local c = (a[1] * b[1] + a[2] * b[2]) / (a[4] * b[4])
+    local half = math.acos(max(-1, min(1, c))) / 2
+    return min(width / 2 * math.tan(min(half, 0.6)), 3)
+  end
+  for k = 1, n - 1 do
+    local d = dir[k]
+    if d[4] >= 0.05 then
+      local ux, uy, uz, h = d[1] / d[5], d[2] / d[5], d[3] / d[5], d[4] / d[5]
+      local lx, ly = -uy / h, ux / h                                  -- (its left, level)
+      local before, after = turn(dir[k - 1], d), turn(d, dir[k + 1])
+      -- columns: along, left, up = along x left
+      local r = { ux, lx, -uz * ly, uy, ly, uz * lx, uz, 0, ux * ly - uy * lx }
+      local qx, qy, qz, qw = geodesy.transformOf(r, { 0, 0, 0 }):beamngQuat()
+      out[#out + 1] = { x = pts[3 * k - 2] - ux * before, y = pts[3 * k - 1] - uy * before, z = pts[3 * k] - uz * before,
+        len = d[5] + before + after, width = width, q = { qx, qy, qz, qw } }
+    end
+  end
+  return out
+end
+
+-- Pure: 'missing' while no road tile along span sp is there, 'ready' when all are, else 'part'. grid: roads.deckGrid.
+function M.tiles(sp, grid, cellsAlong)
+  local missing, ready = false, false
+  for k = 1, sp.n - 1 do
+    local f0x, f0y = grid.xy(sp.pts[2 * k - 1], sp.pts[2 * k])
+    local f1x, f1y = grid.xy(sp.pts[2 * k + 1], sp.pts[2 * k + 2])
+    cellsAlong(f0x, f0y, f1x, f1y, function(ix, iy)
+      if grid.at(ix, iy) == 'missing' then missing = true else ready = true end
+      return missing and ready
+    end)
+  end
+  return missing and (ready and 'part' or 'missing') or 'ready'
+end
+
+local function find(id)
+  for i, s in ipairs(M.list) do if s.id == id then return s, i end end
+end
+
+local function lay(s, pts)
+  local objs = {}
+  local ok, err = pcall(function()
+    for _, p in ipairs(M.pieces(pts)) do objs[#objs + 1] = M.engine.make(p) end
+  end)
+  if not ok or #objs == 0 then
+    for _, id in ipairs(objs) do pcall(M.engine.drop, id) end
+    return false, err
+  end
+  s.objs, s.pts = objs, pts
+  local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+  s.at = {}
+  for k = 1, #pts / 3 do
+    local x, y, z = pts[3 * k - 2], pts[3 * k - 1], pts[3 * k]
+    x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+    if k > 1 then
+      local px, py, pz = pts[3 * k - 5], pts[3 * k - 4], pts[3 * k - 3]
+      local m = max(1, ceil(sqrt((x - px) ^ 2 + (y - py) ^ 2) / M.HOLD_STEP_M))
+      for j = 1, m do
+        s.at[#s.at + 1] = { x = px + (x - px) * j / m, y = py + (y - py) * j / m, z = pz + (z - pz) * j / m }
+      end
+    end
+  end
+  s.box = { x0 - M.WIDTH_M / 2, y0 - M.WIDTH_M / 2, x1 + M.WIDTH_M / 2, y1 + M.WIDTH_M / 2 }
+  s.reloads = M.engine.reloads()
+  M.engine.rebuild({ s.box[1], s.box[2], 0, s.box[3], s.box[4], 0 })
+  return true
+end
+
+local function remove(i, why)
+  local s = table.remove(M.list, i)
+  for _, id in ipairs(s.objs) do pcall(M.engine.drop, id) end
+  M.engine.gone({ s.box[1], s.box[2], 0, s.box[3], s.box[4], 0 })
+  local t = M.engine.now()
+  M.engine.log(string.format('deck strip: %.0f m long, %d pieces, ground up to %.1f m under it, road tile %s missing; made '
+    .. '%.0f m before the car at %.0f m/s, %s, %s, laid anew %d times, gone after %.1f s (%s)', s.len, #s.objs, s.dip,
+    tostring(s.key), s.ahead, s.speed,
+    s.solidS and string.format('solid after %.2f s (collision rebuild %.0f ms)', s.solidS, s.solidMs) or 'never solid',
+    s.driven and string.format('driven on at %.0f m/s', s.driven) or 'not driven on', s.again, t - s.t0, why))
+end
+
+-- All of them gone (another frame, the guard off).
+function M.clear(why)
+  for i = #M.list, 1, -1 do remove(i, why or 'another frame') end
+end
+
+-- Is the strip over span id solid (the guard need not brake)?
+function M.solid(id)
+  local s = find(id)
+  return s ~= nil and M.engine.reloads() > s.reloads
+end
+
+-- The guard's look: the car's path drives onto span sp ahead m from here at v m/s. Lays the strip if one is wanted there.
+-- h = { groundAt, grid, outside, pointAt, cellsAlong, key }. Returns whether a solid one lies there.
+function M.want(sp, ahead, v, h)
+  if not M.ON then return false end
+  if find(sp.id) then return M.solid(sp.id) end
+  if ahead < M.AHEAD_M or v < M.MIN_MS or #M.list >= M.MAX or sp.stripFailed then return false end
+  if M.tiles(sp, h.grid, h.cellsAlong) ~= 'missing' then return false end
+  local pts, za, zb = M.line(sp, h.groundAt, h.outside)
+  if not pts then return false end
+  local dip = M.dip(sp, za, zb, h.groundAt, h.pointAt)
+  if dip < M.DIP_M then return false end
+  local fx, fy = h.grid.xy(sp.pts[1], sp.pts[2])
+  local _, key = h.grid.at(floor(fx), floor(fy))
+  local s = { id = sp.id, sp = sp, len = sp.len, dip = dip == math.huge and 99 or dip, za = za, zb = zb, key = key, ahead = ahead,
+    speed = v, again = 0, t0 = M.engine.now(), next = -math.huge }
+  local ok, err = lay(s, pts)
+  if not ok then
+    sp.stripFailed = true
+    M.stats.failed = M.stats.failed + 1
+    M.engine.log('deck strip: could not be made: ' .. tostring(err))
+    return false
+  end
+  M.list[#M.list + 1] = s
+  M.stats.made = M.stats.made + 1
+  return false
+end
+
+-- m from (x, y) to the strip's middle line (its points HOLD_STEP_M apart), and the height there.
+local function off(s, x, y)
+  local best, z = math.huge, nil
+  for _, p in ipairs(s.at) do
+    local d = (p.x - x) ^ 2 + (p.y - y) ^ 2
+    if d < best then best, z = d, p.z end
+  end
+  return sqrt(best), z
+end
+
+-- Every frame. pl: the car (x y z vx vy) or nil; h as M.want's.
+function M.step(pl, h)
+  if #M.list == 0 then return end
+  local t = M.engine.now()
+  for i = #M.list, 1, -1 do
+    local s = M.list[i]
+    if not s.solidS and M.engine.reloads() > s.reloads then s.solidS, s.solidMs = t - s.t0, M.engine.reloadMs() end
+    local x, y = pl and pl.x or 0, pl and pl.y or 0
+    local d, z = off(s, x, y)
+    if pl and d <= M.WIDTH_M / 2 + M.HOLD_STEP_M and abs(pl.z - z) < 3 and not s.driven then
+      s.driven = sqrt((pl.vx or 0) ^ 2 + (pl.vy or 0) ^ 2)
+      M.stats.driven = M.stats.driven + 1
+    end
+    if t >= s.next or t < s.next - 2 * M.CHECK_S then
+      s.next = t + M.CHECK_S
+      local on = pl ~= nil and d <= M.WIDTH_M / 2 + M.NEAR_M
+      -- (about to be on it: driving nearer, less than KEEP_S away)
+      local v = pl and sqrt((pl.vx or 0) ^ 2 + (pl.vy or 0) ^ 2) or 0
+      local soon = pl ~= nil and s.last ~= nil and d < s.last and d <= v * M.KEEP_S + M.WIDTH_M
+      s.last = d
+      if not pl or d > M.FAR_M then remove(i, 'the car far from it')
+      elseif not on and not soon then
+        if M.tiles(s.sp, h.grid, h.cellsAlong) == 'ready' then remove(i, 'its road tile is there')
+        else
+          local pts, za, zb = M.line(s.sp, h.groundAt, h.outside)
+          if pts and (abs(za - s.za) > M.MOVED_M or abs(zb - s.zb) > M.MOVED_M) then
+            local old = s.objs
+            if lay(s, pts) then
+              for _, id in ipairs(old) do pcall(M.engine.drop, id) end
+              s.za, s.zb, s.again, s.solidS = za, zb, s.again + 1, nil
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+-- roads.lua: must a tile's deck piece with box b (x0 y0 z0 x1 y1 z1, in its tile's frame; to(p) takes a world point there)
+-- wait, a strip lying in it?
+function M.deckHeld(b, to)
+  for _, s in ipairs(M.list) do
+    for _, p in ipairs(s.at) do
+      local q = to(p)
+      if q.x >= b[1] and q.x <= b[4] and q.y >= b[2] and q.y <= b[5] then return true end
+    end
+  end
+  return false
+end
+
+return M
