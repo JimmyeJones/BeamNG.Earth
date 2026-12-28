@@ -93,6 +93,13 @@ M.LOG_GAP_S = 5             -- s at least between two diagnostic lines of one ki
 M.BACKSTOP = true
 M.DECK_CLEAR_M = 2.0        -- m the car must be over the block's ground to count as on a deck (not a ground road / under a
                             -- bridge): the backstop acts only then
+-- Lift onto an arrived deck (bug 345, 2026-12-28): a car the guard held sits at ground level under an elevated deck whose
+-- approach was not raised (the ground under a bridge is not graded). When that deck's tile is really in and solid, put the
+-- car on it instead of letting it drive on under the deck into the abutment. Needs the server's planned deck heights
+-- (sp.dz, deckspans DECK_HEIGHTS); without them nothing is lifted and the guard behaves exactly as before.
+M.LIFT = true
+M.LIFT_LANE_M = 2.5         -- m: a player is lifted only if the car stood this near the span's line (an Autodrive car: any point under the deck, it follows its route)
+M.LIFT_MARGIN_M = 1.0       -- m beyond a deck's half width the held car still counts as under it
 
 local sqrt, min, max, abs, floor = math.sqrt, math.min, math.max, math.abs, math.floor
 local cos, sin, atan2, pi = math.cos, math.sin, math.atan2 or math.atan, math.pi
@@ -198,6 +205,27 @@ local function nearest(sp, x, y)
   return sqrt(best), bu, bsx, bsy, bqx, bqy
 end
 M._nearest = nearest
+
+-- The planned deck level (m) and half width at u along the span, from the server's per-point sp.dz / sp.hw (deckspans
+-- DECK_HEIGHTS). nil where the two points around u are not both on a published deck, or the span carries no heights at
+-- all (an old server, the switch off, no plan yet) -- then there is nothing to lift onto and the chord stands.
+local function deckLevelAt(sp, u)
+  local dz, hw, cum, n = sp.dz, sp.hw, sp.cum, sp.n
+  if not dz then return nil end
+  local u2 = min(max(u, cum[1]), cum[n])
+  for k = 1, n - 1 do
+    if u2 <= cum[k + 1] then
+      if not (dz[k] and dz[k + 1]) then return nil end
+      local seg = cum[k + 1] - cum[k]
+      local f = seg > 1e-6 and (u2 - cum[k]) / seg or 0
+      local z = dz[k] + (dz[k + 1] - dz[k]) * f
+      local w = (hw and hw[k] and hw[k + 1]) and (hw[k] + (hw[k + 1] - hw[k]) * f) or nil
+      return z, w
+    end
+  end
+  return nil
+end
+M._deckLevelAt = deckLevelAt
 
 
 -- The point m metres straight out of span sp's first (or last) end.
@@ -983,6 +1011,53 @@ local function hanging(g, ctx, pl)
     and not M.holds(ctx.grid or (ctx.deckAt and M.pointGrid(ctx.deckAt)), ctx.groundAt, pl.x, pl.y, pl.z)
 end
 
+-- Is the deck tile really in and solid at (x, y)? (A merely-planned height, sp.dz, exists before the tile loads -- the
+-- lift must never drop the car onto one.) solidAt where the core gives it (bug 325: a present tile not solid yet is still
+-- a gap), else deckAt 'ready'.
+local function deckInAt(ctx, x, y)
+  if ctx.solidAt then return ctx.solidAt(x, y) and true or false end
+  if ctx.deckAt then return ctx.deckAt(x, y) == 'ready' end
+  return false
+end
+
+-- bug 345: a car the guard HELD now has a deck arrived above it (the approach was not raised to the deck). Put it on the
+-- deck, in its lane, facing along its way, rather than let it drive on under the deck into the abutment. Only: a held car;
+-- a deck whose tile is in and solid at the car (deckInAt -- never a planned-only height); a deck DECK_RISE_M clearly above
+-- the car; exactly one such deck (a stacked overpass is left alone); and the car's own route (Autodrive: ctx.routeDir) or
+-- a span the car stood on the line of (a player: within LIFT_LANE_M). Returns the set-back mode on a lift, else nil.
+local function liftUp(g, ctx, veh, pl)
+  if not (M.LIFT and veh) then return nil end
+  local x, y, z = pl.x, pl.y, pl.z
+  local best, bu, bdx, bdy, bdz, bdist
+  for _, sp in ipairs(g.spans) do
+    if sp.dz and not sp.tunnel then
+      local dist, u, sx, sy = nearest(sp, x, y)
+      local dz, hw = deckLevelAt(sp, u)
+      if dz and u >= 0 and u <= sp.len and dist <= (hw or M.LAT_M) + M.LIFT_MARGIN_M
+        and dz - z >= M.DECK_RISE_M and deckInAt(ctx, x, y) then
+        if not best then
+          best, bu, bdx, bdy, bdz, bdist = sp, u, sx, sy, dz, dist
+        elseif abs(dz - bdz) <= M.DECK_RISE_M then
+          if dz < bdz then best, bu, bdx, bdy, bdz, bdist = sp, u, sx, sy, dz, dist end   -- the nearer face of one deck
+        else
+          return nil                                  -- a second deck at another height: a stack, do not guess
+        end
+      end
+    end
+  end
+  if not best then return nil end
+  if not (ctx.routeDir ~= nil or bdist <= M.LIFT_LANE_M) then return nil end   -- a player must have stood on the line
+  local dirx, diry = bdx or 1, bdy or 0
+  if ctx.routeDir then
+    local gx, gy = ctx.routeDir(x, y)
+    if gx and (gx * gx + gy * gy) > 1e-6 then dirx, diry = gx, gy end
+  elseif (dirx * cos(g.theta or 0) + diry * sin(g.theta or 0)) < 0 then
+    dirx, diry = -dirx, -diry                          -- turn the span's line to agree with the car's heading
+  end
+  return setBack(g, ctx, veh, { x, y, bdz, atan2(diry, dirx) }, 'put on the deck that arrived above it')
+end
+M._liftUp = liftUp
+
 -- With the engine. ctx = { clock, dtSim, dtReal, pl (core st.player: x y z vx vy), anchorId, getVeh() (the player's
 -- vehicle or nil: called only with a gap ahead), force (guard also with the setting off: Autodrive), grid (roads.deckGrid) or deckAt, groundAt, solidAt (roads.deckSolidAt: a present tile not solid yet is still a gap, bug 325), hold (simhold) }. Returns the mode: 'off' | 'clear' | 'slow' | 'wait' | 'hold'.
 function M.update(g, ctx)
@@ -1001,6 +1076,13 @@ function M.update(g, ctx)
       grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt, solidAt = ctx.solidAt,
       surfaceAt = ctx.surfaceAt, routeDir = ctx.routeDir, roughAt = ctx.roughAt, strip = ctx.strip, stripCtx = ctx.stripCtx })
     if M.DIAG then pcall(M._diagLook, g, clock, pl, ctx) end
+  end
+  -- bug 345: a car held under a deck that has now arrived above it -> put it on the deck (not let it drive on under it).
+  -- liftUp fires only for a held car with the deck really in and solid above it, so a car merely being braked is untouched.
+  if g.held then
+    local veh = ctx.getVeh and ctx.getVeh()
+    local lifted = veh and liftUp(g, ctx, veh, pl)
+    if lifted then return lifted end
   end
   -- (nothing ahead and no gap just passed: no engine call at all)
   if not g.danger and not (g.ep and g.ep.confirmed and clock <= (g.ep.untilT or -math.huge)) then
