@@ -38,6 +38,7 @@ OUTPUT_MODULES = (
 
 # BNGE_* reads of those modules that change no output, and why.
 NO_OUTPUT = {
+    "BNGE_WAY_EXTRA": "roads.GeoTracker: how many road tiles are built at once, never a tile's bytes",
     "BNGE_FACTS_LOG": "a log line per cell's facts",
     "BNGE_DEC_STATS": "tq557 D3 S10: the decision archive's counters as a log line (decisions, mapdata's decode "
                       "counts, railtags' token counts); nothing made, kept or keyed reads it",
@@ -313,6 +314,8 @@ ENV_INVENTORY = {
     "BNGE_AHEAD_JOBS": (ROUTE, "earthd Server.warm_roads (set by no start, default off): the ahead (warm) cells go to the plan lane as their own low-priority jobs, nearest first and capped (AheadPlanner), instead of a block process's inline warm loop. Which process plans a cell and when (scheduling), never what: the plan is the same bytes under the same key whoever makes it, single-flighted by the start-time claim; a job cancelled before it starts never claimed (163 B)"),
     "BNGE_FAR_HOLD": (ROUTE, "earthd Server.far_limit (set by no start, default off): while a player waits for near work (near_waiting) on a server short of cores (far_cores), the far-tile pool is held to BNGE_FAR_HOLD_N jobs at once (held_far_limit) so near plans and blocks get the cores. When far tiles are built, never what: a far tile is the same bytes whenever it is made, and the far_gate holds only the START of new far jobs (a running one finishes) and never below one (DynGate). Only make_tile is behind far_gate; road tiles, signs, the nav graph and blocks are not held (163)"),
     "BNGE_AUTO_GROW": (ROUTE, "budget.auto_grown_mb (set by no start, default on): how much memory the server may hold under Auto before caches are dropped; a dropped cache is read again, the same bytes"),
+    "BNGE_WAY_EXTRA": (ROUTE, "roads.GeoTracker (set by no start, default 2): how many road tiles on the car's way start beside the four places while tiles in them wait; when a tile is built, never what"),
+    "BNGE_SHORT_TREES": (ROUTE, "treejobs (set by no start, default on): a road process's trees job stops after a few seconds while a car drives or waits; the same tiles built later, never what"),
     "BNGE_PLAN_ROUTE": (ROUTE, "routeplan (set by no start, default on): one more process plans the cells further along the car's route; which process plans a cell and when, never what"),
     "BNGE_NEAR_FIRST": (ROUTE, "earthd Server.near_first (set by no start, default on): how many far tiles, far buildings and trees jobs start while a car drives or waits; the same jobs with the same arguments, only later"),
     "BNGE_LOW_FAR": (ROUTE, "lowprio (set by no start, default on; Windows only): the far work's processes in the idle priority class while its jobs run; the same jobs with the same arguments"),
@@ -457,7 +460,7 @@ NEW_ROUTE = frozenset({"BNGE_START_WORKERS", "BNGE_WARM_SPARE", "BNGE_LAG_LOG_MS
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
                        "BNGE_CATCHUP_FAR", "BNGE_DROP_STALE_REQUESTS", "BNGE_NEED_FIRST", "BNGE_SHED_PROBE",
                        "BNGE_HPMS_ONE_FOLDER", "BNGE_AHEAD_JOBS", "BNGE_FAR_HOLD", "BNGE_FAR_HOLD_N", "BNGE_FAR_HOLD_CORES",
-                       "BNGE_NEAR_FIRST", "BNGE_AUTO_GROW", "BNGE_LOW_FAR", "BNGE_PLAN_ROUTE"})
+                       "BNGE_NEAR_FIRST", "BNGE_AUTO_GROW", "BNGE_LOW_FAR", "BNGE_PLAN_ROUTE", "BNGE_SHORT_TREES", "BNGE_WAY_EXTRA"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",

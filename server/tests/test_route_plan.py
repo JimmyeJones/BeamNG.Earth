@@ -130,6 +130,7 @@ class OfTheServer(unittest.TestCase):
         got = self.far(s, a, g, pre, route=np.array(ROUTE))
         warm = []
         ws = NS(grader_for=lambda _a: g, layout=s.layout, road_pool=object(), _ahead={}, late_focus=None,
+                anchors_preparing=(3,),
                 block_pools=[(object(), NS(put_nowait=warm.append)), (object(), NS(put_nowait=warm.append))])
         with mock.patch("roadz.PROVIDER", None):
             earthd.Server.warm_roads(ws, a, 0.0, 0.0, 34.0, 0.0)
@@ -160,7 +161,48 @@ class OfTheServer(unittest.TestCase):
             self.assertEqual(pre.jobs, [])
 
 
+class OneProcess(OfTheServer):
+    """A PC with one process for the blocks ahead: its own look-ahead goes on along the route."""
+    test_cells_the_warm_list_does_not_reach = test_a_cell_being_made_is_left_out = None
+    test_a_standing_car_on_its_route = test_none_where_the_blocks_need_the_process = None
+
+    def lists(self, workers, route=ROUTE):
+        s, a, _g, pre = server(workers)
+        req_q, pre_q = [], []
+        s.block_pools = [(s.block_pools[0][0], NS(put_nowait=req_q.append)), (pre, NS(put_nowait=pre_q.append))]
+        s._ahead, s.road_pool, s.late_focus = {}, object(), None
+        with mock.patch("roadz.PROVIDER", None):
+            earthd.Server.warm_roads(s, a, 0.0, 0.0, 34.0, 0.0, route=route)
+        return req_q[0], pre_q[0], s, a
+
+    def test_the_list_goes_on_along_the_route(self):
+        req, pre, s, a = self.lists(1)
+        self.assertEqual(len(pre), 6)
+        far = pre[5]
+        self.assertTrue(far)
+        self.assertEqual({tuple(k)[:3] for k in pre[3]} - {tuple(k)[:3] for k in req[3]}, {tuple(k)[:3] for k in far})
+        self.assertEqual([k for k in pre[3] if k not in far], list(req[3]), "the near cells in their order")
+        at = [i for i, k in enumerate(pre[3]) if k in far]
+        self.assertEqual(at, list(range(at[0], at[0] + len(far))))
+        self.assertTrue(set(earthd.Server.route_cells(s, a, 0.0, 0.0, 34.0, 0.0, None, ROUTE))
+                        <= {tuple(k)[:3] for k in pre[3]})
+
+    def test_two_processes_as_before(self):
+        req, pre, _s, _a = self.lists(2)
+        self.assertEqual((len(pre), pre[3]), (5, req[3]))
+
+
 class InTheWorker(unittest.TestCase):
+    def test_far_cells_wait_while_a_block_is_built(self):
+        s = NS(cv=mock.MagicMock(), anchor=lambda *a: ("g", None))
+        with mock.patch.object(blockworker, "_s", s), mock.patch.object(blockworker, "_BUILDING", [0]) as b:
+            blockworker._take_warm(3, 0.0, 0.0, ["near", "far", "ring"], [False, ["far"]])
+            self.assertEqual([k for _g, k in blockworker._warm_now()], ["near", "far", "ring"])
+            b[0] = 1
+            self.assertEqual([k for _g, k in blockworker._warm_now()], ["near", "ring"])
+            blockworker._take_warm(3, 0.0, 0.0, ["near"], [False])
+            self.assertEqual(s.warm_far, frozenset())
+
     def test_leaves_a_cell_another_makes_and_stops_its_own_look_ahead(self):
         g, seen = Grader(), []
         g.store = NS(planner_of_cell=lambda k: NS(_cell_plans=lambda k: seen.append(blockworker._FIRST[0])))

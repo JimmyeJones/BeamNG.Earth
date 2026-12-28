@@ -163,6 +163,10 @@ _ENV_IGNORED = frozenset({
     "BNGE_LOW_FAR",
     # (road plans further along the route in one more process: when a cell is planned, never what)
     "BNGE_PLAN_ROUTE",
+    # (the trees jobs cut short while a car drives: when a tile is built, never what)
+    "BNGE_SHORT_TREES",
+    # (one or two more road tiles started while others wait for plans: when a tile is built, never what)
+    "BNGE_WAY_EXTRA",
     # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
     "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)

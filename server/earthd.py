@@ -132,6 +132,7 @@ import smallorder as smallordermod  # noqa: E402
 import lowprio
 import needfirst  # noqa: E402
 import routeplan  # noqa: E402
+import treejobs  # noqa: E402
 import memwatch as memwatchmod  # noqa: E402
 import serverlog  # noqa: E402
 import srvrestart as srvrestartmod  # noqa: E402
@@ -1058,6 +1059,7 @@ STANDIN_AHEAD = int(os.environ.get("BNGE_STANDIN_AHEAD", "3"))
 # built yet, 4.4 s each, while the server used ~3 of 16 cores, 2026-11-08), one on a small one (a Steam Deck's memory).
 # BNE_PREFETCH_PROCS sets it.
 PREFETCH_PROCS_CPUS = 12
+WAY_TILES_M = 800.0         # m along the car's way its next road tiles are looked for (Connection.way_tiles; within DROP_M)
 PREFETCH_PROCS_GB = 24.0
 # Server.start_workers: the worker processes started as the game begins to load our level (off: by their first jobs)
 START_WORKERS = os.environ.get("BNGE_START_WORKERS", "on").lower() not in ("off", "0", "false", "no")
@@ -3050,6 +3052,9 @@ class Server:
                 return None
             n = len(got)
             got = got[i]
+            if got is treejobs.LATER:       # (its tracker asks again at once: not before it can have changed)
+                time.sleep(treejobs.AGAIN_S)
+                return None
             if time.perf_counter() - t0 > ROAD_GEO_SLOW_S:
                 log.info("trees geotile %d_%d in %.1f s (queue %.1f, %d in its job)", gx, gy,
                          time.perf_counter() - t0, waited[0] if waited else 0.0, n)
@@ -3085,7 +3090,8 @@ class Server:
         if soon is not None:                # (the small tier's road processes: the trees' bounded lane, smallorder.py)
             submit = functools.partial(soon, tag=anchor.id)
         st = Server.stale_of(self, anchor)      # (an older version's trees with its ground, where there are)
-        vfn = revisitmod.StaleJob(blockworker.veg_geo_many, st) if st else blockworker.veg_geo_many
+        many = treejobs.veg_geo_many if treejobs.ON and submit is not None else blockworker.veg_geo_many
+        vfn = revisitmod.StaleJob(many, st) if st else many
         if submit is None:                  # (a plain executor: one tile a job)
             return self.road_pool.submit(vfn, anchor.id, anchor.lat, anchor.lon, zoom,
                                          [(gx, gy)], self.out_dir, self.vfs_dir, flat), 0
@@ -3099,7 +3105,10 @@ class Server:
                     with self._veg_job_lock:            # (no more joins: the job is on its way)
                         if self._veg_jobs.get(key, (None, None))[1] is tiles:
                             del self._veg_jobs[key]
-                        return (a.id, a.lat, a.lon, zoom, list(tiles), self.out_dir, self.vfs_dir, flat), {}
+                    # (while a car drives or waits, asked as the job starts: a short one, treejobs)
+                    more = {"short": True} if many is treejobs.veg_geo_many and not st \
+                        and Server.near_first(self) is not None else {}
+                    return (a.id, a.lat, a.lon, zoom, list(tiles), self.out_dir, self.vfs_dir, flat), more
                 job = (submit(vfn, make_args), tiles)
                 if job[0].cancelled():      # (a late submit for an anchor a teleport left, smallorder: no joins)
                     return job[0], 0
@@ -5407,10 +5416,8 @@ class Server:
         """The road plans further along the car's way than warm_roads', a cell at a time in the prefetch lane's second
         process (routeplan). route: the GPS route's line in the anchor's frame, or None. The cell given out, or None."""
         bp = self.block_pools
-        if not routeplan.ON or AHEAD_JOBS or len(bp) <= LANE_PREFETCH or Server.block_shared(self) \
-                or getattr(bp[LANE_PREFETCH][0], "workers", 1) < 2 or self.anchors_preparing \
-                or not os.environ.get(plancachemod.RUN_ENV):
-            return None
+        if not Server.plans_route(self) or getattr(bp[LANE_PREFETCH][0], "workers", 1) < 2:
+            return None                 # (one process: warm_roads' list, route_cells)
         rp = self.route_plan
         if rp is None:
             def submit(aid, c):
@@ -5425,17 +5432,28 @@ class Server:
             rp = self.route_plan = routeplan.Planner(submit, planned)
         if not rp.due(anchor.id):
             return None
+        return rp.update(anchor.id, Server.route_cells(self, anchor, x, y, vx, vy, tree, route))
+
+    def plans_route(self):
+        """May the cells further along the car's way be planned now (routeplan)?"""
+        bp = self.block_pools
+        return bool(routeplan.ON and not AHEAD_JOBS and len(bp) > LANE_PREFETCH and not Server.block_shared(self)
+                    and not self.anchors_preparing and os.environ.get(plancachemod.RUN_ENV))
+
+    def route_cells(self, anchor, x, y, vx, vy, tree=None, route=None):
+        """The map cells (z, x, y) along the car's GPS route, else along its likely way, the nearest first."""
         pts = routeplan.along(route, x, y) if route is not None and len(route) > 1 else []
         pts = pts or routeplan.way(x, y, vx, vy, tree)
         reach = self.layout.block * heightmap.SQUARE / 2 + gradingmod.T_MAX + 40.0
-        return rp.update(anchor.id, routeplan.cells(anchor.frame, pts, reach))
+        return routeplan.cells(anchor.frame, pts, reach)
 
-    def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
+    def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None, route=None):
         """Queue the road plans of the cells the physics block will cover along the player's straight path
         (WARM_STEPS_S; the block's half width + the grading pad), then those within WARM_AROUND. tree: the car's
         time-to-reach tree (reach.Tree): along its most probable path instead. first: map cells (z, x, y) of the
         bridge-ahead lane's tiles (Connection.bridge_lane): those of them already listed move up to just after the car's
-        own (the first point's) cells; none is added (only the order of the same plans changes)."""
+        own (the first point's) cells; none is added (only the order of the same plans changes). route: the GPS route's
+        line, for the cells further on where the lane has one process (a PC of few threads or little memory)."""
         g = self.grader_for(anchor)
         if g is None:
             return
@@ -5445,7 +5463,7 @@ class Server:
         steps = [max(t, m / v) if v > 1.0 else t for t, m in zip(WARM_STEPS_S, WARM_STEPS_MIN_M)]
         ahead = tree.points_at(steps) if tree is not None else \
             [(x + vx * t, y + vy * t) for t in steps]
-        n_own = None                    # (keys of the first point: the car's own cells)
+        n_own = n_way = None            # (keys of the first point: the car's own cells; of all the points ahead)
         for (px, py), r in [(p, reach) for p in ahead] + [((x, y), WARM_AROUND)]:
             la, lo, _ = anchor.frame.enu_to_geodetic(px, py, 0.0)
             la, lo = float(la), float(lo)
@@ -5453,6 +5471,7 @@ class Server:
             dlon = r / (111320.0 * max(0.05, dmath.cos(math.radians(la))))
             near = mapcells.cells_for_bbox(la - dlat, lo - dlon, la + dlat, lo + dlon)
             if r == WARM_AROUND:        # (the ring: nearest first, behind the car later; not the grid's order)
+                n_way = len(keys)
                 near = sorted(near, key=lambda k: warm_cell_key(anchor.frame, k, x, y, vx, vy))
             for k in near:
                 if k not in keys:
@@ -5494,8 +5513,16 @@ class Server:
                 self._ahead[anchor.id] = ap
             ap.update([(k.z, k.x, k.y) for k in keys])
         else:
+            far = []
+            if split and not v2host.ON and getattr(bp[LANE_PREFETCH][0], "workers", 1) == 1 and Server.plans_route(self):
+                # (one process for the blocks ahead: plan_route has none to give, so its list goes on along the car's way)
+                far = [k for k in (mapcells.CellKey(*c) for c in Server.route_cells(
+                    self, anchor, x, y, vx, vy, tree, route)) if k not in keys]
             for lane, (_, q) in {id(q_): (n_, (p_, q_)) for n_, (p_, q_) in enumerate(self.block_pools)}.values():
                 try:
+                    if far and lane == LANE_PREFETCH:       # (before the ring round the car; not while it builds a block)
+                        q.put_nowait((anchor.id, anchor.lat, anchor.lon, keys[:n_way] + far + keys[n_way:], False, far))
+                        continue
                     q.put_nowait((anchor.id, anchor.lat, anchor.lon, keys, split and lane == LANE_REQUEST))
                 except Exception as e:      # a full / closed queue only costs the lookahead
                     log.debug("road plans ahead: %s", e)
@@ -14351,8 +14378,15 @@ class Connection:
         self.maybe_prefetch()
         self.send_ready_set()
         first = self.bridge_lane(aid, tree)
+        if roadsmod.WAY_EXTRA and self.road_geo:        # (read by the road tracker right after this, in the same pose)
+            try:
+                self.roads.way_next = self.way_tiles(aid, tree) if aid == self.active and self.following else []
+            except Exception as e:      # (only the head start is lost)
+                self.roads.way_next = []
+                log.debug("the road tiles along the way: %s: %s", type(e).__name__, e)
         if aid == self.active and self.following:
-            self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, first=first)
+            self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, first=first,
+                              route=self.route_xy(aid))
             try:
                 self.s.plan_route(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, route=self.route_xy(aid))
             except Exception as e:      # (only the head start is lost)
@@ -14364,6 +14398,21 @@ class Connection:
             self.pads_refresh(aid)
             self.roads_refresh(aid)
             self.prov_refresh(aid)
+
+    def way_tiles(self, aid, tree):
+        """The road geotiles along the car's way, the nearest first (roads.GeoTracker way_next): WAY_TILES_M along its
+        GPS route (standing too), else along its likely way."""
+        import geotiles
+        anchor, (x, y) = self.s.anchors[aid], self.focus
+        route = self.route_xy(aid)
+        pts = routeplan.along(route, x, y, far=WAY_TILES_M, step=100.0) if route is not None else []
+        pts = pts or [p for p in routeplan.way(x, y, *self.vel, tree)
+                      if math.hypot(p[0] - x, p[1] - y) <= WAY_TILES_M]
+        if not pts:
+            return []
+        la, lo, _ = anchor.frame.enu_to_geodetic(np.array([p[0] for p in pts]), np.array([p[1] for p in pts]), 0.0)
+        gx, gy = geotiles.tile_of(la, lo)
+        return list(dict.fromkeys(zip(gx.tolist(), gy.tolist())))
 
     def _pose_nav(self, aid):
         if self.s.traffic and aid == self.active and not self.map_view and self.nav_may_start(aid):
