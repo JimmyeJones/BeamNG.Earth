@@ -534,13 +534,21 @@ def register_shed(fn):
 
 
 # A worker's own threads plan road cells past its job's end (blockworker._planning), cells that other processes and the car
-# wait for. A shed between its jobs drops the map data they read: they read and decode it again (bug 354, Atlanta
-# 2026-12-28, 32 GB: one cell's plans took 162 s in a process shed twice meanwhile, five road tiles waiting for them).
-# So such a process sheds when they are done, PLAN_KEEP_S after it was first due at the latest; at once when the PC itself
-# is short of memory (LOW_FREE_GB).
-PLAN_KEEP_S = 120.0         # (0: off)
+# wait for. A shed between its jobs drops what the plan reads and has made so far: two of them in the middle of one plan
+# of Chicago's took it from 103 to 207 CPU-s, the same plans (bug 360; Atlanta 2026-12-28: 162 s, shed twice, five road
+# tiles waiting, bug 354). So such a process's shed is held until they are done, PLAN_KEEP_S at the latest; the ones that
+# do not plan are asked for its part meanwhile (_ask_others). Never held when the PC itself is short of memory (LOW_FREE_GB).
+PLAN_KEEP_S = 600.0         # (0: off)
 _busy = None
-_kept_since = None
+HOLD_ASK_S = 60.0           # s between a held process's requests to the others (each costs them their warm caches)
+# ... but the memory taken has an end, the game needs its own: with the server HOLD_OVER times its limit or more for
+# HOLD_OVER_S, the process that has held longest sheds after all (then the next, another HOLD_OVER_S later)
+HOLD_OVER = 1.25
+HOLD_OVER_S = 60.0
+HOLD_FRESH_S = 30.0         # s a hold is counted after its process last looked (a longer job: it could not shed now)
+_held = None                # a held shed: [since (monotonic), most MB over the server's limit, others last asked, share,
+                            # since when the longest held with the server far over its limit, or None]
+_held_ask = None            # the watchdog's request a held shed has yet to answer (shed_asked says it once)
 
 
 def register_busy(fn):
@@ -549,21 +557,89 @@ def register_busy(fn):
     _busy = fn
 
 
-def _keep_for_plans():
-    """Does this process keep its caches for now (PLAN_KEEP_S)?"""
-    global _kept_since
+def others_share(share, n, mb):
+    """MB each of the n - 1 other processes may hold where this one keeps mb of n shares."""
+    return max(0.0, (share * n - mb) / max(1, n - 1))
+
+
+def _hold_shed(mb, share):
+    """Is this process's due shed (it holds mb, its share of the server's limit share, or None) held for its plans?"""
+    global _held
     import time
     if _busy is None or PLAN_KEEP_S <= 0 or not _busy():
-        _kept_since = None
         return False
-    if LOW_FREE_GB:
-        free = free_gb()
-        if free is not None and free < LOW_FREE_GB:
-            return False
+    free = free_gb()
+    if free is not None and free < (LOW_FREE_GB or 1.0):
+        return False
     now = time.monotonic()
-    if _kept_since is None:
-        _kept_since = now
-    return now - _kept_since < PLAN_KEEP_S
+    if _held is None:
+        _held = [now, 0.0, None, None, None]
+    if now - _held[0] >= PLAN_KEEP_S:
+        return False
+    total, n = tree_total()
+    most = _tree_limit(total)
+    if most and total:
+        _held[1] = max(_held[1], total - most)
+    longest = _hold_told(now - _held[0])
+    if not (most and longest and total >= HOLD_OVER * most):
+        _held[4] = None
+    elif _held[4] is None:
+        _held[4] = now
+    elif now - _held[4] >= HOLD_OVER_S:
+        return False
+    _held[3] = _held[3] or share        # (the first one: a later look at the request finds this process's own)
+    if _held[3] and n > 1 and (_held[2] is None or now - _held[2] >= HOLD_ASK_S):
+        _held[2] = now
+        shed_ask(max(SHED_FLOOR_MB, others_share(_held[3], n, mb)))
+    return True
+
+
+def _tree_limit(total):
+    """The server's limit MB with its processes at total (Auto's grown by what the PC has free); 0: none."""
+    most = TREE_MB
+    if most and total > most and not setting_gb() and not os.environ.get("BNGE_TREE_MB"):
+        free = free_gb()
+        most = auto_grown_mb(TREE_MB, total, free * 1e9 / 2 ** 20 if free is not None else None)
+    return most
+
+
+def _hold_told(held_s):
+    """This process's held shed told to the others (held_s so far; None: over), in the shared block's records after the
+    retired ones, one beside each process's slot. -> has it held longest of those that looked within HOLD_FRESH_S?
+    True without the block."""
+    shm = _tree_attach() if os.environ.get(TREE_ENV) else None
+    if shm is None or _tree_slot is None:
+        return True
+    import time
+    st, me, now = _tree_struct(), os.getpid(), time.time()
+    first = TREE_SLOTS + 1 + RETIRE_SLOTS + 1
+    try:
+        st.pack_into(shm.buf, (first + _tree_slot) * st.size, 0 if held_s is None else me,
+                     0.0 if held_s is None else now - held_s, now)
+        if held_s is None:
+            return False
+        for k in range(TREE_SLOTS):
+            p, since, at = st.unpack_from(shm.buf, (first + k) * st.size)
+            if p and p != me and now - at <= HOLD_FRESH_S and (since, p) < (now - held_s, me):
+                return False
+    except Exception:
+        return True
+    return True
+
+
+def _held_over(why):
+    """A held shed's end (none held: nothing): said once, how long and how far over its limit the server was."""
+    global _held, _held_ask
+    if _held is None:
+        return
+    import logging
+    import time
+    since, over = _held[:2]
+    _held = _held_ask = None
+    _hold_told(None)
+    logging.getLogger("earthd.worker").info(
+        "memory: pid %d kept its caches %.0f s while it planned (the server up to %.0f MB over its limit), %s",
+        os.getpid(), time.monotonic() - since, over, why)
 
 
 _shed_probe = None
@@ -748,42 +824,43 @@ def maybe_shed(ceiling=True, collect=True):
     if not (SHED_MB or LOW_FREE_GB or TREE_MB) or not _shedders:
         return False
     import time
-    global _last_shed, low_free_sheds, tree_sheds
+    global _last_shed, low_free_sheds, tree_sheds, _held_ask
     priv = memory_mb(private=True) if TREE_MB else None
     if priv is not None:
         tree_publish(priv)
     mb = memory_mb()
     if mb is None:
         return False
-    if _keep_for_plans():       # (before the request is taken as seen: it stands until then)
-        return False
-    asked = shed_asked(mb)
+    asked = shed_asked(mb) or _held_ask
     if asked and (_last_shed is None or time.monotonic() - _last_shed >= ASKED_MIN_S):
+        if _hold_shed(mb, _ask_target()):
+            _held_ask = asked
+            return False
         _last_shed = time.monotonic()
         _shed(mb, asked, collect)
         return True
     if _last_shed is not None and time.monotonic() - _last_shed < SHED_MIN_S:
         return False
-    why = None
+    why = share = None
     if ceiling and SHED_MB and mb >= SHED_MB:
         why = f"over {SHED_MB}"
     elif mb >= SHED_FLOOR_MB:
         if priv is not None:
             total, n = tree_total()
-            most = TREE_MB
-            if total > most and not setting_gb() and not os.environ.get("BNGE_TREE_MB"):
-                free = free_gb()
-                most = auto_grown_mb(TREE_MB, total, free * 1e9 / 2 ** 20 if free is not None else None)
+            most = _tree_limit(total)
             if tree_should_shed(priv, total, n, most):
-                why = f"server at {total:.0f} MB of {most:.0f}"
-                tree_sheds += 1
+                why, share = f"server at {total:.0f} MB of {most:.0f}", most / max(1, n)
         if why is None and LOW_FREE_GB:
             free = free_gb()
             if free is not None and free < LOW_FREE_GB:
                 why = f"{free:.1f} GB free"
                 low_free_sheds += 1
     if why is None:
+        _held_over("no longer due")
         return False
+    if _hold_shed(mb, share):
+        return False
+    tree_sheds += share is not None
     _last_shed = time.monotonic()
     _shed(mb, why, collect)
     return True
@@ -802,6 +879,7 @@ def _jobtrace():
 def _shed(mb, why, collect=True):
     """The registered caches dropped and the memory given back (maybe_shed, the idle shed). collect: a full garbage
     collection first (not in the server's own process: its event loop would wait for it)."""
+    _held_over("shed now")
     global shed_count
     import gc
     import logging
@@ -873,8 +951,8 @@ def idle_shed_now(now=None):
     if not lock.acquire(blocking=False):
         return False
     try:
-        if _idle_shed or now - _last_job_end < IDLE_SHED_S:
-            return False
+        if _idle_shed or now - _last_job_end < IDLE_SHED_S or (_busy is not None and _busy()):
+            return False            # (its own threads plan: not idle)
         _idle_shed = True
         _shed(memory_mb(), f"idle {now - _last_job_end:.0f} s")
         return True
@@ -902,9 +980,24 @@ def _asked_while_idle(shm, mb):
     return "the server over its memory limit, this process idle" if epoch and time.time() - t < ASK_KEEP_S else None
 
 
+def _low_while_planning(mb):
+    """The reason when the PC has less than LOW_FREE_GB free and this process, no job of its own running, plans: its
+    next look after a job could be minutes away (bug 360). At most every SHED_MIN_S, as after a job."""
+    import time
+    global low_free_sheds
+    if not LOW_FREE_GB or mb is None or mb < SHED_FLOOR_MB or _busy is None or not _busy() \
+            or (_last_shed is not None and time.monotonic() - _last_shed < SHED_MIN_S):
+        return None
+    free = free_gb()
+    if free is None or free >= LOW_FREE_GB:
+        return None
+    low_free_sheds += 1
+    return f"{free:.1f} GB free"
+
+
 def asked_idle_shed():
     """An idle worker answers the watchdog's request too (maybe_shed answers it after a job). True when it shed."""
-    global _last_shed, _idle_answered
+    global _last_shed, _idle_answered, _held_ask
     import time
     if not _shedders or not os.environ.get(TREE_ENV):
         return False
@@ -912,13 +1005,16 @@ def asked_idle_shed():
     if not lock.acquire(blocking=False):
         return False            # (a job runs: maybe_shed after it)
     try:
-        if _keep_for_plans():
-            return False
         mb = memory_mb()
-        why = shed_asked(mb) if mb is not None else None
+        why = (shed_asked(mb) or _held_ask) if mb is not None else None
         if not why and mb is not None and _tree_attach() is not None:
             why = _asked_while_idle(_tree_attach(), mb)
+        if not why:
+            why = _low_while_planning(mb)
         if not why or (_last_shed is not None and time.monotonic() - _last_shed < ASKED_MIN_S):
+            return False
+        if _hold_shed(mb, _ask_target()):
+            _held_ask = why
             return False
         _last_shed = time.monotonic()
         _idle_answered = True
@@ -1204,6 +1300,17 @@ def shed_ask(target_mb):
         return False
 
 
+def _ask_target():
+    """The watchdog's last request's target MB (a process's share), or None."""
+    shm = _tree_attach() if os.environ.get(TREE_ENV) else None
+    if shm is None:
+        return None
+    try:
+        return _tree_struct().unpack_from(shm.buf, TREE_SLOTS * _tree_struct().size)[1] or None
+    except Exception:
+        return None
+
+
 def shed_asked(mb):
     """A worker holding mb: the reason when the watchdog asked for a shed it has not answered and mb is over its
     target, else None (the epoch is taken as seen either way); or when its executor was replaced (_retired_ask)."""
@@ -1231,7 +1338,7 @@ def tree_init():
     global _tree_shm, _tree_owner
     try:
         from multiprocessing import shared_memory
-        size = (TREE_SLOTS + 1 + RETIRE_SLOTS + 1) * _tree_struct().size
+        size = (TREE_SLOTS + 1 + RETIRE_SLOTS + 1 + TREE_SLOTS) * _tree_struct().size      # (_hold_told's last)
         _tree_shm = shared_memory.SharedMemory(create=True, size=size)
         _tree_shm.buf[:size] = bytes(size)
         _tree_owner = True

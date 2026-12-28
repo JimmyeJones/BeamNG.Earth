@@ -49,31 +49,128 @@ class ShedTest(unittest.TestCase):
         budget.SHED_MB, budget._shedders[:], budget.shed_count = self._old[0], self._old[1], self._old[2]
 
     def test_a_process_that_plans_keeps_its_caches(self):
-        """Bug 354: a cell's plans took 162 s in a process shed twice while its threads made them."""
-        budget.SHED_MB, budget.LOW_FREE_GB = 1, 2.0
-        plans, now, free = [1], [1000.0], [9.0]
-        old = budget._busy
-        self.addCleanup(lambda: setattr(budget, "_busy", old))
-        self.addCleanup(lambda: setattr(budget, "_kept_since", None))
+        """Bugs 354 and 360: a cell's plans took 162 s (651 s) in a process shed twice while its threads made them."""
+        budget.SHED_MB, budget.LOW_FREE_GB, budget.TREE_MB = 1, 2.0, 0
+        plans, now, free, req = [1], [1000.0], [9.0], [None]
+        self.addCleanup(lambda: setattr(budget, "_busy", None))
+        self.addCleanup(lambda: setattr(budget, "_held", None))
+        self.addCleanup(lambda: setattr(budget, "_held_ask", None))
         budget.register_busy(lambda: plans[0] > 0)
-        budget._kept_since = None
-        asked = mock.Mock(return_value=None)
+        budget._held = budget._held_ask = None
+
+        def asked(_mb):
+            got, req[0] = req[0], None          # (said once, as shed_asked does)
+            return got
         with mock.patch.object(budget, "free_gb", lambda: free[0]), mock.patch.object(budget, "shed_asked", asked), \
                 mock.patch("time.monotonic", lambda: now[0]):
             self.assertFalse(budget.maybe_shed())
-            asked.assert_not_called()               # (the watchdog's request stands)
             now[0] += budget.PLAN_KEEP_S - 1
             self.assertFalse(budget.maybe_shed())
             now[0] += 2                             # (kept long enough)
             self.assertTrue(budget.maybe_shed())
-            budget._last_shed, budget._kept_since = None, None
+            self.assertIsNone(budget._held)
+            budget._last_shed = None
             free[0] = 1.0                           # (the PC itself short of memory)
             self.assertTrue(budget.maybe_shed())
-            budget._last_shed, free[0] = None, 9.0
+            budget._last_shed, free[0], budget.SHED_MB = None, 9.0, 0
+            req[0] = "the server over its memory limit"
             self.assertFalse(budget.maybe_shed())
-            plans[0] = 0                            # (planned)
-            self.assertTrue(budget.maybe_shed())
+            self.assertFalse(budget.maybe_shed())
+            plans[0] = 0                            # (planned: the request still stands)
+            with self.assertLogs("earthd.worker", "INFO") as logs:
+                self.assertTrue(budget.maybe_shed())
+            self.assertIn("kept its caches 0 s while it planned", logs.output[0])
         self.assertEqual(len(self.calls), 3)
+
+    def test_the_others_shed_for_a_process_that_plans(self):
+        """Bug 360: the server gets back under its limit through the processes that do not plan."""
+        self.assertEqual(budget.others_share(1000, 5, 2000), 750.0)     # (4 others: what is left of 5 shares)
+        self.assertEqual(budget.others_share(1000, 5, 9000), 0.0)
+        now, asks = [1000.0], []
+        self.addCleanup(lambda: setattr(budget, "_busy", None))
+        self.addCleanup(lambda: setattr(budget, "_held", None))
+        budget.register_busy(lambda: True)
+        budget._held = None
+        with mock.patch.object(budget, "free_gb", lambda: 9.0), mock.patch.object(budget, "shed_ask", asks.append), \
+                mock.patch.object(budget, "tree_total", lambda: (6000.0, 5)), \
+                mock.patch("time.monotonic", lambda: now[0]):
+            self.assertTrue(budget._hold_shed(2000, 1000))
+            now[0] += budget.HOLD_ASK_S - 1
+            self.assertTrue(budget._hold_shed(2000, 750))
+            self.assertEqual(asks, [750.0])
+            now[0] += 2                     # (its own request is the last one now: the first share still counts)
+            self.assertTrue(budget._hold_shed(2000, 750))
+            self.assertEqual(asks, [750.0, 750.0])
+
+    def test_low_memory_between_jobs_while_planning(self):
+        """The PC short of memory: a process that plans past its job's end sheds at the idle look, no request needed."""
+        free, busy, now = [9.0], [True], [1000.0]
+        self.addCleanup(lambda: setattr(budget, "_busy", None))
+        budget.register_busy(lambda: busy[0])
+        with mock.patch.dict(os.environ, {budget.TREE_ENV: "x"}), mock.patch.object(budget, "_tree_attach", lambda: None), \
+                mock.patch.object(budget, "free_gb", lambda: free[0]), mock.patch.object(budget, "LOW_FREE_GB", 3.2), \
+                mock.patch.object(budget, "memory_mb", lambda *a, **k: 2000.0), \
+                mock.patch.object(budget, "shed_asked", lambda mb: None), \
+                mock.patch.object(budget, "_held", None), mock.patch.object(budget, "_held_ask", None), \
+                mock.patch.object(budget, "_last_shed", None), mock.patch.object(budget, "_idle_answered", False), \
+                mock.patch.object(budget, "low_free_sheds", 0), mock.patch("time.monotonic", lambda: now[0]):
+            self.assertFalse(budget.asked_idle_shed())
+            free[0], busy[0] = 3.1, False
+            self.assertFalse(budget.asked_idle_shed())          # (idle: idle_shed_now and the watchdog's request)
+            busy[0] = True
+            self.assertTrue(budget.asked_idle_shed())
+            now[0] += budget.SHED_MIN_S - 1
+            self.assertFalse(budget.asked_idle_shed())
+            now[0] += 2
+            self.assertTrue(budget.asked_idle_shed())
+
+    def test_far_over_the_limit_the_longest_held_sheds(self):
+        """The memory the held processes keep has an end: 25 % over the limit for 60 s."""
+        budget.TREE_MB = 1000
+        now, total, longest = [1000.0], [1249.0], [True]
+        self.addCleanup(lambda: setattr(budget, "_busy", None))
+        self.addCleanup(lambda: setattr(budget, "_held", None))
+        budget.register_busy(lambda: True)
+        budget._held = None
+        with mock.patch.object(budget, "free_gb", lambda: 9.0), mock.patch.object(budget, "shed_ask", lambda mb: True), \
+                mock.patch.object(budget, "tree_total", lambda: (total[0], 3)), \
+                mock.patch.object(budget, "_tree_limit", lambda t: 1000.0), \
+                mock.patch.object(budget, "_hold_told", lambda s: longest[0]), \
+                mock.patch("time.monotonic", lambda: now[0]):
+            self.assertTrue(budget._hold_shed(700, None))
+            now[0] += 100
+            self.assertTrue(budget._hold_shed(700, None))       # (24.9 % over)
+            total[0] = 1250.0
+            self.assertTrue(budget._hold_shed(700, None))
+            now[0] += 59
+            self.assertTrue(budget._hold_shed(700, None))
+            longest[0] = False
+            now[0] += 5
+            self.assertTrue(budget._hold_shed(700, None))       # (another one has held longer: its turn)
+            longest[0] = True
+            self.assertTrue(budget._hold_shed(700, None))       # (now this one: from here on)
+            now[0] += 60
+            self.assertFalse(budget._hold_shed(700, None))
+
+    def test_which_process_has_held_longest(self):
+        import types
+        st = budget._tree_struct()
+        shm = types.SimpleNamespace(buf=bytearray((2 * budget.TREE_SLOTS + budget.RETIRE_SLOTS + 2) * st.size))
+        pid, slot, t = [11], [0], [5000.0]
+        with mock.patch.dict(os.environ, {budget.TREE_ENV: "x"}), mock.patch.object(budget, "_tree_attach", lambda: shm), \
+                mock.patch.object(budget.os, "getpid", lambda: pid[0]), mock.patch("time.time", lambda: t[0]):
+            def told(p, k, s):
+                pid[0] = p
+                with mock.patch.object(budget, "_tree_slot", k):
+                    return budget._hold_told(s)
+            self.assertTrue(told(11, 0, 50.0))
+            self.assertFalse(told(12, 1, 20.0))
+            self.assertTrue(told(13, budget.TREE_SLOTS - 1, 80.0))
+            self.assertFalse(told(11, 0, 50.0))
+            told(13, budget.TREE_SLOTS - 1, None)
+            self.assertTrue(told(11, 0, 50.0))
+            t[0] += budget.HOLD_FRESH_S + 1         # (the others in a long job: they could not shed)
+            self.assertTrue(told(12, 1, 51.0))
 
     def test_off(self):
         budget.SHED_MB = 0
