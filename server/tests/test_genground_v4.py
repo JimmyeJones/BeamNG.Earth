@@ -247,6 +247,40 @@ class TreeFloorTest(unittest.TestCase):
             gg.tree_floor(frame, -64.0, -64.0, 128.0, 128, veg, missing)
             self.assertEqual(missing, [], "given up: final as it is")
 
+    def test_short_cell_due_again_keeps_its_trees(self):
+        """Bug 205 (2026-12-28): past SHORT_RETRY_S a cell built short is not ready until it is built again; the photo
+        made meanwhile was drawn without its trees, the next with them, in turn for good."""
+        frame = geodesy.EnuFrame(40.877, -77.566)
+        la, lo, _ = frame.enu_to_geodetic(np.array([10.0]), np.array([-20.0]), 0.0)
+        v, now = vegetation.Vegetation(None, None), [1000.0]
+
+        def load(x, y, folder=None):
+            v._tl.short = True
+            return items(la, lo, 3.0)
+        v._load, v.build_soon = load, lambda k: True
+        a, o, _ = frame.enu_to_geodetic(np.array([-80.0, 80.0]), np.array([-80.0, 80.0]), 0.0)
+        keys = gg.mapcells.cells_for_bbox(float(min(a)), float(min(o)), float(max(a)), float(max(o)))
+
+        def draw(missing):
+            return gg.tree_floor(frame, -64.0, -64.0, 128.0, 128, v, missing)
+        with mock.patch.object(vegetation, "time", types.SimpleNamespace(monotonic=lambda: now[0])):
+            for k in keys:
+                v.cell(k)
+            first, mode = draw([])
+            self.assertEqual(mode, 2)
+            self.assertGreater(int(first.sum()), 0)
+            now[0] += vegetation.SHORT_RETRY_S + 1.0
+            self.assertFalse(v.ready(keys[0]))
+            for step in ("due", "being built"):
+                missing = []
+                floor, mode = draw(missing)
+                self.assertEqual(mode, 2, step)
+                self.assertTrue(np.array_equal(floor, first), step)
+                self.assertTrue(missing, "pending still")
+                with v._lock:                   # (the rebuild has begun: the cell is out of memory)
+                    for k in keys:
+                        v._mem_hit((v._folder(), int(k[1]), int(k[2])))
+
     def test_not_built_and_no_trees(self):
         frame = geodesy.EnuFrame(40.877, -77.566)
         missing = []

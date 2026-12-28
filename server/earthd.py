@@ -68,6 +68,7 @@ import contextlib  # noqa: E402
 import errno  # noqa: E402
 import glob  # noqa: E402
 import functools  # noqa: E402
+import hashlib  # noqa: E402
 import itertools  # noqa: E402
 import jobtrace  # noqa: E402
 import io  # noqa: E402
@@ -582,6 +583,40 @@ def _base_procs(s):
     bp = getattr(s, "block_pools", None)
     pool = getattr(s, "photo_pool", None) or (bp[LANE_PREFETCH][0] if bp else None)
     return pool, getattr(pool, "respawns", 0), getattr(pool, "rotations", 0)
+
+
+BASE_SAME_SHOWN = 2         # times one photo of a block is shown while its inputs stay as they are (_base_unshown)
+
+
+def _base_digest(s, name):
+    """The digest of photo file name's bytes, None when it cannot be read."""
+    try:
+        with open(os.path.join(s.out_dir, name), "rb") as f:
+            return hashlib.md5(f.read()).digest()
+    except (OSError, AttributeError, TypeError):
+        return None
+
+
+def _base_unshown(s, key, digest, shown, state):
+    """(base_refresh, event loop) Whether block key's new photo (digest) is not to be shown: the bytes of the one the
+    game has (shown: its digest), or, while the block is still pending with nothing new for it (state), one shown
+    BASE_SAME_SHOWN times already: two versions never take turns without end. A final photo that differs is always
+    shown. Each photo sent is a texture the game loads on its main thread: 72 of 400 hitches of a drive, 194 ms each
+    on average, most of them for the same two pictures in turn (2026-12-28, bug 205)."""
+    if digest is None:
+        return False
+    if digest == shown:
+        return True
+    memo = s.__dict__.setdefault("base_photos_shown", {})
+    e = memo.get(key)
+    if e is None or e[0] != state[0] or not _same_procs(e[1], state[1]):
+        if len(memo) >= 64:
+            memo.clear()
+        e = memo[key] = (*state, {})
+    if key in s.base_stale and e[2].get(digest, 0) >= BASE_SAME_SHOWN:
+        return True
+    e[2][digest] = e[2].get(digest, 0) + 1
+    return False
 
 
 def _same_procs(a, b):
@@ -14317,6 +14352,15 @@ class Connection:
                     name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
                         revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, snow=snow))
                     f0.append(b)
+                # (the photo the game shows, when that is the block's own: the new one compared with it)
+                was = (s.hm.get(key) or {}).get("base")
+                to_game = key in getattr(s.hm_sent, "ever", s.hm_sent) or key in s.hm_committed
+                if to_game and getattr(s, "base_shown", {}).get(key) != was:
+                    was = None
+                digest = shown = None
+                if name is not None:
+                    digest, shown = await self.loop.run_in_executor(s.hm_pool, lambda: (
+                        _base_digest(s, name), _base_digest(s, was) if was and was != name else None))
                 snowed = False
                 if name is not None and not kept and Server._snow_block_since(s, gen0, key):
                     s.base_stale.add(key)       # (its snow changed since the snapshot: not kept, painted again)
@@ -14331,22 +14375,30 @@ class Connection:
                     info["baseRetryAt"] = _base_clock() + 5.0
                     return
                 info.pop("baseRetryAt", None)
-                old, info["base"] = info.get("base"), name
-                if old and old != name and old != s.base_name(key):
+                old = info.get("base")
+                # (was: the block built again meanwhile, or its photo come another way: shown as before)
+                unshown = old == was and _base_unshown(s, key, digest, shown, (
+                    (pick["mark"], gen0, pick["px"]), pick["procs"]))
+                if not unshown:
+                    info["base"] = name
+                if not unshown and old and old != name and old != s.base_name(key):
                     # (kept until the block goes, prune_hm, with its pack: the mod may still show it a while, its
                     # refresh deferred at speed (core BASE_LATER_MS), and a material rebuild then needs the pack;
                     # deleted here, the game packed the photo again on its main thread, ~0.75 s frames, 2026-11-03)
                     info.setdefault("old_bases", []).append(old)
                 after = s.base_pending.get(key)
                 if not kept:
-                    log.info("base photo of %s rendered again with its NAIP (%s), pending %s (before: %s)", key, name,
-                             _pending_names(after), _pending_names(before))
+                    log.info("base photo of %s rendered again with its NAIP (%s), pending %s (before: %s)%s", key, name,
+                             _pending_names(after), _pending_names(before),
+                             ": not sent, " + ("unchanged" if digest == shown else "shown before") if unshown else "")
                 Connection._base_backoff_after(self, key, anchor, info, not kept and ready and not snowed
-                                               and after is not None and after == before, gen0, pick)
+                                               and after is not None and after == before, gen0, pick, unshown)
                 if bk is not None:          # (the place's final photo: a later visit's first takes it, revisit)
                     await self.loop.run_in_executor(s.hm_pool, s._base_keep, anchor, key[1], key[2], bk, name, f0)
+                if unshown:                 # (no block has it: its files go)
+                    s.remove_off_loop(s._base_paths(name))
                 # A predicted block still on the server carries this photo in its first terrain message.
-                if key in getattr(s.hm_sent, "ever", s.hm_sent) or key in s.hm_committed:
+                elif key in getattr(s.hm_sent, "ever", s.hm_sent) or key in s.hm_committed:
                     s.note_base(key, name)
                     self.send({"type": "block_base", "anchorId": key[0], "cx": key[1], "cy": key[2],
                                "base": f"{s.vfs_dir}/{name}", "baseSize": size})
@@ -14360,18 +14412,21 @@ class Connection:
                 self.base_busy = False
         self.spawn(run())
 
-    def _base_backoff_after(self, key, anchor, info, same, gen0, pick):
+    def _base_backoff_after(self, key, anchor, info, same, gen0, pick, unshown=False):
         """(base_refresh, its render done) A block still stale after a render back with the pending set it had (same:
         this process said its data is here, nothing new came: no progress) waits before its next try: BASE_BACKOFF_S,
         doubled at each such render to BASE_BACKOFF_MAX_S (info["baseRetryAt"], photo_refresh_key). Anything else
         (progress, another pending set, final, news during the render: a new mark, another photo size or block
         process than at the pick) ends its wait for good. The wait is kept with the block's state as at the pick
         (pick: its mark, the size, the block process) and its hm entry (a block built again starts from
-        BASE_BACKOFF_S). Schedules only: the photo is the render's."""
+        BASE_BACKOFF_S). unshown: the photo came back as it was (_base_unshown): data here again after it was not
+        (info["baseBackoffLast"], the probe's) brought nothing, so its wait goes on doubling from there. Schedules
+        only: the photo is the render's."""
         s = self.s
         bo = getattr(s, "base_backoff", None)
         if bo is None:
             bo = s.base_backoff = {}
+        last = info.pop("baseBackoffLast", None)
         if not same or key not in s.base_stale or info is not pick["info"] \
                 or getattr(s.base_stale, "marks", {}).get(key) != pick["mark"] \
                 or getattr(s, "base_px", None) != pick["px"] or not _same_procs(_base_procs(s), pick["procs"]):
@@ -14379,11 +14434,16 @@ class Connection:
             return
         e = bo.get(key)
         if e is not None and (e["info"] is not info or e["mark"] != pick["mark"] or e["px"] != pick["px"]
-                              or e["snow"] != gen0 or not _same_procs(e["procs"], pick["procs"]) or e["unready"]):
+                              or e["snow"] != gen0 or not _same_procs(e["procs"], pick["procs"])
+                              or (e["unready"] and not unshown)):
             # (its block built again since, or news since its last render the probe did not see: the wait ran out
             # first, the probe looks at waiting blocks only; not its wait)
             e = None
-        delay = BASE_BACKOFF_S if e is None else min(e["delay"] * 2, BASE_BACKOFF_MAX_S)
+        if e is not None:
+            last = e["delay"]
+        elif not unshown:
+            last = None
+        delay = BASE_BACKOFF_S if last is None else min(last * 2, BASE_BACKOFF_MAX_S)
         at = _base_clock() + delay
         bo[key] = {"delay": delay, "anchor": anchor, "info": info, "mark": pick["mark"], "snow": gen0,
                    "px": pick["px"], "procs": pick["procs"], "unready": False, "at": at}
@@ -14425,11 +14485,14 @@ class Connection:
                 continue            # (another anchor's: its own poses; due: photo_refresh_key takes it)
             news = (marks is not None and marks.get(key) != e["mark"]) or getattr(s, "snow_gen", 0) != e["snow"] \
                 or getattr(s, "base_px", None) != e["px"]
+            info.pop("baseBackoffLast", None)
             if not news:
                 if not s.base_ready(anchor, key[1], key[2]):
                     e["unready"] = True
                     continue
                 news = e["unready"]
+                if news:
+                    info["baseBackoffLast"] = e["delay"]
             if news:
                 bo.pop(key, None)
                 info.pop("baseRetryAt", None)

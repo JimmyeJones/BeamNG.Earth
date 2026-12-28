@@ -168,6 +168,12 @@ class DetailBaseRefreshTest(ServerHarness):
         self.pose(aid, 0.0, 0.0)
         self.assertFalse([m for m in c.drain(1.0) if refresh(m)], "not before its NAIP is here")
         self.server.imagery.lazy_ready = lambda *a: True        # every NAIP tile of the footprint arrived
+        plain = self.server.imagery._render
+
+        def with_naip(*a, **k):         # (and shows other ground: a photo that came out the same is not sent, bug 205)
+            rgb, used = plain(*a, **k)
+            return np.uint8(255) - np.asarray(rgb, np.uint8), used
+        self.server.imagery._render = with_naip
         self.pose(aid, 0.0, 0.0)
         m, _ = c.until(refresh, timeout=30)
         self.assertEqual((m["anchorId"], m["cx"], m["cy"], m["baseSize"]), (aid, 0.0, 0.0, 512 * 2.0))
