@@ -787,6 +787,16 @@ UNDER_LIDAR_DECK_M = roadsmod.AT_GRADE_M
 # (plan_roads) and its underpass depth (_under_ground) alike: never raised (a real dip under a bridge stays). Not on the
 # coarse models (their smeared embankments are wider than that: UNDER_RUN_*).
 UNDER_DECK_ON = os.environ.get("BNE_UNDER_DECK_GROUND", "on") != "off"
+# A road part's smoothing window (its ground and that of the roads it goes on in, plan_roads) that ends under a deck has
+# no ground on the deck's far side to draw that line from, and took the deck itself: an expressway under 120 m of joined
+# street decks, its parts changing with its lanes, had three neighbouring parts smoothed against three such heights, and
+# they met 1.4 and 1.8 m apart, two humps a car flew off (353). The window's end is held level from its first ground
+# clear of the decks (deck_end_level). A gap of a few metres between two of them, at their height, is no ground either.
+# BNE_DECK_END_LEVEL=off: as before.
+DECK_END_LEVEL_ON = os.environ.get("BNE_DECK_END_LEVEL", "on") != "off"
+DECK_GAP_M = 20.0           # m along the road a gap between two decks is at most
+DECK_END_GRADE = 0.08       # the ground there climbing no more than this ...
+DECK_END_OVER_M = 2.0       # ... and this much from the clear ground is a road's own, not a deck: left
 UNDER_DECK_SIDE_M = 15.0    # m past a deck's side the road's ground is read (Assaku's hump: 6-13 m past its decks)
 # ... and an overpass's abutment lift reads the road under the same way (bridge_lifts' half, _end_lift_raw): an
 # elevation holding the deck over a cut read the motorway at the deck's height and asked 6.7-8.5 m (GitHub #1077, #1086)
@@ -1623,7 +1633,11 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
         zx = zall[k:k + nb + len(xy) + na]
         k += nb + len(xy) + na
         if decks and not coarse:        # (the part's samples and its extensions', smoothed together)
-            zx = deck_capped(np.concatenate([before, xy, after]), zx, decks)
+            q_ = np.concatenate([before, xy, after])
+            if DECK_END_LEVEL_ON:       # (a window's end at a bridge is cut off below: nothing to hold there)
+                on_deck = abut[j] if abut is not None and ABUT_FILL_ON else (False, False)
+                zx = deck_end_level(q_, zx, decks, (nb > 0 and not on_deck[0], na > 0 and not on_deck[1]))
+            zx = deck_capped(q_, zx, decks)
         if obs is not None:
             o = obs(xy, spec)
             if o is not None and len(o) == len(xy) and np.isfinite(o).any():
@@ -11914,6 +11928,68 @@ def deck_capped(pts, z, decks):
     code, out = fast.deck_capped(pts, z, la, decks.box, test_box, decks.flat(), UNDER_DECK_MAX_M,
                                  UNDER_DECK_SIDE_M, APPROACH_MIN_CROSS_M)
     return z if code == 0 else np.asarray(z, np.float64) if code == 1 else out
+
+
+def under_decks(pts, decks):
+    """Which of points pts (n, 2) along a road in order lie in a deck's stretch of it (deck_capped's: from
+    UNDER_DECK_SIDE_M past its sides), the road going on straight past both ends: a deck just past an end counts. Pure."""
+    pts = np.asarray(pts, np.float64)[:, :2]
+    d0, d1 = pts[0] - pts[1], pts[-1] - pts[-2]
+    far = UNDER_DECK_MAX_M + UNDER_DECK_SIDE_M
+    t = np.arange(1.0, math.ceil(2.0 * far / PROFILE_STEP) + 1.0)[:, None] * PROFILE_STEP
+    q = np.concatenate([pts[0] + t[::-1] * (d0 / max(float(dnp.hypot(*d0)), 1e-9)), pts,
+                        pts[-1] + t * (d1 / max(float(dnp.hypot(*d1)), 1e-9))])
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(q, axis=0).T))]
+    arch = s * (s[-1] - s)          # (over every chord of its own: capped exactly in the stretches)
+    return (np.asarray(deck_capped(q, arch, decks), np.float64) < arch - 1e-6)[len(t):len(t) + len(pts)]
+
+
+def deck_end_level(pts, z, decks, ends):
+    """z (n,), the ground at points pts (n, 2) along a road in order, without the decks deck_capped would take for the
+    ground beside a deck: a gap of DECK_GAP_M at most between two decks at most on the line between the clear ground
+    either side of them, and the window's ends under decks (ends: look at its start / end) level from the first clear
+    ground on out. Each only when it stands DECK_END_OVER_M and DECK_END_GRADE over that ground (a deck, not the road
+    climbing). Never raised; z itself when nothing changes. Pure."""
+    if not decks or len(pts) < 2:
+        return z
+    under = under_decks(pts, decks)
+    if under.all() or not under.any():
+        return z
+    n = len(under)
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(pts, np.float64)[:, :2], axis=0).T))]
+    cut = np.flatnonzero(under[1:] != under[:-1]) + 1
+    runs = [(int(a), int(b)) for a, b in zip(np.r_[0, cut], np.r_[cut, n]) if not under[a]]
+    gaps = [(a, b) for a, b in runs if a > 0 and b < n and s[b] - s[a - 1] <= DECK_GAP_M]
+    firm = [r for r in runs if r not in gaps]
+    out = np.array(z, np.float64)
+    for a, b in gaps:
+        lo = max((r[1] - 1 for r in firm if r[1] <= a), default=None)
+        hi = min((r[0] for r in firm if r[0] >= b), default=None)
+        low = float(out[a:b].min()) - DECK_END_OVER_M
+        # (no clear ground on a side before the window ends: the lowest the elevation has there, unless that is a deck too)
+        if lo is None and float(out[:a].min()) < low:
+            lo = int(np.argmin(out[:a]))
+        if hi is None and float(out[b:].min()) < low:
+            hi = b + int(np.argmin(out[b:]))
+        sides = [k for k in (lo, hi) if k is not None]
+        if not sides:
+            continue
+        at = s[sides]
+        line = dnp.interp(s[a:b], at, out[sides])
+        far = np.min(np.abs(s[a:b, None] - at[None, :]), axis=1)
+        if (out[a:b] > line + DECK_END_OVER_M + DECK_END_GRADE * far).all():
+            # (and the samples beside it: deck_capped reads its ground between two samples)
+            out[a - 1:b + 1] = np.minimum(out[a - 1:b + 1], dnp.interp(s[a - 1:b + 1], at, out[sides]))
+            under[a:b] = True
+    clear = np.flatnonzero(~under)
+    if len(clear):
+        for on, c, run in ((ends[0], int(clear[0]), slice(0, int(clear[0]))),
+                           (ends[1], int(clear[-1]), slice(int(clear[-1]) + 1, n))):
+            if on and run.start < run.stop:
+                zc = float(out[c])
+                if (np.asarray(z)[run] > zc + DECK_END_OVER_M + DECK_END_GRADE * np.abs(s[run] - s[c])).any():
+                    out[run] = np.minimum(out[run], zc)
+    return out if (out < z).any() else z
 
 
 def gap_line(zb):

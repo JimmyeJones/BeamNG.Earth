@@ -47,6 +47,45 @@ class DeckCappedTest(unittest.TestCase):
         self.assertIs(grading.deck_capped(self.pts, z, []), z)
 
 
+
+class DeckEndLevelTest(unittest.TestCase):
+    """A freeway at 0 m under joined street decks the elevation holds at 8 m (y 0 to 60, a 10 m gap of no deck in it)."""
+    pts = np.stack([np.zeros(151), np.arange(-100.0, 201.0, 2.0)], axis=1)
+    y = pts[:, 1]
+    decks = [(np.array([[-20.0, m], [20.0, m]]), 1.0) for m in (0.0, 25.0, 65.0)]     # (each covers 16 m either side)
+    z = np.where((y > -5.0) & (y < 70.0), 8.0, 0.0)
+
+    def through(self, k, ends):
+        """The window up to sample k as plan_roads reads it."""
+        return grading.deck_capped(self.pts[:k], grading.deck_end_level(self.pts[:k], self.z[:k], self.decks, ends),
+                                   self.decks)
+
+    def test_the_gap_between_two_decks_is_no_ground(self):
+        self.assertGreater(float(grading.deck_capped(self.pts, self.z, self.decks).max()), 7.0)
+        np.testing.assert_allclose(self.through(151, (True, True)), 0.0, atol=0.01)
+
+    def test_a_window_ending_under_a_deck_is_level(self):
+        for k in (52, 56, 62, 70, 84):
+            self.assertGreater(float(grading.deck_capped(self.pts[:k], self.z[:k], self.decks).max()), 1.0, k)
+            np.testing.assert_allclose(self.through(k, (False, True)), 0.0, atol=0.01, err_msg=str(k))
+
+    def test_a_deck_just_past_the_window_counts(self):
+        under = grading.under_decks(self.pts[:46], self.decks[:1])     # (its last sample at -10 m, the deck's line at 0)
+        self.assertTrue(under[-1])
+        self.assertFalse(under[:40].any())
+
+    def test_a_climbing_road_and_lower_ground_stay(self):
+        for z in (0.07 * self.y, -0.07 * self.y, np.where(self.y > -5.0, -4.0, 0.0)):
+            self.assertIs(grading.deck_end_level(self.pts, z, self.decks, (True, True)), z)
+            np.testing.assert_array_equal(
+                grading.deck_end_level(self.pts[:56], z[:56], self.decks, (False, True)), z[:56])
+
+    def test_no_end_asked_no_deck(self):
+        self.assertEqual(
+            float(grading.deck_end_level(self.pts[:56], self.z[:56], self.decks, (False, False)).max()), 8.0)
+        self.assertIs(grading.deck_end_level(self.pts, self.z, [], (True, True)), self.z)
+
+
 def _line_hits_ref(a, b):
     """deck_capped's test of one deck as it was before every near deck was tested at once (2026-11-03)."""
     p, r = a[:-1], np.diff(a, axis=0)
