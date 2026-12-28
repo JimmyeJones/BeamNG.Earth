@@ -406,4 +406,14 @@ check(W.puddleRefV2(0, 12) == 255 and W.puddleRefV2(1, 12) == W.V2_REF[1] and W.
 check(W.skyCube({ rainMmH = 1 }, true) == 'bne_wetsky_overcast_city' and W.skyCube({ cover = { low = 10 } }, false)
   == 'bne_wetsky_clear_open', 'the sky mirrored')
 
+-- #194: curbs (mostly vertical faces) darken far less than flat concrete; soaked they stay a shaded grey, not black
+do
+  check(W.classOf('curbs') == 'curb' and W.classOf('bne_eu_curb') == 'curb' and W.classOf('road_kerb_stone') == 'curb'
+    and W.classOf('sidewalk1') == 'concrete', 'curbs their own class')
+  local cc = W.wetValues(W.classOf('curbs'), { 1, 1, 1, 1 }, 0.95, W.LEVELS)
+  local sc = W.wetValues(W.classOf('sidewalk1'), { 1, 1, 1, 1 }, 0.95, W.LEVELS)
+  local c1, s1 = tonumber(cc:match('^(%S+)')), tonumber(sc:match('^(%S+)'))
+  check(c1 >= 0.55 and c1 <= 0.7 and s1 < 0.3, 'soaked curb x0.55-0.7, sidewalk still dark: ' .. c1 .. ' ' .. s1)
+end
+
 T.done('test_wetlook')
