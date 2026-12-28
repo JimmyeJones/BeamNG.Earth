@@ -11641,6 +11641,7 @@ CORNER_CONCRETE_M = 4.0  # m: a concrete street this close to a curb return fill
 AT_GRADE_M = 3.0        # m: a road crossing a deck within AT_GRADE_REACH_M of an abutment that cannot get this
 AT_GRADE_REACH_M = 12.0     # high over it is a junction at grade (the intersection a ramp starts from)
 CHAIN_CELLS = 12        # map cells read at most to close one bridge chain
+APART_TRIES = 5         # times a chain solved on other lidar answers than the server run's is solved again (roadz._apart)
 PROFILE_RETRY_S = 10.0  # s after a chain published while its joint profile read short it is solved again (P3c, _retry_due)
 # BNE_DECK_STRUCT=shadow (RS S2a fix): the cells the closure reads only for its halo (structures.halo: within reach of
 # the chain, holding none of its parts) have this budget of their own, apart from CHAIN_CELLS (the cells that hold the
@@ -14044,7 +14045,10 @@ class BridgeProfiles:
         tl = self.__dict__.setdefault("_obs_tl", threading.local())
         tl.measured = set()
         reqs = {} if (roadshape.PROFILE and self.STRUCTURES) else None     # (v2 P3a's shadow: what the solve asked)
+        import roadz
+        apart = roadz.apart()
         zs = self._solve(comp, pool, ground) if reqs is None else self._solve(comp, pool, ground, req_out=reqs)
+        apart = roadz.apart() != apart  # (not on what the run's other processes have: solved again, APART_TRIES)
         zs = _tie_beside([pool[k][1] for k in comp], zs, [pool[k][0] for k in comp],     # (ramps beside their road)
                          [k in tl.measured for k in comp])
         # STAGED until every read the chain depends on is done: the parts' piers (_precommit: the ground under them)
@@ -14187,6 +14191,11 @@ class BridgeProfiles:
                 if v is not None and (old is None or len(v[1]) > self._raw_len(k, old)):
                     publish.append(k)
             n_short, n_lidar = short.n, short.lidar     # (final: nothing of this chain is read after this)
+            if apart:
+                tries = self.__dict__.setdefault("apart_tries", {})
+                tries[ck] = tries.get(ck, 0) + 1
+                apart = tries[ck] <= APART_TRIES
+                n_short = max(n_short, 1)
             for k in publish:
                 if n_short or n_lidar:                  # (before the part itself: never a part without its note)
                     self._note_short(k, n_short, n_lidar)
@@ -14195,7 +14204,7 @@ class BridgeProfiles:
                 if prof is not None:                    # (P3b: its heights are the profile's; the sheet's pins held)
                     self.__dict__.setdefault("profiled", set()).add(k)
                     self.__dict__.setdefault("profile_of", {})[k] = ck
-                if prof_short:                          # (P3c: solved again after PROFILE_RETRY_S, _retry_due)
+                if prof_short or apart:                 # (P3c: solved again after PROFILE_RETRY_S, _retry_due)
                     self.__dict__.setdefault("profile_retry", {})[k] = (ck, time.monotonic() + PROFILE_RETRY_S)
             if prof is not None and publish:
                 self.__dict__.setdefault("profiles", {}).setdefault(ck, prof)
