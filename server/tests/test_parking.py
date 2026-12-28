@@ -463,5 +463,45 @@ class HelipadZones(unittest.TestCase):
         self.assertFalse(parking._hits([parking.Path(zone)], np.array([s[:2] for s in spots])).any())
 
 
+class AisleIslandTest(unittest.TestCase):
+    """#114: a curbed island at both ends of each long stall row (Kroger, Westlake: the aerial photo shows them, the
+    map has none); no car and no stall line on one."""
+    AISLE = ("a", roads.Spec(6.0, "paved", True, "service", False),
+             np.array([(0.0, 50.0, 1.0), (80.0, 50.0, 1.0)]), 0.0)
+    BOX = (0, 0, 256, 256)
+
+    def test_islands_at_both_ends_of_each_row(self):
+        isl = parking.aisle_islands([self.AISLE], {"a"}, self.BOX)
+        self.assertEqual(len(isl), 4, "two rows, two ends each")
+        for w in isl:
+            self.assertEqual(w["fid"], "lotisland")
+            self.assertEqual(w["caps"], (True, True))
+            self.assertAlmostEqual(w["w"], parking.LOT_SPOT_W_M - 2 * parking.ISLAND_INSET_M)
+            p = np.asarray(w["pts"])
+            self.assertTrue(np.allclose(p[:, 2], 1.0), "at the aisle's height")
+            self.assertAlmostEqual(abs(p[0, 0] - p[1, 0]), 0.0, places=6)       # (across the stall's depth)
+            self.assertAlmostEqual(abs(p[1, 1] - p[0, 1]), parking.LOT_SPOT_D_M - 2 * parking.ISLAND_INSET_M, places=6)
+            self.assertGreaterEqual(min(abs(p[:, 1] - 50.0)), 3.0, "off the aisle's lanes")
+
+    def test_no_stall_or_car_on_an_island(self):
+        spots = parking.aisle_spots([self.AISLE], {"a"}, self.BOX)
+        for w in parking.aisle_islands([self.AISLE], {"a"}, self.BOX):
+            c = np.asarray(w["pts"])[:, :2].mean(0)
+            self.assertTrue(all(abs(s[0] - c[0]) >= parking.LOT_SPOT_W_M - 0.01 or abs(s[1] - c[1]) > 3.0
+                                for s in spots), "a parked car on an island")
+        rows = parking.aisle_rows([self.AISLE], {"a"})
+        full = sum(int(r[7].sum()) for r in rows)
+        self.assertEqual(len(spots), full - 4, "the four end stalls became islands")
+
+    def test_short_rows_have_none(self):
+        short = ("b", self.AISLE[1], np.array([(0.0, 50.0, 0.0), (12.0 + 2 * parking.AISLE_END_M, 50.0, 0.0)]), 0.0)
+        self.assertEqual(parking.aisle_islands([short], {"b"}, self.BOX), [])
+
+    def test_one_tile_owns_each(self):
+        a = parking.aisle_islands([self.AISLE], {"a"}, (0, 0, 40, 256))
+        b = parking.aisle_islands([self.AISLE], {"a"}, (40, 0, 256, 256))
+        self.assertEqual(len(a) + len(b), 4)
+
+
 if __name__ == "__main__":
     unittest.main()
