@@ -3415,6 +3415,16 @@ class SpireTest(unittest.TestCase):
             self.assertLess(len(T), 1500)
         self.assertEqual(bld.collider_boxes(it, 0.0, 0.0), [])
 
+    def test_lightning_tower_in_a_small_towns_tile(self):
+        # (two of the pad's three, mapped alike, stood in tiles read as a small town's: grain elevators, 145 m slabs)
+        ring = np.array([[0, 0], [24, 0], [12, 20.8]], float)
+        tower = {"height": 145.4, "facade_material": "metal", "facade_color": "#FFFFFF", "roof_shape": "pyramidal",
+                 "roof_height": 145.4}
+        for town in (False, True):
+            self.assertEqual(bld.plan(ring, dict(tower), 0, 28.627, -80.621, town=town).cls, openframes.LATTICE)
+        bare = {"height": 45.0}             # (only where the map says so: no steel, no roof mapped)
+        self.assertEqual(bld.plan(rect(0, 0, 11, 11), bare, 0, 28.627, -80.621, town=True).cls, "elevator")
+
     def test_skyline_pyramid(self):
         ring = np.array([[0, 0], [5, 0], [5, 5], [0, 5]], float)
         sp = bld.plan(ring, {"class": "commercial", "height": 121.0, "facade_material": "metal",
