@@ -55,6 +55,43 @@ class GroundStandInTest(unittest.TestCase):
         finally:
             earthd.BASE_WAIT_S, earthd.BASE_NO_STANDIN_MAX_S = old
 
+    def test_photos_that_keep_coming_late_are_not_waited_for(self):
+        """I-581 in Roanoke on a first visit, 2026-12-27: 36 of 37 blocks waited BASE_WAIT_S for a photo that came later."""
+        old = earthd.BASE_WAIT_S
+        earthd.BASE_WAIT_S = 0.4
+        self.s._quick_once = lambda anchor, cx, cy, make: "standin.jpg"
+        try:
+            for k in range(earthd.PHOTO_LATE_N):
+                base = concurrent.futures.Future()
+                out, dt = self.finish(False, base)
+                self.assertEqual(out["base"], "standin.jpg")
+                self.assertGreater(dt, 0.35, "waited while photos may come in time")
+                time.sleep(0.1)
+                base.set_result(("photo.jpg", None, 1.0))
+            self.assertTrue(earthd.Server.photo_in_vain(self.s))
+            base = concurrent.futures.Future()
+            out, dt = self.finish(False, base)
+            self.assertLess(dt, 0.35, "not waited for any more")
+            self.assertEqual(out["base"], "standin.jpg")
+            base.set_result(("photo.jpg", None, 1.0))       # (in time after all: the next block waits again)
+            self.assertEqual(len(self.later), earthd.PHOTO_LATE_N + 1, "each photo still follows")
+            self.assertFalse(earthd.Server.photo_in_vain(self.s))
+            earthd.PHOTO_LEARN_ON = False
+            self.s.photo_lates.extend([9.0] * earthd.PHOTO_LATE_N)
+            self.assertFalse(earthd.Server.photo_in_vain(self.s))
+        finally:
+            earthd.PHOTO_LEARN_ON = True
+            earthd.BASE_WAIT_S = old
+
+    def test_a_car_held_for_its_ground_is_not_kept_for_a_photo(self):
+        now = time.monotonic()
+        car = types.SimpleNamespace(pending_block=(1, 0.0, 0.0), pending_answered=False, pending_at=now, hold_seen=now)
+        self.s.connections = [car]
+        self.assertTrue(earthd.Server.photo_in_vain(self.s, earthd.LANE_REQUEST))
+        self.assertFalse(earthd.Server.photo_in_vain(self.s, earthd.LANE_PREFETCH))
+        car.pending_answered = True
+        self.assertFalse(earthd.Server.photo_in_vain(self.s, earthd.LANE_REQUEST))
+
 
 class WriteGroundBaseTest(unittest.TestCase):
     def test_writes_a_new_photo_and_its_pack(self):

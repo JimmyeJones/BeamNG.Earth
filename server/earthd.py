@@ -496,6 +496,13 @@ BASE_WAIT_S = 2.5               # ... and slower, this long: a slow photo held t
                                 # it (a city's first visit at 127 mph: 4.75 s for one photo, the next block 7.8 s and the
                                 # car at the edge of its ground; a 4-core PC's photos took ~26 s, GitHub #496); it then
                                 # goes with its stand-in, the photo after it (block_base)
+# ... and not at all while the photos come later than that anyway: the last PHOTO_LATE_N blocks' photos were each done more
+# than BASE_WAIT_S after their heights. The block then waited those 2.5 s and went with its stand-in all the same, swapped
+# as often (I-581 in Roanoke on a first visit, 2026-12-27: 36 of 37 blocks, the car held at the edge of its ground six times
+# for 10-23 s; an evening's drives: 188 of 207). Its stand-in is made beside the heights then, as a fast player's. A photo
+# in time brings the wait back; a car already held for its ground is never kept for a photo. BNE_PHOTO_LEARN=off: as before.
+PHOTO_LEARN_ON = os.environ.get("BNE_PHOTO_LEARN", "on").lower() not in ("off", "0", "false")
+PHOTO_LATE_N = 3
 FAST_KEEP_S = 20.0              # ... and this long after it last was: a car the game holds for its ground (the drop
                                 # hold, the edge guard) reports no speed, and its next block waited for its photo
                                 # again (5-10 s at 500 mph on a first visit, Indianapolis 2026-10-30: held half the time)
@@ -5926,7 +5933,8 @@ class Server:
         elif self.near_visual == "detail" and self.imagery is not None:
             base = (self.urgent_base_pool if lane == LANE_REQUEST else self.base_pool).submit(
                 self._base_photo, anchor, cx, cy, self._base_process(lane), lane == LANE_REQUEST)
-            if lane == LANE_REQUEST and self.fast and getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V:
+            if (lane == LANE_REQUEST and self.fast or Server.photo_in_vain(self, lane)) \
+                    and getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V:
                 # (its stand-in photo now, beside the heights, in the other lane's process: made after them it took
                 # 1.3-5 s more of every block at 100-200 mph down Manhattan, nyc_speed.py 2026-11-02)
                 self.quick_futs[(anchor.id, cx, cy)] = self.quick_early.submit(self._stand_in, anchor, cx, cy)
@@ -6974,11 +6982,13 @@ class Server:
             base_wait = 0.0                 # (waited for already: the rest below at once)
         if base is not None:
             t1 = time.perf_counter()
+            in_vain = Server.photo_in_vain(self, lane)
+            Server._photo_seen(self, base, t1)
             if not base.done():
                 # below FAST_BASE_V it waits for its own photo (BASE_WAIT_S at most): sent before it, each block's
                 # ground swapped twice (stand-in, then the photo) and flashed at each (the user at 57-124 mph, 2026-10-30)
                 concurrent.futures.wait([base], timeout=base_wait if base_wait is not None
-                                        else BASE_FAST_WAIT_S if self.fast else BASE_WAIT_S)
+                                        else BASE_FAST_WAIT_S if self.fast or in_vain else BASE_WAIT_S)
             quick = None
             early = self.quick_futs.pop((anchor.id, cx, cy), None)
             if not base.done() and early is not None:
@@ -7266,6 +7276,21 @@ class Server:
         stand-ins at 2-9 s for 26 blocks of a 6 min drive (nyc_speed.py --cold, 2026-11-02)."""
         fast.require(578, "shared stand-in photo")
         return fast._ef.standin_once(self, (anchor.id, cx, cy), make, QUICK_SHARE_WAIT_S, QUICK_MADE_KEPT)
+
+    def photo_in_vain(self, lane=None):
+        """Whether a block's wait for its photo would only hold it up (PHOTO_LEARN_ON): the last PHOTO_LATE_N photos each
+        came more than BASE_WAIT_S after their heights, or a car is held for its ground and this is the block it asked for."""
+        if not PHOTO_LEARN_ON:
+            return False
+        if lane == LANE_REQUEST and any(Connection.waits_ground(c) for c in list(getattr(self, "connections", ()))):
+            return True
+        seen = list(self.__dict__.get("photo_lates", ()))
+        return len(seen) == PHOTO_LATE_N and min(seen) > BASE_WAIT_S
+
+    def _photo_seen(self, base, t1):
+        """Notes how long after t1 (its block's heights) the photo base (a future) is done, for photo_in_vain."""
+        seen = self.__dict__.setdefault("photo_lates", collections.deque(maxlen=PHOTO_LATE_N))
+        base.add_done_callback(lambda f: None if f.cancelled() else seen.append(time.perf_counter() - t1))
 
     def _standin_bound(self, lane):
         """How long a block waits for a stand-in photo made for it (None: as long as it takes): REQUEST_STANDIN_MAX_S
