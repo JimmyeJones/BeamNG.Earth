@@ -1851,6 +1851,9 @@ function M.changes() return stats.applies + clears end
 -- What the applied graph leaves out at its rim ({ missing, unsure, rim }, toNodes), or nil.
 function M.ends() return ends end
 
+-- The road stretches through tunnels that the graph leaves out ({ x1, y1, x2, y2, .. }, the server's "lines"), or nil.
+function M.tunnelLines() return graph and graph.lines end
+
 -- Is the game's map the graph of anchor aid now (its nodes in that frame)?
 function M.appliedFor(aid) return applied ~= nil and applied.anchor == aid end
 

@@ -681,6 +681,7 @@
   "multiplayer.together.yes": "Ir allí",
   "navigation.arrived": "Llegaste a {name}",
   "navigation.autodriveBridge": "Conducción automática desactivada: el puente de delante no se ha cargado",
+  "navigation.autodriveTunnel": "Conducción automática desactivada: todavía no puede pasar por el túnel de delante. Conduce tú por él",
   "navigation.autodriveCar": "Conducción automática desactivada: se ha cambiado el coche",
   "navigation.autodriveMode": "Conducción automática desactivada: se ha elegido otro modo de IA",
   "navigation.autodriveNeedsCar": "La conducción automática necesita un coche tuyo",

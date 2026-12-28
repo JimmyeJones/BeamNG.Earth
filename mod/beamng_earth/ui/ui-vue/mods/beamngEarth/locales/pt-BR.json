@@ -681,6 +681,7 @@
   "multiplayer.together.yes": "Ir para lá",
   "navigation.arrived": "Você chegou a {name}",
   "navigation.autodriveBridge": "Direção automática desativada: a ponte à frente não carregou",
+  "navigation.autodriveTunnel": "Direção automática desativada: ela ainda não consegue passar pelo túnel à frente. Dirija você mesmo por ele",
   "navigation.autodriveCar": "Direção automática desativada: o carro foi trocado",
   "navigation.autodriveMode": "Direção automática desativada: outro modo de IA foi escolhido",
   "navigation.autodriveNeedsCar": "A direção automática precisa de um carro seu",

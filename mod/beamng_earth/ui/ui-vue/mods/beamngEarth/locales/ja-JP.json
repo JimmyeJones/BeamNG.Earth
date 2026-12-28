@@ -679,6 +679,7 @@
   "multiplayer.together.yes": "そこへ行く",
   "navigation.arrived": "{name} に到着しました",
   "navigation.autodriveBridge": "自動運転を解除しました：前方の橋が読み込まれていません",
+  "navigation.autodriveTunnel": "自動運転を解除しました：前方のトンネルはまだ自動で通れません。ご自分で運転してください",
   "navigation.autodriveCar": "自動運転を解除しました：車両が変更されました",
   "navigation.autodriveMode": "自動運転を解除しました：別のAIモードが選ばれました",
   "navigation.autodriveNeedsCar": "自動運転には自分の車両が必要です",

@@ -680,6 +680,7 @@
   "multiplayer.together.yes": "Mitkommen",
   "navigation.arrived": "Ziel erreicht: {name}",
   "navigation.autodriveBridge": "Automatisches Fahren aus: Die Brücke voraus ist nicht geladen",
+  "navigation.autodriveTunnel": "Automatisches Fahren aus: Es kann noch nicht durch den Tunnel voraus fahren. Bitte selbst hindurchfahren",
   "navigation.autodriveCar": "Automatisches Fahren aus: Das Fahrzeug wurde gewechselt",
   "navigation.autodriveMode": "Automatisches Fahren aus: Ein anderer KI-Modus wurde gewählt",
   "navigation.autodriveNeedsCar": "Automatisches Fahren braucht ein eigenes Fahrzeug",

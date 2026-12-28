@@ -679,6 +679,7 @@
   "multiplayer.together.yes": "前往那里",
   "navigation.arrived": "已到达：{name}",
   "navigation.autodriveBridge": "已关闭自动驾驶：前方桥梁未加载",
+  "navigation.autodriveTunnel": "已关闭自动驾驶：暂时无法自动通过前方隧道，请自行驾驶通过",
   "navigation.autodriveCar": "已关闭自动驾驶：车辆已更换",
   "navigation.autodriveMode": "已关闭自动驾驶：已选择其他 AI 模式",
   "navigation.autodriveNeedsCar": "自动驾驶需要您自己的车辆",
