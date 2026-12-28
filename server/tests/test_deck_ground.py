@@ -469,6 +469,42 @@ class DeckGroundTest(unittest.TestCase):
         np.testing.assert_array_equal(again, clean)
         np.testing.assert_allclose(again, MARSH, atol=0.05)
 
+    def test_short_corrections_last_as_long_as_their_plan(self):
+        """Bug 360: made short while a cell is planned, they are used to that plan's end, however long it takes, and say
+        so at every read; past it, after their retry time, they are made again."""
+        import revisit
+        la, lo, base = self.deck_points()
+        calls = []
+
+        def elev(la_, lo_):
+            revisit.fault(lidar=True)
+            return ridge(la_, lo_)
+        make = grading._Planner._deck_patches_make if hasattr(grading, "_Planner") else None
+        cls = grading._Planner if make else grading.PlanStore
+
+        def counted(self_, todo, *a, **k):
+            calls.append(len(todo))
+            return make(self_, todo, *a, **k)
+
+        def read(g):
+            with revisit.scope() as rd:
+                got = g.apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)
+            self.assertGreater(rd.lidar, 0, "the reader is told")
+            return got
+        with mock.patch.object(grading, "DECK_GROUND_ON", True), mock.patch.object(grading, "DECK_GROUND_RETRY_S", 0.0), \
+                mock.patch.object(cls, "_deck_patches_make", counted):
+            g = grading.Grader(FRAME, FakeMD(deck_road()), elev)
+            read(g)                         # (its road stage kept: only the corrections below)
+            with grading._plan_running():
+                first = read(g)
+                n = len(calls)
+                np.testing.assert_array_equal(read(g), first)
+                with grading._plan_running():       # (a plan inside it)
+                    np.testing.assert_array_equal(read(g), first)
+                self.assertEqual(len(calls), n, "made once in one plan")
+            read(g)
+            self.assertGreater(len(calls), n, "made again after it")
+
     def test_portal_corrections_made_once_and_only_for_portals(self):
         """tq425's cost: a full apply never makes a portal's corrected decks; a portal read again makes none."""
         la, lo, base = self.deck_points()

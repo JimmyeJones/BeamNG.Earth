@@ -830,6 +830,30 @@ DECK_GROUND_REACH_M = 160.0             # m from a deck's centre line no sample 
 # an end (deck_ground_abut_taper); joints between decks (a viaduct in parts) are lowered as before.
 DECK_GROUND_ABUT_M = float(os.environ.get("BNE_DECK_GROUND_ABUT", "10"))
 DECK_GROUND_JOINT_M = 3.0               # m from a deck's end to another deck's line: a joint, not an abutment
+# (what a cell's plan made short since it began stays valid to its end, whatever its age: bug 360. A cell of Chicago's
+# Circle Interchange took 651 s on a busy PC, its corrections made again every 20 s of them)
+_PLAN_AT = threading.local()
+
+
+@contextlib.contextmanager
+def _plan_running():
+    """A cell is planned in this thread (one planned inside another's plan: the outer one's time counts)."""
+    if getattr(_PLAN_AT, "t", None) is not None:
+        yield
+        return
+    _PLAN_AT.t = time.monotonic()
+    try:
+        yield
+    finally:
+        _PLAN_AT.t = None
+
+
+def _short_valid(at, keep_s):
+    """Is something made short at time at still used: for keep_s, and to the end of the plan it was made in?"""
+    began = getattr(_PLAN_AT, "t", None)
+    return time.monotonic() - at < keep_s or (began is not None and at >= began)
+
+
 DECK_GROUND_RETRY_S = 20.0             # s a correction made while something it read failed is used before it is made again
 DECK_GROUND_KEPT = 8192                # decks' corrections a planner keeps (_deck_patches; most are None)
 DECK_GROUND_PACKS_KEPT = 256            # cell sets' corrected decks kept (_deck_pack_cells)
@@ -3942,7 +3966,8 @@ class _Planner:
                     stack = self._dg_local.__dict__.setdefault("stack", [])
                     stack.append(self._stack_entry(key, dg))
                     try:
-                        got = self._make_cell(key)
+                        with _plan_running():
+                            got = self._make_cell(key)
                     finally:
                         stack.pop()
                     xproc.check_cancel()    # (nor plans: they were stored for the run's other processes, bug 344)
@@ -7587,7 +7612,7 @@ class _Planner:
                 if k in memo:
                     memo.move_to_end(k)
                     out[k] = memo[k]
-                elif k in faulted and now - faulted[k][0] < DECK_GROUND_RETRY_S:
+                elif k in faulted and _short_valid(faulted[k][0], DECK_GROUND_RETRY_S):
                     out[k] = faulted[k][1]
                     was_short, was_lidar = was_short or not faulted[k][2], was_lidar or faulted[k][2]
                 elif k in short_memo and now - short_memo[k][0] < RETRY_S:
@@ -7767,13 +7792,20 @@ class _Planner:
         another region's) made a portal's height depend on the order cells were planned in, on whether their plans came
         from the plan cache and on the planner they were made in (tq425). Kept in memory (PORTAL_DECKS_KEPT) only when
         made complete (revisit.saveable, rule K); else used for this read alone (its faults are in the reader's scopes
-        already) and made again at the next (_deck_patches' retry times)."""
+        already) and made again at the next (_deck_patches' retry times), but within the plan that made it: used, and
+        its faults said, to that plan's end (_short_valid; 537 times in one plan, bug 360)."""
         import revisit
         kept = self.__dict__.setdefault("_portal_decks", OrderedDict())
+        shorts = self.__dict__.setdefault("_portal_short", OrderedDict())   # key -> (when, corrections, fault record)
         with self.lock:
             if key in kept:
                 kept.move_to_end(key)
                 return kept[key], True
+            was = shorts.get(key)
+        if was is not None and _short_valid(was[0], 0.0):
+            revisit.taken(was[2])
+            return was[1], False
+        at = time.monotonic()
         with revisit.scope() as made:
             dg = self._cell_deck_patches(key)
         stats = self.__dict__.setdefault("_dg_stats", {"batches": 0, "faulted": 0, "alone": 0, "short": 0,
@@ -7781,7 +7813,11 @@ class _Planner:
         with self.lock:
             stats["portal_made"] = stats.get("portal_made", 0) + 1
             if not revisit.saveable(made):
+                shorts[key] = (at, dg, revisit.record(made))
+                while len(shorts) > PORTAL_DECKS_KEPT:
+                    shorts.popitem(last=False)
                 return dg, False
+            shorts.pop(key, None)
             dg = kept.setdefault(key, dg)
             kept.move_to_end(key)
             while len(kept) > PORTAL_DECKS_KEPT:
@@ -7925,7 +7961,7 @@ class _Planner:
         memo = self.__dict__.setdefault("_dg_near_packs", OrderedDict())
         with self.lock:
             got = memo.get(mk)
-            if got is not None and (got[1] is None or time.monotonic() - got[1] < DECK_GROUND_RETRY_S):
+            if got is not None and (got[1] is None or _short_valid(got[1], DECK_GROUND_RETRY_S)):
                 memo.move_to_end(mk)
             else:
                 got = None
