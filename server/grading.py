@@ -623,6 +623,13 @@ CHAIN_LOOK_M = 10.0         # m along each part its direction at the node is tak
 # (beside_tips). It started at the raw ground and pulled the main road's junction down to it, and its end, a level half
 # disc of the ramp's core (8 m), lay over the main road, the lower in rank: 5 %, 9 m flat, 8 % (VA 40 near
 # 37.0112,-79.8703, 160 mph, 2026-12-23). BNE_PIN_BESIDE=off: as before.
+# A short piece of road between a bridge's end and a node where the road goes on beside it (its lanes placed anew where an
+# exit begins) is still that road: its fill at the bridge (fill_abutment) reads the piece that goes on within STUB_BESIDE_M
+# of its end, turning at most STUB_BESIDE_DEG. Alone it was too short for the rule: I-581 in Roanoke at 37.28199,-79.93846,
+# 4 m from the deck to an exit, its next piece 2 m to the side: the deck's end sat on the ground falling into the cut, 0.5 m
+# low, and the road climbed that in 8 m (a car thrown up at 39 mph, damage 729, 2026-12-27). BNE_STUB_BESIDE=off.
+STUB_BESIDE_M = 4.0 if os.environ.get("BNE_STUB_BESIDE", "on") != "off" else 0.0
+STUB_BESIDE_DEG = 20.0
 PIN_BESIDE_M = 8.0 if os.environ.get("BNE_PIN_BESIDE", "on").strip().lower() not in ("0", "off", "false", "no") else 0.0
 PIN_BESIDE_DEG = 20.0
 PIN_BESIDE_DZ_M = 0.3       # (beside_tips: their ends this near one height)
@@ -1395,9 +1402,34 @@ def portal_wall(z, at_end, step):
     return q[::-1].copy() if at_end else q
 
 
+def stub_beside(node, way, sigma, cands, reach):
+    """The line (k, 2) from its end outward, reach m of it, of the road piece going on beside node from a short piece that
+    leaves it the way way (unit): of cands (_chain_cands') of its smoothing sigma the straightest on with an end within
+    STUB_BESIDE_M of node, not behind it; None without one. Pure."""
+    best = None
+    for c in cands:
+        xy = c[0]
+        if abs(c[1] - sigma) > 1e-6 or len(xy) < 2:
+            continue
+        for line in (xy, xy[::-1]):
+            to = line[0] - node
+            if float(dnp.hypot(to[0], to[1])) > STUB_BESIDE_M or float(to[0] * way[0] + to[1] * way[1]) < -0.5:
+                continue
+            d = _point_along(line, CHAIN_LOOK_M) - line[0]
+            n = float(dnp.hypot(d[0], d[1]))
+            cos = float(d[0] * way[0] + d[1] * way[1]) / n if n > 1e-6 else -1.0
+            if cos >= dmath.cos(math.radians(STUB_BESIDE_DEG)) and (best is None or cos > best[0] + 1e-9):
+                best = (cos, line)
+    if best is None:
+        return None
+    line = np.asarray(best[1], np.float64)
+    arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+    return line if arc[-1] <= reach else np.vstack([line[arc < reach], _point_along(line, reach)])
+
+
 def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, coarse=False, obs=None, decks=None,
                rings=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None,
-               portals=None):
+               portals=None, beside=None):
     """plan_road for many (lonlat, spec) parts with one elev call (its cost is per call); abut: per part (start, end)
     flags, the ends leading onto a bridge (fill_abutment); ext: per part (before, after), the lines (k, 2) in the frame
     from its start / end outward along the part the road goes on in (Grader._extensions), or None: their ground is in
@@ -1414,7 +1446,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     (2,)) -> bool (BNE_ROADSHAPE=decks: Grader._deck_end_simple): a banked road's end onto a bridge whose deck banks
     with it (a simple structure's, roadshape) keeps its curve's context and is not faded level there. Pure given elev,
     obs and bank_through. portals: per part (start, end) flags, the ends at a tunnel's portal (_Planner._portal_ends):
-    a wall in the ground there is graded through (portal_wall)."""
+    a wall in the ground there is graded through (portal_wall). beside: {(part, end): line} of short parts leading onto
+    a bridge at their other end: the line the road goes on along beside that end (stub_beside), read for the fill alone."""
     if not parts:
         return []
     ll = np.concatenate([lonlat for lonlat, _ in parts])
@@ -1470,6 +1503,11 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             rays.append(q)
             nray.append(len(q))
         rays = np.concatenate(rays) if rays else np.zeros((0, 2))
+    bside = {}                          # (the beside lines' samples, asked with the rest, after them)
+    for key_, line in sorted((beside or {}).items()):
+        if prof[key_[0]] is not None:
+            bside[key_] = resample(np.asarray(line, np.float64), prof[key_[0]][3])[0]
+    pts += [q for q in bside.values()]
     allxy = np.concatenate(pts)
     if coarse:
         # coarse elevation (dem.coarse_at, GitHub #414): the median of the centre line and COARSE_SIDE_M to either side,
@@ -1483,6 +1521,9 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     else:
         la, lo, _ = frame.enu_to_geodetic(allxy[:, 0], allxy[:, 1], 0.0)
         zall = np.asarray(elev(la, lo), np.float64)
+    if bside:
+        cut = np.cumsum([len(q) for q in bside.values()])
+        bside = dict(zip(bside, np.split(zall[len(zall) - cut[-1]:], cut[:-1])))
     lines_ = []                         # (FAST_GAP: each landing's line, gap_line, the plain elevation on its approach)
     if len(rays):
         rla, rlo, _ = frame.enu_to_geodetic(rays[:, 0], rays[:, 1], 0.0)
@@ -1526,7 +1567,12 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             # over Tallinna ringtee, 59.3364 N 24.8239 E, GitHub #684). An extension running onto a bridge's end (the
             # part on the other side of that junction) is filled the same, so the two parts meet.
             for at_end, n_ext in ((False, nb), (True, na)):
-                if ab[int(at_end)] or (n_ext and onto[int(at_end)]):
+                more = bside.get((j, 1 - int(at_end))) if ab[int(at_end)] and not (na if not at_end else nb) else None
+                if more is not None:    # (a short piece: filled with the road that goes on beside its other end)
+                    whole_ = np.concatenate([more[::-1], zx] if at_end else [zx, more])
+                    whole_ = fill_abutment(whole_, at_end, step)
+                    zx = whole_[len(more):] if at_end else whole_[:len(zx)]
+                elif ab[int(at_end)] or (n_ext and onto[int(at_end)]):
                     zx = fill_abutment(zx, at_end, step)
         pin = pins[j] if pins is not None else (None, None)
         if pin[0] is not None and not nb and not ab[0]:     # (the end sample held: the smoothing keeps an end's height)
@@ -4329,7 +4375,8 @@ class _Planner:
             through = self._deck_end_simple if roadshape.DECKS else None
             planned = plan_roads(self.frame, parts, self.elev, abut, ext, pins, coarse=coarse, obs=self._obs(key),
                                  decks=self._decks_near(key), rings=rings, landings=landings, part_ids=pids,
-                                 ext_ids=ext_ids, bank_through=through, rough=rough, portals=portals)
+                                 ext_ids=ext_ids, bank_through=through, rough=rough, portals=portals,
+                                 beside=self._beside_ends(parts, abut, ext))
             for pn, (fid, part, cl, p) in enumerate(zip(ids, parts, clipped, planned)):
                 if p is not None:
                     p.rid = road_id(fid)
@@ -4746,6 +4793,33 @@ class _Planner:
             return [tuple(o) for o in out], [tuple(o) for o in oid]
         return [tuple(o) for o in out]
 
+    def _beside_ends(self, parts, abut, ext):
+        """plan_roads' beside: {(part, end): line} for each of parts shorter than ABUT_FAR_M that leads onto a bridge at
+        its other end (abut) and that no part goes on from here (ext): stub_beside's line, or not in it."""
+        if abut is None or ext is None or not STUB_BESIDE_M or not ABUT_FILL_ON:
+            return None
+        out = {}
+        for j, (lonlat, spec) in enumerate(parts):
+            for end in (0, 1):
+                if not abut[j][1 - end] or abut[j][end] or ext[j][end] is not None or len(lonlat) < 2:
+                    continue
+                ll = np.asarray(lonlat, np.float64)
+                e, n, _ = self.frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+                xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+                if float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) >= ABUT_FAR_M:
+                    continue
+                line = xy[::-1] if end else xy                  # (from this end inward)
+                d = line[0] - _point_along(line, CHAIN_LOOK_M)
+                m = float(dnp.hypot(d[0], d[1]))
+                if m < 1e-6:
+                    continue
+                at = lonlat[-1] if end else lonlat[0]
+                got = stub_beside(line[0], d / m, profile_sigma(spec),
+                                  self._chain_cands(mapcells.cell_of(float(at[1]), float(at[0]))), ABUT_FAR_M)
+                if got is not None:
+                    out[(j, end)] = got
+        return out or None
+
     def _cand_arrays(self, key, cands):
         """_chain_cands(key) as the Rust kernels take them (points, offsets, sigma class, road id), made once per cell."""
         memo = self.__dict__.setdefault("_cand_arrays_memo", {})
@@ -4881,7 +4955,9 @@ class _Planner:
                 # (_landings_in: its end at its 0.1 m key), so each pin is the same planned alone (_stronger_z) or in
                 # any batch, also after _strong_memo or the road stages were evicted: the least of the copies read was
                 # taken, and Castlegar's 0a58d21e differed by 5e-6 m between batch and alone, M5 round 7)
-                plans = plan_roads(self.frame, parts, self.elev, self._strong_abut(parts), ext, cuts=False,
+                sab = self._strong_abut(parts)
+                plans = plan_roads(self.frame, parts, self.elev, sab, ext, cuts=False,
+                                   beside=self._beside_ends(parts, sab, ext),
                                    landings=self._landings_of(parts), part_ids=[asks[n][0][6] for n, _p in jobs],
                                    ext_ids=eids, portals=self._portal_ends(parts),
                                    **self._strong_args(cell, parts[0][0]))
@@ -4973,7 +5049,9 @@ class _Planner:
             # (the profile alone: its cutting's walls cost most of a plan and no height, 2026-10-25)
             ext, eids = self._extensions([(part, cand[4])], [cand[5]], with_ids=True) if FAST_GAP else \
                 (self._extensions([(part, cand[4])], [cand[5]]), None)
-            p = plan_roads(self.frame, [(part, cand[4])], self.elev, self._strong_abut([(part, cand[4])]), ext, cuts=False,
+            sab = self._strong_abut([(part, cand[4])])
+            p = plan_roads(self.frame, [(part, cand[4])], self.elev, sab, ext, cuts=False,
+                           beside=self._beside_ends([(part, cand[4])], sab, ext),
                            landings=self._landings_of([(part, cand[4])]), part_ids=[cand[6]], ext_ids=eids,
                            portals=self._portal_ends([(part, cand[4])]), **self._strong_args(cell, part))[0]
             self._strong_keep(cand, k, p, last, whole)

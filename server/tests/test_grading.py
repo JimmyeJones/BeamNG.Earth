@@ -641,6 +641,43 @@ class AbutmentTest(unittest.TestCase):
             self.assertGreater(grading.grade_points(px, py, base, [plain, lower])[0], 372.5)
 
 
+class StubBesideTest(unittest.TestCase):
+    """#189, I-581 in Roanoke at 37.28199,-79.93846: 4 m of road between a deck and an exit, the road going on 2 m aside."""
+    SPEC = roads.Spec(12.0, "paved", True, "motorway", True)
+
+    def ground(self, la, lo):
+        x = np.asarray(FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)[0], np.float64)
+        return np.where(x < 3.0, 293.0 + 0.4 * x, 294.2) - 0.01 * x      # (down into the cut at the bridge, x = 0)
+
+    def line(self, x0, x1, y=0.0):
+        x = np.linspace(x0, x1, max(2, int(abs(x1 - x0) / 4) + 1))
+        la, lo, _ = FRAME.enu_to_geodetic(x, np.full(len(x), y), 0.0)
+        return np.stack([np.asarray(lo), np.asarray(la)], axis=1)
+
+    def test_a_stub_is_filled_with_the_road_beside_it(self):
+        on = np.array([[4.0, 2.0], [60.0, 2.0]])
+        for flip in (False, True):
+            part = self.line(0.0, 4.0)[::-1] if flip else self.line(0.0, 4.0)
+            abut, at = [(not flip, flip)], (-1 if flip else 0)
+            go = lambda **k: grading.plan_roads(FRAME, [(part, self.SPEC)], self.ground, abut=abut, cuts=False, **k)[0].z  # noqa: E731
+            self.assertLess(go()[at], 293.2, "alone: at the foot")
+            z = go(beside={(0, 0 if flip else 1): on})
+            self.assertAlmostEqual(z[at], 294.2, delta=0.06)
+            self.assertAlmostEqual(z[0 if flip else -1], 294.16, delta=0.06, msg="its other end where it was")
+
+    def test_which_road_goes_on_beside(self):
+        node, way = np.array([4.0, 0.0]), np.array([1.0, 0.0])
+        cand = lambda *p, s=1.0: (np.array(p, np.float64), s)      # noqa: E731
+        main, exit_ = cand((4.0, 2.0), (80.0, 2.0)), cand((4.0, 2.0), (80.0, 24.0))
+        go = lambda *c: grading.stub_beside(node, way, 1.0, c, 40.0)       # noqa: E731
+        np.testing.assert_allclose(go(exit_, main), [[4.0, 2.0], [44.0, 2.0]], atol=1e-6, err_msg="the straightest")
+        np.testing.assert_allclose(go(cand((80.0, 2.0), (4.0, 2.0)))[0], [4.0, 2.0], err_msg="either way mapped")
+        self.assertIsNone(go(cand((0.0, 0.0), (4.0, 0.0))), "itself")
+        self.assertIsNone(go(cand((4.0, 5.0), (80.0, 5.0))), "another road")
+        self.assertIsNone(go(cand((4.0, 2.0), (80.0, 2.0), s=2.0)), "another class's")
+        self.assertIsNone(go(cand((4.0, 2.0), (4.0, 80.0))), "a side road")
+
+
 class AbutmentEndTest(unittest.TestCase):
     """Discord 2026-11-05 (the I-405 by Santa Monica: a ledge at every few overpass ends): an approach's core reached half
     its width past its abutment end, back over the deck, at the end's height; a deck climbing to that end stood under
