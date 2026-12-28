@@ -77,8 +77,8 @@ class NavScopeTest(unittest.TestCase):
 class NavFirstTest(unittest.TestCase):
     """Connection.nav_first: the next graph goes before the waiting road tiles only when the car is about to run out."""
 
-    def first(self, x, v, centre=(0.0, 0.0), aid=1):
-        c = types.SimpleNamespace(focus=(x, 0.0), vel=(v, 0.0), nav=types.SimpleNamespace(aid=aid, centre=centre))
+    def first(self, x, v, centre=(0.0, 0.0), aid=1, took=()):
+        c = types.SimpleNamespace(s=types.SimpleNamespace(nav_took=took), focus=(x, 0.0), vel=(v, 0.0), nav=types.SimpleNamespace(aid=aid, centre=centre))
         return earthd.Connection.nav_first(c, 1)
 
     def test_when(self):
@@ -88,6 +88,36 @@ class NavFirstTest(unittest.TestCase):
         self.assertTrue(self.first(3000.0, 0.0), "out of it")
         self.assertFalse(self.first(0.0, 58.0, centre=None), "no graph yet: the road tiles first")
         self.assertFalse(self.first(0.0, 58.0, aid=2), "a new anchor's first graph")
+
+    def test_when_goes_by_what_graphs_take(self):
+        """Bug 354: graphs of 30 s, asked for first with 30 s of road left: the car stood 27 s."""
+        self.assertEqual(earthd.nav_need_s(()), 35.0)
+        self.assertEqual(earthd.nav_need_s((3.0, 5.0, 82.0)), 35.0)     # (one slow one: not the middle)
+        self.assertEqual(earthd.nav_need_s((30.0, 5.0, 36.0)), 45.0)
+        self.assertEqual(earthd.nav_need_s((12.0, 40.0)), 55.0)
+        self.assertFalse(self.first(100.0, 25.0), "40 s of road left")
+        self.assertTrue(self.first(100.0, 25.0, took=(30.0, 31.0, 5.0)))
+
+    def test_its_time_is_noted(self):
+        import concurrent.futures
+        import threading
+        fut = concurrent.futures.Future()
+
+        def submit(*_a):
+            threading.Timer(0.05, fut.set_running_or_notify_cancel).start()
+            threading.Timer(0.30, fut.set_result, (("/x/navgraph_1_1.json", 1, 1),)).start()
+            return fut
+        anchor = types.SimpleNamespace(lat=37.0, lon=-79.9, zooms=[16], frame=geodesy.EnuFrame(37.0, -79.9))
+        s = types.SimpleNamespace(anchors={1: anchor}, mapdata=object(), road_pool=types.SimpleNamespace(submit=submit),
+                                  airports_db=None, dej_on=False, vfs_dir="/x", left_hand=lambda a: False,
+                                  out_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-such-folder"),
+                                  mph=lambda a: True)
+        with mock.patch.object(earthd.navgraphmod, "country_at", lambda *a: "US"), \
+                mock.patch.object(earthd, "_borders", lambda s_: False), mock.patch.object(earthd, "NAV_ASK_S", 0.01):
+            earthd.Server.build_navgraph(s, 1, 0.0, 0.0, 1)
+        self.assertEqual(len(s.nav_took), 1)
+        self.assertGreater(s.nav_took[0], 0.1)
+        self.assertLess(s.nav_took[0], 0.29, "its wait for a process is not in it")
 
     def test_submitted_first(self):
         calls = []

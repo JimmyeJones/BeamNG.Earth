@@ -771,8 +771,13 @@ FIN_WORKER = os.environ.get("BNGE_FIN_WORKER", "1") != "0"     # (A/B: 0 renders
 PAINT_WORKER = os.environ.get("BNGE_PAINT_WORKER", "1") != "0"
 NAV_LEAD_S, NAV_LEAD_MAX_M = 12.0, 500.0     # the nav graph's centre ahead of a moving car (navgraph.WINDOW_M 1100)
 NAV_ASK_S = 0.5             # s between two looks whether a waiting graph job has become urgent (build_navgraph first)
-NAV_FIRST_S = 30.0          # s: a car that reaches the end of its graph sooner gets the next one before the road tiles
-NAV_FIRST_M = 200.0         # waiting for a process (they waited 5-25 s at 130 mph, 2026-12-26), one this near it always
+# A car that reaches the end of its graph sooner than the next one takes gets it before the road tiles waiting for a
+# process (they waited 5-25 s at 130 mph, 2026-12-26), one within NAV_FIRST_M of it always: as long as the last graphs
+# took (Server.nav_took), NAV_TAKES_S at least, and NAV_QUEUE_S for a process to come free. (30 s until bug 354: the
+# graphs took 14 to 30 s, one waited 28 s more, the car stood 27 s.)
+NAV_TAKES_S, NAV_QUEUE_S = 20.0, 15.0
+NAV_TOOK_KEPT = 3           # graphs whose time says what the next will take (their median)
+NAV_FIRST_M = 200.0
 LAG_STALL_S = 2.0                     # s: a stall this long is logged without -v (its stack, then its length)
 LAG_DUMP_S = 300.0                    # s: at most one every-thread stack dump per this long (a stall's)
 # The event loop's thread a step above the server's other threads (budget.raise_thread, Windows): a block built 17 s
@@ -1023,6 +1028,13 @@ REPAINT_RETRY_MAX_S = 120
 # most this many times (the block process may still hold what it made without a layer for a second: once more then)
 LOTS_LOOK_S = 1.0
 LOTS_REPAINTS = 2
+
+
+def nav_need_s(took):
+    """s from asking for an AI graph to having it, at a guess: the middle one of the last graphs' times took (of two the
+    longer), NAV_TAKES_S at least, and NAV_QUEUE_S."""
+    t = sorted(tuple(took))
+    return max(NAV_TAKES_S, t[len(t) // 2] if t else 0.0) + NAV_QUEUE_S
 
 
 def seat_retry_s(n):
@@ -3344,18 +3356,24 @@ class Server:
             fut = submit(
                 blockworker.navgraph, aid, anchor.lat, anchor.lon, anchor.zooms[0], x, y, self.out_dir,
                 self.vfs_dir, serial, self.left_hand(anchor), self.mph(anchor), rules)
-            hurry = getattr(self.road_pool, "hurry", None)
-            while not now and hurry is not None and callable(first) and not fut.running():
+            hurry = getattr(self.road_pool, "hurry", None) if callable(first) else None
+            began = None                # (when it was seen running: to NAV_ASK_S)
+            while hasattr(fut, "running") and not fut.done():
+                if began is None and fut.running():
+                    began = time.monotonic()
                 try:
-                    fut.result(timeout=NAV_ASK_S)
+                    fut.result(timeout=None if began is not None else NAV_ASK_S)
                     break
                 except concurrent.futures.TimeoutError:
                     if fut.done():
                         break           # (the job's own)
-                if ask():
+                if not now and hurry is not None and not fut.running() and ask():
                     now = True
                     hurry(fut)
             path, n_nodes, n_edges = fut.result()
+            if began is not None:
+                took = self.__dict__.setdefault("nav_took", collections.deque(maxlen=NAV_TOOK_KEPT))
+                took.append(time.monotonic() - began)
             log.debug("navgraph %d of anchor %d: %d nodes in %.2f s (queue + build)", serial, aid, n_nodes,
                      time.perf_counter() - t0)
             keep = os.path.join(self.out_dir, os.path.basename(path))
@@ -14516,13 +14534,13 @@ class Connection:
             self.nav.on_pose(self, aid, cx, cy, asyncio.get_running_loop(), build)
 
     def nav_first(self, aid):
-        """Is the car about to run out of its AI graph (within NAV_FIRST_S at this speed or NAV_FIRST_M, or outside it)?
+        """Is the car about to run out of its AI graph (sooner than the next takes, nav_need_s, or within NAV_FIRST_M)?
         Never an anchor's first graph: the road tiles under the car go before it (nav_may_start)."""
         c = self.nav.centre
         if c is None or self.nav.aid != aid:
             return False
         left = navgraphmod.WINDOW_M - max(abs(self.focus[0] - c[0]), abs(self.focus[1] - c[1]))
-        return left <= max(NAV_FIRST_M, NAV_FIRST_S * math.hypot(*getattr(self, "vel", (0.0, 0.0))))
+        return left <= max(NAV_FIRST_M, nav_need_s(getattr(getattr(self, "s", None), "nav_took", ())) * math.hypot(*getattr(self, "vel", (0.0, 0.0))))
 
     def reach_tree(self, aid):
         """The car's time-to-reach tree for this pose (reach.Tree), or None: the switch off (REACH_ON), no map data or
