@@ -4264,7 +4264,9 @@ local function onUpdate(dtReal, dtSim)
     local rebasePending = st.rebasing ~= nil or (st.pending ~= nil and st.pending.purpose ~= 'teleport')
     farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)
     t = mark('far', t)
-    sea.update(st.anchorId, st.player)
+    -- bug 315: hold back a sea tile near the player until the near carved ground under it is in (M._groundCurrent()),
+    -- so open water is never drawn over a marsh that has not loaded; the near block's world size bounds "near".
+    sea.update(st.anchorId, st.player, M._groundCurrent(), terrain.SIZE * terrain.SQUARE_SIZE)
     -- the trees' own Lua time a frame (trees.lua FRAME_MS), more while the world loads, none in a heavy frame or the
     -- quiet frames round it (governor.lua: a heavy frame stays a lone spike). fill (every new shape at once): only the
     -- real fills - a teleport's cover, the level's start - not a stop, where the player sees each first load's frame

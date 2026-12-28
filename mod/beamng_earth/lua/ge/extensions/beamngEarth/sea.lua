@@ -377,6 +377,17 @@ function M.shores()
   if want then return want.shores or {}, want.anchorId end
 end
 
+-- bug 315: during loading a sea WaterBlock near the player could be drawn before the near carved ground under it was in,
+-- so for some seconds open water lay over what would be marsh (the server carves the water channels into the near
+-- TerrainBlock; without it the flat sea tile covers the would-be land - seen at NASA Parkway at 120 mph, 35% loaded).
+-- A tile whose centre is within the near block's reach (blockR) of the player is held back until that ground is current;
+-- far tiles (quadtree leaves >= 6 km away, over the far field's own draped imagery) are not. groundReady / blockR nil
+-- (callers without the info, e.g. the tests): nothing is held, the old behaviour. Pure.
+function M._holdForGround(t, player, groundReady, blockR)
+  if groundReady or not player or not blockR then return false end
+  return math.abs(t.x - player.x) < blockR and math.abs(t.y - player.y) < blockR
+end
+
 -- Every frame: the tiles of the server's set for the current anchor exist, the others are gone.
 -- player: { x, y, z, vx, vy, vz } in the anchor frame (or nil).
 -- The distance (m) from p to the box b ({ x0, y0, z0, x1, y1, z1 }): 0 inside it. Pure.
@@ -420,7 +431,7 @@ local function cullRivers(now)
   M.riversHidden = hidden
 end
 
-function M.update(anchorId, player)
+function M.update(anchorId, player, groundReady, blockR)
   if want == nil or want.anchorId ~= anchorId then
     if madeAnchor ~= nil then removeAll() end
     return
@@ -464,11 +475,13 @@ function M.update(anchorId, player)
     end
     for key, t in pairs(want.tiles) do
       if not made[key] then
-        missing = true
-        if n >= M.CREATE_PER_FRAME then break end
-        create(key, t)
-        n = n + 1
-        if player and inside(t, player) and player.z < t.z + 1 then nudge = true end
+        missing = true    -- (held tiles keep it missing: the pass stays unsettled and retries once the ground is in)
+        if not M._holdForGround(t, player, groundReady, blockR) then
+          if n >= M.CREATE_PER_FRAME then break end
+          create(key, t)
+          n = n + 1
+          if player and inside(t, player) and player.z < t.z + 1 then nudge = true end
+        end
       end
     end
     if not missing then settledVer = ver end
