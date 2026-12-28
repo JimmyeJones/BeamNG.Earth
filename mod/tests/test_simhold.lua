@@ -92,6 +92,16 @@ do
   end
   T.check(hold(0.3, true) == 50, 'edge hold, the ground came: the speed given back')
   T.check(c.cmds[1] and c.cmds[1]:find('applyRollingSpeed(50.000)', 1, true), '... and the wheels spun to match')
+  -- #227: the gear and engine speed are put back before the wheels are spun up, so the engine lands at its
+  -- cruise rpm in the pre-hold gear instead of being force-spun in a downshifted gear (overrev / lockup / slide).
+  T.check(c.cmds[1]:find('restoreDrivetrain', 1, true)
+      and c.cmds[1]:find('restoreDrivetrain', 1, true) < c.cmds[1]:find('applyRollingSpeed', 1, true),
+    '#227: the give-back restores the drivetrain before spinning the wheels')
+  c.v, c.p, c.cmds = { 50, 0, 0 }, { x = 10, y = 0, z = 0 }, {}
+  H.pause(true, true)
+  T.check(c.cmds[1] and c.cmds[1]:find('holdDrivetrain', 1, true),
+    '#227: the edge hold snapshots the drivetrain on the car')
+  now = now + 0.3; H.pause(false, nil, true); answer(0)
   T.check(hold(0.3, false) == 0, 'let go for another reason (a teleport, the guard off): it stands')
   T.check(hold(0.3, true, 1) == 0, 'the player brakes: it stands')
   T.check(hold(30, true) == 0, 'after a long wait: it stands')

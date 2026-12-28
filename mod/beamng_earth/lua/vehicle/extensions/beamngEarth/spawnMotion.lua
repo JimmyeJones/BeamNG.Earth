@@ -17,6 +17,15 @@ local MIN_WHEEL_NODES = 6
 local MIN_DELTA_V = 0.02
 local VECTOR_EPSILON = 0.0001
 
+-- #227: what the powertrain was doing just before an edge hold, so the give-back can put it back.
+-- A hold zeroes the car's velocity every frame; the wheels stop, so an automatic gearbox downshifts
+-- and the engine drops to idle.  When the body speed is handed back (simhold.giveBack) the wheels are
+-- spun to the road speed, but in that low gear the drivetrain force-spins the engine far past its limit
+-- ("Overrev damage: Valvetrain damaged", "Engine locked up"); the locked driven wheels then drag the car
+-- off the road.  Snapshotting the gear and engine speed at the hold and restoring them on release keeps
+-- the drivetrain consistent with the road speed, so the engine stays at its cruise rpm and nothing breaks.
+local heldDrivetrain = nil
+
 local function finite(n)
   return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
 end
@@ -282,6 +291,72 @@ function M.applyRollingSpeed(requestedTargetMps)
   return string.format(
     "applied wheels=%d nodes=%d rollingSpeed=%.1fm/s maxNodeDeltaV=%.1fm/s peakNodeForce=%.0fN failed=%d skipped=%d",
     wheelCount, nodeCount, rollingSpeed, maxDeltaV, peakForce, failedNodes, skippedWheels)
+end
+
+-- The first powertrain device in a category (engine, gearbox), or nil.  `powertrain` is a vehicle-VM
+-- global; getDevicesByCategory returns a plain list.  Everything is guarded so a vehicle without a
+-- powertrain, or a category with no device (an electric car has no gearbox), is simply skipped.
+local function firstDeviceByCategory(category)
+  if not (powertrain and type(powertrain.getDevicesByCategory) == "function") then return nil end
+  local ok, list = pcall(powertrain.getDevicesByCategory, category)
+  if not ok or type(list) ~= "table" then return nil end
+  for _, device in pairs(list) do
+    if type(device) == "table" then return device end
+  end
+  return nil
+end
+
+-- #227: snapshot the drivetrain at the start of an edge hold (simhold queues this on the car).  Captured:
+-- the engine/motor angular velocity (its rpm), its overrev-damage level, and, when there is one, the gearbox
+-- gear.  The damage level is kept so give-back can put back exactly what the engine had before the hold --
+-- restoring only the transient of the release, never repairing damage the engine already carried.  Returns
+-- true when something was captured.
+function M.holdDrivetrain()
+  heldDrivetrain = nil
+  local engine = firstDeviceByCategory("engine")
+  local gearbox = firstDeviceByCategory("gearbox")
+  local state = { engine = engine, gearbox = gearbox }
+  if engine and finite(engine.outputAV1) then
+    state.engineAV = engine.outputAV1
+    if finite(engine.overRevDamage) then state.overRevDamage = engine.overRevDamage end
+  end
+  if gearbox and finite(gearbox.gearIndex) and type(gearbox.setGearIndex) == "function" then
+    state.gearIndex = gearbox.gearIndex
+  end
+  if state.engineAV ~= nil or state.gearIndex ~= nil then heldDrivetrain = state end
+  return heldDrivetrain ~= nil
+end
+
+-- #227: on give-back (simhold.giveBack calls this before applyRollingSpeed), put the gear and engine speed
+-- back to what they were before the hold, so the engine lands at its cruise rpm in the right gear rather
+-- than being force-spun in a low gear.  Overrev damage is set back to the level snapshotted at the hold, so
+-- any damage accrued in the release transient is undone while damage the engine already carried is kept.
+-- A snapshot is used once; a second call with nothing held does nothing.  Returns true when it restored
+-- something.
+--
+-- The gear is set on the gearbox device, whose gearIndex is what the vehicle controller's shift logic reads
+-- as its base each frame in the steady "in gear" state (controller/vehicleController/shiftLogic): it is not
+-- a value the controller overwrites from a separate store, so the restore is not undone.  CVT boxes expose
+-- no setGearIndex (continuously variable) and are left to re-derive their ratio from the restored speed.
+function M.restoreDrivetrain()
+  local state = heldDrivetrain
+  heldDrivetrain = nil
+  if not state then return false end
+  local restored = false
+  local gearbox = state.gearbox
+  if gearbox and state.gearIndex ~= nil and type(gearbox.setGearIndex) == "function" then
+    pcall(gearbox.setGearIndex, gearbox, state.gearIndex)
+    restored = true
+  end
+  local engine = state.engine
+  if engine and state.engineAV ~= nil and finite(engine.outputAV1) then
+    engine.outputAV1 = state.engineAV
+    if finite(engine.outputAV2) then engine.outputAV2 = state.engineAV end
+    if finite(engine.lastOutputAV1) then engine.lastOutputAV1 = state.engineAV end
+    if state.overRevDamage ~= nil and finite(engine.overRevDamage) then engine.overRevDamage = state.overRevDamage end
+    restored = true
+  end
+  return restored
 end
 
 return M

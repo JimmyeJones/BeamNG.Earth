@@ -139,7 +139,8 @@ function M.giveBack(id)
   local speed = math.sqrt(t.vx * t.vx + t.vy * t.vy + t.vz * t.vz)
   veh:queueLuaCommand(string.format(
     'if not beamngEarth_spawnMotion then extensions.load("beamngEarth_spawnMotion") end; '
-    .. 'if beamngEarth_spawnMotion then beamngEarth_spawnMotion.applyRollingSpeed(%.3f) end', math.min(M.ROLL_MAX, speed)))
+    .. 'if beamngEarth_spawnMotion then beamngEarth_spawnMotion.restoreDrivetrain(); '
+    .. 'beamngEarth_spawnMotion.applyRollingSpeed(%.3f) end', math.min(M.ROLL_MAX, speed)))
   log('I', 'beamngEarth', string.format('BeamMP: our car drives on at %.0f m/s after %.1f s', speed, os.clock() - t.at))
   return true
 end
@@ -168,6 +169,12 @@ function M.pause(on, keepGravity, giveBack)
           if not took and heldGravity and veh.getVelocity and veh.getPosition then
             local v, p = veh:getVelocity(), veh:getPosition()
             took = { id = id, vx = v.x, vy = v.y, vz = v.z, x = p.x, y = p.y, z = p.z, at = os.clock() }
+            -- #227: snapshot the drivetrain now (pre-hold gear and engine speed), so giveBack can put the
+            -- car back as it was instead of handing a fast car its speed in a downshifted gear (overrev).
+            if veh.queueLuaCommand then
+              veh:queueLuaCommand('if not beamngEarth_spawnMotion then extensions.load("beamngEarth_spawnMotion") end; '
+                .. 'if beamngEarth_spawnMotion then beamngEarth_spawnMotion.holdDrivetrain() end')
+            end
           end
         end
         still(veh)
