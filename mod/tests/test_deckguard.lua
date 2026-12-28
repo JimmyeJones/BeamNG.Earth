@@ -153,6 +153,23 @@ do
     '#303: an open tunnel cut (no ground under the car) with the next tile missing is a gap: ' .. tostring(dh and dh.x))
 end
 
+-- #322 (Fort McHenry): the graded ground, with the tunnel's opening, waits while a car is beside a tunnel whose floor is
+-- not in (core.lua M._refreshGround)
+do
+  local g = G.new()
+  G.onSpans(g, { anchorId = 1, spans = { { 1000, 0, 1100, 0 } }, abut = { 3 }, tunnels = { { 300, 0, 600, 0, 900, 0 } }, tunnelAbut = { 3 } }, 1)
+  local function grid(ready) return { xy = function(x, y) return x / 100, y / 100 end,
+    at = function(ix) if ready(ix) then return 'ready' end return 'missing', 'k' .. ix end } end
+  local none, all = grid(function() return false end), grid(function() return true end)
+  T.check(G.holeNear(g, none, 310, 0) == 'k3', '#322: at the mouth, its floor missing: the ground waits')
+  T.check(G.holeNear(g, none, 270, 5) ~= nil, '#322: 30 m before the mouth too')
+  T.check(G.holeNear(g, all, 310, 0) == nil, '#322: the floor in: no wait')
+  T.check(G.holeNear(g, grid(function(ix) return ix ~= 6 end), 310, 0) == nil, '#322: a missing floor far down the tunnel: no wait')
+  T.check(G.holeNear(g, none, 100, 0) == nil and G.holeNear(g, none, 400, 200) == nil, '#322: no tunnel near: no wait')
+  T.check(G.holeNear(g, none, 1050, 0) == nil, '#322: a bridge opens no hole: no wait')
+  T.check(G.holeNear(g, nil, 310, 0) == nil and G.holeNear(nil, none, 310, 0) == nil, '#322: no grid, no guard: no wait')
+end
+
 -- a tunnel whose tube is in, but the block is provisional: the ground over it stands across the lanes (Hampton Roads,
 -- 2026-12-27). The road goes down from 10 to 4 at the mouth (x = 310), the ground over the tunnel at 12
 do

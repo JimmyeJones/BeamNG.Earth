@@ -1141,6 +1141,34 @@ local function commitTerrain(msg, quiet)
   return true
 end
 
+-- The same block's newer ground in place of the one in use; put off (st.deferredRefresh, tried again every frame) while
+-- the window is minimized, and while our car is beside a tunnel whose floor is not in yet: the graded block has its
+-- opening (deckguard.lua holeNear, bug 322), HOLE_WAIT_S at most.
+M.HOLE_WAIT_S = 120
+function M._refreshGround(msg)
+  if windowMinimized() then st.deferredRefresh = msg return end
+  local veh = require('beamngEarth/simhold').ownVehicle()
+  local p = veh and veh:getPosition()
+  local key = p and M._deckguard.holeNear(st.deck, roads.deckGrid, p.x, p.y)
+  if key then
+    local w = st.holeWait
+    if not w or w.cx ~= msg.cx or w.cy ~= msg.cy or w.anchorId ~= msg.anchorId then
+      w = { cx = msg.cx, cy = msg.cy, anchorId = msg.anchorId, t0 = st.clock }
+      st.holeWait = w
+      log('I', 'beamngEarth', string.format('ground (%s, %s) waits: a tunnel beside the car, its floor %s not loaded yet',
+        tostring(msg.cx), tostring(msg.cy), tostring(key)))
+    end
+    if st.clock - w.t0 < M.HOLE_WAIT_S then st.deferredRefresh = msg return end
+  end
+  if st.holeWait then
+    log('I', 'beamngEarth', string.format('ground (%s, %s) in after %.1f s%s', tostring(msg.cx), tostring(msg.cy),
+      st.clock - st.holeWait.t0, key and ', the floor still missing' or ''))
+    st.holeWait = nil
+  end
+  st.deferredRefresh = nil
+  commitTerrain(msg)
+end
+
 -- A generation swap's frame step (server stale_swap; swapgen.lua has the rules, in seconds as st.clock): the skins
 -- staged by roads.lua and the swap's terrain are committed in one frame with the car held, and the server is told only
 -- once the collision of both is in effect; any failure puts the old ground back whole (the old block from its own
@@ -1952,7 +1980,7 @@ local function onMessage(msg)
       -- (not the block loaded already, its .ter a revision's own path: a refresh repeated after its answer took it imported
       -- it again, an extra reloadCollision hitch, tq187 final review #6)
       if not (type(msg.ter) == 'string' and st.blockMsg and st.blockMsg.ter == msg.ter) then
-        if windowMinimized() then st.deferredRefresh = msg else commitTerrain(msg) end
+        M._refreshGround(msg)
       end
     elseif p and p.ready and p.msg and msg.cx == p.cx and msg.cy == p.cy and msg.size == terrain.SIZE then
       p.msg = msg
@@ -2674,7 +2702,8 @@ function M._fallNet()
   if not veh then return end
   local p, v, dir = veh:getPosition(), veh:getVelocity(), veh:getDirectionVector()
   local back = M._fallnet.step(s, { t = st.clock, x = p.x, y = p.y, z = p.z, vz = v.z, hx = dir.x, hy = dir.y,
-    anchorId = st.anchorId, vehId = M._vehId(veh), under = function(x, y, z, len)
+    anchorId = st.anchorId, vehId = M._vehId(veh), held = st.guard.mode == 'hold' or M._deckguard.waiting(st.deck),
+    under = function(x, y, z, len)
       local d = castRayStatic(vec3(x, y, z), vec3(0, 0, -1), len)
       return d and d < len and z - d or nil
     end })
@@ -2847,7 +2876,9 @@ local function updateWorld(dt)
   if dr then
     st.deferredRefresh = nil
     if dr.anchorId == st.anchorId and st.block and dr.cx == st.block.cx and dr.cy == st.block.cy then
-      commitTerrain(dr)
+      M._refreshGround(dr)
+    else
+      st.holeWait = nil
     end
   end
   if mapOpen and action == 'prefetch' then action = nil end
@@ -4049,7 +4080,7 @@ local function onUpdate(dtReal, dtSim)
   local rl = st.refreshLater
   if rl and rl.anchorId == st.anchorId then     -- (its anchor committed: see 'terrain_refresh')
     st.refreshLater = nil
-    if st.block and rl.cx == st.block.cx and rl.cy == st.block.cy and rl.size == terrain.SIZE then commitTerrain(rl) end
+    if st.block and rl.cx == st.block.cx and rl.cy == st.block.cy and rl.size == terrain.SIZE then M._refreshGround(rl) end
   end
   if st.recouple then                   -- a rebase's trailers hitched again over a few seconds (rebase.lua)
     local okR, plan = pcall(rebase.recoupleTick, st.recouple, st.clock)
