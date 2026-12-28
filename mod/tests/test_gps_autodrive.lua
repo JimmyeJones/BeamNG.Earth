@@ -118,6 +118,30 @@ do
     'an edge whose nodes are gone goes on nowhere')
 end
 
+-- bug 200 (S4-11): the autodrive braked to a stop in the middle of a junction with no reason in the log. When the hold
+-- fires with no route ahead on the loaded graph (here the graph is emptied, as after a teleport) it now says so, so a
+-- stop that should not happen can be told apart from a legitimate wait.
+do
+  local f = fixture(nil, 2, 6)
+  for id, n in pairs(f.nodes) do f.nodes[id] = nil end
+  local captured = {}
+  local savedLog = rawget(_G, 'log')
+  rawset(_G, 'log', function(_, _, msg) captured[#captured + 1] = msg end)
+  local ok, err = pcall(f.step, f)
+  f.serial = f.serial + 1
+  if ok then ok, err = pcall(f.step, f) end
+  rawset(_G, 'log', savedLog)
+  T.check(ok, 'the emptied-graph step ran: ' .. tostring(err))
+  T.check(f.gps.autodrive() and f.gps.waitsForRoad(), 'the car is held with no graph under it')
+  local held
+  for _, m in ipairs(captured) do
+    if m:find('autodrive: holding the car - ', 1, true) then held = m end
+  end
+  T.check(held ~= nil, 'bug 200: the hold now says why in the log (the junction stop used to be silent)')
+  T.check(held and held:find('no route ahead', 1, true) ~= nil,
+    'the reason names no route ahead on the loaded graph: ' .. tostring(held))
+end
+
 -- A shortest local route can bypass a sharp bend between the regular 250 m pins.
 do
   local f = fixture({ 'a', 'out', 'end' }, 2, 6, function(f)
