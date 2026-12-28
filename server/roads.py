@@ -3640,12 +3640,16 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
     memo = feats.__dict__.setdefault("_road_specs", {})
     import europewalks
     import franceroads
+    import roadz
+    # (for the lidar's own read: specs of its own, not those another process kept on the rule for want of that lidar,
+    # and none left here with that fault; no spec reads a level range, so they are the same ones. Bug 373)
+    own = roadz.reading_inputs()
     k = _street_spec_key(urban_fn, widths, left_hand)     # (franceroads / europewalks on: their own; off: as before)
     divided = divided and DIVIDED_ROOM_ON
     if not divided:             # (planning_specs)
         k = ("undivided", k)
     got = memo.get(k)
-    if got is None:             # (made short in this build before: that, its fault said again. Specs made while a
+    if got is None and not own:     # (made short in this build before: that, its fault said again. Specs made while a
         got = _build_get(feats.__dict__, "_road_specs", k)      # download failed are not remembered as the layer's:
         if got is not _MISS:                                    # the next build asks again, PR #634)
             return got
@@ -3678,7 +3682,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
         if got is None and urban_fn is None:    # (the land cover's are the server's own: not shared, cell_facts)
             got = _specs_from(_facts_load(feats, "specs", extra), len(feats))
         rk = None               # (on the lidar rule: this run's, handed out with their fault, _run_specs_get)
-        if got is None:
+        if got is None and not own:
             rk = _run_specs_key(feats, extra, urban_fn)
             ruled = _run_specs_get(rk, len(feats))
             if ruled is not None:
@@ -3718,7 +3722,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, divided
             got = memo.setdefault(k, got)
             if towns is not None and len(towns) == len(feats):
                 memo.setdefault(tk, towns)
-        elif short:
+        elif short and not (own and short == "lidar"):
             _build_put(feats.__dict__, "_road_specs", got, short, k)
     return got
 

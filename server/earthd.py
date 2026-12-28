@@ -5607,7 +5607,12 @@ class Server:
         prov = roadz.PROVIDER
         if prov is not None and roadz.PREFETCH_ON:
             try:
-                prov.prefetch([k for k in keys if prov.lidar_wanted(k)], Server.late_focus(self, anchor, x, y))
+                # (and further along the way than the plans: the plans of a cell ask for its neighbours', two cells
+                # on, and the first ask without it on disk is the run's answer; the way's cells read first. Bug 373)
+                way = keys[:n_way] + [mapcells.CellKey(*c) for c in
+                                      Server.route_cells(self, anchor, x, y, vx, vy, tree, route)]
+                prov.prefetch([k for k in dict.fromkeys(way + keys) if prov.lidar_wanted(k)],
+                              Server.late_focus(self, anchor, x, y), way=way)
             except Exception as e:      # (only the head start is lost)
                 log.debug("lidar prefetch: %s: %s", type(e).__name__, e)
         # (the prefetch lane's process plans them; the requested blocks' process, while it builds a block, only reads
