@@ -874,15 +874,16 @@ def road_route(routes_txt):
     return route_label(*best) if best else ""
 
 
-def nearest_street(roads_layers, lat, lon, max_m=STREET_M, routes=None):
+def nearest_street(roads_layers, lat, lon, max_m=STREET_M, routes=None, with_number=False):
     """The label of the nearest named or numbered road (mapgeom "roads" Features) within max_m of (lat, lon), or ''.
     routes: {segment id: routes_txt} (Surface.road_routes): a motorway or trunk road with a number is called by it
-    (ROUTE_FIRST_CLASSES), any other road by its name, else its number. Pure."""
+    (ROUTE_FIRST_CLASSES), any other road by its name, else its number. with_number: (label, that road's number or '').
+    Pure."""
     import math
 
     import numpy as np
     mx = 111320.0 * dmath.cos(math.radians(lat))
-    best, bd = "", max_m
+    best, best_num, bd = "", "", max_m
     routes = routes or {}
     for f in roads_layers:
         if f is None or len(f.kind) == 0:
@@ -912,5 +913,5 @@ def nearest_street(roads_layers, lat, lon, max_m=STREET_M, routes=None):
             t = np.clip(-(p * d).sum(1) / L2, 0.0, 1.0)
             dist = float(np.min(dnp.hypot(*(p + d * t[:, None]).T)))
             if dist < bd:
-                best, bd = label, dist
-    return best
+                best, best_num, bd = label, num, dist
+    return (best, best_num) if with_number else best

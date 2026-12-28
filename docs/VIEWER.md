@@ -173,7 +173,7 @@ As in the mod, the viewer sends earthd the messages the in-game map and status b
   once there are 3+ characters, biased toward the camera, with recent places listed first. A typed
   `lat, lon` (also `36.5 N, 118.2 W`) goes there on Enter. The arrow keys choose a result.
 - **Location line:** `where {id, lat, lon, online}` → `where_result`. The street comes from earthd's
-  map data; the town, region and country come from Photon's reverse lookup (position rounded to
+  map data (with `streetLatin`, its English or Latin name, when it is in other letters); the town, region and country come from Photon's reverse lookup (position rounded to
   ~1 km), with `statusbar.lua`'s timing. The "Place names online" switch is the mod's
   `placeNamesOnline`.
 

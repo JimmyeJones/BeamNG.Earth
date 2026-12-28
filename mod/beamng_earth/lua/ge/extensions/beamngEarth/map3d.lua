@@ -528,14 +528,20 @@ local function requestLabels(g, s, now)
     radius = radius })
 end
 
--- the server's map_labels_result: rows [kind, text, lat, lon, min zoom, max zoom, rank, extra, bearing]
+-- the server's map_labels_result: rows [kind, text, lat, lon, min zoom, max zoom, rank, extra, bearing,
+-- a street's Latin name when its own is in other letters]
 function M.onMapLabels(msg)
   if not msg or msg.id ~= labels.reqId or type(msg.rows) ~= 'table' then return end
   local rows = {}
   for i, r in ipairs(msg.rows) do
-    if type(r) == 'table' and r[2] and tonumber(r[3]) and tonumber(r[4]) then
+    local text = type(r) == 'table' and r[2]
+    if text and M.LABELS_IMGUI then     -- (as the labels' font, Cairo, can draw it; else no label)
+      text = require('beamngEarth/roadname').pick(tostring(text), r[10], 'cairo')
+      if text == '' then text = nil end
+    end
+    if text and tonumber(r[3]) and tonumber(r[4]) then
       rows[#rows + 1] = {id = tostring(r[1]) .. '|' .. tostring(r[2]) .. '|' .. string.format('%.4f,%.4f', r[3], r[4]),
-        k = tostring(r[1]), t = tostring(r[2]), lat = tonumber(r[3]), lon = tonumber(r[4]), mz = tonumber(r[5]) or 0,
+        k = tostring(r[1]), t = tostring(text), lat = tonumber(r[3]), lon = tonumber(r[4]), mz = tonumber(r[5]) or 0,
         xz = tonumber(r[6]) or 99, r = tonumber(r[7]) or 50, e = r[8] ~= nil and tostring(r[8]) or '',
         b = tonumber(r[9])}
     end

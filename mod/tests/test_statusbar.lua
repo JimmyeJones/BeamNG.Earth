@@ -129,4 +129,34 @@ do
   T.check(sb.location().street == 'Far St' and sb.location().place == 'City', 'its own answer shows')
   sb.reset()
 end
+do   -- bug 300 (Dubai): a road name the overlay's font has no letters for
+  local ar, en = 'شارع المستقبل', 'Al Mustaqbal Street'
+  local function line(s, latin) return sb.compose({ street = s, streetLatin = latin, place = 'Dubai' }) end
+  T.check(line(ar, en) == en .. '  |  Dubai', 'Arabic: the English name')
+  T.check(line(ar) == 'Dubai', 'no English name: the city alone')
+  for _, s in ipairs({ '銀座通り', '강남대로', 'ถนนสุขุมวิท', 'महात्मा गांधी मार्ग', 'Աբովյան', 'რუსთაველის', 'דרך בגין' }) do
+    T.check(line(s, 'Latin Name') == 'Latin Name  |  Dubai', 'other letters: ' .. s)
+  end
+  for _, s in ipairs({ 'Rue de l’Église', 'Königstraße', 'Đường Nguyễn Huệ', 'Łódzka', 'Тверская улица', 'Λεωφόρος' }) do
+    T.check(line(s, 'Latin Name') == s .. '  |  Dubai', 'letters the font has stay: ' .. s)
+  end
+  local lua = rawget(_G, 'Lua')
+  _G.Lua = { getSelectedLanguage = function() return 'zh_Hans' end }
+  T.check(line('南京东路', 'East Nanjing Road') == '南京东路  |  Dubai', 'the game in Chinese: its font has them')
+  T.check(line(ar, en) == en .. '  |  Dubai', 'but no Arabic')
+  _G.Lua = lua
+  sb.reset()
+  local r = sb.request(9000, { x = 0, y = 0, lat = 25.198, lon = 55.269 }, true)
+  sb.onResult({ id = r.id, street = ar })
+  T.check(sb.text('', nil) == '', 'no marks while the English name is on its way')
+  sb.onResult({ id = r.id, street = ar, streetLatin = en })
+  T.check(sb.text('', nil) == en, 'the English name when it comes')
+  sb.onResult({ id = r.id, street = ar, place = 'Dubai', region = '', country = '' })
+  T.check(sb.text('', nil) == en .. '  |  Dubai', 'the town after it keeps it')
+  -- (the 3D map's labels: Cairo has neither Cyrillic nor Greek)
+  local pick = require('beamngEarth/roadname').pick
+  T.check(pick('ТВЕРСКАЯ УЛИЦА', 'TVERSKAYA ST', 'cairo') == 'TVERSKAYA ST', 'the map: the Latin name')
+  T.check(pick('KÖNIGSTRASSE', nil, 'cairo') == 'KÖNIGSTRASSE' and pick(ar, nil, 'cairo') == '', 'the map: as the font can')
+  sb.reset()
+end
 T.done('test_statusbar')

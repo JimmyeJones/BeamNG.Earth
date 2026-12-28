@@ -8,6 +8,7 @@
 -- the car moved WHERE_STREET_M (street) / WHERE_PLACE_M (place), at most every WHERE_MIN_S. Loading shows while the
 -- world fills in. Drawn like credits.lua (a background draw-list rectangle and one text, measured only when the text
 -- or the viewport changed); hidden in the pause menu and on the map (core passes credits.hiddenByUi()).
+local roadname = require('beamngEarth/roadname')
 local M = {}
 M.JUMP_M = 2000      -- a move this far between requests is a teleport: the old place is cleared
 
@@ -37,10 +38,12 @@ M.draws, M.measures, M.requests = 0, 0, 0
 local PLACE_KEYS = { 'place', 'region', 'country' }
 function M.compose(l, loading, f)
   local parts = {}
-  if l and l.street ~= nil and l.street ~= '' then parts[#parts + 1] = l.street end
+  local font = roadname.overlayFont()
+  local street = l and roadname.pick(l.street, l.streetLatin, font) or ''
+  if street ~= '' then parts[#parts + 1] = street end
   local where = {}
   for _, k in ipairs(PLACE_KEYS) do
-    local v = l and l[k]
+    local v = l and roadname.pick(l[k], nil, font)     -- (English where the map has it)
     if v ~= nil and v ~= '' and v ~= where[#where] then where[#where + 1] = v end
   end
   if #where > 0 then parts[#parts + 1] = table.concat(where, ', ') end
@@ -106,7 +109,13 @@ function M.onResult(msg)
   if type(msg) ~= 'table' then return end
   local id = tonumber(msg.id) or math.max(nextId, validFrom)
   if id < validFrom then return end
-  if msg.street ~= nil and id >= streetId then loc.street, streetId = tostring(msg.street), id end
+  if msg.street ~= nil and id >= streetId then
+    -- (streetLatin: only with a name not in Latin letters. It may come in an answer of its own to the same request:
+    -- the town's, sent after it, has none and keeps it)
+    local street, latin = tostring(msg.street), msg.streetLatin and tostring(msg.streetLatin) or nil
+    if not latin and id == streetId and street == loc.street then latin = loc.streetLatin end
+    loc.street, loc.streetLatin, streetId = street, latin, id
+  end
   if (msg.place ~= nil or msg.country ~= nil) and id >= placeId then
     placeId = id
     local was = loc.place
@@ -230,6 +239,7 @@ local textMemo = { compose = nil }
 function M.text(status, line)
   local f, c, t = M.SHOW_FPS and fps or nil, textMemo, nil
   if f == nil and c.compose == M.compose and c.sep == M.SEP and c.street == loc.street and c.place == loc.place
+      and c.latin == loc.streetLatin
       and c.region == loc.region and c.country == loc.country then
     t = c.text
   else
@@ -237,6 +247,7 @@ function M.text(status, line)
     if f == nil then
       c.compose, c.sep, c.text = M.compose, M.SEP, t
       c.street, c.place, c.region, c.country = loc.street, loc.place, loc.region, loc.country
+      c.latin = loc.streetLatin
     else
       c.compose = nil
     end

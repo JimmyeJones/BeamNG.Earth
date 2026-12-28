@@ -175,9 +175,10 @@ def street_spacing(zoom):
     return max(120.0, 450.0 * 2 ** (15.0 - zoom))
 
 
-def street_labels(cells, lat, lon, zoom, radius_m=STREET_RADIUS_M):
+def street_labels(cells, lat, lon, zoom, radius_m=STREET_RADIUS_M, latin=None):
     radius_m = min(radius_m, STREET_RADIUS_M)
-    """Label rows of the named roads in cells (mapgeom.Features of the roads layer, None skipped) within radius_m."""
+    """Label rows of the named roads in cells (mapgeom.Features of the roads layer, None skipped) within radius_m.
+    latin: {name: its Latin name} of names in other letters (roadnames.py): a tenth value of their rows."""
     fast.require(159, "polyline_label_points")
     seen, starts, ends, meta = set(), [], [], []
     coords = []
@@ -227,6 +228,8 @@ def street_labels(cells, lat, lon, zoom, radius_m=STREET_RADIUS_M):
         near.append((float(la[k]), float(lo[k])))
         out.append(["street", text, round(float(la[k]), 6), round(float(lo[k]), 6), STREET_CLASS_Z[cls], 99,
                     STREET_CLASS_RANK[cls], cls, round(float(br[k]), 1)])
+        if latin and nm in latin:
+            out[-1].append(street_text(latin[nm]))
     return out
 
 

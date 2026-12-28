@@ -920,6 +920,7 @@
    "fields": {
     "id": {"type": "int"},
     "street": {"type": "str"},
+    "streetLatin": {"type": "str", "optional": true, "doc": "the street's English or Latin name (or number), when street is in other letters"},
     "place": {"type": "str", "optional": true},
     "region": {"type": "str", "optional": true},
     "country": {"type": "str", "optional": true, "doc": "the status bar's location"}
