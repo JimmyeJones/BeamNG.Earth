@@ -45,6 +45,7 @@ M.LAT_M = 9                 -- m from a span's line the path counts as on it ...
 M.COS_MIN = 0.75            -- ... going along it (cos of the angle: ~41 deg)
 M.END_M = 40                -- m from a span's end the path may enter it (farther in: it crosses it or passes under)
 M.LEVEL_M = 6               -- m: the car this near the deck's level is at it
+M.DECK_ON_M = 1.5           -- m: a set-back point is kept only if the surface under the car is this near the span's level (bug 331)
 M.LEVEL_UP_M = 4            -- m more over the abutments' line a car on it may be mid-span (a deck raised over a road)
 M.LEVEL_NEAR_M = 80         -- ... tested only this near the end it enters (farther, the road there may climb or fall)
 M.DROP_M = 2.0              -- m: the block's ground this far under the deck's level is a gap (less: driven on as ground)
@@ -474,7 +475,8 @@ end
 
 -- Pure: one look along the path. inp = { clock, x, y, z, vx, vy, vehId, grid (the road tiles: xy(x, y) -> fractional
 -- cell, at(ix, iy) -> 'missing' | 'ready', key; roads.deckGrid) or deckAt(x, y) -> 'missing' | 'ready', key (pointGrid);
--- groundAt(x, y) -> the block's ground height there or nil }. Sets g.danger = { d (m along the path to the gap), x, y
+-- groundAt(x, y) -> the block's ground height there or nil; surfaceAt(x, y, z) -> the solid surface right under a point
+-- or nil, used only to keep a set-back point that has the deck under the wheels, bug 331 }. Sets g.danger = { d (m along the path to the gap), x, y
 -- (its place on the span), id (the span's), span, key (the tile), level (the deck's level there), at } or nil; returns it.
 function M.look(g, inp)
   g.stats.looks = g.stats.looks + 1
@@ -646,9 +648,19 @@ function M.look(g, inp)
     -- (on the approach, ON the solid deck at its level: well short of the gap, or, found late, the nearest place short
     -- of it. 331: a set-back must land on the deck, not on the ground under a viaduct -- onSolidDeck, not holds, which
     -- took the ground within SAFE_GROUND_M under the car, so a car only ~5 m up recorded a ground point and was set back
-    -- below the deck. The deck must be solid there too, deckSolidAt: never a set-back onto a piece not solid yet.)
+    -- below the deck. The deck must be solid there too, deckSolidAt: never a set-back onto a piece not solid yet.
+    -- But onSolidDeck answers for the TILE at (x, y), not for what is under the wheels: a car on the GROUND under a
+    -- finished viaduct, with the viaduct's own tile ready and solid overhead, passes it, and within LEVEL_M (6) the loose
+    -- level test too. So also ask the surface right under the car (one ray, only here, only where every other test passed)
+    -- and keep the point only when that surface is within DECK_ON_M of the span's level -- the deck under the wheels, not
+    -- metres below it. Where no ray is to be had (tests, no engine) the tile check stands alone, as before.)
+    local onDeck = true
+    if inp.surfaceAt and best.level then
+      local surf = inp.surfaceAt(x, y, z)
+      onDeck = surf ~= nil and abs(surf - best.level) <= M.DECK_ON_M
+    end
     if best.d >= 3 and z >= best.level - M.LEVEL_M and (not ep.safe or best.d >= M.STOP_M + 3)
-      and M.onSolidDeck(grid, inp.solidAt, x, y) then
+      and M.onSolidDeck(grid, inp.solidAt, x, y) and onDeck then
       ep.safe = { x, y, z, th }
     end
   end
@@ -916,7 +928,7 @@ function M.update(g, ctx)
     g.nextLook = clock + M.LOOK_S
     M.look(g, { clock = clock, x = pl.x, y = pl.y, z = pl.z, vx = pl.vx or 0, vy = pl.vy or 0, vehId = pl.vehicleId,
       grid = ctx.grid, deckAt = ctx.deckAt, groundAt = ctx.groundAt, openAt = ctx.openAt, solidAt = ctx.solidAt,
-      roughAt = ctx.roughAt, strip = ctx.strip, stripCtx = ctx.stripCtx })
+      surfaceAt = ctx.surfaceAt, roughAt = ctx.roughAt, strip = ctx.strip, stripCtx = ctx.stripCtx })
     if M.DIAG then pcall(M._diagLook, g, clock, pl, ctx) end
   end
   -- (nothing ahead and no gap just passed: no engine call at all)

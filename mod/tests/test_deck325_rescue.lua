@@ -99,4 +99,38 @@ do
   T.check(fell(34.0, 35.296) ~= nil, 'surface more than 1 m under: a fall, set back')
 end
 
+-- 6) bug 331, the deck-under-the-wheels hole: onSolidDeck answers for the TILE at (x,y), not for what the car rests on.
+--    A car on the GROUND under a finished viaduct -- the viaduct's own tile ready and solid overhead -- passes the tile
+--    check, and within LEVEL_M (6) the loose level test too, so the ground was recorded as the set-back place. The
+--    surface right under the car (surfaceAt) must be within DECK_ON_M of the span's level for the point to be kept.
+do
+  local w = rworld(400)
+  local function look2(g, sfn)
+    return G.look(g, { clock = 0, x = 300, y = 0, z = 10, vx = 30, vy = 0,
+      deckAt = w.deckAt, groundAt = w.groundAt, solidAt = w.solidAt, surfaceAt = sfn, vehId = 1 })
+  end
+  local g = guard(); local d = look2(g, function() return 10 end)   -- surface at the deck level
+  T.check(d ~= nil, 'a gap is still found (surfaceAt only gates the set-back point, not detection)')
+  T.check(g.ep and g.ep.safe ~= nil, 'surface at the deck level (~10): the set-back point is kept')
+  g = guard(); look2(g, function() return 2 end)                     -- surface is the valley ground, 8 m under
+  T.check(g.ep and g.ep.safe == nil, 'surface 8 m under (ground beneath the viaduct): no set-back point recorded')
+  g = guard(); look2(g, function() return nil end)                   -- no surface under the car at all
+  T.check(g.ep and g.ep.safe == nil, 'no surface under the car (over a void): no set-back point recorded')
+  g = guard(); look2(g, nil)                                         -- no surfaceAt at all (tests / no engine)
+  T.check(g.ep and g.ep.safe ~= nil, 'no surfaceAt available: the tile check alone keeps the point, as before')
+end
+
+-- 7) the fallback when NO point qualifies (a first visit, the car already close to the gap, or only the ground under it
+--    qualifies): ep.safe stays nil and fell() sets the car back nowhere -- never the ground under the bridge.
+do
+  local w = rworld(400)
+  local g = guard()
+  G.look(g, { clock = 0, x = 300, y = 0, z = 10, vx = 30, vy = 0,
+    deckAt = w.deckAt, groundAt = w.groundAt, solidAt = w.solidAt, surfaceAt = function() return 2 end, vehId = 1 })
+  T.check(g.ep and g.ep.safe == nil, 'only the ground under the car qualifies: ep.safe is nil')
+  local back = G.fell(g, { clock = 1, x = 300, y = 0, z = 2, vx = 30, vy = 0,
+    groundAt = w.groundAt, surfaceAt = function() return 2 end, vehId = 1 })
+  T.check(back == nil, 'with no safe point, fell() returns nil: the car is not set back to the ground under the bridge')
+end
+
 T.done('test_deck325_rescue')
