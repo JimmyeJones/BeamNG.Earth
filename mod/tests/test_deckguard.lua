@@ -135,6 +135,22 @@ do
   tl2(g, w, 310, 18, 30, 0)
   T.check(tl2(g, w, 450, 20.5, 30, 0.25) == nil,
     '#303: a car on a road over the tunnel (at grade, entered by the mouth) is not stopped for a late tile above it')
+  -- the real Fort McHenry case: the tunnel's cut is an open bore -- no ground under the car (groundAt nil) -- and the
+  -- deck tile is missing, so the car fell out of the world though inside the committed block (beamng.log 653.1 s, inside
+  -- block -1920,-1024). The old z < gcar - 3 test is false when gcar is nil, so the full scan never ran; inCut's
+  -- gcar == nil branch is what catches it.
+  local function tunHole(till)
+    local w = { till = till }
+    w.deckAt = function(x) if x < 296 or x < w.till then return 'ready' end return 'missing', 'g17_7_7' end
+    w.groundAt = function(x) if x <= 340 or x >= 860 then return 10 end return nil end  -- open cut (no floor) in the interior
+    w.openAt = function(x) return (x >= 298 and x <= 330) or (x >= 870 and x <= 902) end
+    return w
+  end
+  w, g = tunHole(520), tg()
+  tl2(g, w, 310, 10, 30, 0)                            -- enters at the portal (ground 10), riding
+  local dh = tl2(g, w, 450, 10, 30, 0.25)              -- 150 m in, no ground under the car (open cut); tile missing at x >= 520
+  T.check(dh and dh.x >= 518 and dh.x <= 524,
+    '#303: an open tunnel cut (no ground under the car) with the next tile missing is a gap: ' .. tostring(dh and dh.x))
 end
 
 -- a tunnel whose tube is in, but the block is provisional: the ground over it stands across the lanes (Hampton Roads,
