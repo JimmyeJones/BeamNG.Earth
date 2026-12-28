@@ -7623,12 +7623,38 @@ def _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, width
     stacks = _deck_stacks(lines, levels, widths) if widths is not None else []
     if not over and not stacks:
         zs = _merge_overlaps(lines, zs, widths, levels, pins=pins) if widths is not None and not _no_merge() else zs
+        if DECK_FIT_ON and widths is not None and not _no_merge():
+            zs = _close_joints(lines, zs, pins)
         return _ease(lines, zs, ground_fn, lift) if bridge_profile_mode() == "curve" else zs
     arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln[:, :2], axis=0).T))] for ln in lines]
     # curve mode: one round. Its grades carry a requirement along the line to the parts joined to it whatever their
     # level, so a ramp under the upper deck rose with it and lifted it again each round (the Morrison Bridge 21 ->
     # 41 m over the Willamette, 2026-10-19)
-    for _ in range(1 if bridge_profile_mode() == "curve" else 4):
+    # (DECK_FIT_ON: again while that leaves a deck short of its room over one that itself rose in the round, three
+    # levels over each other: the I-395 ramp over the ramp from I-95 in Baltimore stood 1.7 m over it, a wall at a car's
+    # roof (39.26799, -76.62431). A round that does not take at least half of what was missing is dropped, and is the
+    # last: the ramp rising with its upper deck.)
+    curve = bridge_profile_mode() == "curve"
+    fit = curve and DECK_FIT_ON
+    room = DECK_ROAD_CLEAR if clear is None else clear
+
+    def short(zz):
+        worst = 0.0
+        for i, j, si, sj in over:
+            if levels[i] != levels[j]:
+                hi, lo, sh, sl = (i, j, si, sj) if levels[i] > levels[j] else (j, i, sj, si)
+                need = room if level_clear is None or level_clear[lo] is None else float(level_clear[lo])
+                gap = float(dnp.interp(sh, arcs[hi], zz[hi])) - float(dnp.interp(sl, arcs[lo], zz[lo]))
+                if np.isfinite(gap):
+                    worst = max(worst, need - gap)
+        return worst
+    missing = None
+    for n_round in range((4 if fit else 1) if curve else 4):
+        if fit and n_round:
+            if missing is None:
+                missing = short(zs)
+            if missing <= DECK_FIT_SHORT_M:
+                break
         extra = []
         # (LEVEL_SPACING: the clearance of the lower part's own road, level_clear; else `clear`)
         for i, j, si, sj in over:
@@ -7646,12 +7672,121 @@ def _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, width
             break
         new = deck_profile_once(lines, ground_fn, list(crossings) + extra, clear, grade, lift, n_road=n_road,
                                 levels=levels, pins=pins, crest=crest, fast=fast)
+        if fit and n_round:
+            left = short(new)
+            if left > 0.5 * missing:
+                break
+            missing = left
         if all(np.allclose(a, b, atol=0.02, equal_nan=True) for a, b in zip(new, zs)):
             zs = new
             break
         zs = new
-    zs = _merge_overlaps(lines, zs, widths, levels, pins=pins) if widths is not None and not _no_merge() else zs
+    if widths is not None and not _no_merge():
+        zs = _merge_overlaps(lines, zs, widths, levels, pins=pins)
+        if DECK_FIT_ON:
+            zs = _close_joints(lines, zs, pins)
+            if curve:
+                zs = _keep_room(lines, zs, over, levels, arcs, room, level_clear, pins)
     return _ease(lines, zs, ground_fn, lift) if bridge_profile_mode() == "curve" else zs
+
+
+# The decks of a chain fit each other after the merges (2026-12-28; found where no lidar had come yet):
+# _merge_overlaps lifts each part on its own, so parts meeting at a joint were left at different heights (a barrier
+# 3.06 m high across the left lanes of I-95 northbound, 39.26718, -76.61883) and decks came down on the ones under them.
+# BNE_DECK_FIT=off: as before
+DECK_FIT_ON = os.environ.get("BNE_DECK_FIT", "on") != "off"
+DECK_FIT_SHORT_M = 0.25     # m of missing room that asks another round of the solve
+DECK_FIT_GRADE = 0.03       # a lift here fades along the deck by at most about this grade
+DECK_FIT_MIN_M = 40.0       # m, and over at least this
+DECK_FIT_CURVE_M = 80.0     # m times the root of the lift (m), at least: 1.5 m/s2 up or down at 40 m/s
+DECK_FIT_HEADROOM_M = 5.0   # m under the girders kept over a deck of a lower level after the merges (a truck's 4.9)
+
+
+def _fade(d, dz):
+    """A lift of dz m at the distances d (m) from where it is asked: eased (no edge at either end), at most
+    DECK_FIT_GRADE steep where it is longer than DECK_FIT_MIN_M, and as long as DECK_FIT_CURVE_M asks. Pure."""
+    span = max(DECK_FIT_MIN_M, 1.5 * dz / DECK_FIT_GRADE, DECK_FIT_CURVE_M * math.sqrt(dz))
+    u = np.clip(1.0 - np.asarray(d, np.float64) / span, 0.0, 1.0)
+    return dz * u * u * (3.0 - 2.0 * u)
+
+
+def _close_joints(lines, zs, pins=None, tol=0.01):
+    """zs with the parts of every joint at its highest end, each lower part lifted to it and eased into its own heights
+    (_fade; to nothing at its other end, on a part shorter than that). Abutments stay. Only ever raised. Pure."""
+    nodes, edges, _ = _chain_graph(lines)
+    deg = np.zeros(len(nodes), int)
+    top = np.full(len(nodes), -np.inf)
+    for (a, b, _s), z in zip(edges, zs):
+        for nd, v in ((a, z[0]), (b, z[-1])):
+            deg[nd] += 1
+            if np.isfinite(v):
+                top[nd] = max(top[nd], float(v))
+    deg = _pin(nodes, deg, pins)
+    out = []
+    for (a, b, s), z in zip(edges, zs):
+        z = np.asarray(z, np.float64)
+        if len(z) >= 2 and np.isfinite(z).all():
+            up = np.zeros(len(z))
+            for nd, at, d in ((a, 0, s), (b, -1, s[-1] - s)):
+                dz = top[nd] - z[at]
+                if deg[nd] > 1 and dz > tol:
+                    far = np.clip((s[-1] - d) / max(min(float(s[-1]), DECK_FIT_MIN_M), 1e-6), 0.0, 1.0)
+                    up = up + _fade(d, dz) * far
+            z = z + up
+        out.append(z)
+    return out
+
+
+def _keep_room(lines, zs, over, levels, arcs, room, level_clear, pins=None, rounds=3):
+    """zs with each deck that crosses one of a lower level at least DECK_FIT_HEADROOM_M (under its girders) over it: the
+    upper one lifted there, the lift fading along the chain (_fade) through its joints, never faster than
+    DECK_STEEP_GRADE from an abutment. A round that does not lessen what is missing is dropped. Pure."""
+    ease = max(0.0, MIN_BRIDGE_HEADROOM_M + BRIDGE_HEADROOM_MARGIN_M - DECK_FIT_HEADROOM_M)
+
+    def missing(zz):
+        rows = []
+        for i, j, si, sj in over:
+            if levels[i] == levels[j]:
+                continue
+            hi, lo, sh, sl = (i, j, si, sj) if levels[i] > levels[j] else (j, i, sj, si)
+            need = (room if level_clear is None or level_clear[lo] is None else float(level_clear[lo])) - ease
+            gap = float(dnp.interp(sh, arcs[hi], zz[hi])) - float(dnp.interp(sl, arcs[lo], zz[lo]))
+            if np.isfinite(gap) and need - gap > 0.01:
+                rows.append((need - gap, hi, sh))
+        return rows
+    rows = missing(zs)
+    if not rows:
+        return zs
+    nodes, edges, adj = _chain_graph(lines)
+    deg = np.zeros(len(nodes), int)
+    for a, b, _ in edges:
+        deg[a] += 1
+        deg[b] += 1
+    deg = _pin(nodes, deg, pins)
+    ends = {nd: 0.0 for nd in range(len(nodes)) if deg[nd] == 1}
+    off = _dijkstra(adj, ends) if ends else np.full(len(nodes), np.inf)
+    for _ in range(rounds):
+        lift = [np.zeros(len(z)) for z in zs]
+        for dz, hi, sh in rows:
+            a, b, s = edges[hi]
+            d0 = _dijkstra(adj, {a: float(sh), b: float(s[-1] - sh)})
+            for k, (ea, eb, es) in enumerate(edges):
+                d = np.minimum(d0[ea] + es, d0[eb] + (es[-1] - es))
+                if k == hi:
+                    d = np.minimum(d, np.abs(es - sh))
+                # (held over the road under it: DECK_ROAD_HALF either side)
+                lift[k] = np.maximum(lift[k], _fade(np.maximum(0.0, d - DECK_ROAD_HALF), dz))
+        new = []
+        for k, (ea, eb, es) in enumerate(edges):
+            most = DECK_STEEP_GRADE * np.minimum(off[ea] + es, off[eb] + (es[-1] - es))
+            new.append(np.asarray(zs[k], np.float64) + np.minimum(lift[k], most))
+        left = missing(new)
+        if sum(r[0] for r in left) >= sum(r[0] for r in rows) - 0.01:
+            break
+        zs, rows = new, left
+        if not rows:
+            break
+    return zs
 
 
 def _no_merge():
