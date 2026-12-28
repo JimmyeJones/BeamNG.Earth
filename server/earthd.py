@@ -386,6 +386,9 @@ ROUTE_429_MAX_WAIT_S = 20.0      # ... at most this
 ROUTE_SAME_DEST_DEG = 1e-5       # destinations this close (about a metre) are the same route planned again: the mod
                                  # re-sends its destination unchanged and a re-plan moves only the start
 ROUTE_WHOLE_MAX_M = 500000.0
+# What a short disk's cut of the cache leaves (Server.files_near): the tiles this near a car, and this near the route's
+# next stretch
+NEAR_FILES_M, NEAR_ROUTE_M, NEAR_AHEAD_M = 10000.0, 3000.0, 30000.0
 # A planned route's identity (Connection.route_points_ver: pre-cache's estimate and its confirmation must be of one
 # route): drawn from this process-wide counter, never reset per connection, so a confirmation sent before a reconnect
 # cannot match the new connection's route. Its start is random per process (a server restart starts elsewhere), under
@@ -2214,6 +2217,38 @@ class Server:
             for producer in (self.dem, self.imagery, self.deshadow, self.colormatch):
                 if producer is not None:
                     producer.disk = cache
+
+    def files_near(self, keys):
+        """[bool] per cache key: has it a tile within NEAR_FILES_M of a car, or within NEAR_ROUTE_M of the next
+        NEAR_AHEAD_M of its planned route (cache.Cache.near: a short disk's cut leaves those)? Keys without a tile in
+        their name (plans, built caches) are False: their age decides."""
+        boxes = []
+
+        def add(lat, lon, lat2, lon2, m):
+            dlat = m / 111000.0
+            dlon = dlat / max(0.05, math.cos(math.radians((lat + lat2) / 2)))
+            boxes.append((max(-85.0, min(lat, lat2) - dlat), max(-180.0, min(lon, lon2) - dlon),
+                          min(85.0, max(lat, lat2) + dlat), min(180.0, max(lon, lon2) + dlon)))
+        for c in list(self.connections):
+            at = getattr(c, "_vel_prev", None)          # (anchor, x, y, time) of its last pose
+            anchor = self.anchors.get(at[0]) if at else None
+            if anchor is None:
+                continue
+            la, lo, _ = anchor.frame.enu_to_geodetic(np.asarray([at[1]]), np.asarray([at[2]]), 0.0)
+            lat, lon = float(la[0]), float(lo[0])
+            add(lat, lon, lat, lon, NEAR_FILES_M)
+            pts = list(getattr(c, "route_points", None) or [])
+            if len(pts) < 2:
+                continue
+            k = math.cos(math.radians(lat))
+            i = min(range(len(pts)), key=lambda j: math.hypot(pts[j][0] - lat, (pts[j][1] - lon) * k))
+            gone = 0.0
+            for p, q in zip(pts[i:], pts[i + 1:]):
+                add(p[0], p[1], q[0], q[1], NEAR_ROUTE_M)
+                gone += math.hypot(q[0] - p[0], (q[1] - p[1]) * k) * 111000.0
+                if gone >= NEAR_AHEAD_M:
+                    break
+        return fast._ef.keys_in_boxes(list(keys), boxes) if boxes else [False] * len(keys)
 
     def _empty_trash(self):
         """What earlier runs left in the cache's trash (_rmtree_outside): a server ended with the game while it was
@@ -16267,6 +16302,7 @@ async def main_async(args, restart=None):
     except Exception as e:      # (no saved areas; never the server)
         log.warning("saved areas: %s", e)
     try:            # the map's cache view: its index built in the background from the cache's keys (covermap.py)
+        disk.near = server.files_near       # (a short disk's cut leaves the car's surroundings)
         server.disk_cache = disk            # (net_note: a drive short of its free reserve, cache.disk_short)
         server.covermap = covermapmod.CoverMap(disk, args.cache_dir, mapdata if args.roads == "on" else None,
                                                server.world_signature).start()
