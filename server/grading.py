@@ -365,7 +365,7 @@ RAMP_FOOT_MIN_DEG = 30.0    # deg: a ramp ending on the street at least this far
 # at one point, and US-11's lanes were trimmed 7 m back as a mouth onto their ends: its 5 % fall dropped at 10 %, then ran
 # level for 9 m (a car at 69 mph damaged, 2026-12-27). Its foot is then as long as it overlaps the street
 # (_merge_foot_m), up to RAMP_MERGE_MAX_M; other ramps meeting the street at the same point do not stand in its way.
-# BNE_RAMP_MERGE=off: as before.
+# Kingsport's US 11W ramp itself lifts a car 0.43 -> 0.46 g with it (accepted in its baseline). BNE_RAMP_MERGE=off: as before.
 RAMP_MERGE_ON = os.environ.get("BNE_RAMP_MERGE", "on") != "off"
 RAMP_MERGE_NODE_M = 1.5     # m from the street's line (and from another ramp's end) that is one point of it
 RAMP_MERGE_DZ_M = 0.5       # m: the ramp's end this near the street's height there
@@ -2287,9 +2287,11 @@ def _end_cos(p, e, q, x, y):
     return abs(float(u[0] * v[0] + u[1] * v[1])) / (nu * nv)
 
 
-def _goes_through(plans, streets, k, x, y):
+def _goes_through(plans, streets, k, x, y, ramp=None):
     """Does street plans[k] go on through the point (x, y) of its line: the point away from its ends, or another of
-    streets' pieces of its rank ending there and leading on within RAMP_FOOT_MIN_DEG of straight?"""
+    streets' pieces of its rank ending there and leading on within RAMP_FOOT_MIN_DEG of straight? ramp ((Plan, end),
+    meeting it there): not where that piece bends away more than the ramp does, the ramp being the road that goes on
+    (a trunk's slip road by the M1 in Ireland (drivability m1_ireland_960), trimmed off the primary it runs straight on from: a 26 cm step)."""
     q = plans[k][1]
     xy = np.asarray(q.xy, np.float64)[:, :2]
     ends = [e for e in (0, -1) if dnp.hypot(*(xy[e] - [x, y])) <= JUNCTION_END_M]
@@ -2313,7 +2315,12 @@ def _goes_through(plans, streets, k, x, y):
         for f in (0, -1):
             if dnp.hypot(*(np.asarray(p.xy, np.float64)[f, :2] - xy[e])) <= RAMP_MERGE_NODE_M \
                     and float(dnp.matmul(away(p, f), u)) <= lim:
-                return True
+                if ramp is None:
+                    return True
+                # (the ramp against whichever of the two pieces it runs straight on from)
+                r, v = away(*ramp), away(p, f)
+                if float(dnp.matmul(v, u)) < min(float(dnp.matmul(r, u)), float(dnp.matmul(r, v))):
+                    return True
     return False
 
 
@@ -2535,7 +2542,7 @@ def _merge_feet(plans, j, near, streets, rank, slip):
                 continue
             d, zq, _s = _nearest_on(q, x, y)
             if d <= RAMP_MERGE_NODE_M and abs(float(p.z[e]) - zq) <= RAMP_MERGE_DZ_M \
-                    and _goes_through(plans, streets, k, x, y):
+                    and _goes_through(plans, streets, k, x, y, (p, e)):
                 g = int(q.rank)
         if g < 0:
             continue
