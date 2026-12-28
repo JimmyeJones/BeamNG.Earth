@@ -16774,6 +16774,7 @@ class ChainView:
 
     def __init__(self, cs, frame, prefer=None):
         self.cs, self.frame, self.prefer = cs, frame, prefer
+        self.before = None          # (store) before parts are asked of it (the AI graph's: navdecks.load)
         self.cell_fn = cs.cell_fn
         self.elev = cs.elev
         self.lock = threading.Lock()
@@ -16851,6 +16852,8 @@ class ChainView:
                 solved = [t for t in todo if pst._has(t[0])]    # (_has takes pst.lock itself: a Lock, not reentrant)
                 out += self._map(pst, pst.parts_todo(solved, solved_only=True, **kw))
                 todo = [t for t in todo if t not in solved]
+            if todo and self.__dict__.get("before") is not None:
+                self.before(st)
             out += self._map(st, st.parts_todo(todo, **kw))
         return out
 
