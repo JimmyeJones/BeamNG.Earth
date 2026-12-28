@@ -511,9 +511,14 @@ SHED_MIN_S = 90.0        # a worker drops its caches at most this often (a dense
 # ceiling by process cannot know the game's and the other programs' share, and a machine that starts swapping makes the
 # game hitch long before the server's own ceilings are reached (RAM is the strongest predictor of hitches in the
 # performance reports, 8 GB 1,435 / 16 GB 540 / 32 GB 308 over 100 ms an hour, 2026-11-11)
-LOW_FREE_FRAC = 0.08     # of the RAM ...
+# (bug 307: a 31 GB PC with Max RAM 24 GB still paged while Dubai loaded - the server was held to keep ~2.49 GB free
+# (0.08 x 31) but the game's load burst pushed free RAM to 1.5 GB and Windows paged, a 2.7 s freeze (S4-22). The
+# effective limit already follows free RAM (memwatch.ram_effective_mb), so the lever is how much it keeps free: a wider
+# fraction and cap give the game's own growth more headroom on mid and large machines. Machines at ~10 GB and below
+# stay at the MIN floor, so the small profile's server RAM is unchanged.)
+LOW_FREE_FRAC = 0.10     # of the RAM ...
 LOW_FREE_MIN_GB = 1.0    # ... at least ...
-LOW_FREE_MAX_GB = 3.0    # ... at most
+LOW_FREE_MAX_GB = 5.0    # ... at most
 LOW_FREE_GB = 0.0        # (apply(); 0 off)
 SHED_FLOOR_MB = 600
 _shedders = []

@@ -43,6 +43,17 @@ class BudgetTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BNGE_BUDGET": "desktop"}):
             self.assertFalse(budget.small(8.0))
 
+    def test_low_free_reserve_scales_with_ram(self):
+        # bug 307: the free RAM the watchdog keeps (ram_effective_mb's reserve) follows the machine's RAM, wide enough
+        # for the game's own load bursts on mid and large machines (S4-22: a 31 GB PC paged with only ~2.49 GB kept
+        # free). Machines at ~10 GB and below stay at the floor, so the small profile's server RAM is unchanged.
+        self.assertEqual(budget.low_free_gb(8.0), budget.LOW_FREE_MIN_GB, "a small machine: the floor, unchanged")
+        self.assertEqual(budget.low_free_gb(10.0), budget.LOW_FREE_MIN_GB, "~10 GB: still at the floor")
+        self.assertAlmostEqual(budget.low_free_gb(16.0), 1.6, msg="16 GB: 10% kept free")
+        self.assertAlmostEqual(budget.low_free_gb(31.1), 3.11, places=2, msg="the 31 GB PC of S4-22: ~3.1 GB, was ~2.49")
+        self.assertEqual(budget.low_free_gb(64.0), budget.LOW_FREE_MAX_GB, "a large machine: capped at the max")
+        self.assertEqual(budget.low_free_gb(None), budget.LOW_FREE_MIN_GB, "unknown RAM: the floor")
+
     def test_road_processes_by_threads_and_memory(self):
         self.assertEqual(budget.road_processes(16, 62.0), 4)
         self.assertEqual(budget.road_processes(24, 64.0), 6)     # (20+ threads, 32+ GB)
