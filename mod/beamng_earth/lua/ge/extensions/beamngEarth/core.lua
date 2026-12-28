@@ -299,6 +299,62 @@ local function startTeleport()
   return defaultStart()
 end
 
+-- bug 305 (S3-20): joining a server from single player crashed the game. On the join BeamMP reloads our level in place;
+-- our reconnect's hello ran the start teleport in the OLD level (rep1228/a beamng.log: "world: replaced: teleport" at
+-- 3301.3 s, "Anchor #6" at the single-player spot), and that world rebuild raced the teardown ("*** Level ended"
+-- 3305.6 s) -> crash. So in a BeamMP session the start teleport is PUT OFF, not dropped, and carried out once the join
+-- is really over - BeamMP's own post-join (onBeamMPPostJoin; the log's "runPostJoin" at 3307.6 s, after the new level is
+-- up) - unless a bngeGoTo anchored the world first (a later player goes to the others). A longest wait after the last
+-- level start fires it anyway, so the first player on a server, who gets no bngeGoTo, is never left without a world. A
+-- real event, not a delay: the teleport ran ~4 s before "Level ended", so a short timer could fire inside the teardown.
+M.MP_START_WAIT_S = 30    -- s after the last level start: the put-off start fires even if the post-join never comes
+M.MP_GOTO_GRACE_S = 4     -- s after the post-join to let a bngeGoTo win before the put-off start fires (first player)
+M._mpStart = nil          -- { deferredAt, postJoinAt } while a start teleport is put off (on M, not a main-chunk local:
+                          -- it outlives the per-level reset, which touches st only; a codeswap session copy starts afresh)
+
+-- Pure: what to do with a put-off start teleport. s = { anchored, postJoinAt, deferredAt, now }. 'cancel': a bngeGoTo
+-- (or a resync) anchored the world, drop it; 'fire': the join is over (post-join + grace) or the longest wait passed;
+-- else 'wait'. (tests: mod/tests/test_teleport_mpjoin.lua)
+function M.mpStartAction(s, waitS, graceS)
+  if s.anchored then return 'cancel' end
+  if s.postJoinAt and s.now - s.postJoinAt >= graceS then return 'fire' end
+  if s.now - s.deferredAt >= waitS then return 'fire' end
+  return 'wait'
+end
+
+-- The start teleport, put off in a BeamMP session so it never runs during a join's level reload (bug 305). Outside a
+-- session it is carried out at once, as before.
+function M._startTeleportOrDefer()
+  if beammp.inSession() then
+    M._mpStart = M._mpStart or {}
+    M._mpStart.deferredAt = st.clock    -- (re-armed to this level start; the longest wait is measured from here)
+    log('I', 'beamngEarth', 'start teleport put off until the BeamMP join is over (bug 305)')
+    return true
+  end
+  M._mpStart = nil
+  return startTeleport()
+end
+
+-- Each frame while a start teleport is put off (onUpdate): carry it out, drop it, or keep waiting (M.mpStartAction).
+function M._stepMpStart()
+  local m = M._mpStart
+  if not m then return end
+  if not beammp.inSession() then M._mpStart = nil; return end   -- left the session or back in single player: drop it
+  local anchored = st.anchor ~= nil or st.pending ~= nil
+  local action = M.mpStartAction({ anchored = anchored, postJoinAt = m.postJoinAt,
+    deferredAt = m.deferredAt, now = st.clock }, M.MP_START_WAIT_S, M.MP_GOTO_GRACE_S)
+  if action == 'cancel' then
+    M._mpStart = nil
+  elseif action == 'fire' then
+    local byWait = m.postJoinAt == nil
+    M._mpStart = nil
+    log('I', 'beamngEarth', byWait
+      and 'start teleport: the BeamMP post-join never came, firing on the longest wait (bug 305)'
+      or 'start teleport: the BeamMP join is over and no bngeGoTo came, firing now (bug 305)')
+    startTeleport()
+  end
+end
+
 -- cx, cy: where the anchor's first terrain should be centred in the NEW frame
 -- ((0,0) for a teleport, snap256(predicted) for a rebase; V1_1_SPEC 3).
 -- place: { x, y } the player's spot in the new frame when it is not the origin (a teleport onto another BeamMP
@@ -1848,7 +1904,7 @@ local function onMessage(msg)
       end
     elseif st.inOurLevel and not st.anchor and not st.autoTeleportDone then
       st.autoTeleportDone = true
-      startTeleport()
+      M._startTeleportOrDefer()  -- bug 305: put off in a BeamMP session (this hello is the one that crashed on an SP join)
     end
   elseif t == 'status' then
     st.status = tostring(msg.text)
@@ -4017,6 +4073,7 @@ local function onUpdate(dtReal, dtSim)
     end
   end
   st.clock = st.clock + dtReal
+  M._stepMpStart()   -- bug 305: carry out, drop, or keep waiting a put-off start teleport
   if st.randomStart and st.clock - st.randomStart.t0 > RANDOM_WAIT_S then    -- no random place came: the default
     st.randomStart = nil
     if not st.anchor then defaultStart() end
@@ -4333,6 +4390,9 @@ end
 local function onLevelStart()
   -- the connection outlives levels: keep its session, the request id sequence and the rest of its hello
   M._resetKeepingConnection()
+  -- bug 305: a start teleport put off in a BeamMP session is re-armed to this level start (its longest wait runs from
+  -- here, and it waits for THIS reload's post-join); a level end keeps it put off, it is not dropped here
+  if M._mpStart then M._mpStart.deferredAt, M._mpStart.postJoinAt = st.clock, nil end
   -- (this level's world is of the LIVE connection's map data release, or of the next hello's: releasepin.lua)
   M._relpin.levelStart(M._relpinState)
   pcall(mpsession.setRelease, M._relpin.pinned(M._relpinState))
@@ -4384,7 +4444,7 @@ local function onLevelStart()
     net.send({ type = 'world_reset' })
     M._trafficvisuals.session(st.sessionId, lastHello and lastHello.trafficVisuals == M._trafficvisuals.PROTO)
     st.autoTeleportDone = true
-    startTeleport()
+    M._startTeleportOrDefer()  -- bug 305: put off in a BeamMP session until the join is over
   end
 end
 
@@ -4404,11 +4464,11 @@ end
 
 -- BeamMP finished joining a server (its own hook): the combined app layout (beammp.lua); the first pose asks where
 -- the others are (mpsession.lua).
-function M.onBeamMPPostJoin() beammp.onPostJoin(); mpsession.onPostJoin() end
+function M.onBeamMPPostJoin() beammp.onPostJoin(); mpsession.onPostJoin(); if M._mpStart then M._mpStart.postJoinAt = st.clock end end  -- bug 305: the join is over (new level up), a put-off start may now fire
 
 -- BeamMP left the server (its own hook): the other players' cars we deactivated back on; the player's own copy of the
 -- mod back on once the session is over (beammp.lua).
-function M.onBeamMPServerLeave() pcall(beammp.onServerLeave); pcall(mpsession.reset) end
+function M.onBeamMPServerLeave() M._mpStart = nil; pcall(beammp.onServerLeave); pcall(mpsession.reset) end  -- bug 305: leaving the server clears any put-off start
 
 -- The UI apps (ui/modules/apps/BeamNGEarth*) say when they are on screen: hudapps.lua.
 function M.hudApp(name, on) return hudapps.setMounted(name, on) end
