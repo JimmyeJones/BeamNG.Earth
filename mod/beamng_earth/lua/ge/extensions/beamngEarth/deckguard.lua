@@ -391,12 +391,15 @@ M._cellsAlong = cellsAlong
 -- A tunnel (sp.tunnel): under (the car is in it): a missing tile is a gap; else where openAt(x, y, ground) says so.
 -- solidAt(x, y) -> false where a present tile's deck collider is not solid yet (bug 325: roads.deckSolidAt); nil (tests,
 -- tools, tunnels, the old callers) keeps the presence-only test, so nothing changes without it.
+-- `under` is the initial commit (bug 351, Fort McHenry): true where the car is already in the tunnel's cut, or a routed
+-- car is committed to entering it. A committed tunnel is scanned to the full braking distance like a bridge; an
+-- approaching one scans on to its portal (openAt true, found ANYWHERE within reach -- not only within the old MOUTH_M)
+-- and, behind the portal, counts every missing floor tile, so a deep tile missing after a loaded mouth is caught while
+-- the car can still brake, not at 0 m as it drops into the cut.
 scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
-  if sp.tunnel and not under then
-    if not openAt then return nil end
-    if dir > 0 then b = min(b, M.MOUTH_M) else b = max(b, sp.len - M.MOUTH_M) end
-  end
+  if sp.tunnel and not under and not openAt then return nil end   -- no way to tell a tunnel is open (tests, tools)
   if (b - a) * dir < 0 then return nil end
+  local committed = under or false
   -- the stretch's points: its ends and the span's points between them, pieces at most PIECE_M long
   local us = { a }
   local cum = sp.cum
@@ -416,7 +419,27 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
     -- non-tunnel span -- the car would drop through it to the ground below. The ground-drop test below is unchanged, so a
     -- not-yet-solid deck over ground at its own level (a shallow dip, driven on) is still no gap, and no stretch roads
     -- keeps solid ahead of the car is ever braked for.
-    local soft = not missing and solidAt ~= nil and not sp.tunnel and st == 'ready'
+    if sp.tunnel then
+      -- bug 351: walk every tile (the present ones too) to the portal; openAt true anywhere commits (the block's ground
+      -- opens into the cut on the path), and behind the portal every missing floor tile is a gap. So a deep tile missing
+      -- after a loaded mouth is caught while the car is still far enough to brake. `committed` carries across the scan.
+      local len = abs(u1 - u0)
+      local m = max(1, math.ceil(len / M.SCAN_M))
+      for j = 0, m do
+        local u = u0 + (u1 - u0) * j / m
+        local qx, qy = pointAt(sp, u)
+        if not committed and openAt then
+          local gz = groundAt(qx, qy)
+          if gz ~= nil and openAt(qx, qy, gz) then committed = true end
+        end
+        if missing and committed then
+          found = { u = u, x = qx, y = qy, key = key, level = levelAt(sp, u, groundAt) }
+          return true
+        end
+      end
+      return false
+    end
+    local soft = not missing and solidAt ~= nil and st == 'ready'
     if not missing and not soft then return false end
     local len = abs(u1 - u0)
     local m = max(1, math.ceil(len / M.SCAN_M))
@@ -427,9 +450,7 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
       if here then
         local lz = levelAt(sp, u, groundAt)
         local gz = lz and groundAt(qx, qy)
-        local gap
-        if not sp.tunnel then gap = not (lz and gz) or gz < lz - M.DROP_M
-        else gap = under or (gz ~= nil and openAt(qx, qy, gz)) end
+        local gap = not (lz and gz) or gz < lz - M.DROP_M
         if gap then
           found = { u = u, x = qx, y = qy, key = key, level = lz }
           return true
@@ -665,7 +686,20 @@ function M.look(g, inp)
     local b = dir > 0 and min(sp.len, uin + rem) or max(0, uin - rem)
     local laid = inp.strip and not sp.tunnel and kin > 1
       and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx) or inp.strip and inp.strip.solid(sp.id)
-    local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, inCut and e.kin == 1, inp.solidAt) or nil
+    local committed = inCut and e.kin == 1
+    if sp.tunnel and not committed and inp.routeDir then
+      -- bug 351: a routed car heading along the tunnel is committed to it even before its mouth tile (or the block ground
+      -- there) has loaded, so a missing mouth is braked for; entersAt has already judged this entry leads onto the span.
+      local ex, ey = pointAt(sp, a)
+      local rx, ry = inp.routeDir(ex, ey)
+      if rx then
+        local fx, fy = pointAt(sp, a + dir * M.SCAN_M)
+        local sx, sy = fx - ex, fy - ey
+        local sl = sqrt(sx * sx + sy * sy)
+        if sl > 1e-6 and (rx * sx + ry * sy) / sl >= M.COS_MIN then committed = true end
+      end
+    end
+    local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, committed, inp.solidAt) or nil
     if sp.tunnel and inp.roughAt and not (under and e.kin == 1) then
       local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
       if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
@@ -926,6 +960,16 @@ function M._diagEnded(g, clock, why)
   end
 end
 
+-- (update, when the guard lets go of a car it was braking -- not holding -- because the gap cleared) which tile. A hold
+-- let go has its own line (_diagEnded); the give-up and the set-back theirs. Bug 351: a brake let go used to be silent,
+-- so a drive log showed braking start and then nothing until the next, closer gap -- no way to see the first tile came.
+function M._diagLetGo(g, clock, was)
+  if M._diagOk(g, 'letgo', clock) then
+    log('I', 'beamngEarth', string.format('deck guard: let go of the brake for tile %s (the tile came or the car left)',
+      tostring(was and was.key)))
+  end
+end
+
 -- (update, after each look) the car under the deck line of a mapped span it rides, the guard idle (no gap ahead, no
 -- rescue armed): a fall the guard did not see, or only a dip of the deck or a lower ramp in its corridor (the line is
 -- the abutments' straight line, not the deck: the text claims no fall). The line from the heights the guard already
@@ -1075,6 +1119,7 @@ function M.update(g, ctx)
     return g.mode
   end
   local clock = ctx.clock
+  local wasDanger = g.danger    -- bug 351: to log the brake being let go when this look clears the gap (not a hold: that has its own line)
   if pl.vehicleId ~= g.vehId then M.switched(g, ctx.hold, pl.vehicleId) end    -- (another car: nothing of the old one's)
   if clock >= g.nextLook then
     g.nextLook = clock + M.LOOK_S
@@ -1097,6 +1142,7 @@ function M.update(g, ctx)
       if veh then return setBack(g, ctx, veh, g.heldSafe, 'the held car has nothing under it') end
     end
     if g.held and M.DIAG then pcall(M._diagEnded, g, clock, 'no gap ahead any more: the tile came or the car left') end
+    if wasDanger and not g.held and M.DIAG then pcall(M._diagLetGo, g, clock, wasDanger) end
     M.release(g, ctx.hold, true)
     g.mode = 'clear'
     return g.mode
@@ -1122,6 +1168,7 @@ function M.update(g, ctx)
   end
   if not g.danger then
     if g.held and M.DIAG then pcall(M._diagEnded, g, clock, 'no gap ahead any more: the tile came or the car left') end
+    if wasDanger and not g.held and M.DIAG then pcall(M._diagLetGo, g, clock, wasDanger) end
     M.release(g, ctx.hold, true); g.mode = 'clear'; return g.mode
   end
   local h = ctx.hold
