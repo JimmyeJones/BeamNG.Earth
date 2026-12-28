@@ -7552,9 +7552,10 @@ class Server:
     def write_quick_base(self, anchor, cx, cy, far_only=False):
         """A block's stand-in photo while its own is drawn: the last full photos' overlap, then the far tiles' textures
         on disk (far_standin_tiles: what the far field showed there, often sharper than the imagery pass), then the
-        aerial imagery alone at QUICK_BASE_PX (no roofs, painted roads or rock) where they have none, packed for the
-        game like the photo. A block sent without its photo showed the level's flat green base until the photo came
-        (GitHub #548: at ~155 mph the outback flashed between red desert and green). far_only: no imagery pass (no
+        aerial imagery alone at QUICK_BASE_PX (no roofs or rock) where they have none, the carriageways painted into
+        either (surface.paint_standin), packed for the game like the photo. A block sent without its photo showed the
+        level's flat green base until the photo came (GitHub #548: at ~155 mph the outback flashed between red desert
+        and green). far_only: no imagery pass (no
         imagery read or download); None unless the overlap and the far textures cover FAR_STANDIN_MIN_SHARE of it.
         The file name, or None. Never final: a stand-in's name (quick_base_name), its own photo comes after it."""
         size = self.layout.block * heightmap.SQUARE
@@ -7611,6 +7612,13 @@ class Server:
                         tq.append(("enlarge", time.perf_counter()))
                         if far_n:           # (the far textures' texels over the imagery pass where they have them)
                             fill, _ = fast._ef.far_standin(tiles, x0, y0, size, n, np.ascontiguousarray(fill, np.uint8))
+            if fill is not None and getattr(self, "surface", None) is not None:
+                # (#311: far textures of more than 2 m a texel and satellite imagery show no road, or the grass's colour)
+                zoom = anchor.zooms[0]
+                fill = surfacemod.paint_standin(np.ascontiguousarray(fill, np.uint8), anchor.frame, x0, y0, size,
+                                                self.surface, Server.base_snow(self, anchor, cx, cy),
+                                                lambda la, lo: self.dem.sample(la, lo, zoom))
+                tq.append(("roads", time.perf_counter()))
             rgb, canopy = overlap.paste(fill)
             tq.append(("paste", time.perf_counter()))
             name = self.quick_base_name(key)
