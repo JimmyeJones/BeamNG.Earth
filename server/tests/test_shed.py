@@ -120,7 +120,7 @@ class ShedTest(unittest.TestCase):
                 with mock.patch.object(budget, "total_gb", return_value=31.9):
                     budget.apply(is_small=False)
                     self.assertEqual(budget.SHED_MB, 3000, "a 32 GB desktop (GitHub #893, OOM after 90 miles)")
-                    self.assertAlmostEqual(budget.LOW_FREE_GB, 0.08 * 31.9)
+                    self.assertAlmostEqual(budget.LOW_FREE_GB, budget.LOW_FREE_FRAC * 31.9)
 
     def test_ceilings_by_ram(self):
         self.assertEqual(budget.shed_mb(True, 14.5), budget.SMALL_SHED_MB, "a Steam Deck")
