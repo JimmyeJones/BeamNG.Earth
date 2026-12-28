@@ -307,7 +307,7 @@ def summarize(rows):
     dist = sum(math.hypot(b["x"] - a["x"], b["y"] - a["y"]) for a, b in zip(rows, rows[1:])
                if a.get("anchor") == b.get("anchor") and math.hypot(b["x"] - a["x"], b["y"] - a["y"]) < 200)
     dur = rows[-1]["t"] - rows[0]["t"] if len(rows) > 1 else 0
-    moving = [r for r in rows if r["v"] >= STALL_MS]
+    moving = [r for r in rows if STALL_MS <= r["v"] < 200]     # (a re-anchor moves the car in one frame: no speed)
     avg_ms = wavg("avgMs")
     return {
         "polls": len(rows), "seconds": round(dur, 1), "frames": frames,
