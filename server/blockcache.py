@@ -149,6 +149,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_DECK_HEIGHTS",
     # (navgraph.AHEAD_ON: when and round where the AI's road graph is made; the graph is kept nowhere)
     "BNGE_NAV_AHEAD",
+    # (earthd.NAV_QUICK_ON: a quick road graph for the AI beside a slow one; kept nowhere either)
+    "BNGE_NAV_QUICK",
     # (where the lock and claim files are: xproc.local_locks, the switch and its decision for the workers)
     "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT",
     # (one plan folder per run across a lane-service outage: plancache._folder_versions folds the outage's hpms identity
