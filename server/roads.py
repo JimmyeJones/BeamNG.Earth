@@ -7401,14 +7401,15 @@ def _measured_apart(lines, zs, seen, ends, levels):
 # the lower to the higher within DUAL_DECK_M, as it does decks whose heights are inferred, and undid the lidar: I-95's
 # ramp at 39.27150, -76.64950 in Baltimore, measured straight up into its road, stood 2.3 m over that with a hump at its
 # end, 25 m/s2 at 105 mph (bug 348, part 3). Where their edges touch they meet half way (_beside_one: no kerb in a fork).
-# Off until it is mended: in Atlanta what touches changes from point to point, and the decks step by up to 1 m there (33.75182,
-# -84.37973: 5.9 -> 48.7 m/s2; ends over 1 g 13 -> 22). BNE_OBS_BESIDE=on: with it.
+# Off until it is swept again (in Atlanta it made more ends worse than better, 2026-12-28). BNE_OBS_BESIDE=on: with it.
 OBS_BESIDE_ON = os.environ.get("BNE_OBS_BESIDE", "off") == "on"
 OBS_BESIDE_TOUCH_M = 1.0    # m between two decks' edges: nearer is one surface ...
 OBS_BESIDE_ONE_M = 1.5      # ... where the lidar has them within this height of each other (more: two decks)
 OBS_BESIDE_COS = 0.94       # ... and they run along each other (20 degrees)
 OBS_BESIDE_FADE_M = 60.0    # m past there each is back at its own heights
 OBS_BESIDE_END_M = 30.0     # m from an abutment a deck stays by its road
+OBS_BESIDE_EVEN_M = 24.0    # m either way what a deck moves by is evened out over, twice
+OBS_BESIDE_BEND = 0.0014    # 1/m a deck may bend by it (3 m/s2 at 105 mph), or as much as its lidar does
 
 
 def _beside_pairs(lines, own, widths, levels):
@@ -7432,6 +7433,15 @@ def _beside_pairs(lines, own, widths, levels):
     return out
 
 
+def _bend_of(s, z, reach=8.0):
+    """The largest change of grade (1/m) of heights z at arcs s over reach m either way. Pure."""
+    at = np.arange(reach, float(s[-1]) - reach + 1e-6, 2.0)
+    if not len(at):
+        return 0.0
+    return float(np.abs(dnp.interp(at + reach, s, z) - 2.0 * dnp.interp(at, s, z)
+                        + dnp.interp(at - reach, s, z)).max()) / (reach * reach)
+
+
 def _beside_one(lines, zs, own, widths, levels, ends, deg, rounds=6):
     """zs with the measured decks own (OBS_BESIDE_ON) at one height where their edges touch and the lidar has them within
     OBS_BESIDE_ONE_M of each other: each goes half way, all along where they touch, and back to its own heights over
@@ -7440,6 +7450,7 @@ def _beside_one(lines, zs, own, widths, levels, ends, deg, rounds=6):
     if not pairs:
         return zs
     zs = [np.asarray(z, np.float64).copy() for z in zs]
+    was = [z.copy() for z in zs]
     arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(ln, np.float64)[:, :2], axis=0).T))] for ln in lines]
 
     def smooth(u):
@@ -7477,7 +7488,25 @@ def _beside_one(lines, zs, own, widths, levels, ends, deg, rounds=6):
             wb = np.where(a == b, 0.0, smooth(1.0 - np.abs(s - s[at][b]) / OBS_BESIDE_FADE_M))     # (one point: once)
             new[i] = zs[i] + hold[i] * (v[a] * wa + v[b] * wb) / np.maximum(wa + wb, 1.0)
         zs = new
-    return zs
+    # (which decks touch, and which of those the lidar has as one surface, changes from point to point: taken as it came, a
+    # deck stepped 1 m where that did, 5.9 -> 48.7 m/s2 at 33.75182, -84.37973 in Atlanta. What each moved by is evened
+    # out along it, nothing at an abutment; and one it still bends more than before keeps its own heights)
+    out = list(was)
+    for i in own:
+        s, c = arcs[i], zs[i] - was[i]
+        if not np.abs(c).max() > 1e-9:
+            continue
+        x = np.arange(0.0, float(s[-1]) + 4.0, 4.0)
+        k = np.arange(-OBS_BESIDE_EVEN_M, OBS_BESIDE_EVEN_M + 1e-6, 4.0)
+        w = 1.0 - np.abs(k) / (OBS_BESIDE_EVEN_M + 4.0)
+        f = dnp.interp(x, s, c)
+        for _ in range(2):
+            f = sum(wk * f[np.clip(np.arange(len(x)) + j, 0, len(x) - 1)]
+                    for wk, j in zip(w, range(-(len(k) // 2), len(k) // 2 + 1))) / float(w.sum())
+        new = was[i] + hold[i] * dnp.interp(s, x, f)
+        if _bend_of(s, new) <= max(_bend_of(s, was[i]), OBS_BESIDE_BEND):
+            out[i] = new
+    return out
 
 
 def _held(apart, seen, ends, lines, zs, widths, levels):
@@ -8870,6 +8899,130 @@ def deck_held(lines, crossings, raw_fn, ground_fn, clear):
         if abs(z - here) > DECK_HELD_END_M or need <= DECK_HELD_GRADE * room:
             out.append(c)
     return crossings if len(out) == len(crossings) else out
+
+
+# A freeway's or its ramp's deck with no lidar (a first visit has none, and much of I-95 / I-695 in Baltimore never) that the
+# elevation data holds: the data runs on from road to deck to road in one smooth line, and the road under it, dug to clear
+# a straight deck, leaves it its headroom there. The solve humped it 0.3-0.9 m over that line, with a break of 3-6 % at
+# both its ends: 12-17 m/s2 at 105 mph (39.24742, -76.68409, bug 348, part 3). It takes the curve that leaves each road at
+# its own height and grade (a cubic) where the data lies along it, on the centre line and half way to both edges.
+# Never less than DECK_DATA_HEADROOM_M from road to road by it, at its edges too (nor than it had, where that is less), and
+# never where the bend it is for would not get smaller. BNE_DECK_DATA=off: as before.
+DECK_DATA_ON = os.environ.get("BNE_DECK_DATA", "on") != "off"
+DECK_DATA_MAX_M = 130.0         # m: a longer deck has the length for its own profile
+DECK_DATA_MIN_M = 16.0
+DECK_DATA_OFF_M = 0.4           # m the data may lie off the curve (its ends taken onto the roads') ...
+DECK_DATA_END_M = 1.0           # ... and off the roads at the ends, ...
+DECK_DATA_TILT = 0.08           # ... and across the deck besides, by its crossfall
+DECK_DATA_BEND = 0.00363        # 1/m its grade may change by over 8 m (8 m/s2 at 105 mph), DECK_DATA_OUT_M past the ends too
+DECK_DATA_OUT_M = 20.0
+DECK_DATA_STEP_M = 0.05         # m the road may stand off the deck at its ends (which stay), and the most it goes down onto
+                                # the ground under it, never below
+DECK_DATA_SHARES = (1.0, 0.75, 0.5, 0.25)
+DECK_DATA_MOVE_M = 1.5          # m the solve may stand off the curve (more: another height is meant)
+DECK_DATA_HEADROOM_M = 4.5
+DECK_DATA_REACH_M = 15.0        # m along the deck either side of a crossing its headroom is looked at ...
+DECK_DATA_UNDER_M = 2.0         # ... over ground this much over that road at most (more: its bank)
+DECK_DATA_GRADE = 0.12          # a road steeper than this at the end is none (a wall, another road's edge)
+
+
+APPROACH_CROSS_M = 6.0          # m from a deck's end a road crossing it is a junction there, not under it
+
+
+def _arriving_grade(p, q, ground_fn):
+    """(The ground's height at a deck's end p, the grade its road arrives at there, rising onto the deck) read out along the
+    line from q through p as _deck_end_d reads it; None where it is no road's. Pure given ground_fn."""
+    n = float(dnp.hypot(*(p - q)))
+    if n < 1e-9:
+        return None
+    s = np.asarray(_DECK_END_TANGENT_S, np.float64)
+    g = np.asarray(ground_fn(p[None, :2] + s[:, None] * ((p - q) / n)[None, :]), np.float64).reshape(len(s))
+    if not np.isfinite(g).all():
+        return None
+    c = dnp.matmul(_DECK_END_TANGENT_W, g[:, None])[:, 0]
+    fits = float(np.abs(g - (c[0] + s * (c[1] + s * c[2]))).max()) <= DECK_END_TANGENT_FIT_M
+    grade = -float(c[1]) if fits else (float(g[0]) - float(g[-1])) / DECK_END_EASE_LOOK_M
+    return None if abs(grade) > DECK_DATA_GRADE else (float(g[0]), grade)
+
+
+def _worst_bend(s, z, g0, g1, reach=8.0):
+    """The largest change of grade over reach m (1/m) of heights z at arcs s and of straight roads arriving at grade g0 at
+    its start and leaving at g1 at its end. Pure."""
+    at = np.arange(-reach, float(s[-1]) + reach + 1e-6, 2.0)
+
+    def h(x):
+        return np.where(x < 0.0, z[0] + g0 * x, np.where(x > s[-1], z[-1] + g1 * (x - s[-1]), dnp.interp(x, s, z)))
+    return float(np.abs(h(at + reach) - 2.0 * h(at) + h(at - reach)).max()) / (reach * reach)
+
+
+def deck_on_data(ln, z, width, raw_fn, ground_fn, crossings, lift):
+    """The heights of a freeway's deck part on the line the elevation data (raw_fn((n, 2)) -> heights) holds it at
+    (DECK_DATA_ON), or z, its solved ones. ln (k, 2+): both its ends are on roads; crossings [(arc, height under)]; lift: m
+    it stays over the ground. Pure given the grounds."""
+    ln, z = np.asarray(ln, np.float64)[:, :2], np.asarray(z, np.float64)
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
+    L, half = float(s[-1]), float(width) / 2.0
+    if len(ln) < 2 or len(z) != len(ln) or not DECK_DATA_MIN_M <= L <= DECK_DATA_MAX_M or not np.isfinite(z).all():
+        return z
+    a, b = _arriving_grade(ln[0], ln[1], ground_fn), _arriving_grade(ln[-1], ln[-2], ground_fn)
+    if a is None or b is None:
+        return z
+    g0, g1 = a[1], -b[1]
+    if max(abs(a[0] - float(z[0])), abs(b[0] - float(z[-1]))) > DECK_DATA_STEP_M + 1e-6:
+        return z                                # (no road at the deck's height there)
+    u0, u1 = ln[0] - ln[1], ln[-1] - ln[-2]
+    out0 = ln[0] + u0 / max(float(dnp.hypot(*u0)), 1e-9) * DECK_DATA_OUT_M
+    out1 = ln[-1] + u1 / max(float(dnp.hypot(*u1)), 1e-9) * DECK_DATA_OUT_M
+    n = int(math.ceil((L + 2.0 * DECK_DATA_OUT_M) / 2.0))
+    x = np.linspace(-DECK_DATA_OUT_M, L + DECK_DATA_OUT_M, n + 1)
+    ext = np.vstack([out0, ln, out1])
+    es = np.r_[-DECK_DATA_OUT_M, s, L + DECK_DATA_OUT_M]
+    p = np.stack([dnp.interp(x, es, ext[:, 0]), dnp.interp(x, es, ext[:, 1])], axis=1)
+    d = np.gradient(p, axis=0)
+    side = np.stack([-d[:, 1], d[:, 0]], axis=1) / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
+    data, off = [], None        # [(the data's line taken onto the roads' heights at the ends, m it may lie off)]
+    for across in (0.0, 0.5 * half, -0.5 * half):
+        r = np.asarray(raw_fn(p + across * side), np.float64)
+        if not np.isfinite(r).all():
+            return z
+        k8 = [dnp.interp(x[(x >= x[0] + 8.0) & (x <= x[-1] - 8.0)] + e, x, r) for e in (-8.0, 0.0, 8.0)]
+        if float(np.abs(k8[0] - 2.0 * k8[1] + k8[2]).max()) / 64.0 > DECK_DATA_BEND:
+            return z
+        if off is None:
+            e0, e1 = float(dnp.interp(0.0, x, r)) - float(z[0]), float(dnp.interp(L, x, r)) - float(z[-1])
+            if max(abs(e0), abs(e1)) > DECK_DATA_END_M:
+                return z
+            off = e0 + (e1 - e0) * (x / L)
+        data.append((r - off, DECK_DATA_OFF_M + DECK_DATA_TILT * abs(across)))
+    grounds = [np.asarray(ground_fn(p + across * side), np.float64) for across in (0.0, half - 0.5, 0.5 - half)]
+    on, inner, was = (x >= 0.0) & (x <= L), (x > 1.0) & (x < L - 1.0), dnp.interp(x, s, z)
+    if not all(np.isfinite(g[inner]).all() for g in grounds):
+        return z
+    # (the least it may be, over the ground and the roads it crosses, on the centre line and at both edges)
+    least = np.full(len(x), -np.inf)
+    for g in grounds:
+        least = np.maximum(least, np.minimum(g + lift, was) - DECK_DATA_STEP_M)
+        for at, under in crossings:
+            here = (np.abs(x - float(at)) <= DECK_DATA_REACH_M) & (g <= float(under) + DECK_DATA_UNDER_M)
+            if min(float(at), L - float(at)) >= APPROACH_CROSS_M:
+                least = np.where(here, np.maximum(least, np.minimum(g + DECK_DATA_HEADROOM_M, was)), least)
+
+    def curve(x, m0, m1):
+        t = x / L
+        return (z[0] * (1.0 + t * t * (2.0 * t - 3.0)) + z[-1] * t * t * (3.0 - 2.0 * t)
+                + L * t * (1.0 - t) * (m0 * (1.0 - t) - m1 * t))
+    best, bend = z, _worst_bend(s, z, g0, g1)
+    mean = (float(z[-1]) - float(z[0])) / L
+    for share in DECK_DATA_SHARES:              # (the roads' grades at its ends, or part of the way to them)
+        m0, m1 = mean + share * (g0 - mean), mean + share * (g1 - mean)
+        c, new = curve(x, m0, m1), curve(s, m0, m1)
+        if (c < least - 1e-6)[inner].any() or float(np.abs(new - z).max()) > DECK_DATA_MOVE_M or any(
+                float(np.abs(r - c)[on].max()) > most for r, most in data):
+            continue
+        k = _worst_bend(s, new, g0, g1)
+        if k < bend - 1e-9:
+            best, bend = new, k
+    return best
 
 
 def deck_end_room(lines, crossings, ground_fn, depth, speeds, pins=None):
@@ -13499,14 +13652,16 @@ class BridgeProfiles:
         pins = _ground_pins(lines, gl)          # (once: pure in lines and gl, which stay)
         base = self._portal_ground(self._landing_ground(lines, gl), lines)
         raw_elev = self.__dict__.get("raw_elev")
+        required0 = list(required)
+
+        def raw_enu(q):
+            la, lo, _ = self.frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
+            return self.frame.geodetic_to_enu(la, lo, np.asarray(raw_elev(la, lo), np.float64))[2]
         if DECK_HELD_ON and raw_elev is not None and required and not rails and not water and all(
                 str(getattr(pool[k][0], "cls", "")) in FAST_DECK_CLASSES and not getattr(pool[k][0], "link", False)
                 for k in comp):
-            def raw_fn(q):
-                la, lo, _ = self.frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
-                return self.frame.geodetic_to_enu(la, lo, np.asarray(raw_elev(la, lo), np.float64))[2]
             # (an abutment's own junction, at the deck's height, is no crossing under it: as before)
-            held = deck_held(lines, required, raw_fn, base, deck_road_clear(depth))
+            held = deck_held(lines, required, raw_enu, base, deck_road_clear(depth))
             if held is not required:
                 required = held
         if DECK_END_ROOM_ON and (required or rails):
@@ -13589,6 +13744,26 @@ class BridgeProfiles:
                 got = None
             if got is not None:
                 out = [g if g is not None else z for g, z in zip(got, out)]
+        if DECK_DATA_ON and raw_elev is not None and not _no_merge():
+            seen = self.__dict__.setdefault("_obs_tl", threading.local()).__dict__.get("measured", ())
+            fast_ = [i for i, k in enumerate(comp) if k not in seen
+                     and str(getattr(pool[k][0], "cls", "")) in FAST_DECK_CLASSES]
+            if fast_:
+                nodes_, edges_, _ = _chain_graph(lines)
+                deg_ = np.zeros(len(nodes_), int)
+                for a, b, _s in edges_:
+                    deg_[a] += 1
+                    deg_[b] += 1
+                deg_ = _pin(nodes_, deg_, pins)
+                out = list(out)
+            for i in fast_:
+                a, b, _s = edges_[i]
+                rest = [ln for j, ln in enumerate(lines) if j != i]
+                if deg_[a] != 1 or deg_[b] != 1 or (rest and any(_crossings_by([lines[i]], rest))):
+                    continue                    # (a joint in the air, or another deck over or under it)
+                out[i] = deck_on_data(lines[i], out[i], pool[comp[i]][0].width, raw_enu, ground_on if over else base,
+                                      [(c[1], c[2]) for c in required0 + rails + water if c[0] == i and c[2] is not None],
+                                      DECK_CLEAR)
         if req_out is not None and roadshape.SURFACE_PROFILE and cr:
             # Evaluate the topology with the profile inside its per-chain fallback scope.
             req_out["road_crossings"] = (gl, cr, road_z, gi if LEVEL_SPACING else None)
