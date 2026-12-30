@@ -116,6 +116,7 @@ M.JOINT_TEST_MS = 45        -- m/s: the joint judged at this speed at least (not
 -- planned height is known (sp.dz) it stands DECK_OVER_M over the ground or is none; where it is not (the server sends it
 -- only once the tile is drawn) a bridge of UNKNOWN_LEN_M or more is waited for.
 M.DECK_OVER_M = 0.5
+M.BESIDE_M = 1.5            -- m over the block's ground: the car stands on it, not on a deck
 M.UNKNOWN_LEN_M = 30        -- m (a shorter one: a culvert, the road goes on over it: the joint's slowing only)
 
 local sqrt, min, max, abs, floor = math.sqrt, math.min, math.max, math.abs, math.floor
@@ -197,6 +198,7 @@ end
 
 -- A new frame (a rebase, a teleport): the spans are the old frame's, the car's history too.
 function M.newFrame(g)
+  g.onPath = nil
   g.spans, g.aid, g.riding, g.released, g.danger, g.ep, g.theta, g.thetaT = {}, nil, {}, {}, nil, nil, nil, nil
   if g.diag then g.diag.fid = nil end        -- (the diagnostics' last look: the old frame's)
 end
@@ -413,7 +415,8 @@ M._cellsAlong = cellsAlong
 -- approaching one scans on to its portal (openAt true, found ANYWHERE within reach -- not only within the old MOUTH_M)
 -- and, behind the portal, counts every missing floor tile, so a deep tile missing after a loaded mouth is caught while
 -- the car can still brake, not at 0 m as it drops into the cut.
-scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
+-- beside: the car is on the ground in the span's middle and never drove onto it: a deck not known yet is no gap for it.
+scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt, beside)
   if sp.tunnel and not under and not openAt then return nil end   -- no way to tell a tunnel is open (tests, tools)
   if (b - a) * dir < 0 then return nil end
   local committed = under or false
@@ -471,7 +474,7 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
         if missing then
           local pz = deckLevelAt(sp, u)
           if pz then gap = gap or pz - gz > M.DECK_OVER_M; lz = pz
-          else gap = gap or sp.len >= M.UNKNOWN_LEN_M end
+          else gap = gap or (sp.len >= M.UNKNOWN_LEN_M and not beside) end
         end
         if gap then
           found = { u = u, x = qx, y = qy, key = key, level = lz }
@@ -719,7 +722,7 @@ function M.look(g, inp)
     local dx, dy = max(b[1] - x, x - b[3], 0), max(b[2] - y, y - b[4], 0)
     if dx * dx + dy * dy <= r * r then cands = cands or {}; cands[#cands + 1] = spans[i] end
   end
-  if not cands then g.danger, g.dNow, g.riding, g.released = nil, nil, {}, {}; return nil end    -- (off them all)
+  if not cands then g.danger, g.dNow, g.riding, g.released, g.onPath = nil, nil, {}, {}, nil; return nil end    -- (off them all)
   -- the path's samples: an arc at the car's turn rate
   local px, py, pdx, pdy = g.px, g.py, g.pdx, g.pdy
   local kappa = w / max(v, M.MOVE_MIN)
@@ -765,7 +768,15 @@ function M.look(g, inp)
     if e then
       ins[#ins + 1] = e
       onPath[sp.id] = true
-      if e.kin == 1 then riding[sp.id] = true end
+      -- (377: a street beside a bridge, within LAT_M of its line and at its level: the car is on the ground far past the
+      -- end it would have come from, and no look had it on the span. 'beside' stays till it leaves. Not a car on a
+      -- route: one set down there is held till the deck is in, then lifted onto it)
+      if e.kin == 1 then
+        local was = g.riding[sp.id]
+        local far = (e.dir > 0 and e.uin or sp.len - e.uin) > M.END_M
+        riding[sp.id] = was or (far and not sp.tunnel and not inp.routeDir and not (g.onPath and g.onPath[sp.id])
+          and gcar ~= nil and z - gcar < M.BESIDE_M and 'beside') or true
+      end
     end
   end
   -- a fork's branches (spans entered from an end on another deck): round the fork the car is in the corridors of all of
@@ -811,7 +822,8 @@ function M.look(g, inp)
         if sl > 1e-6 and (rx * sx + ry * sy) / sl >= M.COS_MIN then committed = true end
       end
     end
-    local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, committed, inp.solidAt) or nil
+    local gap = not laid and scanSpan(sp, dir, a, b, grid, groundAt, inp.openAt, committed, inp.solidAt,
+      kin == 1 and riding[sp.id] == 'beside' and not inp.routeDir) or nil
     if sp.tunnel and inp.roughAt and not (under and e.kin == 1) then
       local shut = shutMouth(sp, dir, a, b, groundAt, inp.roughAt)
       if shut and (not gap or (shut.u - gap.u) * dir < 0) then gap = shut end
@@ -874,7 +886,7 @@ function M.look(g, inp)
   for id in pairs(g.released) do
     if not onPath[id] then g.released[id] = nil end
   end
-  g.riding = riding
+  g.riding, g.onPath = riding, onPath
   -- backstop (bug 325): no span gap found, but the car rides a deck and its own path runs onto a missing tile over a drop
   -- that the look did not reach as a span (the next deck's span begins on another deck and is only looked at once the car
   -- is on it, is past a fork, or came late/stale). Only on a deck (ground well under the car, no tunnel), so a ground
@@ -1384,6 +1396,7 @@ end
 function M.switched(g, h, vehId)
   M.release(g, h)
   g.joint = nil
+  g.onPath = nil
   g.vehId, g.danger, g.dNow, g.ep, g.riding, g.released, g.theta, g.thetaT = vehId, nil, nil, nil, {}, {}, nil, nil
   g.waitS, g.resumedAt, g.nextLook = 0, nil, -math.huge
   if g.diag then g.diag.fid = nil end        -- (the diagnostics' last look: the old car's)

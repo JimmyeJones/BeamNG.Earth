@@ -267,6 +267,15 @@ do
   w.ready = true
   T.check(look(planned(nil), w, 120, 0, 10.3, 30, 0) == nil, 'its tile there: driven on')
   w.ready = false
+  -- (a street beside a long bridge, at its level: the car was never on the bridge)
+  local long = { { 300, 0, 600, 0 } }
+  T.check(look(guard(long), w, 400, 7, 10.3, 20, 0) == nil, 'on the ground in its middle, never driven onto it: driven on')
+  local gb = guard(long)
+  look(gb, w, 400, 7, 10.3, 20, 0, 0)
+  T.check(look(gb, w, 405, 7, 10.3, 20, 0, 0.25) == nil, '... and at the next look')
+  gb = guard(long)
+  T.check(look(gb, w, 200, 0, 10.3, 30, 0, 0) ~= nil, 'coming up to its end: waited for')
+  T.check(look(gb, w, 350, 0, 10.3, 30, 0, 0.25) ~= nil, '... and past it, seen coming: still a gap')
   local g = G.new()
   G.onSpans(g, { anchorId = 1, spans = { { 300, 0, 320, 0 } }, abut = { 3 } }, 1)
   T.check(look(g, w, 120, 0, 10.3, 30, 0) == nil, 'a 20 m culvert at the ground: driven on')
