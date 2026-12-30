@@ -318,7 +318,7 @@ class PaintParityTest(unittest.TestCase):
             made.append(1)
             return orig(*a)
         paintlist._build_roads = counted
-        paintlist.SHORT_KEEP_S = 0.0
+        paintlist.SHORT_KEEP_S = -1.0       # (0: kept within one step of the clock, 15.6 ms on Windows)
         try:
             with revisit.scope() as b:
                 sf.paint_square(photo(px, 2), FRAME, x0, y0, size, s, None, simple=True)
