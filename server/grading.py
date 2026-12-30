@@ -45,6 +45,7 @@ import dnp
 import bumps
 import drivefeat
 import mapcells
+import oneheight
 import racedig
 import railways as railwaysmod
 import roads as roadsmod
@@ -3980,7 +3981,7 @@ class _Planner:
                     stack = self._dg_local.__dict__.setdefault("stack", [])
                     stack.append(self._stack_entry(key, dg))
                     try:
-                        with _plan_running():
+                        with _plan_running(), oneheight.planning(key):
                             got = self._make_cell(key)
                     finally:
                         stack.pop()
@@ -4171,7 +4172,8 @@ class _Planner:
                     stack = self._dg_local.__dict__.setdefault("stack", [])
                     stack.append(self._stack_entry(key, dg))
                     try:
-                        got = self._make_cell_roads(key)
+                        with oneheight.planning(key):
+                            got = self._make_cell_roads(key)
                     finally:
                         stack.pop()
                 import xproc        # (a step that went on without what the job's end took from it: nobody's stage)

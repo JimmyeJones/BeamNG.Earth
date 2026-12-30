@@ -16,7 +16,9 @@ the answer each deck got, not the cell's: one deck asked twice, in two processes
 ranges stay on the rule (every reader has them), and its measured HEIGHTS are decided a place at a time (Late): asked
 before the lidar is there, a line has none, and its places are written down (held); the first ask that finds the lidar
 closes the list, for good and for every process. From then on a line that comes near a held place has none, as was said,
-and every other line is measured. BNGE_LATE_HEIGHTS=off: a cell decided without its lidar has no measured height."""
+and every other line is measured. A cell's plan also looks at decks far outside it (a kilometre off, Atlanta), and
+gives out nothing there: what it is told of a line more than PLAN_REACH_M from its cell is not written down. BNGE_LATE_HEIGHTS=off: a cell decided without its lidar has no measured height."""
+import contextlib
 import json
 import logging
 import math
@@ -36,6 +38,7 @@ log = logging.getLogger("earthd.oneheight")
 ON = os.environ.get("BNGE_ONE_HEIGHT", "on") != "off"
 LATE_ON = os.environ.get("BNGE_LATE_HEIGHTS", "on") != "off"
 HELD_M = 15.0       # m: a held line's places are squares this wide; a line in one, or in one beside it, is held too
+PLAN_REACH_M = 250.0        # m round a cell its plan's answers are held in (an approach's 8 m at 4 % is 200 m long)
 RING = 2            # cells round one whose lidar its plans read (their facts read their neighbours')
 SRC = ("lidar", "hk")
 
@@ -188,6 +191,34 @@ def _ends(key, lat, lon):
                          for e in (0, -1))) if len(lat) else set()
 
 
+_tl = threading.local()
+
+
+@contextlib.contextmanager
+def planning(key):
+    """This thread makes cell key's plan or road stage: only that cell's heights are given out of it."""
+    was = getattr(_tl, "cell", None)
+    _tl.cell = _cell(key)
+    try:
+        yield
+    finally:
+        _tl.cell = was
+
+
+def _out_of_reach(lat, lon):
+    """Does the line lat, lon lie wholly more than PLAN_REACH_M from the cell this thread plans? False when it plans
+    none (a tile, a block, a deck chain: what they ask, they show)."""
+    key = getattr(_tl, "cell", None)
+    if key is None:
+        return False
+    import mapcells
+    w, s, e, n = mapcells.CellKey(*key).bounds()
+    dy = PLAN_REACH_M / 111320.0
+    dx = dy / max(0.05, dmath.cos(math.radians((s + n) / 2)))
+    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    return bool(lat.max() < s - dy or lat.min() > n + dy or lon.max() < w - dx or lon.min() > e + dx)
+
+
 class Late:
     """The held places of the cells decided without their lidar, in folder root (the run's), for its processes."""
 
@@ -232,6 +263,8 @@ class Late:
         shut = self._closed(key)
         if shut is None:
             also = ready()
+            if also is None and _out_of_reach(lat, lon):
+                return True
             with self.lock:
                 if also is None and want <= self.mine.get(key, set()):
                     if self._closed(key) is None:

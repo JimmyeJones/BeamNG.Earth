@@ -87,6 +87,45 @@ class LateHeights(unittest.TestCase):
         self.assertAlmostEqual(self.z(SHOWN), 300.0, 3)
         self.assertAlmostEqual(self.z(FAR, self.process()), 300.0, 3)
 
+    def test_a_plan_that_only_looks_from_afar_holds_nothing(self):
+        """Atlanta, bad spot 1: the plan of 14/4350/6559 asked for decks 470 m inside this cell."""
+        west = (14, 4350, 6559)
+        edge = line(-700, 0, -600, 0)                           # (this cell's west side is some 930 m from its middle)
+        self.lines = lines_of((SHOWN, FAR, UNDER, edge))
+        with oneheight.planning(west):
+            self.assertIsNone(self.z(SHOWN))
+            self.assertIsNone(self.z(line(-740, 200, -600, 200)))
+            with oneheight.planning(CELL):                      # (this cell's own road stage, made on the way)
+                self.assertIsNone(self.z(UNDER))
+        self.assertIsNone(self.z(FAR), "a tile's deck: nobody's plan, so shown")
+        self.arrive()
+        later = self.process()
+        self.assertAlmostEqual(self.z(SHOWN, later), 300.0, 3)
+        self.assertIsNone(self.z(UNDER, later))
+        self.assertIsNone(self.z(FAR, later))
+
+    def test_a_plan_holds_what_lies_by_its_cell(self):
+        w = CELL.bounds()[0]
+        x = float(FRAME.geodetic_to_enu(LAT, w, 0.0)[0])
+        near, far = line(x + 150, 0, x + 240, 0), line(x + 300, 300, x + 400, 300)
+        self.lines = lines_of((near, far))
+        with oneheight.planning((14, 4350, 6559)):
+            self.assertIsNone(self.z(near))
+            self.assertIsNone(self.z(far))
+        self.arrive()
+        self.assertIsNone(self.z(near, self.process()))
+        self.assertAlmostEqual(self.z(far, self.process()), 300.0, 3)
+
+    def test_the_plans_and_road_stages_say_whose_they_are(self):
+        import inspect
+        import grading
+        for fn, call in ((grading._Planner._plan_cell, "self._make_cell(key)"),
+                         (grading._Planner._road_stage, "self._make_cell_roads(key)")):
+            src = inspect.getsource(fn)
+            at = src.index("got = " + call)
+            self.assertIn("oneheight.planning(key):", src[:at].splitlines()[-2])
+        self.assertIsNone(getattr(oneheight._tl, "cell", None))
+
     def test_off_the_cell_stays_without(self):
         self.prov.gap_answers([CELL])
         self.arrive()
