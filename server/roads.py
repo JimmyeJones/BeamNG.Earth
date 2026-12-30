@@ -16863,6 +16863,7 @@ class ChainView:
         self.keys_of = getattr(cs.cls, "keys_of", None)
 
     mapper = staticmethod(lambda src, dst: _Mapper(src, dst))
+    solved_only = False     # (the quick AI graph's view: a part not solved yet is left out, never solved for it)
 
     def __getattr__(self, name):        # wet, water, infra_fn, water_fn, raw, ends, stage: the stores' settings (setup)
         if name in ("wet", "water", "infra_fn", "water_fn", "raw", "ends", "stage"):
@@ -16929,7 +16930,8 @@ class ChainView:
             shared, came = (), None
             if self.__dict__.get("before") is not None:
                 # where its parts came from (blockworker._navgraph says it)
-                came = self.__dict__.setdefault("came", dict.fromkeys(("drawn", "tiles", "kept", "here"), 0))
+                came = self.__dict__.setdefault("came", dict.fromkeys(
+                    ("drawn", "tiles", "kept", "left out" if self.solved_only else "here"), 0))
                 self.before(st)
                 shared = st.__dict__.get("_nav_drawn", ())      # (as the last tile drew them, this process's or not)
             if self.prefer is not None:
@@ -16942,8 +16944,10 @@ class ChainView:
                     came["tiles"] += len(solved)        # (this process's road tiles')
             if came is not None:
                 for t in todo:      # (another process's tile, an earlier graph, solved now)
-                    came["drawn" if t[0] in shared else "kept" if st._has(t[0]) else "here"] += 1
-            out += self._map(st, st.parts_todo(todo, **kw))
+                    came["drawn" if t[0] in shared else "kept" if st._has(t[0]) else
+                         "left out" if self.solved_only else "here"] += 1
+            only = {"solved_only": True} if self.solved_only else {}
+            out += self._map(st, st.parts_todo(todo, **only, **kw))
         return out
 
     def parts(self, cells_feats, box, features=None):

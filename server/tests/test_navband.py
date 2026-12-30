@@ -134,6 +134,41 @@ class NavFirstTest(unittest.TestCase):
             earthd.Server.build_navgraph(s, 1, 0.0, 0.0, 2, first=True)
         self.assertEqual(calls, ["submit", "first"])
 
+    def quick(self, need, early=True, on=True):
+        """The serials asked for and what early got, the whole graph taking 0.4 s and a quick one none."""
+        import concurrent.futures
+        import threading
+        asked, got = [], []
+
+        def submit(_fn, *a):
+            fut = concurrent.futures.Future()
+            fut.set_running_or_notify_cancel()
+            asked.append((a[8], a[12:]))
+            res = (f"/x/navgraph_1_{a[8]}.json", 1, 1)
+            if a[12:]:
+                fut.set_result(res)
+            else:
+                threading.Timer(0.4, fut.set_result, (res,)).start()
+            return fut
+        anchor = types.SimpleNamespace(lat=37.0, lon=-79.9, zooms=[16], frame=geodesy.EnuFrame(37.0, -79.9))
+        s = types.SimpleNamespace(anchors={1: anchor}, mapdata=object(), road_pool=types.SimpleNamespace(submit=submit),
+                                  airports_db=None, dej_on=False, vfs_dir="/x", left_hand=lambda a: False,
+                                  out_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-such-folder"),
+                                  mph=lambda a: True)
+        with mock.patch.object(earthd.navgraphmod, "country_at", lambda *a: "US"), \
+                mock.patch.object(earthd, "_borders", lambda s_: False), mock.patch.object(earthd, "NAV_ASK_S", 0.01), \
+                mock.patch.object(earthd, "NAV_QUICK_S", 0.05), mock.patch.object(earthd, "NAV_QUICK_ON", on):
+            whole = earthd.Server.build_navgraph(s, 1, 0.0, 0.0, 6, first=need, early=got.append if early else None)
+        self.assertEqual(whole[0], "/x/navgraph_1_6.json")
+        return asked, [g[0] for g in got]
+
+    def test_a_quick_one_beside_a_slow_one(self):
+        """Bug 354: 74 s for a graph of a first visit, the car standing at the end of the last one."""
+        self.assertEqual(self.quick(lambda: True), ([(6, ()), (5, (True,))], ["/x/navgraph_1_5.json"]))
+        self.assertEqual(self.quick(lambda: False), ([(6, ())], []), "road enough left")
+        self.assertEqual(self.quick(lambda: True, early=False), ([(6, ())], []))
+        self.assertEqual(self.quick(lambda: True, on=False), ([(6, ())], []))
+
     def test_a_waiting_one_becomes_urgent(self):
         """Bug 354: a graph waited 55 s behind road tiles; the car had run out of the old one meanwhile."""
         import collections

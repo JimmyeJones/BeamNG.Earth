@@ -778,7 +778,14 @@ NAV_ASK_S = 0.5             # s between two looks whether a waiting graph job ha
 NAV_TAKES_S, NAV_QUEUE_S = 20.0, 15.0
 NAV_TOOK_KEPT = 3           # graphs whose time says what the next will take (their median)
 NAV_FIRST_M = 200.0
-NAV_FILES_KEPT = 4          # an anchor's newest graph files kept: the car's, the next one waiting, ones made for another way
+NAV_FILES_KEPT = 8          # an anchor's newest graph files kept: the car's, the next one waiting, ones made for another way
+                            # (each with its quick one)
+# A graph still being made after NAV_QUICK_S when the car is about to run out of its own gets a quick one made beside it
+# in another road process, from what is planned and solved already (blockworker.navgraph quick): a first visit's graph
+# waited for the plans of the cells round it, 60-80 s each, and the car stood 74 s and 49 s for it (Atlanta 2026-12-28,
+# bug 354). BNGE_NAV_QUICK=0: off, as before
+NAV_QUICK_ON = os.environ.get("BNGE_NAV_QUICK", "1") != "0"
+NAV_QUICK_S = 5.0
 LAG_STALL_S = 2.0                     # s: a stall this long is logged without -v (its stack, then its length)
 LAG_DUMP_S = 300.0                    # s: at most one every-thread stack dump per this long (a stall's)
 # The event loop's thread a step above the server's other threads (budget.raise_thread, Windows): a block built 17 s
@@ -3347,11 +3354,12 @@ class Server:
             anchor._mph = v
         return v
 
-    def build_navgraph(self, aid, x, y, serial, first=False):
+    def build_navgraph(self, aid, x, y, serial, first=False, early=None):
         """navgraph.py: the AI road graph around (x, y) of anchor aid, written to the session folder (the
         anchor's earlier graphs deleted): (vfs path, nodes, edges) or None. first: before the road tiles waiting for a
         process (Connection.nav_first; a function: asked again while the job waits, the car driving on: one waited
-        55 s behind road tiles, Cincinnati 2026-12-28, bug 354). Worker threads."""
+        55 s behind road tiles, Cincinnati 2026-12-28, bug 354). early: called with a quick graph (NAV_QUICK_S; its
+        files have the serial before this one's), if one was needed and came first. Worker threads."""
         anchor = self.anchors.get(aid)
         if anchor is None or self.mapdata is None:
             return None
@@ -3363,16 +3371,20 @@ class Server:
             ask = first if callable(first) else (lambda: first)
             now = bool(ask())
             submit = getattr(self.road_pool, "submit_first", self.road_pool.submit) if now else self.road_pool.submit
-            fut = submit(
-                blockworker.navgraph, aid, anchor.lat, anchor.lon, anchor.zooms[0], x, y, self.out_dir,
-                self.vfs_dir, serial, self.left_hand(anchor), self.mph(anchor), rules)
+            def job(submit, n, *quick):
+                return submit(blockworker.navgraph, aid, anchor.lat, anchor.lon, anchor.zooms[0], x, y, self.out_dir,
+                              self.vfs_dir, n, self.left_hand(anchor), self.mph(anchor), rules, *quick)
+            fut = job(submit, serial)
+            quick = None                # (the quick one's future; False: had, or not to be had)
+            if early is None or not callable(first) or not NAV_QUICK_ON:
+                quick = False
             hurry = getattr(self.road_pool, "hurry", None) if callable(first) else None
             began = None                # (when it was seen running: to NAV_ASK_S)
             while hasattr(fut, "running") and not fut.done():
                 if began is None and fut.running():
                     began = time.monotonic()
                 try:
-                    fut.result(timeout=None if began is not None else NAV_ASK_S)
+                    fut.result(timeout=None if began is not None and quick is False else NAV_ASK_S)
                     break
                 except concurrent.futures.TimeoutError:
                     if fut.done():
@@ -3380,6 +3392,16 @@ class Server:
                 if not now and hurry is not None and not fut.running() and ask():
                     now = True
                     hurry(fut)
+                if quick is None and began is not None and time.monotonic() - began >= NAV_QUICK_S and ask():
+                    quick = job(getattr(self.road_pool, "submit_first", self.road_pool.submit), serial - 1, True)
+                if quick and quick.done():
+                    try:
+                        early(quick.result())
+                    except Exception as e:      # (the whole one comes)
+                        log.debug("quick navgraph: %s: %s", type(e).__name__, e)
+                    quick = False
+            if quick:
+                quick.cancel()
             path, n_nodes, n_edges = fut.result()
             if began is not None:
                 took = self.__dict__.setdefault("nav_took", collections.deque(maxlen=NAV_TOOK_KEPT))
@@ -14563,7 +14585,8 @@ class Connection:
                 build = functools.partial(build, first=lambda: self.nav_first(aid))
             self.nav.on_pose(self, aid, cx, cy, asyncio.get_running_loop(), build, car=self.focus,
                              speed=math.hypot(vx, vy), way=functools.partial(self.nav_way, aid)
-                             if navgraphmod.AHEAD_ON else None, refresh=self.s.refill_navgraph)
+                             if navgraphmod.AHEAD_ON else None, refresh=self.s.refill_navgraph,
+                             quick=NAV_QUICK_ON and getattr(self.s, "road_pool", None) is not None)
 
     def nav_way(self, aid):
         """The points of the car's way for its next AI graph (navgraph.next_centre): along its GPS route (standing too),

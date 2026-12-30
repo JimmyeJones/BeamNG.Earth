@@ -62,9 +62,9 @@ class NextCentreTest(unittest.TestCase):
 class DriveTest(unittest.TestCase):
     """A Tracker, a car on a line, graphs that take their time: the time without a graph round the car."""
 
-    def drive(self, line, v, takes, ahead=True, length=12000.0, stop=None, turn=None):
+    def drive(self, line, v, takes, ahead=True, length=12000.0, stop=None, turn=None, quick=None):
         """The s the car would be off its graph (it drives on). takes: s a graph takes, or a function of its number.
-        stop: (m, s) it stands there; turn: (m, line) its route from there on. -> (s off, sent, tracker, refreshed)"""
+        quick: s until a quick graph comes, where the whole one takes longer. stop: (m, s) it stands there; turn: (m, line) its route from there on. -> (s off, sent, tracker, refreshed)"""
         xy = np.asarray(line, np.float64)
         now, sent, fresh, jobs = [1000.0], [], [], []
 
@@ -91,15 +91,22 @@ class DriveTest(unittest.TestCase):
         class Loop:
             def run_in_executor(self, _pool, fn, *a):
                 f = Fut(None)
-                if fn is build:
+                if getattr(fn, "func", fn) is build:
                     f.value = fn(*a)
-                    jobs.append((now[0] + (takes(a[-1]) if callable(takes) else takes), f))
+                    jobs.append((now[0] + (takes(a[-1] if quick is None else a[-1] // 2) if callable(takes) else takes), f))
                 else:
                     f.value = fn(*a)
                     jobs.append((now[0] + 0.1, f))
                 return f
 
-        def build(aid, x, y, serial):
+            def call_soon_threadsafe(self, fn, *a):     # (the quick one, quick s from now)
+                f = Fut(None)
+                f.add_done_callback(lambda _f: fn(*a))
+                jobs.append((now[0] + quick, f))
+
+        def build(aid, x, y, serial, early=None):
+            if early is not None and takes(serial // 2) > quick:
+                early((f"/temp/x/navgraph_{aid}_{serial - 1}.json", 5, 4))
             return f"/temp/x/navgraph_{aid}_{serial}.json", 5, 4
 
         t, conn, loop, s, bad, stood, going = navgraph.Tracker(), Conn(), Loop(), 0.0, 0.0, 0.0, 0.0
@@ -115,7 +122,8 @@ class DriveTest(unittest.TestCase):
             speed = going = 0.0 if still else min(v, going + 3.0 * dt)      # (3 m/s2: a hard start)
             lead = min(earthd.NAV_LEAD_S * speed, earthd.NAV_LEAD_MAX_M)
             t.on_pose(conn, 1, x + u[0] * lead, y + u[1] * lead, loop, build, car=(x, y), speed=speed,
-                      way=(lambda: way(xy, x, y)) if ahead else None, refresh=lambda aid, p: fresh.append(p), now=now[0])
+                      way=(lambda: way(xy, x, y)) if ahead else None, refresh=lambda aid, p: fresh.append(p), now=now[0],
+                      **({} if quick is None else {"quick": True}))
             for j in [j for j in jobs if j[0] <= now[0]]:
                 jobs.remove(j)
                 for f in j[1].cbs:
@@ -191,6 +199,34 @@ class DriveTest(unittest.TestCase):
         self.assertLess(off_, 40.0)
         self.assertGreater(sent[-1]["cx"], 14000.0)
 
+    def test_a_quick_one_until_the_whole_one(self):
+        """Bug 354: graphs of 75 s on a first visit, the car out of road; a quick one after 20 s, then the whole one of
+        the same place in its stead."""
+        v, slow = 60 * 0.44704, lambda n: 5.0 if n == 1 else 75.0
+        one = lambda n: 75.0 if n == 2 else 15.0        # noqa: E731
+        self.assertGreater(self.drive(self.STRAIGHT, v, one, length=9000.0)[0], 5.0)
+        self.assertEqual(self.drive(self.STRAIGHT, v, one, length=9000.0, quick=20.0)[0], 0.0)
+        without = self.drive(self.STRAIGHT, v, slow, length=9000.0)[0]
+        off_, sent, t, _f = self.drive(self.STRAIGHT, v, slow, length=9000.0, quick=20.0)
+        self.assertLess(off_, 0.5 * without, "each one slow")
+        serials = [m["serial"] for m in sent]
+        self.assertEqual(serials, sorted(set(serials)))
+        self.assertEqual(serials[0], 2)                 # (the first came in 5 s: no quick one)
+        for q in [m for m in sent if m["serial"] % 2]:
+            whole = [m for m in sent if m["serial"] == q["serial"] + 1]
+            if whole:
+                self.assertEqual((whole[0]["cx"], whole[0]["cy"]), (q["cx"], q["cy"]))
+        self.assertTrue(any(s % 2 for s in serials) and any(s % 2 == 0 for s in serials[1:]))
+
+    def test_a_late_quick_one_is_dropped(self):
+        sent = []
+        t = navgraph.Tracker()
+        t.aid, t.centre, t.serial, t.building = 1, (0.0, 0.0), 4, False
+        t._quick(types.SimpleNamespace(send=sent.append), 1, (900.0, 0.0), 4, ("p", 1, 1), True)   # (the whole one came)
+        t.building, t.stale = True, 4
+        t._quick(types.SimpleNamespace(send=sent.append), 1, (900.0, 0.0), 4, ("p", 1, 1), True)   # (a setting changed)
+        self.assertEqual((sent, t.ahead), ([], None))
+
     def test_a_setting_changed_drops_the_waiting_one(self):
         t = navgraph.Tracker()
         t.aid, t.centre = 1, (0.0, 0.0)
@@ -261,9 +297,14 @@ class RefillTest(unittest.TestCase):
             self.assertEqual(got["signals"][0]["app"][0][3], 8.0)
             self.assertEqual(sorted(v[2] for v in got["nodes"].values()), [1.0, 5.5, 8.0])
 
+    def test_a_deck_without_a_height(self):
+        xy = np.array([[0.0, 0.0], [10.0, 0.0]])
+        self.assertAlmostEqual(navgraph._deck_z({"f": [(xy, np.array([5.0, 7.0]), 1.0)]}, "f", 5.0, 0.0), 6.0)
+        self.assertIsNone(navgraph._deck_z({"f": [(xy, np.array([5.0, np.nan]), 1.0)]}, "f", 5.0, 0.0))
+
     def test_files_kept(self):
         kept = [n for n in range(1, 10) if earthd.nav_kept(f"x/navgraph_12_{n}.json", 9)]
-        self.assertEqual(kept, [6, 7, 8, 9])
+        self.assertEqual(kept, list(range(10 - earthd.NAV_FILES_KEPT, 10)))
         self.assertTrue(earthd.nav_kept("x/navgraph_12_8.decks.json", 9))
 
 

@@ -1833,14 +1833,15 @@ class _NavBand:
     on, the band planned every cell of the graph's 2.2 km window (Codex review of PR #1407; that planning held a
     Windows PC's road processes for minutes, 2026-10-25)."""
 
-    def __init__(self, g, frame, x, y):
+    def __init__(self, g, frame, x, y, near_m=None):
         self.g, self.frame, self.x, self.y = g, frame, x, y
+        self.near_m = NAV_GRADED_M if near_m is None else near_m
 
     def road_band(self, lat, lon, reach):
         lat = np.asarray(lat, np.float64).ravel()
         lon = np.asarray(lon, np.float64).ravel()
         e, n, _ = self.frame.geodetic_to_enu(lat, lon, 0.0)
-        near = np.maximum(np.abs(np.asarray(e) - self.x), np.abs(np.asarray(n) - self.y)) <= NAV_GRADED_M
+        near = np.maximum(np.abs(np.asarray(e) - self.x), np.abs(np.asarray(n) - self.y)) <= self.near_m
         out = np.zeros(lat.shape, bool)
         if near.any():
             out[near] = self.g.road_band(lat[near], lon[near], reach)
@@ -1849,21 +1850,25 @@ class _NavBand:
         return out
 
 
-def navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph, rules):
+def navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph, rules, quick=False):
     """earthd.Server.build_navgraph here (a road-tile process): the AI road graph around (x, y) written to out_dir;
     returns (vfs path, nodes, edges), in a road process (in the server's interpreter it cost 13 s of its CPU in a
     4-minute drive, 2026-10-20). Past NAV_GRADED_M the ground is graded only under cells planned already.
     In a build scope of its own, as a road tile's: a cell's specs made short of something (the lidar not in yet, the
     lane counts' service down) are handed on only inside a build (roads._build_get). With none open every road of the
     graph made its cell's specs again: 20-25 s a graph instead of 0.3-2 s, the same graph; on US 220 at 130 mph the AI
-    ran out of road and stood for 2 min 38 s (2026-12-26). The graph itself is kept nowhere."""
+    ran out of road and stood for 2 min 38 s (2026-12-26). The graph itself is kept nowhere.
+    quick: the graph for a car about to run out of road (bug 354): nothing is planned or solved for it. Its ground is
+    graded under the cells planned already alone, its bridges and tunnels are those solved already, any other road part
+    lies on the ground. The whole one, being made meanwhile, takes its place (navgraph.Tracker)."""
     import revisit
     return revisit.scoped_call(_navgraph, aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph,
-                               rules)[0]
+                               rules, quick)[0]
 
 
-def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph, rules):
+def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph, rules, quick=False):
     """navgraph's making."""
+    near_m = -1.0 if quick else NAV_GRADED_M
     import navgraph as navgraphmod
     _pin_zoom(zoom)
     import mapcells
@@ -1876,12 +1881,12 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
 
     def elev(la_, lo_):         # the physics ground, lifted under roads (as the road tiles'); past their reach
         # (NAV_GRADED_M) only under cells planned already, the terrain bumps' road band too (_NavBand)
-        z = ground(frame, la_, lo_, _s.dem.sample(la_, lo_, zoom), _NavBand(g, frame, x, y) if g is not None else None)
+        z = ground(frame, la_, lo_, _s.dem.sample(la_, lo_, zoom), _NavBand(g, frame, x, y, near_m) if g is not None else None)
         if g is None:
             return z
         la_, lo_, z = np.asarray(la_, np.float64), np.asarray(lo_, np.float64), np.asarray(z, np.float64)
         e, n, _ = frame.geodetic_to_enu(la_.ravel(), lo_.ravel(), 0.0)
-        near = np.maximum(np.abs(np.asarray(e) - x), np.abs(np.asarray(n) - y)).reshape(la_.shape) <= NAV_GRADED_M
+        near = np.maximum(np.abs(np.asarray(e) - x), np.abs(np.asarray(n) - y)).reshape(la_.shape) <= near_m
         out = np.array(z, np.float64, copy=True)
         if near.any():
             out[near] = g.apply(la_[near], lo_[near], z[near], gradingmod.ROAD_LIFT)
@@ -1893,6 +1898,7 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
         # (its own deck heights, on that ground: the road tiles' profiles plan every cell they touch, and the graph's
         # 2.2 km window planned ~50 cells, minutes of a road process on a Windows PC, 2026-10-25)
         bridges = _nav_bridges(aid, frame, elev)
+        bridges.solved_only = quick
         for fid, _spec, xy, z, _lon in bridges.parts(feats, (x - w, y - w, x + w, y + w)):
             decks.setdefault(fid, []).append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
                                              bridges.depth_of(fid)))
@@ -1900,7 +1906,7 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
             import navdecks
             navdecks.save(bridges.cs)       # (for the next graph, in whichever process it is made: bug 354)
             came = bridges.__dict__.get("came") or {}
-            log.info("navgraph %d of anchor %d: bridge parts: %s", serial, aid,
+            log.info("navgraph %d of anchor %d%s: bridge parts: %s", serial, aid, " (quick)" if quick else "",
                      ", ".join(f"{n} {k}" for k, n in came.items()) or "none")
             if jobtrace.ON:
                 jobtrace.nav_decks(aid, serial, came)
@@ -1909,7 +1915,7 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
     tun, open_tun = {}, {}
     try:
         import navdecks
-        tun, open_tun = navgraphmod.tunnel_floors(navdecks.Tunnels(tunnel_profiles(aid, frame, elev, g)), feats,
+        tun, open_tun = navgraphmod.tunnel_floors(navdecks.Tunnels(tunnel_profiles(aid, frame, elev, g), solved_only=quick), feats,
                                                   (x - w, y - w, x + w, y + w))
     except Exception as e:          # no tunnels: their stretches stay the minimap's only
         log.debug("navgraph tunnels: %s: %s", type(e).__name__, e)

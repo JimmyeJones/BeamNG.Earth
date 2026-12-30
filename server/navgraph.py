@@ -11,6 +11,7 @@ collidable ground).
 
 Pure given the map cells and elev; deterministic.
 """
+import functools
 import math
 import os
 import re
@@ -413,7 +414,8 @@ def _deck_z(decks, fid, x, y):
     got = _part_z(decks.get(fid, ()), x, y, 1.5)
     if got is None and isinstance(decks, _Roads):
         got = _part_z(decks.related(fid), x, y, decks.reach(fid), end_tol=1.5)
-    return got
+    # (a deck solved without a height: none. One NaN makes the file no JSON, the game loses the whole graph)
+    return got if got is not None and math.isfinite(got) else None
 
 
 def _section_shifts(feats_list):
@@ -1677,10 +1679,11 @@ class Tracker:
         self.stale = self.serial
         self.ahead = None
 
-    def on_pose(self, conn, aid, x, y, loop, build, car=None, speed=0.0, way=None, refresh=None, now=None):
+    def on_pose(self, conn, aid, x, y, loop, build, car=None, speed=0.0, way=None, refresh=None, now=None, quick=False):
         """build(aid, x, y, serial) runs in a worker and returns (vfs path, nodes, edges) or None. car: where it is
         ((x, y): the centre wanted now); way() -> the points of its way, WAY_STEP_M apart (next_centre), None: no graph
-        made ahead; refresh(aid, path) in the worker before one made ahead is sent."""
+        made ahead; refresh(aid, path) in the worker before one made ahead is sent. quick: build takes early=, a function
+        for a quick graph of the same place made meanwhile (serial - 1): sent as this one would be, until this one comes."""
         now = time.monotonic() if now is None else now
         if self.ahead is not None and self._hand_over(conn, aid, car, speed, way, refresh, loop, now):
             return
@@ -1706,8 +1709,11 @@ class Tracker:
                 max(abs(x - self.centre[0]), abs(y - self.centre[1])) < self.rebuild_m:
             return
         self.building = True
-        self.serial += 1
+        self.serial += 2 if quick else 1
         serial = self.serial
+        if quick:
+            build = functools.partial(build, early=lambda res: loop.call_soon_threadsafe(
+                self._quick, conn, aid, (x, y), serial, res, ahead))
         if self.pool is None:
             from runtimeprofiler import ThreadPoolExecutor
             self.pool = ThreadPoolExecutor(1, thread_name_prefix="navgraph")
@@ -1727,6 +1733,9 @@ class Tracker:
         inside, left = WINDOW_M - _off(car, a["centre"]), WINDOW_M - _off(car, self.centre)
         if inside >= INSIDE_M or (inside >= LEAST_M and left <= max(LEAVE_M, LEAVE_S * speed)):
             a["sending"] = True
+            if a.get("quick"):          # (as it is: the pool's thread waits for the whole one)
+                self._sent_ahead(conn, a)
+                return True
             fut = loop.run_in_executor(self.pool, refresh or (lambda *_a: None), aid, a["res"][0])
             fut.add_done_callback(lambda f: self._send_ahead(conn, a, f))
             return True
@@ -1747,6 +1756,18 @@ class Tracker:
             logging.getLogger("earthd.navgraph").debug("navgraph heights: %s", fut.exception())
         if self.ahead is not a:             # (a setting changed meanwhile: refresh)
             return
+        self._sent_ahead(conn, a)
+
+    def _quick(self, conn, aid, centre, serial, res, ahead):
+        """The quick graph of the build serial, which is still being made."""
+        if res is None or not self.building or serial != self.serial or serial <= self.stale:
+            return
+        if ahead and aid == self.aid:
+            self.ahead = {"aid": aid, "centre": centre, "res": res, "serial": serial - 1, "sending": False, "quick": True}
+        else:
+            self._send(conn, aid, centre, serial - 1, res)
+
+    def _sent_ahead(self, conn, a):
         self.ahead, self.way_at = None, -1e9
         self._send(conn, a["aid"], a["centre"], a["serial"], a["res"])
 
@@ -1763,7 +1784,7 @@ class Tracker:
         if serial <= self.stale:    # (the old setting's: the next pose builds again)
             self.aid = aid
             return
-        if ahead and aid == self.aid:
+        if ahead and aid == self.aid and centre != self.centre:     # (its quick one sent already: this in its place now)
             self.ahead = {"aid": aid, "centre": centre, "res": res, "serial": serial, "sending": False}
             return
         self._send(conn, aid, centre, serial, res)

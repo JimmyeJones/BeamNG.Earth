@@ -182,8 +182,9 @@ class Tunnels:
     the run's other processes (files of kind "t"; [] too: most tunnels have none). A process solved the harbour's
     tunnels again for its first graph: 8-20 s of it (39.268,-76.627, 2026-12-28)."""
 
-    def __init__(self, view):
+    def __init__(self, view, solved_only=False):
         self.view, self.parts = view, view.parts
+        self.solved_only = solved_only      # (the quick graph's: sections nobody has read out yet are left out)
 
     def open_parts(self, feats, box):
         at = _folder()
@@ -196,7 +197,9 @@ class Tunnels:
             if missing:
                 _read_open(at, region, st, memo)
                 missing = [t for t in missing if t[0] not in memo]
-            if missing:
+            if missing and self.solved_only:
+                todo = [t for t in todo if t[0] in memo]
+            elif missing:
                 st.parts_todo(missing, open_=True)              # (their chains, then each part's own rows)
                 new = {}
                 for t in missing:

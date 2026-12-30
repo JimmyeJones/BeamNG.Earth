@@ -199,6 +199,27 @@ class NavDecksTest(unittest.TestCase):
         view._parts([], None)
         self.assertEqual(view.came, {"drawn": 1, "tiles": 1, "kept": 1, "here": 2})
 
+    def test_the_quick_graph_solves_nothing(self):
+        """Bug 354: what nobody has solved is left out of it, bridges and tunnel floors both."""
+        own, asked = _St(), []
+        own._has, own.parts_todo = lambda k: k[0] == "a", lambda todo, **kw: asked.append(kw) or []
+        view = roads.ChainView.__new__(roads.ChainView)
+        tiles = mock.Mock(_has=lambda k: False, parts_todo=lambda todo, solved_only=False: [])
+        view.prefer, view.before, view.solved_only = mock.Mock(store=lambda r: tiles), lambda st: 0, True
+        todo = [((k, 0), None, 0) for k in "ab"]
+        view._todo = lambda cells_feats, box, features=None: {0: (own, todo), 1: (own, todo)}      # (two regions)
+        view._map = lambda st, got: list(got)
+        view._parts([], None)
+        self.assertEqual(asked, [{"solved_only": True}] * 2)
+        self.assertEqual(view.came, {"drawn": 0, "tiles": 0, "kept": 2, "left out": 2})
+
+        def solve(*a, **kw):
+            raise AssertionError("solved")
+        st = _St()
+        st.parts_todo = solve
+        tunnels = mock.Mock(_todo=lambda feats, box: {REGION: (st, [(("t", 0), None, 0)])}, _map=lambda st, got: got)
+        self.assertEqual(navdecks.Tunnels(tunnels, solved_only=True).open_parts([], None), [])
+
 
 if __name__ == "__main__":
     unittest.main()
