@@ -214,6 +214,11 @@ M.KEEP_MS = 3                 -- m/s: faster, only once held KEEP_AFTER_S (a sta
 M.KEEP_AFTER_S = 3
 M.KEEP_PARK_MS = 1            -- m/s: the parking brake only under this (faster, it would lock the wheels)
 M.KEEP_PEDAL = 0.5            -- (the stock stop's)
+-- And one the stock stop IS driving but not stopping: with a path still set it only asks for a little less than the
+-- present speed, steering on along that path, and at rest is under 0.08 m/s: at idle the car went on at 1.9 m/s with the
+-- wheel turned, half a circle off its road, and found no way on from there (bug 378, Atlanta 2026-12-28). Slower than
+-- KEEP_MS for KEEP_CRAWL_S it is taken over (a real stop from there takes less).
+M.KEEP_CRAWL_S = 1
 -- Pure: s = { t (s held), rolling }; v the speed, along the speed forwards (< 0: backwards), arcade: the gearbox mode.
 -- Returns throttle, brake, parking brake, or nil (left alone).
 function M.keepStill(s, v, along, arcade, dt)
@@ -228,12 +233,20 @@ function M.keepStill(s, v, along, arcade, dt)
 end
 local keep = nil              -- keepStill's state while held
 local stopDead = false        -- the stock stop mode was set with its update not running
+local crawl = 0               -- s the stock stop has had it slow and not standing
 local function keepStep(dt)
-  if want ~= 'stop' then keep = nil; return end
-  if ai.mode == 'stop' and not stopDead or ai.mode == 'manual' or not (obj.getVelocity and obj.getDirectionVector) then return end
-  keep = keep or { t = 0 }
+  if want ~= 'stop' then keep, crawl = nil, 0; return end
+  if ai.mode == 'manual' or not (obj.getVelocity and obj.getDirectionVector) then return end
   local vel, dir = obj:getVelocity(), obj:getDirectionVector()
   local v = math.sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z)
+  if ai.mode == 'stop' and not stopDead then
+    crawl = v < M.KEEP_MS and crawl + dt or 0
+    if crawl < M.KEEP_CRAWL_S then return end
+    ai.setMode('disabled')      -- (its path goes too: it steers no more; the next one starts it as after any stop)
+    keep = nil
+  end
+  crawl = 0
+  keep = keep or { t = 0 }
   local e = electrics and electrics.values or {}
   local was = keep.rolling
   local t, b, p = M.keepStill(keep, v, vel.x * dir.x + vel.y * dir.y + vel.z * dir.z, e.gearboxMode ~= 'realistic', dt)

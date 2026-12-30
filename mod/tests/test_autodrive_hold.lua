@@ -26,7 +26,9 @@ local function run(o)
   local dt = 0.02
   for i = 1, math.floor((o.s or 60) / dt) do
     if live and ai.mode == 'stop' then
-      if c.v > 0 then ev('throttle', 0); ev('brake', 0.5) else ev('throttle', 1); ev('brake', 0) end
+      -- (with its path still set: a little less than the present speed asked for, no more brake than the idle's push)
+      if o.path and c.v < 2.5 then ev('throttle', 0.1); ev('brake', c.v > 1.9 and 0.1 or 0); c.steered = (c.steered or 0) + dt
+      elseif c.v > 0 then ev('throttle', 0); ev('brake', 0.5) else ev('throttle', 1); ev('brake', 0) end
       if math.abs(c.v) < 0.08 then ev('throttle', 0); ev('brake', 0); ev('parkingbrake', 1); ai.mode, live = 'disabled', false end
     end
     if o.each then o.each(c, i * dt, ev) end
@@ -66,6 +68,11 @@ do
   T.check(c.v == 25 and c.inp.brake == 0 and c.inp.parkingbrake == 0, 'a start at speed, at first: let roll')
   c = run({ v = 25, s = 30 })
   T.check(c.v == 0, 'a long wait: stopped')
+  -- the stock stop with a path creeps on for good, steering along it (bug 378): taken over after a second
+  c = run({ v = 8, mode = 'manual', path = true, s = 30 })
+  T.check(c.v == 0 and ai.mode == 'disabled', 'a creeping stock stop: stopped, ' .. c.v)
+  T.check(c.steered < 1.6, 'and steered no further: ' .. tostring(c.steered))
+  T.check(#c.logs == 1, 'said once: ' .. #c.logs)
   -- the stock stop mode at work is left alone
   local own = 0
   c = run({ v = 20, mode = 'manual', s = 2, each = function(q) if q.inp.brake ~= 0.5 then own = own + 1 end end })
