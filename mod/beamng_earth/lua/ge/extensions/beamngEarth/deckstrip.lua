@@ -13,7 +13,7 @@
 --
 -- The tile comes: its deck may lie higher or lower than the line, so it becomes solid (roads.lua playerIn, M.deckHeld)
 -- only when the car is not on the strip nor about to be (KEEP_S); then the strip goes. The ground at an end changes
--- (another block): the strip is laid anew, only while the car is off it. Its collision comes with one rebuild of
+-- (another block), or under a ramp: the strip is laid anew, only while the car is off it. Its collision comes with one rebuild of
 -- roads.lua (M._stripDue), at once.
 --
 -- One log line a strip, when it goes: made, solid, driven on, why it went, ms of its collision rebuild.
@@ -24,7 +24,9 @@ local M = {}
 
 M.ON = true
 M.MAX = 2
-M.WIDTH_M = 12
+M.WIDTH_M = 12              -- where the deck's own width is not known (sp.hw), and at least
+M.WIDTH_MAX_M = 36
+M.SIDE_M = 3                -- m at most between the points looked at across the strip
 M.THICK_M = 0.6
 M.DIP_M = 0.15              -- m: ground this far under the line somewhere on the span
 M.MIN_LEN_M = 4
@@ -36,6 +38,7 @@ M.SLOW_AHEAD_M = 9          -- ground came once the car stood), this near is eno
 M.OUT_M = { 6, 16 }         -- m before an end: its road's height and slope are read there, where the block's dip has not
 M.END_RISE_M = 1.0          -- begun yet; the end is taken this much over its own ground at most
 M.RAMP_M = 40               -- m past an end the strip may carry on, following the ground down to it (bug 330)
+M.GRADES = { 0.03, 0.06 }   -- a ramp's grade: the first of these that meets the ground in RAMP_M, else MAX_GRADE (379)
 M.LIP_M = 0.02              -- m the strip's first edge lies under the ground it starts on
 M.STEP_M = 2                -- m between the points looked at along the span
 M.CHECK_S = 0.25
@@ -119,32 +122,63 @@ function M.endHeights(sp, first, groundAt, outside)
   return min(max(g0, on), g0 + M.END_RISE_M), g1, x1, y1
 end
 
--- Pure: ramp points { x, y, z, ... } from a span end outward, starting past OUT_M[1] (where M.line's edge already is),
--- following the ground down at most MAX_GRADE so a car leaves the strip onto the real ground with no step (bug 330: past
--- the strip's end the next tile was still missing and the ground ~1.2 m lower, so the car dropped off at 88 mph). The
--- strip never lies under the ground (its top is max(ground - LIP, the capped descent)). Stops where it meets the ground
--- (no step beyond), where a loaded road tile takes over, where the ground is not loaded, or after RAMP_M. Empty when the
--- ground at the edge already meets. outside(sp, first, m) and grid/cellsAlong are the guard's; grid may be nil (no tile
--- check). zEdge is the strip's edge height (ground - LIP at OUT_M[1]).
-function M.rampOut(sp, first, zEdge, groundAt, outside, grid)
-  local out, z = {}, zEdge
-  local m = floor(M.RAMP_M / M.STEP_M)
-  for k = 1, m do
-    local x, y = outside(sp, first, M.OUT_M[1] + k * M.STEP_M)
-    local g = groundAt(x, y)
-    if not g then break end
-    local floorZ = g - M.LIP_M
-    if z <= floorZ + M.LIP_M then break end                 -- the strip already meets the ground here: no ramp needed
-    z = max(floorZ, z - M.MAX_GRADE * M.STEP_M)
-    out[#out + 1] = x; out[#out + 1] = y; out[#out + 1] = z
-    if z <= floorZ + M.LIP_M then break end                 -- reached the ground: no step past here
-    if grid then local fx, fy = grid.xy(x, y); if (grid.at(floor(fx), floor(fy))) == 'ready' then break end end
-  end
-  return out
+-- Pure: how wide the strip over span sp is: its deck's planned width (sp.hw), WIDTH_M at least.
+function M.widthOf(sp)
+  local hw = 0
+  if sp.hw then for k = 1, sp.n do hw = max(hw, sp.hw[k] or 0) end end
+  return min(max(M.WIDTH_M, 2 * hw), M.WIDTH_MAX_M)
 end
 
--- Pure: the strip's line { x, y, z, ... } over span sp, or nil and why there is none.
-function M.line(sp, groundAt, outside, grid)
+-- Pure: the lowest ground across the strip at (x, y), its way there (ux, uy); nil: the middle's not loaded.
+function M.lowAcross(x, y, ux, uy, width, groundAt)
+  local g = groundAt(x, y)
+  if not g then return nil end
+  local n = ceil(width / 2 / M.SIDE_M)
+  for k = 1, n do
+    local s = width / 2 * k / n
+    g = min(g, groundAt(x - uy * s, y + ux * s) or g, groundAt(x + uy * s, y - ux * s) or g)
+  end
+  return g
+end
+
+-- Pure: ramp points { x, y, z, ... } from a span end outward, starting past OUT_M[1] (where M.line's edge already is),
+-- down to the ground at a grade (bug 330: past the strip's end the next tile was still missing and the ground ~1.2 m
+-- lower, so the car dropped off at 88 mph). A piece is level across, the ground is not: the ramp ends only where it is
+-- under the LOWEST ground across its width (bug 379: it ended on the middle's ground, and 5 m beside it its front stood
+-- 0.35 m over the road: 67 mph to 4 mph at once, Atlanta, 33.75188,-84.37975). Where the ground is higher the ramp just
+-- lies in it. A road tile already there does not end it: under a deck the ramp is out of the way, and without one
+-- its end would be a wall. The gentlest of M.GRADES that gets down within room (m past OUT_M[1]; none: RAMP_M), else
+-- MAX_GRADE. Ends early only where the ground is not loaded. outside(sp, first, m) is the guard's; zEdge the strip's
+-- height at OUT_M[1]. Empty when the ground at the edge already meets.
+local function ramp(sp, first, zEdge, groundAt, outside, width, grade, room)
+  local out, z = {}, zEdge
+  local px, py = outside(sp, first, M.OUT_M[1])
+  for k = 1, floor(room / M.STEP_M) do
+    local x, y = outside(sp, first, M.OUT_M[1] + k * M.STEP_M)
+    local d = max(1e-6, sqrt((x - px) ^ 2 + (y - py) ^ 2))
+    local g = M.lowAcross(x, y, (x - px) / d, (y - py) / d, width, groundAt)
+    if not g then return out, false end
+    if z <= g then return out, true end                    -- the strip already meets the ground here: no ramp needed
+    z = max(g - M.LIP_M, z - grade * M.STEP_M)
+    out[#out + 1] = x; out[#out + 1] = y; out[#out + 1] = z
+    if z <= g then return out, true end                    -- reached the ground: no step past here
+    px, py = x, y
+  end
+  return out, false
+end
+
+function M.rampOut(sp, first, zEdge, groundAt, outside, width, room)
+  width = width or M.widthOf(sp)
+  for _, grade in ipairs(M.GRADES) do
+    local out, met = ramp(sp, first, zEdge, groundAt, outside, width, grade, min(M.RAMP_M, max(0, room or M.RAMP_M)))
+    if met then return out end
+  end
+  return (ramp(sp, first, zEdge, groundAt, outside, width, M.MAX_GRADE, M.RAMP_M))
+end
+
+-- Pure: the strip's line { x, y, z, ... } over span sp, or nil and why there is none. room: m before the span's end that
+-- a gentle ramp may take (the car is that far away).
+function M.line(sp, groundAt, outside, room)
   if sp.tunnel then return nil, 'a tunnel' end
   if not (sp.abut0 and sp.abut1) then return nil, 'an end on another bridge' end
   if sp.len < M.MIN_LEN_M or sp.len > M.MAX_LEN_M then return nil, 'its length' end
@@ -162,7 +196,7 @@ function M.line(sp, groundAt, outside, grid)
   if dza then za = dza end
   if dzb then zb = dzb end
   if abs(zb - za) > M.MAX_GRADE * sp.len and not (elevA or elevB) then return nil, 'its ends too far apart in height' end
-  local pts = {}
+  local pts, width = {}, M.widthOf(sp)
   local function add(x, y, z) pts[#pts + 1] = x; pts[#pts + 1] = y; pts[#pts + 1] = z end
   -- The edge the strip meets its ramp at: the deck height where published (dza/dzb), so the span's end sits at the deck
   -- and the ramp carries the car between the deck and the ground with no step at the seam. Without heights it is the
@@ -171,7 +205,7 @@ function M.line(sp, groundAt, outside, grid)
   local edgeB = (dzb and (dzb - M.LIP_M)) or (gb - M.LIP_M)
   if not elevA then
     -- (the near end carries on first, from the ground further out inward to the edge: rampOut runs outward, so reversed)
-    local nr = M.rampOut(sp, true, edgeA, groundAt, outside, grid)
+    local nr = M.rampOut(sp, true, edgeA, groundAt, outside, width, room)
     for k = floor(#nr / 3), 1, -1 do add(nr[3 * k - 2], nr[3 * k - 1], nr[3 * k]) end
     add(ax, ay, edgeA)
   end
@@ -179,7 +213,7 @@ function M.line(sp, groundAt, outside, grid)
   if not elevB then
     add(bx, by, edgeB)
     -- (the far end carries on, following the ground down to it: bug 330)
-    local fr = M.rampOut(sp, false, edgeB, groundAt, outside, grid)
+    local fr = M.rampOut(sp, false, edgeB, groundAt, outside, width, room)
     for k = 1, floor(#fr / 3) do add(fr[3 * k - 2], fr[3 * k - 1], fr[3 * k]) end
   end
   return pts, za, zb
@@ -253,7 +287,7 @@ end
 local function lay(s, pts)
   local objs = {}
   local ok, err = pcall(function()
-    for _, p in ipairs(M.pieces(pts)) do objs[#objs + 1] = M.engine.make(p) end
+    for _, p in ipairs(M.pieces(pts, s.width)) do objs[#objs + 1] = M.engine.make(p) end
   end)
   if not ok or #objs == 0 then
     for _, id in ipairs(objs) do pcall(M.engine.drop, id) end
@@ -273,7 +307,8 @@ local function lay(s, pts)
       end
     end
   end
-  s.box = { x0 - M.WIDTH_M / 2, y0 - M.WIDTH_M / 2, x1 + M.WIDTH_M / 2, y1 + M.WIDTH_M / 2 }
+  local half = s.width / 2
+  s.box = { x0 - half, y0 - half, x1 + half, y1 + half }
   s.reloads = M.engine.reloads()
   M.engine.rebuild({ s.box[1], s.box[2], 0, s.box[3], s.box[4], 0 })
   return true
@@ -325,13 +360,13 @@ function M.want(sp, ahead, v, h)
   if ahead < (v < M.SLOW_MS and M.SLOW_AHEAD_M or M.AHEAD_M) then return refused(sp, ahead, v, 'too near') end
   if #M.list >= M.MAX then return refused(sp, ahead, v, 'enough strips already') end
   if tiles ~= 'missing' then return refused(sp, ahead, v, 'part of its road is there') end
-  local pts, za, zb = M.line(sp, h.groundAt, h.outside, h.grid)
+  local pts, za, zb = M.line(sp, h.groundAt, h.outside, ahead - M.OUT_M[1] - M.SLOW_AHEAD_M)
   if not pts then return refused(sp, ahead, v, za) end
   local dip = M.dip(sp, za, zb, h.groundAt, h.pointAt)
   if dip < M.DIP_M then return false end
   local fx, fy = h.grid.xy(sp.pts[1], sp.pts[2])
   local _, key = h.grid.at(floor(fx), floor(fy))
-  local s = { id = sp.id, sp = sp, len = sp.len, dip = dip == math.huge and 99 or dip, za = za, zb = zb, key = key, ahead = ahead,
+  local s = { id = sp.id, sp = sp, len = sp.len, dip = dip == math.huge and 99 or dip, width = M.widthOf(sp), key = key, ahead = ahead,
     speed = v, again = 0, t0 = M.engine.now(), next = -math.huge }
   local ok, err = lay(s, pts)
   if not ok then
@@ -342,6 +377,13 @@ function M.want(sp, ahead, v, h)
   end
   M.list[#M.list + 1] = s
   M.stats.made = M.stats.made + 1
+  return false
+end
+
+-- Pure: does line a lie elsewhere than b (MOVED_M in height, or another number of points: a ramp's ground changed)?
+function M.moved(a, b)
+  if #a ~= #b then return true end
+  for k = 3, #a, 3 do if abs(a[k] - b[k]) > M.MOVED_M then return true end end
   return false
 end
 
@@ -372,29 +414,29 @@ function M.step(pl, h)
         s.resolidS = t - s.relaidAt       -- a re-lay's own solid time, from the re-lay (not the artefact t - t0)
       end
     end
-    if pl and d <= M.WIDTH_M / 2 + M.HOLD_STEP_M and abs(pl.z - z) < 3 and not s.driven then
+    if pl and d <= s.width / 2 + M.HOLD_STEP_M and abs(pl.z - z) < 3 and not s.driven then
       s.driven = sqrt((pl.vx or 0) ^ 2 + (pl.vy or 0) ^ 2)
       s.drivenLate = s.solidS == nil      -- driven onto before it was solid: the guard failed to hold it (a bug if ever seen)
       M.stats.driven = M.stats.driven + 1
     end
     if t >= s.next or t < s.next - 2 * M.CHECK_S then
       s.next = t + M.CHECK_S
-      local on = pl ~= nil and d <= M.WIDTH_M / 2 + M.NEAR_M
+      local on = pl ~= nil and d <= s.width / 2 + M.NEAR_M
       -- (about to be on it: driving nearer, less than KEEP_S away)
       local v = pl and sqrt((pl.vx or 0) ^ 2 + (pl.vy or 0) ^ 2) or 0
-      local soon = pl ~= nil and s.last ~= nil and d < s.last and d <= v * M.KEEP_S + M.WIDTH_M
+      local soon = pl ~= nil and s.last ~= nil and d < s.last and d <= v * M.KEEP_S + s.width
       s.last = d
       if not pl or d > M.FAR_M then remove(i, 'the car far from it')
       elseif not on and not soon then
         if M.tiles(s.sp, h.grid, h.cellsAlong) == 'ready' then remove(i, 'its road tile is there')
         else
-          local pts, za, zb = M.line(s.sp, h.groundAt, h.outside, h.grid)
-          if pts and (abs(za - s.za) > M.MOVED_M or abs(zb - s.zb) > M.MOVED_M) then
+          local pts = M.line(s.sp, h.groundAt, h.outside)
+          if pts and M.moved(pts, s.pts) then
             local old = s.objs
             if lay(s, pts) then
               for _, id in ipairs(old) do pcall(M.engine.drop, id) end
               -- keep the first solid time; time this re-lay's own solid from the re-lay, not from the first laying
-              s.za, s.zb, s.again, s.relaidAt, s.resolidS = za, zb, s.again + 1, t, nil
+              s.again, s.relaidAt, s.resolidS = s.again + 1, t, nil
             end
           end
         end

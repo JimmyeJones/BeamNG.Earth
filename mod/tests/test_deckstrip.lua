@@ -246,15 +246,41 @@ do
   T.check(#S.list == 1, 'a strip over the span')
   -- along x past the far end: the biggest step of what the car drives on (max of ground and the strip's top)
   local worst, last = 0, nil
-  for x = 358, 382, 1 do
+  for x = 358, 412, 1 do
     local z = math.max(dropG(x), top(x, 0) or -math.huge)
     if last then worst = math.max(worst, math.abs(z - last)) end
     last = z
   end
   T.check(worst <= S.MAX_GRADE * S.STEP_M + 1e-6, 'no cliff past the end -- the ramp grade at most: ' .. worst)
-  T.near(top(376, 0) or 0, 8.8, 0.25, 'the strip has come down to the real ground ~8.8')
+  T.near(top(404, 0) or 0, 8.8, 0.05, 'the strip has come down to the real ground ~8.8, gently (379)')
   local mid = top(368, 0) or 0
   T.check(mid > 8.9 and mid < 10, 'mid-ramp, between the deck and the ground: ' .. mid)
+end
+
+-- bug 379 (Atlanta, 33.75188,-84.37975, 2026-12-30): the deck 0.7 m over first ground that falls 7 % across the road. The
+-- ramp ended on the middle's ground; 5 m beside it its level front stood 0.35 m over the road (67 mph to 4 mph at once).
+do
+  local ground = function(x, y) if x > 303 and x < 337 then return 0 end return 10 - 0.07 * math.abs(y) end
+  local sp = G._makeSpan({ 300, 0, 320, 0, 340, 0 }, 3, { 10.7, 15.8, 10.7, 15.8, 10.7, 15.8 })
+  T.near(S.widthOf(sp), 31.6, 1e-6, 'as wide as the deck')
+  T.near(S.widthOf(G._makeSpan({ 300, 0, 340, 0 }, 3)), 12, 1e-6, 'the width not known: as before')
+  for _, room in ipairs({ 200, 12 }) do
+    local pts = S.line(sp, ground, G._outside, room)
+    T.check(pts ~= nil, 'a line')
+    local n, steep, low = #pts / 3, 0, 1e9
+    for _, k in ipairs({ 1, n }) do
+      for y = -15.8, 15.8, 0.4 do
+        T.check(pts[3 * k] <= ground(pts[3 * k - 2], y) + 0.021, 'no wall at its end, ' .. y .. ' beside: ' .. pts[3 * k])
+      end
+    end
+    for k = 2, n do steep = math.max(steep, math.abs(pts[3 * k] - pts[3 * k - 3]) / (pts[3 * k - 2] - pts[3 * k - 5])) end
+    if room == 200 then T.check(steep < 0.061, 'a gentle ramp where there is room: ' .. steep)
+    else T.check(steep < 0.121, 'a steeper one where the car is near: ' .. steep) end
+  end
+  -- the ground under a ramp changes after it was laid: it lies elsewhere, so it is laid anew
+  local a = S.line(sp, ground, G._outside)
+  local b = S.line(sp, function(x, y) return ground(x, y) - (x < 296 and 0.3 or 0) end, G._outside)
+  T.check(S.moved(a, b) and not S.moved(a, S.line(sp, ground, G._outside)), 'a changed ground under a ramp is seen')
 end
 
 -- the ground at an end changes (another block): laid anew while the car is off it, never under it
