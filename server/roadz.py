@@ -281,6 +281,9 @@ APPROACH_REJOIN_M = 0.3
 APPROACH_MIN_DEV_M = 0.5
 SESSION_ENV = xproc.RUN_ENV
 
+LED_DOWN_M = 3.0        # m a measured line's points may lie off a stretch's ends (their stations are 4 m apart), _led_down
+
+
 class GapAnswers(dict):
     """RoadZ.gap_answers' {key: gaps or None}; short: the keys a short fit answered None (the rule for that call alone,
     not the session's: roads._lidar_answers keeps no _lidar_rule for them, tq456 C2a)."""
@@ -1380,12 +1383,17 @@ class RoadZ:
         return best
 
     def _pf_ruled(self, st, k):
-        """Has this server run decided to go without cell k's lidar (for good: oneheight.py)?"""
+        """Has this server run no use left for cell k's lidar (oneheight.py)? Decided without it and, where its heights
+        are still taken late, its plans given out."""
         import oneheight
         if k in st["ruled"]:
             return True
         if oneheight._run() is None or self._committed("lidar", k) is not None:
             return False
+        if oneheight.LATE_ON:
+            import revisit
+            if not oneheight.rough(revisit.CACHE_DIR, k):
+                return False
         st["ruled"].add(k)
         return True
 
@@ -2348,18 +2356,72 @@ class RoadZ:
                               ago=round(time.monotonic() - tje, 4))    # (ago: its end before t)
         return out
 
-    def _lidar_skipped(self, keys, src="lidar"):
+    def _lidar_skipped(self, keys, src="lidar", la=None, lo=None):
         """Does this server run go without src (a lidar) for one of these cells? Its decision for each (gap_answers, the cells
         at once: the lidar built
         within LIDAR_GAPS_WAIT_S, else the rule for the whole run, the same in every process), so a road tile never
         waits for a cell's whole read: up to LIDAR_NODES_MAX nodes, ~50 MB a cell, ~1.5 GB of a 20 km drive through
         Seattle, and its tiles waited 18 s on average, 86 s at most, on a slow connection (BNGE_NET_MBPS=1,
-        2026-11-04). The read goes on and is kept for the next run; a tile built without it is not cached."""
+        2026-11-04). The read goes on and is kept for the next run; a tile built without it is not cached.
+        la, lo: the line asked for. A cell decided without its lidar gives its heights once it is there, but near no line
+        that was told before that there are none (oneheight.Late): one line, one answer, in every process."""
         try:
-            return any(v is None for v in self.gap_answers(keys, src).values())
+            got = self.gap_answers(keys, src)
+            without = [k for k, v in got.items() if v is None]
+            late = self._late() if without and src == "lidar" and la is not None else None
+            if late is None or any(k in getattr(got, "short", ()) for k in without):
+                return bool(without)
+            # (every cell asked, whatever the first says: the line is written down in each that lacks its lidar)
+            said = [late.held(k, la, lo, lambda k=k: self._late_ready(k)) for k in without]
+            if None in said:
+                self._apart(f"{src} of {[str(k) for k in without]}: what was given out could not be read")
+                return True
+            return any(said)
         except Exception as e:
             self._apart(f"{src} of {[str(k) for k in keys]}: {type(e).__name__}: {e}")
             return False
+
+    def _late(self):
+        """The run's oneheight.Late, or None (no server run, off)."""
+        import oneheight
+        if not oneheight.LATE_ON or oneheight._run() is None:
+            return None
+        got = getattr(self, "_late_", None)
+        root = self._session_dir()
+        if root is not None and (got is None or got.root != root):
+            got = self._late_ = oneheight.Late(root)
+        return got if root is not None else None
+
+    def _late_ready(self, key):
+        """[(lat, lon)] of cell key's elevated ground stretches once its lidar is kept on disk, whole; None before. A
+        deck that ends at one stays on the rule, as the stretch does: measured, it would end high over a road the run's
+        level ranges leave on the ground (Atlanta: 13 m of road at 108 %). Not a stretch whose road is measured on past
+        its far end, down to our ground (_approaches): that road lies on the measurement (the motorway of bug 373)."""
+        path = self._path("lidar", key, network=False)
+        if not path or not os.path.isfile(path):
+            return None
+        try:
+            ln = self.lines("lidar", key, cdn_only=True)
+        except Exception as e:         # (not to be read: not there)
+            log.debug("roadz late heights of %s: %s: %s", key, type(e).__name__, e)
+            return None
+        if ln is None or getattr(ln, "short", False):
+            return None
+        return [((a[1], b[1]), (a[0], b[0])) for _f, a, b in getattr(ln, "gaps", ()) if not self._led_down(ln, a, b)]
+
+    @staticmethod
+    def _led_down(ln, a, b):
+        """Does a measured ground line of ln start at a (lon, lat) and go on past b?"""
+        k = np.array([111320.0 * max(0.05, dmath.cos(math.radians(a[1]))), 111320.0])
+        for i in np.flatnonzero(np.asarray(ln.level) == 0).tolist():
+            v = np.asarray(ln.lonlat[ln.off[i]:ln.off[i + 1]], np.float64)
+            if len(v) < 2 or dnp.hypot(*((v[0] - np.asarray(a, np.float64)) * k)) > LED_DOWN_M:
+                continue
+            j = int(np.argmin(dnp.hypot(*((v - np.asarray(b, np.float64)) * k).T)))
+            if (dnp.hypot(*((v[j] - np.asarray(b, np.float64)) * k)) <= LED_DOWN_M
+                    and dnp.hypot(*((v[-1] - v[j]) * k)) > LED_DOWN_M):
+                return True
+        return False
 
     # ---- heights for a map road ----
     def _dem_raw(self, la, lo):
@@ -2453,7 +2515,7 @@ class RoadZ:
         qdir = np.ascontiguousarray(d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None])
         for src in srcs:
             segs, segz, oks, lvs, cells = [], [], [], [], []
-            if src in DEFERRED and self._lidar_skipped(keys, src):
+            if src in DEFERRED and self._lidar_skipped(keys, src, la, lo):
                 return None                 # (this run goes without a cell's lidar: the inference, every process)
             missing = False
             for k in keys:
