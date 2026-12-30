@@ -3651,6 +3651,12 @@ local function wayAhead(veh, pos, t, what)
   end
   return out
 end
+-- Is queue entry e the drawn road of a tunnel (tile t has a tube to make or made)? Its solid floor is an invisible mesh of
+-- its own (deckCol1 ..): with that and the tube in and the drawn one still far down the queue the car drove through a lit
+-- tunnel on what looked like the sea bed (I-64, Hampton Roads, bug 120). So it is ranked with the tube.
+function M.tunnelFloor(e, t)
+  return e.what == 'deck' and e.renderOnly == true and t ~= nil and t.colWant ~= nil and t.colWant.tunnel == true
+end
 local deckFootprint = require('beamngEarth/deckfootprint')
 playerIn = function(boxes, what, t, footprints)
   -- (a drop hold: the car does not move until its ground and colliders are in, then it is set on top of them)
@@ -3827,7 +3833,7 @@ do
     end
     if deckPiece then
       k = k - M.DRIVE_FIRST_M
-    elseif not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel') then
+    elseif (not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel')) or M.tunnelFloor(e, t) then
       k = math.max(0, k - M.DRIVE_FIRST_M)
     end
     return k, rk, behind
@@ -4040,8 +4046,8 @@ end
 M._surfaceKeys = surfaceKeys
 
 -- Give a deck, tunnel or sidewalk the player is about to reach an import slot during loading; else (URGENT_SURFACES)
--- the drawn road or sidewalks of the tile under the car or just ahead (the roads before the sidewalks, the nearer tile
--- first) - not in the governor's quiet frames round a heavy op (quiet: a heavy frame must stay a lone spike, and
+-- the drawn road or sidewalks of the tile under the car or just ahead (a tunnel's drawn floor before the roads, the roads
+-- before the sidewalks, the nearer tile first) - not in the governor's quiet frames round a heavy op (quiet: a heavy frame must stay a lone spike, and
 -- what is only drawn can wait the two frames). Also returns whether it is such a surface: those still ask the governor
 -- (tryUrgent: never into a frame already busy or a bucket deep in debt), the decks, tunnels and sidewalk colliders not.
 function M.urgentWalk(q, quiet)
@@ -4075,7 +4081,8 @@ function M.urgentWalk(q, quiet)
   local keys = nil
   for i, e in ipairs(q) do
     local col = lastSpeed >= M.FAST_MS and (e.what == 'bldcol' or e.what == 'walkcol')
-    if (e.what == 'road' or e.what == 'walk' or col) and e.stage == nil then
+    local floor = M.tunnelFloor(e, tiles[e.key])
+    if (e.what == 'road' or e.what == 'walk' or col or floor) and e.stage == nil then
       keys = keys or surfaceKeys(p, dir, lastSpeed)
       local t = keys[e.key] and tiles[e.key]
       if t and t.cx and not t.ghost and (not e.tile or e.tile == t) then
@@ -4083,7 +4090,7 @@ function M.urgentWalk(q, quiet)
         -- At highway speed finish the nearer tile (including its lean collision)
         -- before drawing the next one's road. Preserve queue order for equal costs.
         local bias = lastSpeed >= M.FAST_MS and (col and 2 or 1) or 1e4
-        local d = math.sqrt(dx * dx + dy * dy) + (e.what == 'road' and 0 or bias)
+        local d = math.sqrt(dx * dx + dy * dy) + (floor and -1 or e.what == 'road' and 0 or bias)
         if d < bd then best, bd = i, d end
       end
     end

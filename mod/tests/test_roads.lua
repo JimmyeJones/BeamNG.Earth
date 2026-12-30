@@ -1453,6 +1453,29 @@ do
   table.remove(q, 3)
   T.check(roads.urgentWalk(q) == 2, 'then its sidewalks')
   T.check(roads.urgentWalk({ { key = '9:5_0', what = 'road' } }) == nil, 'not a tile 1 km ahead')
+  -- a tunnel's drawn floor comes with its tube, not after everything within DRIVE_FIRST_M (its solid floor is invisible:
+  -- the car drove through a lit tunnel over what looked like the sea bed, bug 120); a bridge's drawn deck as before
+  local function part(n) return '{ shape = "/t/' .. n .. '.cdae", pos = { 0, 0, 0 } }' end
+  files['/t/tun.json'] = '{ chunks = { }, deck = ' .. part('fl') .. ', deckCol1 = ' .. part('flc') .. ', tunnel = ' .. part('tb') .. ' }'
+  files['/t/bri.json'] = '{ chunks = { }, deck = ' .. part('br') .. ', deckCol1 = ' .. part('brc') .. ' }'
+  roads.onTile({ anchorId = 9, key = '1_0', path = '/t/tun.json', n = 0 }, 9)
+  roads.onTile({ anchorId = 9, key = '0_1', path = '/t/bri.json', n = 0 }, 9)
+  local floor, bridge = { key = '9:1_0', what = 'deck', renderOnly = true }, { key = '9:0_1', what = 'deck', renderOnly = true }
+  local tube, near = { key = '9:1_0', what = 'tunnel' }, { key = '9:0_0', what = 'bldcol' }
+  local function first(list) return list[roads.nextWalk(list)] end
+  T.check(first({ { key = '9:1_0', what = 'bldcol' }, floor }) == floor, "a tunnel's drawn floor before its tile's buildings")
+  T.check(first({ floor, tube }) == floor and first({ tube, floor }) == tube, 'level with its tube')
+  T.check(first({ near, bridge }) == near, "a bridge's drawn deck by its distance, as before")
+  car.pos = vec3(250, 128, 0.5)
+  roads.update(g, 9)
+  local fi, surf = roads.urgentWalk({ { key = '9:1_0', what = 'road' }, floor })
+  T.check(fi == 2 and surf == true, "urgent: a tunnel's drawn floor before its road paint, asked of the governor")
+  T.check(roads.urgentWalk({ floor }, true) == nil, 'not in quiet frames')
+  car.pos = vec3(128, 250, 0.5)
+  roads.update(g, 9)
+  T.check(roads.urgentWalk({ bridge }) == nil, "a bridge's drawn deck has no urgent slot")
+  car.pos = vec3(128, 128, 0.5)
+  roads.update(g, 9)
   car.pos = vec3(1200, 128, 0.5)            -- (tile 5_0 starts 80 m ahead: within URGENT_SURFACE_S at 20 m/s)
   roads.update(g, 9)
   T.check(roads.urgentWalk({ { key = '9:5_0', what = 'road' } }) == 1, 'the tile the car reaches within URGENT_SURFACE_S')
