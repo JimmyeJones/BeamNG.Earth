@@ -252,7 +252,24 @@ end
 -- nothing to guard
 do
   local w = world({ deckGround = 9 })
-  T.check(look(guard({ SPAN }), w, 120, 0, 10.5, 30, 0) == nil, 'the ground under the deck at its level: driven on')
+  -- (bug 377: "at its level" only where the planned deck says so; the ends' line alone put a car under a deck to come)
+  local function planned(z)
+    local g = G.new()
+    G.onSpans(g, { anchorId = 1, spans = { SPAN }, abut = { 3 }, decks = z and { { 10, 6, z, 6, 10, 6 } } or nil }, 1)
+    return g
+  end
+  w.groundAt = function() return 9.8 end
+  T.check(look(planned(9.8), w, 120, 0, 10.3, 30, 0) == nil, 'the planned deck on the ground: driven on')
+  local d = look(planned(12), w, 120, 0, 10.3, 30, 0)
+  T.check(d and d.x > 300 and d.x < 325 and d.level > 10, 'the planned deck rises over the ground: a gap there: ' .. tostring(d and d.x))
+  d = look(planned(nil), w, 120, 0, 10.3, 30, 0)
+  T.check(d and d.d <= 185, 'the deck not known, on a 60 m bridge: waited for')
+  w.ready = true
+  T.check(look(planned(nil), w, 120, 0, 10.3, 30, 0) == nil, 'its tile there: driven on')
+  w.ready = false
+  local g = G.new()
+  G.onSpans(g, { anchorId = 1, spans = { { 300, 0, 320, 0 } }, abut = { 3 } }, 1)
+  T.check(look(g, w, 120, 0, 10.3, 30, 0) == nil, 'a 20 m culvert at the ground: driven on')
   w = world()
   -- (a bridge across the path at x = 250, the road the car is on passing under it in a cut 8 m down)
   local wc = world()

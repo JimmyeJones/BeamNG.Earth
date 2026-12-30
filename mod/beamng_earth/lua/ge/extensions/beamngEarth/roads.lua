@@ -3619,6 +3619,38 @@ local function overWalk(p, outline)
 end
 
 M.DECK_PIECE_MARGIN_M = 0.5
+-- A deck piece that would come up as a wall right in front of our moving car waits too (bug 377): one its way reaches
+-- within WALL_S, its lowest surface WALL_RISE_M or more over the car and steeper to reach than any road (WALL_GRADE;
+-- a bridge's own approach is not). At rest nothing is in the way.
+M.WALL_S = 2.5
+M.WALL_RISE_M = 0.6
+M.WALL_GRADE = 0.15
+M.WALL_STEP_M = 3
+M.WALL_R = 1.5
+-- Pure: ps = the car's way in the box's frame ({ x, y, z } every WALL_STEP_M, the car first); surf: b's lowest surface.
+function M._wallAhead(ps, b, surf)
+  local rise = surf - ps[1].z
+  if rise < M.WALL_RISE_M or rise > M.DECK_BOX_BELOW_M + M.PLAYER_DZ then return false end   -- (level, or passed under)
+  local r = M.WALL_R
+  for i = 2, #ps do
+    local d = (i - 1) * M.WALL_STEP_M
+    if d * M.WALL_GRADE > rise then return false end
+    local p = ps[i]
+    if p.x >= b[1] - r and p.x <= b[4] + r and p.y >= b[2] - r and p.y <= b[5] + r then return true end
+  end
+  return false
+end
+local function wayAhead(veh, pos, t, what)
+  local v = veh.getVelocity and veh:getVelocity()
+  local s = v and math.sqrt(v.x * v.x + v.y * v.y) or 0
+  if s < 1 then return nil end
+  local out = {}
+  for i = 0, math.ceil(s * M.WALL_S / M.WALL_STEP_M) do
+    local d = i * M.WALL_STEP_M / s
+    out[i + 1] = colliderPosition({ x = pos.x + v.x * d, y = pos.y + v.y * d, z = pos.z }, t, what)
+  end
+  return out
+end
 local deckFootprint = require('beamngEarth/deckfootprint')
 playerIn = function(boxes, what, t, footprints)
   -- (a drop hold: the car does not move until its ground and colliders are in, then it is set on top of them)
@@ -3629,6 +3661,7 @@ playerIn = function(boxes, what, t, footprints)
   local p = colliderPosition(pos, t, what)
   local walk = what == 'walk' or what == 'walkcol'
   local r, dz = walk and M.WALK_PLAYER_R or M.PLAYER_R, M.PLAYER_DZ
+  local way = (what == 'deck' or M.DECK_PIECE_SET[what]) and wayAhead(veh, pos, t, what) or nil
   if what == 'barrier' then r = 1.0 end -- only a car intersecting the narrow median holds its collision
   for _, b in ipairs(boxes) do
     local inBox = p.x >= b[1] - r and p.x <= b[4] + r and p.y >= b[2] - r and p.y <= b[5] + r
@@ -3640,6 +3673,7 @@ playerIn = function(boxes, what, t, footprints)
       -- Driving onto a late deck should make it immediately. Only hold below
       -- the surface, in the slab or within a car's height underneath it.
       local surf = b[3] + M.DECK_BOX_BELOW_M
+      if way and M._wallAhead(way, b, surf) then return true end
       if p.z < surf - M.DECK_ON_M and p.z > surf - M.DECK_BOX_BELOW_M - dz then
         if M.DECK_PIECE_SET[what] and type(b[7]) == 'table' and #b[7] >= 2 then
           if deckFootprint.overlaps(veh, p, t, what, colliderPosition, b, footprints, M.DECK_PIECE_MARGIN_M, r) then

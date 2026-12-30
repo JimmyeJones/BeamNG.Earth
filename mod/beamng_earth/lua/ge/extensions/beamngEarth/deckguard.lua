@@ -111,6 +111,13 @@ M.JOINT_OUT_M = 12          -- m before and after the missing stretch looked at 
 M.JOINT_MIN_MS = 5          -- m/s: never slowed below this for a joint (it is driven over, not waited at)
 M.JOINT_TEST_MS = 45        -- m/s: the joint judged at this speed at least (not the car's: slowed, it would be let go)
 
+-- A missing tile's deck over ground the ends' line says is level with it (bug 377, Atlanta 2026-12-28: the car drove on
+-- the bare ground where the bridge belongs, the deck came solid in front of it, +63000). The line is no deck: where the
+-- planned height is known (sp.dz) it stands DECK_OVER_M over the ground or is none; where it is not (the server sends it
+-- only once the tile is drawn) a bridge of UNKNOWN_LEN_M or more is waited for.
+M.DECK_OVER_M = 0.5
+M.UNKNOWN_LEN_M = 30        -- m (a shorter one: a culvert, the road goes on over it: the joint's slowing only)
+
 local sqrt, min, max, abs, floor = math.sqrt, math.min, math.max, math.abs, math.floor
 local cos, sin, atan2, pi = math.cos, math.sin, math.atan2 or math.atan, math.pi
 
@@ -461,6 +468,11 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt)
         local lz = levelAt(sp, u, groundAt)
         local gz = lz and groundAt(qx, qy)
         local gap = not (lz and gz) or gz < lz - M.DROP_M
+        if missing then
+          local pz = deckLevelAt(sp, u)
+          if pz then gap = gap or pz - gz > M.DECK_OVER_M; lz = pz
+          else gap = gap or sp.len >= M.UNKNOWN_LEN_M end
+        end
         if gap then
           found = { u = u, x = qx, y = qy, key = key, level = lz }
           return true
