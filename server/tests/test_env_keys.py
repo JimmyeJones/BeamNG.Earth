@@ -68,6 +68,8 @@ NO_OUTPUT = {
     "BNGE_LIDAR_CLAIMS": "which process reads the lidar (scheduling)",
     "BNGE_LIDAR_PREFETCH": "lidar read ahead (scheduling)",
     "BNGE_ONE_HEIGHT": "a cell planned without its lidar kept so for the run (which kept items a run reads: oneheight.py)",
+    "BNGE_LATE_HEIGHTS": "a cell decided without its lidar takes its heights late (made on the lidar rule either way: "
+                         "short, never kept: oneheight.Late)",
     "BNGE_LIDAR_PREFETCH_CELLS": "lidar read ahead (scheduling)",
     "BNGE_LIDAR_PREFETCH_WAIT": "lidar read ahead (scheduling)",
     "BNGE_LIDAR_THREADS": "lidar reader threads",
@@ -393,6 +395,7 @@ ENV_INVENTORY = {
     "BNGE_L0_REFRESH": (KEYED, "earthd: provisional blocks refreshed; keyed as in 1.11.0"),
     "BNGE_L0_ROADS": (KEYED, "l0roads: the provisional block's roads"),
     "BNGE_ONE_HEIGHT": (KEYED, _KEPT + ": which of them a run reads"),
+    "BNGE_LATE_HEIGHTS": (KEYED, "oneheight.Late: the measured heights of a cell on the lidar rule (short: not kept)"),
     "BNGE_LATE": (KEYED, _KEPT + ": the late pool there or not (what gets kept)"),
     "BNGE_LEAFTYPE": (KEYED, "winterpacks: the leaf-type pack version (output)"),
     "BNGE_LIDARZ": (KEYED, _KEPT + ": CDN lidar answers or local point clouds"),

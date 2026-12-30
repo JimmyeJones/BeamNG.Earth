@@ -64,9 +64,11 @@ class Order(unittest.TestCase):
         self.st["where"] = lambda k: float(k.x)
         self.ruled = set()
         self.rz._committed = lambda src, k: None if k.x in self.ruled else ...
-        p = mock.patch.object(oneheight, "_run", lambda: "1_1")
-        p.start()
-        self.addCleanup(p.stop)
+        # (their plans given out: before that a decided cell's heights are still taken, tests/test_late_heights.py)
+        for p in (mock.patch.object(oneheight, "_run", lambda: "1_1"),
+                  mock.patch.object(oneheight, "rough", lambda cache, k: k.x in self.ruled)):
+            p.start()
+            self.addCleanup(p.stop)
 
     def order(self, xs):
         for x in xs:

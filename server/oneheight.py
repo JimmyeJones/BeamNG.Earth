@@ -8,18 +8,34 @@ plans short at 08:08:53, their lidar in at 08:09:06, the block made at 08:09:46,
 The first of the run's processes to plan a cell, or to read its kept plans, says which it is (a file in the run's plan
 folder, made once: xproc.decide), and all of them go by it: "rough" cells read no plans, facts, tiles or skins the late
 work has made whole meanwhile, and are not built again in the late pool. Those are kept as before, for the next run.
-The late pool's processes have a run of their own and are never held. BNGE_ONE_HEIGHT=off: each as it comes."""
+The late pool's processes have a run of their own and are never held. BNGE_ONE_HEIGHT=off: each as it comes.
+
+A cell is mostly decided without its lidar because the plan of a NEIGHBOUR read its roads, minutes before the car comes
+and seconds before the lidar does (Atlanta, bug 373: its roads then lay 4-7 m off for the whole run). What must stay is
+the answer each deck got, not the cell's: one deck asked twice, in two processes, has one height. So the cell's level
+ranges stay on the rule (every reader has them), and its measured HEIGHTS are decided a place at a time (Late): asked
+before the lidar is there, a line has none, and its places are written down (held); the first ask that finds the lidar
+closes the list, for good and for every process. From then on a line that comes near a held place has none, as was said,
+and every other line is measured. BNGE_LATE_HEIGHTS=off: a cell decided without its lidar has no measured height."""
+import json
 import logging
+import math
 import os
 import sys
 import threading
 import time
 
+import numpy as np
+
+import dmath
+import dnp
 import xproc
 
 log = logging.getLogger("earthd.oneheight")
 
 ON = os.environ.get("BNGE_ONE_HEIGHT", "on") != "off"
+LATE_ON = os.environ.get("BNGE_LATE_HEIGHTS", "on") != "off"
+HELD_M = 15.0       # m: a held line's places are squares this wide; a line in one, or in one beside it, is held too
 RING = 2            # cells round one whose lidar its plans read (their facts read their neighbours')
 SRC = ("lidar", "hk")
 
@@ -127,3 +143,137 @@ def tile_rough(cache_dir, gx, gy):
     import mapcells
     n = geotiles.Z - mapcells.ZOOM
     return rough(cache_dir, (mapcells.ZOOM, int(gx) >> n, int(gy) >> n))
+
+
+# ---- the measured heights of a cell decided without its lidar, a place at a time (Late) ----
+def places(key, lat, lon):
+    """{(i, j, d)}: the squares of HELD_M the line lat, lon (degrees) goes through, counted from cell key's corner, and
+    which way it goes there (d: eighths of a half turn, either way along it the same). Pure: the same in every
+    process."""
+    import mapcells
+    lon0, lat0, _lon1, lat1 = mapcells.CellKey(*_cell(key)).bounds()
+    m = 111320.0 / HELD_M
+    y = (np.asarray(lat, np.float64).reshape(-1) - lat0) * m
+    x = (np.asarray(lon, np.float64).reshape(-1) - lon0) * m * max(0.05, dmath.cos(math.radians((lat0 + lat1) / 2)))
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    ok = np.r_[True, (np.diff(x) != 0) | (np.diff(y) != 0)] if len(x) else ok[:0]
+    x, y = x[ok], y[ok]
+    if len(x) < 2:
+        return {(int(i), int(j), d) for i, j in zip(np.floor(x), np.floor(y)) for d in range(8)}
+    # (a bridge is often two points: every half square between them)
+    dx, dy = np.diff(x), np.diff(y)
+    way = np.floor(dnp.arctan2(dy, dx) / math.pi * 8.0 + 0.5).astype(np.int64) % 8
+    n = np.maximum(1, np.ceil(2.0 * np.maximum(np.abs(dx), np.abs(dy)))).astype(np.int64)
+    k = np.repeat(np.arange(len(n)), n)
+    t = (np.arange(len(k)) - np.repeat(np.cumsum(n) - n, n)) / n[k]
+    out = set()
+    for f in (t, t + 1.0 / n[k]):       # (each step's both ends)
+        out.update(zip(np.floor(x[k] + f * dx[k]).astype(np.int64).tolist(),
+                       np.floor(y[k] + f * dy[k]).astype(np.int64).tolist(), way[k].tolist()))
+    return out
+
+
+def _near(got, held):
+    """Does a place of got lie in one of held, or in a square beside one, along it (a road crossing it over or under
+    is another: an eighth of a half turn off at most)?"""
+    return any((i + a, j + b, (d + e) % 8) in held for i, j, d in got
+               for a in (-1, 0, 1) for b in (-1, 0, 1) for e in (-1, 0, 1))
+
+
+def _ends(key, lat, lon):
+    """The squares of a line's two ends, any way."""
+    lat, lon = np.asarray(lat, np.float64).reshape(-1), np.asarray(lon, np.float64).reshape(-1)
+    return set().union(*(places(key, lat[e:e + 1] if e == 0 else lat[-1:], lon[e:e + 1] if e == 0 else lon[-1:])
+                         for e in (0, -1))) if len(lat) else set()
+
+
+class Late:
+    """The held places of the cells decided without their lidar, in folder root (the run's), for its processes."""
+
+    def __init__(self, root):
+        self.root = root
+        self.closed = {}        # cell -> (its held places, the ground stretches' ends), closed (never changes again)
+        self.mine = {}          # cell -> places this process wrote down or read in the open list
+        self.lock = threading.Lock()
+
+    def _path(self, key):
+        return os.path.join(self.root, "late_%d_%d_%d.json" % key)
+
+    def _closed(self, key):
+        got = self.closed.get(key)
+        if got is None:
+            ok, d = xproc.decided(self._path(key))
+            if ok:
+                got = self.closed[key] = tuple(frozenset((int(i), int(j), int(w)) for i, j, w in d.get(n, ()))
+                                               for n in ("held", "ends"))
+        return got
+
+    def _open_list(self, key):
+        """The places written down so far (under the guard)."""
+        out = set()
+        try:
+            with open(self._path(key) + ".open", encoding="utf-8") as fh:
+                for row in fh:
+                    try:
+                        out.update((int(i), int(j), int(w)) for i, j, w in json.loads(row))
+                    except (ValueError, TypeError):
+                        continue        # (its writer died in the middle, so it said nothing of it)
+        except FileNotFoundError:
+            pass
+        return out
+
+    def held(self, key, lat, lon, ready):
+        """Has the line lat, lon no measured height for want of cell key's lidar, this whole run? ready() -> None (the
+        lidar is not there), or the elevated stretches [(lat, lon)] the run's level ranges left on the ground: a line
+        that ends at an end of one has no height either. None: it could not be told (nothing written down)."""
+        key = _cell(key)
+        want = places(key, lat, lon)
+        shut = self._closed(key)
+        if shut is None:
+            also = ready()
+            with self.lock:
+                if also is None and want <= self.mine.get(key, set()):
+                    if self._closed(key) is None:
+                        return True         # (written down before, the list still open)
+                try:
+                    for _try in range(3):
+                        shut = self._ask(key, want, also)
+                        if shut is not ...:
+                            break
+                except OSError as e:
+                    log.debug("late heights of cell %s: %s", key, e)
+                    return None
+                if shut is None:
+                    return True
+                if shut is ...:
+                    return None
+        return _near(want, shut[0]) or bool(shut[1]) and _near(_ends(key, lat, lon), shut[1])
+
+    def _ask(self, key, want, also):
+        """One step for all the run's processes: the closed list; closed now (also given); or None, want written down
+        in the open one. ...: the guard was not had."""
+        p = self._path(key)
+        os.makedirs(self.root, exist_ok=True)
+        with xproc._guard(p) as g:
+            if not g.ok:
+                return ...
+            shut = self._closed(key)
+            if shut is not None:
+                return shut
+            if os.path.exists(p):           # (closed, not to be read now)
+                return ...
+            if also is None:
+                with open(p + ".open", "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(sorted(want)) + "\n")
+                self.mine.setdefault(key, set()).update(want)
+                return None
+            held = self._open_list(key)
+            ends = set().union(*(_ends(key, la, lo) for la, lo in also))
+            xproc.decide(p, {"held": sorted(held), "ends": sorted(ends)})
+            shut = self._closed(key)
+            if shut is None:                # (not kept: the others would not know)
+                return ...
+        note("lidar: there after all, its heights taken but at the %d places given out before and at %d stretches on the "
+             "ground" % (len(held), len(also)), key)
+        return shut
