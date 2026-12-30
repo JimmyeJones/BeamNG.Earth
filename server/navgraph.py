@@ -1658,6 +1658,7 @@ class Tracker:
         self.aid = None
         self.centre = None
         self.building = False
+        self.quick_out = 0      # the serial of the build whose quick graph was sent, or waits (0: none)
         self.serial = 0
         self.stale = 0          # builds up to this serial are of an old setting (refresh): not sent, not kept
         self.pool = None        # one thread of its own (vegetation.Tracker: not behind other trackers' builds)
@@ -1762,6 +1763,7 @@ class Tracker:
         """The quick graph of the build serial, which is still being made."""
         if res is None or not self.building or serial != self.serial or serial <= self.stale:
             return
+        self.quick_out = serial
         if ahead and aid == self.aid:
             self.ahead = {"aid": aid, "centre": centre, "res": res, "serial": serial - 1, "sending": False, "quick": True}
         else:
@@ -1778,8 +1780,9 @@ class Tracker:
         except Exception as e:      # map data not at hand: the next pose asks again
             import logging
             logging.getLogger("earthd.navgraph").debug("navgraph %s: %s: %s", centre, type(e).__name__, e)
-            return
+            res = None
         if res is None:
+            self._whole_failed(aid, centre, serial)
             return
         if serial <= self.stale:    # (the old setting's: the next pose builds again)
             self.aid = aid
@@ -1788,6 +1791,16 @@ class Tracker:
             self.ahead = {"aid": aid, "centre": centre, "res": res, "serial": serial, "sending": False}
             return
         self._send(conn, aid, centre, serial, res)
+
+    def _whole_failed(self, aid, centre, serial):
+        """The build serial came to nothing. Its quick graph is no graph to stay with (its unsolved bridges lie on the
+        ground): one that waits is dropped, one that was sent stays until the next pose has another made."""
+        if self.quick_out != serial:
+            return
+        if self.ahead is not None and self.ahead.get("quick") and self.ahead["serial"] == serial - 1:
+            self.ahead, self.way_at = None, -1e9
+        elif aid == self.aid and centre == self.centre:
+            self.centre = None
 
     def _send(self, conn, aid, centre, serial, res):
         self.aid, self.centre, self.way_at, self.sent_at = aid, centre, -1e9, time.monotonic()

@@ -1897,8 +1897,11 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
     try:
         # (its own deck heights, on that ground: the road tiles' profiles plan every cell they touch, and the graph's
         # 2.2 km window planned ~50 cells, minutes of a road process on a Windows PC, 2026-10-25)
-        bridges = _nav_bridges(aid, frame, elev)
-        bridges.solved_only = quick
+        # (a quick one's ground is graded under the planned cells alone: this process's stores, which every later graph
+        # and road tile solves on, are never made with it; it solves nothing itself)
+        bridges = _nav_bridges(aid, frame, None if quick else elev)
+        if quick:
+            bridges.solved_only, bridges.elev = True, elev
         for fid, _spec, xy, z, _lon in bridges.parts(feats, (x - w, y - w, x + w, y + w)):
             decks.setdefault(fid, []).append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
                                              bridges.depth_of(fid)))
@@ -1915,7 +1918,10 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
     tun, open_tun = {}, {}
     try:
         import navdecks
-        tun, open_tun = navgraphmod.tunnel_floors(navdecks.Tunnels(tunnel_profiles(aid, frame, elev, g), solved_only=quick), feats,
+        tubes = tunnel_profiles(aid, frame, None if quick else elev, g)
+        if quick:
+            tubes.elev = elev
+        tun, open_tun = navgraphmod.tunnel_floors(navdecks.Tunnels(tubes, solved_only=quick), feats,
                                                   (x - w, y - w, x + w, y + w))
     except Exception as e:          # no tunnels: their stretches stay the minimap's only
         log.debug("navgraph tunnels: %s: %s", type(e).__name__, e)

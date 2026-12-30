@@ -218,6 +218,32 @@ class DriveTest(unittest.TestCase):
                 self.assertEqual((whole[0]["cx"], whole[0]["cy"]), (q["cx"], q["cy"]))
         self.assertTrue(any(s % 2 for s in serials) and any(s % 2 == 0 for s in serials[1:]))
 
+    def test_a_quick_one_whose_whole_one_fails_is_not_the_last(self):
+        """Review of 354, 2026-12-30: the quick graph had moved the centre, so nothing was asked for again."""
+        for fail in ("raises", "none"):
+            for ahead in (False, True):
+                sent = []
+                conn, t = types.SimpleNamespace(send=sent.append), navgraph.Tracker()
+                t.aid, t.centre = 1, (0.0, 0.0)
+                t.building, t.serial = True, 4
+                t._quick(conn, 1, (900.0, 0.0), 4, ("p", 1, 1), ahead)
+                self.assertEqual(len(sent), 0 if ahead else 1)
+                f = concurrent.futures.Future()
+                if fail == "raises":
+                    f.set_exception(OSError("no map"))
+                else:
+                    f.set_result(None)
+                t._built(conn, 1, (900.0, 0.0), 4, f, ahead)
+                self.assertFalse(t.building)
+                self.assertIsNone(t.ahead)
+                self.assertEqual(t.centre, (0.0, 0.0) if ahead else None)      # (None: the next pose asks)
+        t = navgraph.Tracker()      # (one with no quick one: as before)
+        t.aid, t.centre, t.building, t.serial = 1, (0.0, 0.0), True, 4
+        f = concurrent.futures.Future()
+        f.set_result(None)
+        t._built(None, 1, (0.0, 0.0), 4, f)
+        self.assertEqual(t.centre, (0.0, 0.0))
+
     def test_a_late_quick_one_is_dropped(self):
         sent = []
         t = navgraph.Tracker()

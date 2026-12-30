@@ -1,5 +1,6 @@
 """blockworker._NavBand: the AI graph's terrain-bump road band plans no cells past NAV_GRADED_M (Codex review of PR
 #1407: with BNE_TERRAIN_BUMPS on, the band planned every cell of the graph's 2.2 km window)."""
+import inspect
 import os
 import sys
 import types
@@ -206,6 +207,31 @@ class NavFirstTest(unittest.TestCase):
         self.assertEqual(asked[2], ["tile"] * 3 + ["graph"])
         self.assertEqual(asked[3], ["graph"] + ["tile"] * 3)
         self.assertFalse(hurry(concurrent.futures.Future()))        # (not waiting: nothing moved)
+
+
+class QuickStoreTest(unittest.TestCase):
+    def test_a_quick_graph_gives_the_stores_no_ground(self):
+        """Review of 354, 2026-12-30: a road process whose first job was a quick graph kept its half graded ground for
+        the bridges and tunnels of every later graph and tile."""
+        import threading
+        import types
+        import roads
+        st = types.SimpleNamespace(lock=threading.RLock(), md=None)
+        whole = lambda la, lo: la * 0 + 7.0        # noqa: E731
+        with mock.patch.object(blockworker, "_st", lambda: st), \
+                mock.patch.object(blockworker, "_joint_built", lambda: False):
+            for name, cls in (("nav_bridges", roads.BridgeProfiles), ("bridges", roads.BridgeProfiles),
+                              ("tunnels", roads.TunnelProfiles)):
+                cs = blockworker._chain_store(name, cls, None)
+                self.assertIsNone(cs.elev)
+                region = types.SimpleNamespace(elev=None)
+                cs.stores["r"] = region
+                self.assertIs(blockworker._chain_store(name, cls, whole), cs)
+                self.assertEqual(float(cs.elev(np.zeros(1), np.zeros(1))[0]), 7.0)
+                self.assertEqual(float(region.elev(np.zeros(1), np.zeros(1))[0]), 7.0)
+        src = inspect.getsource(blockworker._navgraph)
+        self.assertIn("_nav_bridges(aid, frame, None if quick else elev)", src)
+        self.assertIn("tunnel_profiles(aid, frame, None if quick else elev, g)", src)
 
 
 if __name__ == "__main__":
