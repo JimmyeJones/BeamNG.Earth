@@ -2345,6 +2345,13 @@ class MapData:
         kept, and tried again every minute for the whole session (Roanoke, 2026-12-23: 4-11 cells)."""
         return self._cell_collect(self._cell_submit(key, layers, kind), for_lidar=True)
 
+    def layer_at_hand(self, key, layer):
+        """One cell's decoded layer when it is in memory now, however old, else None: for a caller that would rather go
+        without than have it decoded (a stand-in photo's roads: surface.paint_standin)."""
+        with self._mem_lock:
+            got = self._mem.get((str(_key(key)), layer))
+        return None if got is None else got[0]
+
     def layer_unkept(self, key, layer, kind="background"):
         """One cell's decoded layer (as cell(key, (layer,)).layers[layer]) for a caller that reads many cells once:
         from memory when it is there, else decoded for this call alone and not kept in the MEM_MB cache. The modding

@@ -1029,6 +1029,51 @@ def unghost_square(rgb, frame, x0, y0, size, surface, widths=None):
     return photo_ghosts(rgb, frame, x0, y0, size, feats, surface.urban, widths)
 
 
+class _StandinRoads:
+    """A Surface's roads as a stand-in photo reads them: roads.standin_layer of each cell this process has in memory, so
+    that nothing asked of them waits for a neighbour cell, a download or the lidar, and no cell is decoded for a photo
+    seen for some seconds (Atlanta, five blocks: 0.6-9.5 s of decoding each, 0.02-0.2 s with the cells in memory; on a
+    first drive, 2026-12-28, 281 s of the 398 s of 29 stand-ins). No lots, pads, measured widths or pavement (each would)."""
+
+    def __init__(self, surface):
+        self.surface, self.urban = surface, getattr(surface, "urban", None)
+        self.got = self.cells = 0
+
+    def roads(self, lat, lon):
+        feats, self.cells = self.surface.roads_at_hand(lat, lon)
+        self.got = len(feats)
+        return [roadsmod.standin_layer(f) for f in feats], self.got == self.cells
+
+
+def paint_standin(rgb, frame, x0, y0, size, surface, snow=None, height_at=None):
+    """A stand-in photo (rgb over [x0, x0 + size]² of frame at the photo's size, its snow already on it) with the
+    carriageways of surface's cells in memory painted in, simple as paint_square's, or rgb itself (none there, an error:
+    logged). The far textures finer than PHOTO_ROADS_MAX_TEXEL carry their roads, coarser ones and the imagery's 10 m
+    satellite texels carry none: the road had the colour of the grass beside it until its full photo came (#311). snow:
+    the block's snow spec (snowcover), height_at its ground's heights: the painted road takes the full photo's plowed
+    look, the ground beside it stays as it was."""
+    if surface is None or not roadsmod.ROADS_IN_GROUND:
+        return rgb
+    try:
+        t0 = time.perf_counter()
+        surf = _StandinRoads(surface)
+        out = paint_square(rgb, frame, x0, y0, size, surf, simple=True)
+        # (its use on a drive is told by this line: how often the cells are there, what it costs)
+        log.info("stand-in photo: roads of %d of %d cells in memory painted, %.2f s", surf.got, surf.cells,
+                 time.perf_counter() - t0)
+        if snow is None or out is rgb:
+            return out
+        import snowcover
+        code = snowcover.road_classes(frame, x0, y0, size, rgb.shape[0], surf)
+        if code is None:
+            return rgb
+        white = np.asarray(snowcover.standin(snow, out, frame, x0, y0, size, height_at, road=code), np.uint8)
+        return np.where((np.asarray(code) > 0)[..., None], white, rgb)
+    except Exception as e:      # (the stand-in without its roads, as before)
+        log.info("stand-in photo: roads: %s: %s", type(e).__name__, e)
+        return rgb
+
+
 class PadsShort(Exception):
     """Surface.fuel_pads(strict=True): extra_pads (the runways) failed; rings: the pads collected before it (gas
     stations, bus yards), painted by the far-tile process with the render not kept (earthd.Server.tile_pads)."""
@@ -2190,6 +2235,13 @@ class Surface:
                 log.debug("surface: roads of %s: %s: %s", key, type(e).__name__, e)
                 complete = False
         return out, complete
+
+    def roads_at_hand(self, lat, lon):
+        """([the "roads" Features of the cells around the points that this process has in memory], how many cells there
+        are). Nothing is read, decoded or fetched for it."""
+        keys = mapcells.cells_for_points(np.asarray(lat, np.float64), np.asarray(lon, np.float64))
+        got = [self.md.layer_at_hand(k, "roads") for k in keys]
+        return [f for f in got if f is not None], len(keys)
 
     def road_routes(self, lat, lon):
         """{segment id: routes_txt} of the road_routes layers (Overture's route numbers, overture "road_routes":

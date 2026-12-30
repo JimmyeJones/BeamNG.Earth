@@ -5924,7 +5924,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
     rest of the world's threads on a Steam Deck (one interpreter lock), and the next block waited for it. fuel_pads:
     the gas station pads around it (_take_pads). px: the imagery's render size, out_px: the photo's (enlarged before
     the roads are painted in: earthd.BASE_PX). quick: earthd.Server.write_quick_base's stand-in (imagery alone
-    at px, then enlarged). With the generated ground on, the packed copy fades its forest
+    at px, then enlarged, the carriageways painted in). With the generated ground on, the packed copy fades its forest
     floor out through the mips (earthd.Server.write_base); canopy: its canopy version (or None) returned too, a
     fourth element. pack=False: no packed copy here (the server's process encodes it on its GPU, the one device:
     earthd Server._base_pack); the canopy version is returned then too."""
@@ -5967,13 +5967,15 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
     rgb = np.asarray(rgb, np.uint8)
     if quick:
         import surface as surfacemod
-        # The stand-in is a single imagery pass. Road painting follows on the full base. Winter's snow on it, at its
-        # own size (earthd.Server.write_quick_base: #193)
+        # The stand-in is a single imagery pass. Winter's snow on it, at its own size, then the carriageways at the
+        # photo's (earthd.Server.write_quick_base: #193, #311)
         if tex.get("snow") is not None:
             import snowcover
             rgb = np.asarray(snowcover.standin(tex["snow"], rgb, frame, x0, y0, size,
                                                lambda la, lo: _s.dem.sample(la, lo, rock_zoom)), np.uint8)
         rgb = np.array(surfacemod.enlarge(rgb, out_px or px), np.uint8)
+        rgb = surfacemod.paint_standin(rgb, frame, x0, y0, size, getattr(_s, "surface", None), tex.get("snow"),
+                                       lambda la, lo: _s.dem.sample(la, lo, rock_zoom))
         tmp = staging.tmp_for(path)
         with open(tmp, "wb") as f:
             f.write(terraincache.stored_photo(rgb))
