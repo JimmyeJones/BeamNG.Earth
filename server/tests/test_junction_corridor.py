@@ -83,6 +83,47 @@ class JunctionCorridorTest(unittest.TestCase):
         k = np.abs(np.diff(track.z, 2)) / 4.0
         self.assertGreater(float(k.max()), 0.05, "a track: the 12 % ramp straight off the level, as before")
 
+    def test_a_fast_road_keeps_some_of_its_slope_across_the_road_it_joins(self):
+        """A 5 % secondary road held dead level across a wide road went back to its slope at 12 %: a lip 0.46 m high that
+        threw the car at 60 mph (Tanyard Road, bug 64). It may tilt by JUNCTION_HOLD_TILT there; a slip road, which
+        lies long beside the road it leaves, and a street may not."""
+        y = np.arange(0.0, 160.0, 4.0)
+
+        def run(cls, link=False, tilt=grading.JUNCTION_HOLD_TILT, twice=False, reverse=False):
+            main = main_road()
+            side = grading.Plan(np.stack([0 * y + 50.0, y], 1), 10.02 - 0.05 * y, 4, road_half=3.5)
+            if reverse:
+                side = grading.Plan(side.xy[::-1].copy(), side.z[::-1].copy(), 4, road_half=3.5)
+            specs = [TRUNK, roads.Spec(7.0, "paved", False, cls, False, link=link)]
+            with mock.patch.object(grading, "JUNCTION_HOLD_TILT", tilt):
+                for _ in range(1 + twice):
+                    grading.snap_junctions([main, side], specs)
+            np.testing.assert_allclose(main.z, 10.0)
+            return side.z[::-1] if reverse else side.z
+
+        def bend(z):
+            return float(np.abs(np.diff(z, 2)).max())
+        level, z = run("secondary", tilt=0.0), run("secondary")
+        self.assertAlmostEqual(float(level[2]), 10.0, places=6)
+        self.assertGreater(bend(level), 0.25)
+        self.assertLess(bend(z), 0.6 * bend(level))
+        self.assertAlmostEqual(float(z[0]), 10.0, places=6, msg="the end meets the road")
+        self.assertAlmostEqual(float(z[2]), 10.0 - 8.0 * grading.JUNCTION_HOLD_TILT, places=6)
+        self.assertTrue((np.abs(z - (10.02 - 0.05 * y)) <= np.abs(level - (10.02 - 0.05 * y)) + 1e-9).all())
+        np.testing.assert_allclose(run("secondary", reverse=True), z, atol=1e-9)
+        np.testing.assert_allclose(run("secondary", twice=True), z, atol=1e-9, err_msg="a second call")
+        for cls, link in (("residential", False), ("secondary", True)):
+            np.testing.assert_array_equal(run(cls, link), run(cls, link, tilt=0.0))
+
+    def test_an_end_that_rides_no_rougher_level_stays_level(self):
+        """_tilt_holds: the tilt is for a smoother ride (kept level where it is no rougher so: Lynn Garden Drive)."""
+        y = np.arange(0.0, 160.0, 4.0)
+        main = main_road()
+        side = grading.Plan(np.stack([0 * y + 50.0, y], 1), 10.02 - 0.05 * y, 4, road_half=3.5)
+        with mock.patch.object(grading, "_ride", return_value=1.0):
+            grading.snap_junctions([main, side], [TRUNK, roads.Spec(7.0, "paved", False, "secondary", False)])
+        np.testing.assert_allclose(side.z[:3], 10.0)
+
     def test_a_second_call_changes_nothing(self):
         main, side = main_road(), side_road(self.Y)
         grading.snap_junctions([main, side], [TRUNK, TRACK])

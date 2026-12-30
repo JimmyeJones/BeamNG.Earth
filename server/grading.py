@@ -403,6 +403,13 @@ JUNCTION_HOLD_CATCH = 0.04  # ... at most this much steeper than the ramp (from 
 # (tests/drivability.py: Lynn Garden Drive's lift 0.53 -> 1.21 g, a Prague secondary's 0.46 -> 0.59 g, Kennedybruecke's
 # steps); a service road or a track kept up near a trunk's shoulder made a 0.16 m step (Kingsport, US 11W))
 JUNCTION_HOLD_R_CLASSES = frozenset({"living_street", "residential", "unclassified"})
+# ... a faster road (JUNCTION_HOLD_TILT_CLASSES) is not held dead level there: it keeps its own slope across the joined
+# road up to this (m a m from its end; BNE_JUNCTION_HOLD_TILT=0: level). Tanyard Road in Rocky Mount (36.999019,
+# -79.887426) climbs at 5 % to a road 15 m wide: held level for 9.6 m it stood 0.46 m over its own profile, went back to
+# it at 11.5 % and threw the car at 60 mph (bug 64, 2026-12-26)
+JUNCTION_HOLD_TILT = float(os.environ.get("BNE_JUNCTION_HOLD_TILT", "0.03"))
+JUNCTION_HOLD_TILT_M = 12.0     # ... growing over this far from the end (a wide road's half and its shoulder)
+JUNCTION_HOLD_TILT_CLASSES = frozenset({"motorway", "trunk", "primary", "secondary", "tertiary"})
 # A road's change at a junction eased back to its own profile no longer than it must be (junction_pads): the cosine adds
 # at most JUNCTION_EASE_GRADE to the road's own grade (over 40 m whatever the step, a track leaving up a 30 % bank ran
 # in a trench 1-2.4 m deep for 30 m, the user 2026-10-29 at -32.0951, 116.03866: "a closer and a bit more aggressive"
@@ -2881,6 +2888,8 @@ def snap_junctions(plans, specs):
     js.abut |= np.array([getattr(p, "through", (False, False)) for p in plans], np.uint8).reshape(-1, 2)
     js.hold_r = np.array([JUNCTION_HOLD_R_M if (sp.cls or "") in JUNCTION_HOLD_R_CLASSES else 0.0 for sp in specs],
                          np.float64)
+    # (no slip road: it leaves at a shallow angle, long beside the road it has to lie level with)
+    js.tilt = np.array([(sp.cls or "") in JUNCTION_HOLD_TILT_CLASSES and not is_slip_road(sp) for sp in specs], bool)
     changed = js.snap(rank)
     if CROSS_SNAP_ON and not COARSE_EASE_ON:     # (the crossings only: the ends are met already, within this)
         street = np.array([(sp.cls or "") in CROSS_SNAP_CLASSES for sp in specs], bool)
@@ -2965,13 +2974,46 @@ def _hold_junction_corridors(js, rank, changed):
     import fast
     if not changed.any():
         return False
+    before = js.z
     js.z, held = fast._ef.hold_junction_corridors(js.xy, js.z, js.off, rank, js.half, js.abut, js.boxes,
                                                   np.ascontiguousarray(changed, np.uint8), JUNCTION_REACH_M,
                                                   JUNCTION_HOLD_PAD_M, JUNCTION_HOLD_GRADE, js.hold_r,
                                                   JUNCTION_HOLD_CATCH)
     held = np.asarray(held, bool)
+    if JUNCTION_HOLD_TILT > 0.0:
+        _tilt_holds(js, before, held)
     js.touched |= held
     return bool(held.any())
+
+
+def _tilt_holds(js, before, held):
+    """The faster roads' (js.tilt) held ends let back toward their profile before the hold (before: every plan's
+    heights): JUNCTION_HOLD_TILT times the distance from the road's end at most, growing over JUNCTION_HOLD_TILT_M. A
+    height only ever comes nearer the one it had; the end itself keeps the joined road's. An end is left level where
+    that rides no rougher (_ride). js.z changed in place."""
+    z = np.array(js.z, np.float64)
+    for j in np.flatnonzero(held & js.tilt):
+        a, b = js.off[j], js.off[j + 1]
+        d = z[a:b] - before[a:b]
+        if not d.any():
+            continue
+        xy = js.xy[a:b]
+        s = np.concatenate([[0.0], np.cumsum(dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1])))])
+        for arc, near in ((s, s <= 0.5 * s[-1]), (s[-1] - s, s > 0.5 * s[-1])):
+            room = np.where(near, JUNCTION_HOLD_TILT * np.minimum(arc, JUNCTION_HOLD_TILT_M), 0.0)
+            tilted = z[a:b] - np.clip(d, -room, room)
+            if _ride(s, tilted) < _ride(s, z[a:b]) - 1e-9:
+                z[a:b] = tilted
+    js.z = z
+
+
+def _ride(s, z):
+    """The sharpest bend of heights z over arc s (m): |z(s - 5) - 2 z(s) + z(s + 5)| at every metre
+    (tests/drivability.py's lift, without its speed)."""
+    x = np.arange(5.0, s[-1] - 5.0 + 1e-9, 1.0)
+    if not len(x):
+        return 0.0
+    return float(np.abs(dnp.interp(x - 5.0, s, z) - 2.0 * dnp.interp(x, s, z) + dnp.interp(x + 5.0, s, z)).max())
 
 
 # Junction pads (the user, 2026-10-29: "lower ranked roads impacting higher ranked ones ... side streets coming in from a
