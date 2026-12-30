@@ -783,7 +783,9 @@ NAV_FILES_KEPT = 8          # an anchor's newest graph files kept: the car's, th
 # A graph still being made after NAV_QUICK_S when the car is about to run out of its own gets a quick one made beside it
 # in another road process, from what is planned and solved already (blockworker.navgraph quick): a first visit's graph
 # waited for the plans of the cells round it, 60-80 s each, and the car stood 74 s and 49 s for it (Atlanta 2026-12-28,
-# bug 354). BNGE_NAV_QUICK=0: off, as before
+# bug 354). At once where the last graphs took longer than that, and also for a graph asked for when the car was already
+# about to run out: until 2026-12-30 that one, the most urgent, got none, and the car stood 96 s (Atlanta, drive atlE).
+# BNGE_NAV_QUICK=0: off, as before
 NAV_QUICK_ON = os.environ.get("BNGE_NAV_QUICK", "1") != "0"
 NAV_QUICK_S = 5.0
 LAG_STALL_S = 2.0                     # s: a stall this long is logged without -v (its stack, then its length)
@@ -3376,9 +3378,11 @@ class Server:
                               self.vfs_dir, n, self.left_hand(anchor), self.mph(anchor), rules, *quick)
             fut = job(submit, serial)
             quick = None                # (the quick one's future; False: had, or not to be had)
-            if early is None or not callable(first) or not NAV_QUICK_ON:
+            if early is None or not first or not NAV_QUICK_ON:      # (first: a function, or the car at its graph's end)
                 quick = False
             hurry = getattr(self.road_pool, "hurry", None) if callable(first) else None
+            took = sorted(self.__dict__.get("nav_took") or ())
+            quick_after = 0.0 if took and took[len(took) // 2] > NAV_QUICK_S else NAV_QUICK_S
             began = None                # (when it was seen running: to NAV_ASK_S)
             while hasattr(fut, "running") and not fut.done():
                 if began is None and fut.running():
@@ -3392,7 +3396,7 @@ class Server:
                 if not now and hurry is not None and not fut.running() and ask():
                     now = True
                     hurry(fut)
-                if quick is None and began is not None and time.monotonic() - began >= NAV_QUICK_S and ask():
+                if quick is None and began is not None and time.monotonic() - began >= quick_after and ask():
                     quick = job(getattr(self.road_pool, "submit_first", self.road_pool.submit), serial - 1, True)
                 if quick and quick.done():
                     try:

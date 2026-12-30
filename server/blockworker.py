@@ -1869,6 +1869,10 @@ def navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph
 def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph, rules, quick=False):
     """navgraph's making."""
     near_m = -1.0 if quick else NAV_GRADED_M
+    at = [("", time.perf_counter(), time.process_time())]       # (its steps, for the log: bug 354)
+
+    def done(step):
+        at.append((step, time.perf_counter(), time.process_time()))
     import navgraph as navgraphmod
     _pin_zoom(zoom)
     import mapcells
@@ -1878,6 +1882,7 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
     la, lo, _ = frame.enu_to_geodetic(np.array([x - w, x + w]), np.array([y - w, y + w]), 0.0)
     keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
     feats = [cd.layers.get("roads") for cd in mapcells.load_cells(_s.md, keys, ("roads",))]
+    done("cells")
 
     def elev(la_, lo_):         # the physics ground, lifted under roads (as the road tiles'); past their reach
         # (NAV_GRADED_M) only under cells planned already, the terrain bumps' road band too (_NavBand)
@@ -1915,6 +1920,7 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
                 jobtrace.nav_decks(aid, serial, came)
     except Exception as e:          # no decks: the graph follows the ground under bridges
         log.debug("navgraph decks: %s: %s", type(e).__name__, e)
+    done("bridges")
     tun, open_tun = {}, {}
     try:
         import navdecks
@@ -1925,6 +1931,7 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
                                                   (x - w, y - w, x + w, y + w))
     except Exception as e:          # no tunnels: their stretches stay the minimap's only
         log.debug("navgraph tunnels: %s: %s", type(e).__name__, e)
+    done("tunnels")
     urban = _s.surface.urban if _s.surface is not None else None
     de_nodes = False                # (Germany's mapped nodes: its junction signs on, the graph's window in Germany)
     de_routes = ()                  # (and the cells' road_routes for the German junctions' ref ranks, as the tiles')
@@ -1934,13 +1941,19 @@ def _navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mp
         if de_nodes:
             de_routes = _de_routes(_s.md, keys)
     nodes = secrossings.read(_s.md, frame, keys) if secrossings.wanted(rules.get("country"), de_nodes) else None
+    signals = furniture.signals_for(_s.md, frame, keys)
+    done("signals")
     graph = navgraphmod.build(frame, feats, elev, (x, y), urban, decks=decks, tunnels=tun, open_tunnels=open_tun, widths=_s.widths,
                               left_hand=left_hand,
-                              mph=mph, signals=furniture.signals_for(_s.md, frame, keys), country=rules.get("country"),
+                              mph=mph, signals=signals, country=rules.get("country"),
                               priority=None if nodes is None else nodes["priority"],
                               de_on=bool(rules.get("de_junctions")), de_routes=de_routes)
     graph["rules"] = rules
+    done("graph")
     path = navgraphmod.write(out_dir, vfs_dir, aid, serial, graph)
+    done("write")
+    log.info("navgraph %d of anchor %d%s: %.1f s: %s", serial, aid, " (quick)" if quick else "", at[-1][1] - at[0][1],
+             ", ".join(f"{b[0]} {b[1] - a[1]:.1f} ({b[2] - a[2]:.1f} cpu)" for a, b in zip(at, at[1:])))
     return path, len(graph["nodes"]), len(graph["edges"])
 
 

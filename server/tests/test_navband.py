@@ -135,8 +135,9 @@ class NavFirstTest(unittest.TestCase):
             earthd.Server.build_navgraph(s, 1, 0.0, 0.0, 2, first=True)
         self.assertEqual(calls, ["submit", "first"])
 
-    def quick(self, need, early=True, on=True):
+    def quick(self, need, early=True, on=True, after=0.05, took=()):
         """The serials asked for and what early got, the whole graph taking 0.4 s and a quick one none."""
+        import collections
         import concurrent.futures
         import threading
         asked, got = [], []
@@ -158,7 +159,9 @@ class NavFirstTest(unittest.TestCase):
                                   mph=lambda a: True)
         with mock.patch.object(earthd.navgraphmod, "country_at", lambda *a: "US"), \
                 mock.patch.object(earthd, "_borders", lambda s_: False), mock.patch.object(earthd, "NAV_ASK_S", 0.01), \
-                mock.patch.object(earthd, "NAV_QUICK_S", 0.05), mock.patch.object(earthd, "NAV_QUICK_ON", on):
+                mock.patch.object(earthd, "NAV_QUICK_S", after), mock.patch.object(earthd, "NAV_QUICK_ON", on):
+            if took:
+                s.nav_took = collections.deque(took, maxlen=earthd.NAV_TOOK_KEPT)
             whole = earthd.Server.build_navgraph(s, 1, 0.0, 0.0, 6, first=need, early=got.append if early else None)
         self.assertEqual(whole[0], "/x/navgraph_1_6.json")
         return asked, [g[0] for g in got]
@@ -169,6 +172,12 @@ class NavFirstTest(unittest.TestCase):
         self.assertEqual(self.quick(lambda: False), ([(6, ())], []), "road enough left")
         self.assertEqual(self.quick(lambda: True, early=False), ([(6, ())], []))
         self.assertEqual(self.quick(lambda: True, on=False), ([(6, ())], []))
+        # already urgent when asked for (Atlanta, drive atlE, 2026-12-30: 96 s stood, no quick one made)
+        self.assertEqual(self.quick(True), ([(6, ()), (5, (True,))], ["/x/navgraph_1_5.json"]))
+        self.assertEqual(self.quick(False), ([(6, ())], []), "an anchor's first graph: none")
+        # the last graphs slow: at once, not after NAV_QUICK_S
+        self.assertEqual(self.quick(True, after=30.0)[1], [])
+        self.assertEqual(self.quick(True, after=30.0, took=(40.0, 60.0))[1], ["/x/navgraph_1_5.json"])
 
     def test_a_waiting_one_becomes_urgent(self):
         """Bug 354: a graph waited 55 s behind road tiles; the car had run out of the old one meanwhile."""
