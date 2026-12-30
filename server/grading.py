@@ -3764,7 +3764,7 @@ def _marked(memo, keyfn):
                     revisit.fault(lidar=True)
             return out
         run.__name__, run.__doc__, run.__qualname__ = fn.__name__, fn.__doc__, fn.__qualname__
-        run.marked = (memo, keyfn)
+        run.marked, run.__wrapped__ = (memo, keyfn), fn
         return run
     return deco
 

@@ -1927,7 +1927,7 @@ class RoadStageTest(unittest.TestCase):
                      "_decks_near", "_xsolve", "_grade_match", "_end_lift_raw"):
             fn = getattr(grading._Planner, name)
             memo = fn.marked[0]
-            src = inspect.getsource(fn.__closure__[[c for c in fn.__code__.co_freevars].index("fn")].cell_contents)
+            src = inspect.getsource(fn.__wrapped__)
             self.assertIn(f'_marks_seen("{memo}"', src, name)
 
     def test_every_kept_answer_is_marked_by_its_own_method(self):
