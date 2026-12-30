@@ -17,8 +17,10 @@ ranges stay on the rule (every reader has them), and its measured HEIGHTS are de
 before the lidar is there, a line has none, and its places are written down (held); the first ask that finds the lidar
 closes the list, for good and for every process. From then on a line that comes near a held place has none, as was said,
 and every other line is measured. A cell's plan also looks at decks far outside it (a kilometre off, Atlanta), and
-gives out nothing there: what it is told of a line more than PLAN_REACH_M from its cell is not written down. BNGE_LATE_HEIGHTS=off: a cell decided without its lidar has no measured height."""
+gives out nothing there: what it is told of a line more than PLAN_REACH_M from its cell is not written down; an answer
+the planner keeps that was made on it (far) is made again for a cell within reach of that line. BNGE_LATE_HEIGHTS=off: a cell decided without its lidar has no measured height."""
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -205,18 +207,72 @@ def planning(key):
         _tl.cell = was
 
 
+def anywhere(fn):
+    """fn, whose answer is no one cell's (a chain kept for the run): what it asks counts wherever it lies."""
+    @functools.wraps(fn)
+    def run(*a, **k):
+        was = getattr(_tl, "cell", None)
+        _tl.cell = None
+        try:
+            return fn(*a, **k)
+        finally:
+            _tl.cell = was
+    return run
+
+
+@contextlib.contextmanager
+def far():
+    """What this thread is told inside of lines out of its plan's reach, unwritten: a set of their (s, w, n, e)."""
+    stack = _tl.__dict__.setdefault("far", [])
+    stack.append(set())
+    try:
+        yield stack[-1]
+    finally:
+        stack.pop()
+
+
+def far_add(boxes):
+    """An answer made on boxes (far) goes into what this thread is making."""
+    stack = getattr(_tl, "far", None)
+    if boxes and stack:
+        stack[-1].update(boxes)
+
+
+def far_now():
+    """What the answer this thread is making was told so far (far), or None."""
+    stack = getattr(_tl, "far", None)
+    return stack[-1] if stack else None
+
+
+def far_counts(boxes):
+    """Does one of boxes (far) lie within the reach of what this thread makes now?"""
+    if not boxes:
+        return False
+    b = np.array(list(boxes), np.float64)
+    r = _reach()
+    return r is None or not bool(np.all((b[:, 2] < r[0]) | (b[:, 0] > r[2]) | (b[:, 3] < r[1]) | (b[:, 1] > r[3])))
+
+
 def _out_of_reach(lat, lon):
     """Does the line lat, lon lie wholly more than PLAN_REACH_M from the cell this thread plans? False when it plans
     none (a tile, a block, a deck chain: what they ask, they show)."""
+    r = _reach()
+    if r is None:
+        return False
+    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    return bool(lat.max() < r[0] or lat.min() > r[2] or lon.max() < r[1] or lon.min() > r[3])
+
+
+def _reach():
+    """(s, w, n, e) of the cell this thread plans and PLAN_REACH_M round it, or None: it plans none."""
     key = getattr(_tl, "cell", None)
     if key is None:
-        return False
+        return None
     import mapcells
     w, s, e, n = mapcells.CellKey(*key).bounds()
     dy = PLAN_REACH_M / 111320.0
     dx = dy / max(0.05, dmath.cos(math.radians((s + n) / 2)))
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    return bool(lat.max() < s - dy or lat.min() > n + dy or lon.max() < w - dx or lon.min() > e + dx)
+    return s - dy, w - dx, n + dy, e + dx
 
 
 class Late:
@@ -264,6 +320,8 @@ class Late:
         if shut is None:
             also = ready()
             if also is None and _out_of_reach(lat, lon):
+                la, lo = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+                far_add([(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))])
                 return True
             with self.lock:
                 if also is None and want <= self.mine.get(key, set()):

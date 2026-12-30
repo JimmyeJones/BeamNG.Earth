@@ -40,6 +40,7 @@ import fast
 import jobtrace
 import junctions
 import mapcells
+import oneheight
 import mapgeom
 import racedig
 import roadmesh
@@ -14143,6 +14144,7 @@ class BridgeProfiles:
         with self.lock:
             return key in self.done
 
+    @oneheight.anywhere         # (a chain solved inside a cell's plan is every tile's)
     def _chain_solve(self, key, ends, adopt, comp_out, short, needed=()):
         """_chain_of's work (comp_out: the chain's parts, for its caller; short: the solve's revisit scope, whose
         faults so far are noted with the parts in the same hold of the lock that publishes them)."""

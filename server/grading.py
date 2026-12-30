@@ -3719,9 +3719,31 @@ def _marked(memo, keyfn):
     The marks are written by whoever puts an entry in the memory, in the same hold of the planner's lock as the entry
     itself (_Planner._marks_at, from the making's scope on this thread's _MAKING stack), and read in the same hold of
     the lock as the entry is taken out (_marks_seen: into this call's slot on the thread's _MAKING.seen): the marks
-    said are those of the very entry returned, whatever is put in its place a moment later."""
+    said are those of the very entry returned, whatever is put in its place a moment later.
+    An answer made on heights the plan of a cell far off was told, unwritten, that there are none (oneheight.far) is
+    that plan's alone: read where those lines count, it is taken out and made again."""
     def deco(fn):
         def run(self, *a, **k):
+            fars = _MAKING.__dict__.setdefault("fars", [])
+            for last in (False, False, True):
+                fars.append(None)
+                try:
+                    with oneheight.far() as new:
+                        out = once(self, *a, **k)
+                finally:
+                    kept = fars.pop()
+                if kept is None or last or not oneheight.far_counts(kept):
+                    break
+                with self.lock:
+                    key = (memo, keyfn(self, *a, **k))
+                    if self.__dict__.get("_fars", {}).get(key) is kept:
+                        self.__dict__[memo].pop(key[1], None)
+                        self._fars.pop(key, None)
+                        self.__dict__.get("_marks", {}).pop(key, None)
+            oneheight.far_add(new if kept is None else kept)
+            return out
+
+        def once(self, *a, **k):
             import revisit
             st = _MAKING.__dict__.setdefault("stack", [])
             seen = _MAKING.__dict__.setdefault("seen", [])
@@ -3892,6 +3914,11 @@ class _Planner:
             marks[(memo, key)] = (bool(b.n), bool(b.lidar))
         else:
             marks.pop((memo, key), None)
+        new = oneheight.far_now()
+        if new:
+            self.__dict__.setdefault("_fars", {})[(memo, key)] = frozenset(new)
+        elif "_fars" in self.__dict__:
+            self._fars.pop((memo, key), None)
         self._marks_seen(memo, key)     # (the maker returns the entry it has just put in)
 
     def _marks_seen(self, memo, key):
@@ -3900,6 +3927,9 @@ class _Planner:
         seen = getattr(_MAKING, "seen", None)
         if seen:
             seen[-1] = self.__dict__.get("_marks", {}).get((memo, key))
+        fars = getattr(_MAKING, "fars", None)
+        if fars:
+            fars[-1] = self.__dict__.get("_fars", {}).get((memo, key))
 
     def _short_read(self, keys):
         """Plans (or road stages: stages) of cells keys read: those made short of something make the build reading them

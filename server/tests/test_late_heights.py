@@ -116,6 +116,77 @@ class LateHeights(unittest.TestCase):
         self.assertIsNone(self.z(near, self.process()))
         self.assertAlmostEqual(self.z(far, self.process()), 300.0, 3)
 
+    def kept_from_afar(self, lidar):
+        """Review of part 3, 2026-12-30: the planner keeps a bridge end's lift per point; made for a plan far off,
+        before the lidar, the bridge's own cell took it, and its deck chain the measured height."""
+        import threading
+        import grading
+        test, made = self, []
+
+        class Planner:
+            _marks_at, _marks_seen = grading._Planner._marks_at, grading._Planner._marks_seen
+
+            def __init__(self):
+                self.lock, self.ends, self.outer = threading.RLock(), {}, {}
+
+            @grading._marked("ends", lambda self, k: k)
+            def end(self, k):
+                return self._kept("ends", k, lambda: test.z(SHOWN))
+
+            @grading._marked("outer", lambda self, k: k)
+            def cell(self, k):
+                return self._kept("outer", k, lambda: self.end(k))
+
+            def _kept(self, memo, k, make):
+                with self.lock:
+                    if k in getattr(self, memo):
+                        self._marks_seen(memo, k)
+                        return getattr(self, memo)[k]
+                made.append(memo)
+                got = make()
+                with self.lock:
+                    if k not in getattr(self, memo):
+                        getattr(self, memo)[k] = got
+                        self._marks_at(memo, k)
+                    self._marks_seen(memo, k)
+                    return getattr(self, memo)[k]
+
+        p = Planner()
+        with oneheight.planning((14, 4353, 6559)):
+            self.assertIsNone(p.cell("k"))
+            self.assertIsNone(p.cell("k"))
+        self.assertEqual(made, ["outer", "ends"])           # (kept for its own plan)
+        with oneheight.planning((14, 4354, 6559)):
+            p.cell("k")
+        self.assertEqual(made, ["outer", "ends"])           # (and for another one far off)
+        if lidar:
+            self.arrive()
+        with oneheight.planning(CELL):
+            got = p.cell("k")
+            p.cell("k")
+        self.assertEqual(made, ["outer", "ends"] * 2)       # (made again once, the one inside it too)
+        self.arrive()
+        return got, self.z(SHOWN, self.process())
+
+    def test_an_answer_kept_from_afar_is_made_again_where_it_counts(self):
+        got, tile = self.kept_from_afar(lidar=True)
+        self.assertAlmostEqual(got, 300.0, 3)
+        self.assertAlmostEqual(tile, 300.0, 3)
+
+    def test_and_written_down_there_while_the_lidar_is_out(self):
+        self.assertEqual(self.kept_from_afar(lidar=False), (None, None))
+
+    def test_a_chain_solved_inside_a_plan_is_no_cells(self):
+        import roads
+        seen = []
+        ask = oneheight.anywhere(lambda: seen.append(getattr(oneheight._tl, "cell", None)))
+        with oneheight.planning(CELL):
+            ask()
+            self.assertEqual(oneheight._tl.cell, oneheight._cell(CELL))
+        self.assertEqual(seen, [None])
+        self.assertTrue(hasattr(roads.BridgeProfiles._chain_solve, "__wrapped__"))
+        self.assertTrue(hasattr(roads.TunnelProfiles._chain_solve, "__wrapped__"))
+
     def test_the_plans_and_road_stages_say_whose_they_are(self):
         import inspect
         import grading
