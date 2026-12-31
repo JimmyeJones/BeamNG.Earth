@@ -368,6 +368,12 @@ RAMP_FOOT_MIN_DEG = 30.0    # deg: a ramp ending on the street at least this far
 # (_merge_foot_m), up to RAMP_MERGE_MAX_M; other ramps meeting the street at the same point do not stand in its way.
 # Kingsport's US 11W ramp itself lifts a car 0.43 -> 0.46 g with it (accepted in its baseline). BNE_RAMP_MERGE=off: as before.
 RAMP_MERGE_ON = os.environ.get("BNE_RAMP_MERGE", "on") != "off"
+# Ramps that go straight on into each other across the street, one by one over a divided street's carriageways (a diamond
+# interchange's crossing), give way to it together (_across): each stood in the others' way, all kept their rank, and
+# their 16 m wide level strip lay over the street's 6 % fall: a dip and a 0.6 m hump (Cove Road over I-695,
+# 39.27706, -76.47351: a car at 59 mph damaged, bug 392, 2026-12-31). BNE_RAMP_ACROSS=off: as before.
+RAMP_ACROSS_ON = os.environ.get("BNE_RAMP_ACROSS", "on") != "off"
+RAMP_ACROSS_DEG = 30.0      # deg: at most this far off going straight on
 RAMP_MERGE_NODE_M = 1.5     # m from the street's line (and from another ramp's end) that is one point of it
 RAMP_MERGE_DZ_M = 0.5       # m: the ramp's end this near the street's height there
 RAMP_MERGE_MAX_M = 150.0    # m of the ramp that may overlap the street; a longer overlap keeps its rank
@@ -2510,7 +2516,28 @@ def _merge_foot_m(plans, streets, j, e, g):
     return None
 
 
-def _foot_clear(plans, j, e, g, slip, foot_m=None):
+def _across(plans, meets):
+    """{ramp: the ramps it goes straight on into across the streets they all end on, one after the other} of ramp_feet's
+    meets ({ramp: {end met: ...}}): ends met within RAMP_MERGE_NODE_M of each other, RAMP_ACROSS_DEG off facing. Pure."""
+    own = [(j, e) for j in sorted(meets) for e in sorted(meets[j])]
+    if len(own) < 2:
+        return {}
+    lines = [np.asarray(plans[j][1].xy if e == 0 else plans[j][1].xy[::-1], np.float64)[:, :2] for j, e in own]
+    ends = np.array([ln[0] for ln in lines])
+    dirs = np.array([_point_along(ln, CHAIN_LOOK_M) - ln[0] for ln in lines])
+    dirs /= np.maximum(dnp.hypot(dirs[:, 0], dirs[:, 1]), 1e-9)[:, None]
+    lim = -dmath.cos(math.radians(RAMP_ACROSS_DEG))
+    with_ = {j: {j} for j in meets}
+    for a in range(len(own)):
+        near = dnp.hypot(ends[a + 1:, 0] - ends[a, 0], ends[a + 1:, 1] - ends[a, 1]) <= RAMP_MERGE_NODE_M
+        for b in (np.flatnonzero(near & ((dirs[a + 1:] * dirs[a]).sum(axis=1) <= lim)) + a + 1).tolist():
+            both = with_[own[a][0]] | with_[own[b][0]]
+            for j in both:
+                with_[j] = both
+    return {j: w - {j} for j, w in with_.items() if len(w) > 1}
+
+
+def _foot_clear(plans, j, e, g, slip, foot_m=None, across=()):
     """May ramp plans[j], ending on a street at its end e, take grade rank g (one under the street's)? Not when, along
     its last RAMP_FOOT_M (its foot), a road ranked over the street (the street's own pieces and its equals climb away
     from the junction as they will) comes within its core plus the side ease's RANK_SIDE_FADE_M more than
@@ -2518,7 +2545,8 @@ def _foot_clear(plans, j, e, g, slip, foot_m=None):
     way to over that band, the foot stepped 0.75 m, Storrow Drive's ramps under Mass Ave), nor another slip road (slip:
     the plans' flags) at any height (a fork's other branch: the foot's end where they meet was trimmed as a mouth onto
     it, a 9 m gap and a 0.3 m dip, the Bowker Overpass). foot_m: a merging ramp's foot (_merge_foot_m), which another
-    slip road with an end at the same point of the street does not stand in the way of."""
+    slip road with an end at the same point of the street does not stand in the way of. across: the ramps that give way
+    with it (_across): not in its way either."""
     p = plans[j][1]
     merge = foot_m is not None
     foot_m = foot_m if merge else RAMP_FOOT_M
@@ -2530,7 +2558,7 @@ def _foot_clear(plans, j, e, g, slip, foot_m=None):
     x1, y1 = xy[vs].max(0) + p.half + T_MAX
     rid = getattr(p, "rid", -1)
     for k, (_f, q) in enumerate(plans):
-        if k == j or getattr(q, "rank", GRADE_RANK_NONE) <= g or len(q.xy) < 2 or getattr(q, "rid", -2) == rid:
+        if k == j or getattr(q, "rank", GRADE_RANK_NONE) <= g or len(q.xy) < 2 or getattr(q, "rid", -2) == rid or k in across:
             continue
         if q.bbox[0] > x1 or q.bbox[2] < x0 or q.bbox[1] > y1 or q.bbox[3] < y0:
             continue
@@ -2652,6 +2680,7 @@ def ramp_feet(plans, specs):
         return out
     boxes = np.array([plans[k][1].bbox for k in streets], np.float64).reshape(-1, 4)
     cos_max = dmath.cos(math.radians(RAMP_FOOT_MIN_DEG))
+    all_meets, near_of = {}, {}
     for j in range(len(plans)):
         fid, p = plans[j]
         sp = specs[j]
@@ -2673,15 +2702,25 @@ def ramp_feet(plans, specs):
                 if d <= q.road_half + JUNCTION_REACH_M and abs(float(p.z[e]) - zq) <= RAMP_FOOT_DZ_M \
                         and _end_cos(p, e, q, ex, ey) <= cos_max:
                     meets[e] = max(meets.get(e, -1), int(q.rank))
+        near_of[j] = near
+        if meets:
+            all_meets[j] = meets
+    across = _across(plans, all_meets) if RAMP_ACROSS_ON else {}
+    for j, near in near_of.items():
+        p, meets = plans[j][1], all_meets.get(j)
         if not meets:
             if RAMP_MERGE_ON:
                 got = _merge_feet(plans, j, near, streets, rank, slip)
                 if got is not None:
                     out[j] = got
             continue
-        if not all(_foot_clear(plans, j, e, meets[e] - 1, slip) for e in meets):
+        if not all(_foot_clear(plans, j, e, meets[e] - 1, slip, across=across.get(j, ())) for e in meets):
             continue
         out[j] = (int(p.rank), {e: min(int(p.rank), g - 1) for e, g in meets.items()})
+    for j, others in across.items():    # (all of them or none: one keeping its rank would press on the others' feet)
+        if j in out and not all(k in out for k in others):
+            for k in [j, *others]:
+                out.pop(k, None)
     return out
 
 

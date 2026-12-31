@@ -116,6 +116,25 @@ class RampFeetTest(unittest.TestCase):
         self.ranked(plans, specs)
         self.assertEqual((len(plans), plans[2].rank), (n, grading.grade_rank(RAMP)), "the ramp whole, at its rank")
 
+    def test_ramps_facing_each_other_across_the_street_give_way_together(self):
+        """Cove Road over I-695 (39.27706, -76.47351): the ramps of a diamond interchange, one going straight on into the
+        next across both carriageways, all kept their rank: a level strip 16 m wide over the street's fall, a 0.6 m hump."""
+        def make(far=()):
+            lines = [line(150, 0, 0, 0)] + [line(a, 0, b, 0, 3.0) for a, b in ((0.0, -14.0), (-14.0, -150.0))]
+            plans = [plan(ln, street_z(ln), PRIMARY, i + 1) for i, ln in enumerate(
+                [line(0, -150, 0, 0), line(0, 0, 0, 150), line(-14, 150, -14, 0), line(-14, 0, -14, -150)])]
+            plans += [plan(ln, np.full(len(ln), 100.0), RAMP, 10 + i) for i, ln in enumerate(lines)]
+            return plans + list(far), [PRIMARY] * 4 + [RAMP] * (3 + len(far))
+        under = grading.grade_rank(PRIMARY) - 1
+        plans, _specs = make()
+        got = grading.ramp_feet(list(enumerate(plans)), _specs)
+        self.assertEqual({j: set(v[1].values()) for j, v in got.items()}, {4: {under}, 5: {under}, 6: {under}})
+        with mock.patch.object(grading, "RAMP_ACROSS_ON", False):
+            self.assertEqual(grading.ramp_feet(list(enumerate(plans)), _specs), {}, "as before")
+        beside = line(150, 20, 10, 6)       # (a ramp forking off one of them: none of the three gives way)
+        plans, specs = make([plan(beside, np.full(len(beside), 100.0), RAMP, 20)])
+        self.assertFalse({4, 5, 6} & set(grading.ramp_feet(list(enumerate(plans)), specs)))
+
     def test_a_ramp_forking_from_another_ramp_keeps_its_rank(self):
         other = line(150, 12, 20, 2)
         extra = [(plan(other, np.full(len(other), 100.4), RAMP, 5), RAMP)]
