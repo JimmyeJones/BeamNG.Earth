@@ -36,6 +36,17 @@ local car = { x = 0, y = 0, z = 0 }
 getPlayerVehicle = function() return { getPosition = function() return vec3(car.x, car.y, car.z) end,
   getVelocity = function() return vec3(0, 0, 0) end } end
 
+-- os.clock steps 1 ms on Windows, and many frames of a test fit in one step: a collider made and its rebuild then read
+-- the same time, which counts as not solid yet, and "bridge: off it: the old one goes" failed now and then
+-- (2026-12-30). Here no two readings are the same.
+do
+  local clock, last = os.clock, 0
+  os.clock = function()
+    last = math.max(clock(), last + 1e-7)
+    return last
+  end
+end
+
 -- Advance the road timers once per simulated frame, even when several frames
 -- fit in one tick of the host's clock.
 local frameMs = 0
