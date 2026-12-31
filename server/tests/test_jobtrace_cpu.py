@@ -264,8 +264,12 @@ class SamplerTest(Traced):
         for t in ts:
             t.start()
         opened.wait()
-        s = jobtrace._Sampler()
+        s, c0, end = jobtrace._Sampler(), time.process_time(), time.monotonic() + 30.0
         time.sleep(0.6)
+        # (a full PC, and Windows' count of a process's CPU, which read 0.5-0.8 of a core for a loop that was never
+        # stopped: 0.17 s in 0.6 s twice in the full run, 2026-12-31. The sample is taken once there is CPU to see)
+        while time.process_time() - c0 < 0.4 and time.monotonic() < end:
+            time.sleep(0.05)
         f = s.sample()
         stop.set()
         for t in ts:
