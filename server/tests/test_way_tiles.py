@@ -49,6 +49,14 @@ class Places(test_needfirst.TrackerTest):
         self.pose()
         self.assertEqual([k for k in way if k in self.loop.jobs], way[:1])
 
+    def test_at_speed_the_next_ones_are_asked_for_at_once(self):
+        """Bug 79: the four places counted the tiles waiting in the queue."""
+        speed = roads.FAST_MS + 15.0
+        for _ in range(4):
+            self.pose(dt=0.5, vel=(speed, 0.0))
+        self.assertEqual(len(self.tr.building), roads.BUILD_PER_POSE + roads.WAY_EXTRA)
+        self.assertEqual(len(self.loop.jobs), len(set(self.loop.jobs)))
+
     def test_a_held_bridge_still_starts(self):
         self.tr.way_next = self.next_ones(2)
         self.pose(dt=roads.SLOW_S + 1.0)

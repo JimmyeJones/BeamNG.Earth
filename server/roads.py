@@ -85,6 +85,8 @@ DECK_EXTRA = 2
 # next tile on the car's route not asked for until the car was 270 m from it, and the car stood 25 s before it.) A tile in
 # flight for SLOW_S lets one more start beside the places: the next one along the car's way (way_next, earthd
 # Connection.way_tiles), WAY_EXTRA at a time at most. BNGE_WAY_EXTRA=0: none.
+# Above FAST_MS they are not waited SLOW_S for: the four places counted the tiles still in the queue too, so at 90 mph the
+# next one was not asked for before one of them was done (bug 79; GeoTracker._pose_tiles).
 SLOW_S = 15.0
 WAY_EXTRA = max(0, min(4, int(os.environ.get("BNGE_WAY_EXTRA", "2") or 0)))
 _HIDDEN = 1e18          # (a retry time no pose reaches: GeoTracker._pose_tiles)
@@ -23991,6 +23993,12 @@ class GeoTracker:
                     start(k, True, True, "auto")
                     ways.add(k)
                     flying.add(k)
+        if self.swap is None and speed > FAST_MS:       # (the oldest ones counted beside the places: road_geo starts
+            for k in sorted(self.building - flying, key=lambda k: (self.started.get(k, now), k)):   # the next ones)
+                if len(ways) >= WAY_EXTRA or len(self.building) - len(flying) < BUILD_PER_POSE:
+                    break
+                ways.add(k)
+                flying.add(k)
         was = {k: self.retry.get(k) for k in (*held, *flying)}
         self.building -= flying
         self.retry.update(dict.fromkeys(was, _HIDDEN))

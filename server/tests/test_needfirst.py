@@ -214,6 +214,33 @@ class NeedTest(unittest.TestCase):
         tr.fitting = {(2, 2)}
         self.assertEqual(s.process_need(roads_geo, (A, 0, 0, 0, 2, 2)), nf.NEXT, "a bridge that follows its ground")
 
+    def test_the_tiles_on_the_way_in_its_order_and_the_signs_after(self):
+        """Bug 79: at 90 mph a tile the car reached waited behind signs and side roads."""
+        import functools
+
+        def roads_geo():
+            pass
+
+        def navgraph():
+            pass
+
+        def signs_tile():
+            pass
+        tr = types.SimpleNamespace(deck_first=[(1, 1)], rebuilding={(6, 6)}, started={(6, 6): time.monotonic()},
+                                   way_order={(4, 4): 0, (5, 5): 1, (6, 6): 2, (1, 1): 3})
+        s = server(car(roads=tr))
+        geo = lambda k, fn=roads_geo: s.process_need(fn, (A, 0, 0, 0, *k))       # noqa: E731
+        need = [geo((1, 1)), s.process_need(navgraph, (A,)), geo((4, 4)), geo((5, 5)), geo((9, 9)),
+                s.process_need(signs_tile, (A, 0, 0, 0, 2, 3)), geo((6, 6))]
+        self.assertEqual(need, sorted(need))
+        self.assertEqual(len(set(need)), 7)
+        self.assertEqual((need[0], need[4], need[6]), (nf.HELD, nf.NEXT, nf.AHEAD))
+        with mock.patch.object(earthd, "SIGNS_WAIT_S", 0.0):
+            self.assertLess(s.process_need(signs_tile, (A, 0, 0, 0, 2, 3)), need[2], "not for ever")
+        # (as build_roads_geo wraps a bridge's edge or a rebuild: the bridge a car waits for was NEXT)
+        for k, n in (((1, 1), nf.HELD), ((4, 4), need[2])):
+            self.assertEqual(geo(k, blockworker.StillHere(functools.partial(roads_geo, edges=True))), n)
+
     def test_give_way(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("BNGE_GEO_TEST_TMP")) as d:
             c = car(pending=NEEDED, asked_s=0.1)

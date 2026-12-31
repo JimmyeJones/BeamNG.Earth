@@ -150,8 +150,8 @@ def kind_of(fn):
     try:
         for _ in range(4):
             n = getattr(fn, "__name__", None)
-            if n and isinstance(n, str):
-                return n
+            if n and isinstance(n, str) and (n != "job" or getattr(fn, "fn", None) is None):
+                return n            # (a StillHere round a partial calls itself "job": the function in it)
             fn = getattr(fn, "func", None) or getattr(fn, "fn", None)
             if fn is None:
                 break

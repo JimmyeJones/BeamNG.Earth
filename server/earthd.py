@@ -1096,6 +1096,14 @@ STANDIN_AHEAD = int(os.environ.get("BNGE_STANDIN_AHEAD", "3"))
 # built yet, 4.4 s each, while the server used ~3 of 16 cores, 2026-11-08), one on a small one (a Steam Deck's memory).
 # BNE_PREFETCH_PROCS sets it.
 PREFETCH_PROCS_CPUS = 12
+# The road processes' order (process_need; bug 79, 2026-12-30, Atlanta at 90 mph: a tile every 7 s, each asked for 20 to
+# 35 s ahead, then 10 to 26 s in the queue behind signs and side roads: 40 to 75 s of 198 on ground without its road).
+# Replayed from two drives' job traces: 65 -> 18 s and 30 -> 13 s with the tiles on the car's way first, in its order.
+NEED_NAV = 0.4              # the road graph: Autodrive stops at its end
+NEED_WAY = 0.5              # a missing tile on the car's way, + NEED_WAY_STEP for each one before it (under NEXT)
+NEED_WAY_STEP = 0.01
+NEED_SIGNS = 1.5            # the signs: after every missing road tile ...
+SIGNS_WAIT_S = 60.0         # ... until they have waited this long
 WAY_TILES_M = 800.0         # m along the car's way its next road tiles are looked for (Connection.way_tiles; within DROP_M)
 PREFETCH_PROCS_GB = 24.0
 # Server.start_workers: the worker processes started as the game begins to load our level (off: by their first jobs)
@@ -6086,12 +6094,23 @@ class Server:
     def process_need(self, fn, args):
         """The need of a worker process's job: a block by its place, a road geotile the mod's deck guard waits for (or a
         bridge's just ahead: deck_first) before the others, one the game has already (its short build made again) after
-        them until it has waited REBUILD_WAIT_S; everything else NEXT, in its order."""
+        them until it has waited REBUILD_WAIT_S; the missing ones on the car's way in the order it reaches them
+        (Connection way_order), the signs after the road tiles (SIGNS_WAIT_S at most); everything else NEXT, in its
+        order."""
         kind = jobtrace.kind_of(fn)
         if kind == "build":
             return Server.block_need(self, args[0], args[5], args[6])
+        if kind == "navgraph":
+            return NEED_NAV
+        if kind == "signs_tile":
+            seen, now = self.__dict__.setdefault("signs_seen", {}), time.monotonic()
+            if len(seen) > 200:
+                seen.clear()
+            t0 = seen.setdefault((args[0], args[4], args[5]), now)
+            return NEED_SIGNS if now - t0 < SIGNS_WAIT_S else NEED_NAV
         if kind != "roads_geo":
             return needfirst.NEXT
+        way = None
         key, again = (args[4], args[5]), False
         for c in list(getattr(self, "connections", ())):
             tr = getattr(c, "roads", None)
@@ -6099,10 +6118,16 @@ class Server:
                 continue
             if key in (getattr(tr, "deck_first", None) or ()):
                 return needfirst.HELD
+            at = (getattr(tr, "way_order", None) or {}).get(key)
+            if at is not None and key not in getattr(tr, "rebuilding", ()):
+                at = min(NEED_WAY + NEED_WAY_STEP * at, needfirst.NEXT)
+                way = at if way is None else min(way, at)
             if key in getattr(tr, "rebuilding", ()):
                 t0 = getattr(tr, "started", {}).get(key)
                 again = (t0 is not None and time.monotonic() - t0 < roadsmod.REBUILD_WAIT_S
                          and key not in getattr(tr, "fitting", ()))     # (a bridge that must follow its ground: NEXT)
+        if way is not None:
+            return way
         return needfirst.AHEAD if again else needfirst.NEXT
 
     def low_roads(self):
@@ -14548,9 +14573,13 @@ class Connection:
         first = self.bridge_lane(aid, tree)
         if roadsmod.WAY_EXTRA and self.road_geo:        # (read by the road tracker right after this, in the same pose)
             try:
-                self.roads.way_next = self.way_tiles(aid, tree) if aid == self.active and self.following else []
+                here = aid == self.active and self.following
+                self.roads.way_next = self.way_tiles(aid, tree) if here else []
+                far = min(roadsmod.LEAD_S * math.hypot(*self.vel), roadsmod.LEAD_MAX_M)
+                way = self.way_tiles(aid, tree, far) if here and far > WAY_TILES_M else self.roads.way_next
+                self.roads.way_order = {k: i for i, k in enumerate(way)}    # (Server.process_need)
             except Exception as e:      # (only the head start is lost)
-                self.roads.way_next = []
+                self.roads.way_next, self.roads.way_order = [], {}
                 log.debug("the road tiles along the way: %s: %s", type(e).__name__, e)
         if aid == self.active and self.following:
             self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, first=first,
@@ -14567,15 +14596,15 @@ class Connection:
             self.roads_refresh(aid)
             self.prov_refresh(aid)
 
-    def way_tiles(self, aid, tree):
-        """The road geotiles along the car's way, the nearest first (roads.GeoTracker way_next): WAY_TILES_M along its
+    def way_tiles(self, aid, tree, far=WAY_TILES_M):
+        """The road geotiles along the car's way, the nearest first (roads.GeoTracker way_next): far m along its
         GPS route (standing too), else along its likely way."""
         import geotiles
         anchor, (x, y) = self.s.anchors[aid], self.focus
         route = self.route_xy(aid)
-        pts = routeplan.along(route, x, y, far=WAY_TILES_M, step=100.0) if route is not None else []
+        pts = routeplan.along(route, x, y, far=far, step=100.0) if route is not None else []
         pts = pts or [p for p in routeplan.way(x, y, *self.vel, tree)
-                      if math.hypot(p[0] - x, p[1] - y) <= WAY_TILES_M]
+                      if math.hypot(p[0] - x, p[1] - y) <= far]
         if not pts:
             return []
         la, lo, _ = anchor.frame.enu_to_geodetic(np.array([p[0] for p in pts]), np.array([p[1] for p in pts]), 0.0)
