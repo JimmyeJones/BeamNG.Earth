@@ -39,6 +39,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- First visits to dense city centers do less work twice: roads around freeways whose lane count changes are kept once read, instead of being made again by every process and on every visit, and a large tunnel network is worked out by one process and read by the others.
 - A street on a slope no longer has a dip and a hump where freeway ramps cross it at an interchange, such as Cove Road over I-695 near Baltimore.
 - A freeway now goes into a bridge's climb on a gentle curve where there is room for it, instead of a sharp bend at the bridge's end that could damage a fast car, such as on I-695 near Baltimore.
 - In dense US cities the roads ahead are planned faster again: a road's official lane and speed records are looked up near it only, instead of among all of its area's, with exactly the same result.

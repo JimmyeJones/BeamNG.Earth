@@ -9584,6 +9584,7 @@ class _Planner:
         def setup(t):
             t.wet, t.water, t.raw, t.ends = wet, water, raw, ends
             t.stage = ends          # (the road stage point by point: roads_ground_points, as the other stores)
+            t.share = lambda: chain_share_dir(self.shared, "plan")
         cs = roadsmod.ChainStore(roadsmod.TunnelProfiles,
                                  lambda k: md.cell(k, layers=("roads",), kind="demand").layers.get("roads"), ends, setup)
         with holder.lock:
@@ -10929,6 +10930,14 @@ def deck_patches_id(dg):
         h.update(repr(float(half)).encode())
         h.update(np.ascontiguousarray(rows, np.float64).tobytes())
     return h.hexdigest()
+
+
+def chain_share_dir(shared, kind):
+    """Where the run's processes share their solved tunnel networks (roads.BridgeProfiles.share), or None: no run's
+    plan cache (shared: a plancache.PlanCache), or a late retry's (fresh). kind: whose grounds they are solved on."""
+    if not roadsmod.CHAIN_SHARE_ON or getattr(shared, "dir", None) is None or getattr(shared, "fresh", False):
+        return None
+    return os.path.join(shared.dir, "chains", kind)
 
 
 _STAGE_CROWD = [0]              # road stages being made, or cells planned side by side, in this process now

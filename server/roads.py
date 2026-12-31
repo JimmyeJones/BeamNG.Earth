@@ -14417,10 +14417,17 @@ class BridgeProfiles:
         # another thread never finds a part in `done` whose note is still to come)
         import revisit
         comp = []
-        with revisit.scope() as short:
-            if jobtrace.ON:
-                return jobtrace.chain(self._chain_solve, self, key, ends, adopt, comp, short, needed)
-            return self._chain_solve(key, ends, adopt, comp, short, needed)
+        claims = self.__dict__.setdefault("_obs_tl", threading.local()).__dict__.setdefault("claims", [])
+        held = len(claims)
+        try:
+            with revisit.scope() as short:
+                if jobtrace.ON:
+                    return jobtrace.chain(self._chain_solve, self, key, ends, adopt, comp, short, needed)
+                return self._chain_solve(key, ends, adopt, comp, short, needed)
+        finally:
+            while len(claims) > held:   # (a chain this solve claimed for the run, _share_claim: however it ended)
+                import xproc
+                xproc.release(claims.pop())
 
     def _retry_due(self, key):
         """BNE_ROADSHAPE=profile (P3c, Codex review of P3b): a chain published while its joint profile read short (a
@@ -14569,6 +14576,12 @@ class BridgeProfiles:
             if any(k not in mine and not self._has(k) for k in needed):
                 return None
         tl = self.__dict__.setdefault("_obs_tl", threading.local())
+        shared = self._share_claim(comp, pool, ground, loaded, owner) if block is None else None
+        if shared is not None and shared[1] is not None:
+            self._share_take(comp, pool, shared[1])
+            got = self._take(key)
+            if got is not None:
+                return got
         tl.measured = set()
         reqs = {} if (roadshape.PROFILE and self.STRUCTURES) else None     # (v2 P3a's shadow: what the solve asked)
         import roadz
@@ -14746,6 +14759,9 @@ class BridgeProfiles:
                 won = True
             # (the asked piece's middle in another block than its asker's: not kept)
             got = own if own is not None else self._take_locked(key)
+        if (shared is not None and won and len(publish) == len(comp) and not apart and not prof_short
+                and short.inputs_complete):
+            self._share_put(shared[0], comp)
         if jobtrace.ON:
             jobtrace.chain_at("rest", published=len(publish))
         if shadow:
@@ -14798,6 +14814,91 @@ class BridgeProfiles:
                 roadshape.profile_skipped("window" if block is not None else "owner" if not mine else
                                           "short" if (n_short or n_lidar) else "lost")
         return got
+
+    # --- a chain solved by one process of the run, read by the others (TunnelProfiles) ---------------------------------
+    # The network of downtown Chicago's 120 tunnel parts (41.869, -87.6445) took 65-172 s in each of the five jobs of a
+    # first visit that asked for it, the squares the car stood waiting for among them (bug 360, 2026-12-31).
+    share = None        # () -> (the folder of the run's chains, of its map data and settings), or None: not shared
+
+    def _share_claim(self, comp, pool, ground, loaded, owner):
+        """(the chain's path, another process's solve of it or None: solved here then, with the claim where it was
+        free) or None: not a chain to share: a small one, one partly solved here, one that is another store's own, or
+        no run. The name is what the solve is made from (its parts' lines and roads, the ground roads round them, the
+        cells read), so a process that read anything else never takes it."""
+        d = self.share() if self.share is not None and len(comp) >= CHAIN_SHARE_MIN else None
+        if d is None or not (owner is None or owner is self) or self.region_of is None:
+            return None
+        with self.lock:
+            if any(k in self.done for k in comp):
+                return None
+        import hashlib
+        import xproc
+        try:
+            if self.region_of(self, comp, pool) != getattr(self, "region", None):
+                return None
+            h = hashlib.sha256(repr((CHAIN_SHARE_V, self.region, list(comp), sorted(loaded))).encode())
+            for k in comp:
+                h.update(repr((pool[k][0], pool[k][2])).encode())
+                h.update(np.ascontiguousarray(pool[k][1], np.float64).tobytes())
+            for gk in sorted(ground, key=str):
+                h.update(repr((gk, len(ground[gk]), self._hw.get(gk), self._gcls.get(gk))).encode())
+                for ln in ground[gk]:
+                    h.update(np.ascontiguousarray(ln, np.float64).tobytes() if isinstance(ln, np.ndarray)
+                             else repr(ln).encode())
+            path = os.path.join(d, f"{h.hexdigest()[:40]}.chain")
+            got, mine = xproc.once(path + ".lock", lambda: self._share_load(path, comp, pool), CHAIN_SHARE_WAIT_S,
+                                   patient=True)
+        except OSError as e:
+            log.debug("chain of %d parts not shared: %s: %s", len(comp), type(e).__name__, e)
+            return None
+        if mine:
+            self._obs_tl.claims.append(path + ".lock")
+        return path, got
+
+    @staticmethod
+    def _share_load(path, comp, pool):
+        import pickle
+        import staging
+        try:
+            with open(path, "rb") as fh:
+                got = pickle.load(fh)       # (the run's own file: written below by a process of this server)
+            z = got["z"]
+            if set(z) != set(comp) or any(len(z[k]) != len(pool[k][1]) for k in comp):
+                return None
+            return got
+        except FileNotFoundError:
+            return None
+        except (pickle.UnpicklingError, AttributeError, ImportError, *staging.DAMAGED) as e:    # (solved here)
+            log.debug("shared chain %s: %s: %s", os.path.basename(path), type(e).__name__, e)
+            return None
+
+    def _share_put(self, path, comp):
+        import pickle
+        import staging
+        with self.lock:
+            if any(k not in self.done for k in comp):
+                return
+            got = {"z": {k: np.asarray(self.done[k][2]) for k in comp}, "extra": self._adopt_extra(comp),
+                   "own": self._share_extra(comp)}
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with staging.staged_write(path) as tmp, open(tmp, "wb") as fh:
+                pickle.dump(got, fh, protocol=4)
+        except OSError as e:                # (the others solve it themselves)
+            log.debug("chain of %d parts not kept for the run: %s: %s", len(comp), type(e).__name__, e)
+
+    def _share_take(self, comp, pool, got):
+        """Another process's complete solve of chain comp published as this store's own (_chain_solve's)."""
+        ck = min(comp)
+        with self.lock:
+            for k in comp:
+                if self._take_locked(k) is None:
+                    self.done[k] = (pool[k][0], pool[k][1], got["z"][k], pool[k][2])    # (a tunnel has no piers)
+            if ck not in self.trusses:
+                self.trusses[ck] = []
+                self.piers[("truss", ck)] = []
+            self._adopt_take(got["extra"])
+            self._share_extra_take(got["own"])
 
     def _ends_ll(self, xy):
         """(lat, lon) of a deck line's two ends (this frame's world)."""
@@ -15156,6 +15257,10 @@ def _short_piece(s, gc, f, k, oc, fc, pinned):
     return _shallow_full_low(s, gc, f, k)
 
 
+CHAIN_SHARE_ON = os.environ.get("BNE_CHAIN_SHARE", "on") != "off"   # (a tunnel network solved once a server run)
+CHAIN_SHARE_MIN = 20            # parts: a smaller network is solved sooner than waited for
+CHAIN_SHARE_WAIT_S = 150.0      # s another process's solve of it is waited for before it is solved here too
+CHAIN_SHARE_V = 1               # (the file's form)
 _GROUND_ENDS = threading.local()     # .kept: [(the dict's lists as they were, their signature, lines, ends)], newest last
 GROUND_ENDS_KEPT = 4
 
@@ -17108,6 +17213,18 @@ class TunnelProfiles(BridgeProfiles):
                 "last_resort": self.last_resort & pids,
                 "approaches": {k: v for k, v in self.approaches.items() if k in pids},
                 "alias": self._alias_of(comp)}
+
+    def _share_extra(self, comp):
+        """Under self.lock: what the solve leaves beside _adopt_extra's: its ends' floors inside the hill (part_pins)."""
+        pids = {self._part_id(k) for k in comp}
+        return {"pins": {k: v for k, v in self._pins.items() if k in pids},
+                "buried": pids & self.__dict__.get("_net_buried", set())}
+
+    def _share_extra_take(self, own):
+        for k, v in own["pins"].items():
+            self._pins.setdefault(k, v)
+        if own["buried"]:
+            self.__dict__.setdefault("_net_buried", set()).update(own["buried"])
 
     def _adopt_take(self, extra):
         if not extra:
