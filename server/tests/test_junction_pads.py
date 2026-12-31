@@ -39,9 +39,10 @@ def graded(plans, pts):
 
 class AuthorityTest(unittest.TestCase):
     def setUp(self):              # (opt-in since 2026-11-03: on for these tests)
-        patcher = mock.patch.object(grading, "PAD_ON", True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name in ("PAD_ON", "PAD_ALL"):      # (the pads whole: BNE_JUNCTION_PAD=1)
+            patcher = mock.patch.object(grading, name, True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def w(self, spec):
         return grading.pad_class_w(spec)
@@ -69,9 +70,10 @@ class AuthorityTest(unittest.TestCase):
 
 class PadTest(unittest.TestCase):
     def setUp(self):              # (opt-in since 2026-11-03: on for these tests)
-        patcher = mock.patch.object(grading, "PAD_ON", True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name in ("PAD_ON", "PAD_ALL"):      # (the pads whole: BNE_JUNCTION_PAD=1)
+            patcher = mock.patch.object(grading, name, True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def crossing(self, one_part):
         """A primary along the contour, a residential climbing across it (one part, or split at the node)."""
@@ -107,6 +109,31 @@ class PadTest(unittest.TestCase):
             self.assertLess(np.abs(north - want).max(), 0.08, f"one part={one}: no hump in the uphill lane")
             self.assertLess(np.abs(south - want).max(), 0.08, f"one part={one}: no dip in the downhill lane")
 
+    def test_by_default_on_a_hill_the_cross_slope_alone(self):
+        """Bug 388: a side road's level end over half of a street falling at 16 % ended in an edge of 20 cm."""
+        for grade in (0.16, 0.02):
+            a, b, c = line(-100, 0, 0, 0), line(0, 0, 100, 0), line(0, 0, 0, 100)
+            ps = [plan(a, 50.0 + grade * a[:, 0], RESIDENTIAL, 1), plan(b, 50.0 + grade * b[:, 0], RESIDENTIAL, 2),
+                  plan(c, np.full(len(c), 50.0), RESIDENTIAL, 3)]
+            z = [p.z.copy() for p in ps]
+
+            def off_the_street():
+                x, y = np.meshgrid(np.arange(-3.0, 3.01, 0.5), np.arange(0.0, 2.51, 0.5))
+                got = grading.grade_points(x.ravel(), y.ravel(), 50.0 + grade * x.ravel(), ps)
+                got = np.asarray(got[0] if isinstance(got, tuple) else got, float)
+                return float(np.abs(got - 50.0 - grade * x.ravel()).max())
+            before = off_the_street()
+            with mock.patch.object(grading, "PAD_ALL", False):
+                self.assertEqual(len(grading.junction_pads(ps, [RESIDENTIAL] * 3)), 1)
+            for p, zz in zip(ps, z):
+                np.testing.assert_array_equal(p.z, zz)
+            if grade == 0.02:
+                self.assertTrue(all(p.bank is None for p in ps), "a flat junction is left alone")
+            else:
+                self.assertGreater(float(np.abs(ps[2].bank[0])), 0.13)
+                self.assertGreater(before, 0.1, "the bug")
+                self.assertLess(off_the_street(), 0.25 * before)
+
     def test_off_as_before(self):
         ps, sp = self.crossing(True)
         z = [p.z.copy() for p in ps]
@@ -126,9 +153,10 @@ class PadTest(unittest.TestCase):
 
 class SteepTrackTest(unittest.TestCase):
     def setUp(self):              # (opt-in since 2026-11-03: on for these tests)
-        patcher = mock.patch.object(grading, "PAD_ON", True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name in ("PAD_ON", "PAD_ALL"):      # (the pads whole: BNE_JUNCTION_PAD=1)
+            patcher = mock.patch.object(grading, name, True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     """A track leaving a residential street straight up a 30 % bank (-32.0951, 116.03866, the user 2026-10-29: a 2.4 m
     trench for 30 m): it lands on the street, then climbs from its edge on a short ramp, not a long sunk ease."""

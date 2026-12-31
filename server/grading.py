@@ -3034,8 +3034,14 @@ def _ride(s, z):
 #     centreline height and its cross slope (Plan.bank: grade_points tilts its core by it), then back to its own
 #     profile and cross slope over JUNCTION_TAPER_M / PAD_BANK_TAPER_M.
 # The strongest road is all but unchanged (the plane is its own surface); the others warp to it, as real junctions are
-# built. BNE_JUNCTION_PAD=1: on (off by default: NEIGHBOUR_ON).
-PAD_ON = os.environ.get("BNE_JUNCTION_PAD", "0") == "1"
+# built. BNE_JUNCTION_PAD=1: at every node; 0: at none. By default at the nodes on a hill (_pads_wanted) and
+# the cross slopes alone, every height as it was: with the pads off for their cost since 2026-11-03 a side road's level
+# end lay over half of a street falling at 16 % and ended in an edge of 20 cm (Tanyard Road, 36.99734, -79.89013, bug
+# 388, 2026-12-30). The heights too carried the junction's level down the side streets, up to 1.9 m off the lidar's.
+PAD_MODE = os.environ.get("BNE_JUNCTION_PAD", "steep")
+PAD_ON = PAD_MODE != "0"
+PAD_ALL = PAD_MODE == "1"
+PAD_STEEP = 0.05            # m/m: a branch leaving the node steeper than this is on a hill (over a 4 m half: 20 cm)
 PAD_CLASS_W = {"motorway": 1.0, "trunk": 0.9, "primary": 0.8, "secondary": 0.65, "tertiary": 0.5,
                "residential": 0.35, "unclassified": 0.35, "living_street": 0.3, "service": 0.2, "track": 0.15}
 PAD_OTHER_W = 0.25          # a class not listed
@@ -3231,6 +3237,27 @@ def _pad_nodes(plans, rank, boxes):
     return nodes
 
 
+def _pads_wanted(plans, nodes, arcs):
+    """(len(nodes),) bool: the nodes with a branch steeper than PAD_STEEP. Every plan's profile laid end to end in one
+    table: one interpolation for all the branches. Pure."""
+    js = sorted(arcs)
+    base, at = {}, 0.0
+    for j in js:
+        base[j] = at
+        at += float(arcs[j][-1]) + 1.0
+    S = np.concatenate([arcs[j] + base[j] for j in js])
+    Z = np.concatenate([np.asarray(plans[j].z, np.float64) for j in js])
+    k = np.array([n for n, (_p, br) in enumerate(nodes) for _b in br], np.int64)
+    a = np.array([base[j] + arc for _p, br in nodes for j, arc, _s in br], np.float64)
+    look = np.array([min(PAD_GRADE_M, max(0.0, float(arcs[j][-1]) - arc if s > 0 else float(arc)))
+                     for _p, br in nodes for j, arc, s in br], np.float64)
+    sgn = np.array([s for _p, br in nodes for _j, _a, s in br], np.float64)
+    steep = np.abs(dnp.interp(a + sgn * look, S, Z) - dnp.interp(a, S, Z)) > PAD_STEEP * np.maximum(look, 1.0)
+    want = np.zeros(len(nodes), bool)
+    want[k[steep]] = True
+    return want
+
+
 def junction_pads(plans, specs, nodes=None):
     """PAD_* above: the plans (in place) at every node lie on one plane over the junction's pad, its height and tilt
     weighted by each branch's authority (rank, and whether a branch faces it). plans: [Plan], specs: their Specs;
@@ -3248,6 +3275,10 @@ def junction_pads(plans, specs, nodes=None):
         for j, _a, _s in br:
             if j not in arcs:
                 arcs[j] = _arcs(plans[j])
+    want = None if PAD_ALL or not nodes else _pads_wanted(plans, nodes, arcs)
+    for at_, (node, br) in enumerate(nodes):
+        if want is not None and not want[at_]:
+            continue
         crossing = all(0.0 < arc < float(arcs[j][-1]) for j, arc, _s in br)
         info = []
         for j, arc, sgn in br:
@@ -3356,7 +3387,10 @@ def junction_pads(plans, specs, nodes=None):
                     break
             btaper = max(min(PAD_BANK_TAPER_M, taper), VERTEX_STEP)
             wb = 0.5 * (1.0 + dnp.cos(np.pi * np.clip((d - de) / btaper, 0.0, 1.0)))
-            z[out] += w[out] * (plane[out] - z[out])
+            if PAD_ALL:
+                z[out] += w[out] * (plane[out] - z[out])
+            else:
+                z = zw.copy()               # (the cross slope alone)
             bank[out] += wb[out] * (bank_plane[out] - bank[out])
             if np.abs(z - zw).max() < PAD_MIN_DELTA_M and np.abs(bank - own_bank).max() < 1e-3:
                 continue
