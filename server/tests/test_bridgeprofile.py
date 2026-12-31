@@ -439,11 +439,46 @@ class OffWaterTest(unittest.TestCase):
         self.assertTrue(np.isfinite(got[self.s >= 280.0]).all())
         self.assertTrue(np.isnan(got[self.s < 280.0]).all())
 
+    def test_the_bare_bank_going_on_from_it(self):
+        """Bug 384: of a trestle flown before it was built the water went and the bank's slope stayed as its height."""
+        land = np.interp(self.s, [0.0, 256.0, 284.0, 300.0], [self.surf, self.surf, self.surf + 3.0, self.surf + 3.0])
+        wet = (self.s > 20.0) & (self.s < 262.0)
+        self.bp.wet = lambda la, lo: np.where(wet, 3.0, 0.0)
+        self.bp._ground = lambda xy: np.where(wet, self.surf - 3.0, land)
+        up = land + 0.1
+        self.assertIsNone(self.bp._off_water(self.xy, self.geo(up)))
+        with mock.patch.object(roads, "OBS_BANK_ON", False):
+            self.assertTrue(np.isfinite(self.bp._off_water(self.xy, self.geo(up))).any(), "the bug")
+        up = np.where(self.s >= 268.0, self.surf + 3.4, up)     # (a deck over the slope: seen, it stays)
+        got = self.bp._off_water(self.xy, self.geo(up))
+        self.assertTrue(np.isfinite(got[(self.s >= 268.0) & (self.s < 276.0)]).all())
+
     def test_dry_land_untouched(self):
         self.bp.wet = lambda la, lo: np.zeros(np.shape(la))
         self.bp._ground = lambda xy: np.full(len(np.asarray(xy)), 249.0)
         z = self.geo(np.full(len(self.s), 249.3))       # a deck on the ground (an approach): not this rule's
         np.testing.assert_array_equal(self.bp._off_water(self.xy, z), z)
+
+
+class DrivableTest(unittest.TestCase):
+    """Bug 384: I-64's north trestle at Hampton Roads climbed 0.9 m in 12 m from its abutment, as the lidar read it."""
+
+    def test_a_jump_at_the_abutment_becomes_a_climb(self):
+        s = np.arange(0.0, 201.0, 4.0)
+        seen = np.interp(s, [0, 4, 8, 12, 16, 200], [3.54, 4.01, 4.45, 4.67, 4.73, 4.9])
+        solve = np.interp(s, [0, 60, 200], [3.54, 7.0, 7.0])
+        got = roads._drivable(s, seen, solve)
+        self.assertGreater(roads._kink(s, seen), 0.09)
+        self.assertLess(roads._kink(s, got), 0.075)
+        self.assertLess((got[1] - got[0]) / 4.0, 0.07)
+        self.assertEqual((got[0], got[-1]), (seen[0], seen[-1]))
+        self.assertTrue((got >= np.minimum(seen, solve) - 0.02).all() and (got <= np.maximum(seen, solve) + 0.02).all())
+        self.assertLess(float(np.abs(got[12:] - seen[12:]).max()), 0.03, "past it the deck stays as measured")
+
+    def test_a_smooth_measurement_is_left_alone(self):
+        s = np.arange(0.0, 201.0, 4.0)
+        seen = 5.0 + 3.0 * np.sin(s / 200.0 * np.pi)
+        self.assertIs(roads._drivable(s, seen, seen + 1.0), seen)
 
 
 if __name__ == "__main__":

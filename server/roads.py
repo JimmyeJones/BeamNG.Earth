@@ -12215,6 +12215,19 @@ OBS_FLOOR_JOINT_ON = os.environ.get("BNE_OBS_FLOOR", "on") != "off"
 OBS_WATER_ON = os.environ.get("BNE_OBS_WATER", "on") != "off"     # (BridgeProfiles._off_water)
 OBS_WATER_DECK_M = 1.0  # m: a measured deck height over water at most this over the water's surface is the water itself
 OBS_WATER_SHORE_ON = os.environ.get("BNE_OBS_WATER_SHORE", "on") != "off"   # (... and the shore stations going on from it)
+# (... and the bare bank those go on to, within OBS_BANK_M of the ground from station to station: all that is left of a
+# bridge flown before it was built. The new Willoughby trestle of I-64 at Hampton Roads kept 12 m of the bank's slope as
+# its measured height, lay at that slope's foot for all its 1025 m and climbed 1.2 m in 25 m to its abutment: cars jumped
+# 1 m high at 65 mph, 36.9671, -76.2974, bug 384, 2026-12-30)
+OBS_BANK_ON = os.environ.get("BNE_OBS_BANK", "on") != "off"
+OBS_BANK_M = 1.0
+OBS_BANK_SLOPE = 0.5        # (steeper from one station to the next is a deck seen beside the water, not its bank)
+# (a measured motorway deck whose grade changes more than OBS_KINK over OBS_KINK_RUN_M is brought to a drivable curve
+# (_curve_deck) between its measurement and the solve: I-64's north trestle climbs 0.9 m in 12 m from its abutment in the
+# lidar, flown while it was being built, 37.0114, -76.3232, bug 384)
+OBS_CURVE_ON = os.environ.get("BNE_OBS_CURVE", "on") != "off"
+OBS_KINK = 0.05
+OBS_KINK_RUN_M = 12.0
 OBS_WATER_DEPTH_M = 0.5     # m of water depth a station stands over to count as over water
 OBS_END_MAX_M = float(os.environ.get("BNE_OBS_END_MAX", "inf"))  # m a measured deck's end may lie off the graded road at
                         # its abutment, else the inference (inf: always eased onto it; 4 m made Springfield worse)
@@ -12568,6 +12581,30 @@ def _alone_at_joint(lines, raws, obs, zs, ends):
                     and all(abs(h - mine[0][0]) - g - mine[0][1] > OBS_STEEP_JOINT_M for h, g in others):
                 out.add(i)
     return out
+
+
+def _kink(s, z):
+    """The largest change of grade of the profile z (at arcs s) over OBS_KINK_RUN_M, its grades read over 4 m. Pure."""
+    s, z = np.asarray(s, np.float64), np.asarray(z, np.float64)
+    if len(s) < 3 or s[-1] < OBS_KINK_RUN_M + 4.0:
+        return 0.0
+    at = np.linspace(0.0, s[-1], int(math.ceil(s[-1] / 4.0)) + 1)
+    g = np.diff(dnp.interp(at, s, z)) / (at[1] - at[0])
+    n = max(1, int(round(OBS_KINK_RUN_M / (at[1] - at[0]))))
+    return float(max(np.abs(g[j:] - g[:-j]).max() for j in range(1, min(n, len(g) - 1) + 1)))
+
+
+def _drivable(s, zz, z):
+    """A measured deck's heights zz (at arcs s) without a grade change over OBS_KINK in OBS_KINK_RUN_M: a drivable curve
+    (_curve_deck) between them and the solve z, its ends kept; zz itself where it has none or that is no better. Pure."""
+    had = _kink(s, zz)
+    if had <= OBS_KINK:
+        return zz
+    # (from the lower of the two: a climb begins gently, the road before it is flat)
+    low = np.minimum(z, zz)
+    low[0], low[-1] = zz[0], zz[-1]
+    got = np.asarray(_curve_deck(s, low, low, np.maximum(z, zz)), np.float64)
+    return got if _kink(s, got) < had else zz
 
 
 def _blend_grade(s, z):
@@ -13824,6 +13861,15 @@ class BridgeProfiles:
             run = np.cumsum(np.r_[True, near[1:] != near[:-1]])
             low = low.copy()
             low[idx[near & np.isin(run, run[low[idx]])]] = True
+            if OBS_BANK_ON:
+                bank = top[idx] < surf[idx] - d[idx] + OBS_BANK_M
+                part = low[idx]
+                on = np.abs(np.diff(top[idx])) <= OBS_OWN_STEP_M + OBS_BANK_SLOPE * dnp.hypot(*np.diff(xy[idx], axis=0).T)
+                for order in (range(1, len(idx)), range(len(idx) - 2, -1, -1)):
+                    step = 1 if order.step > 0 else -1
+                    for q in order:
+                        part[q] = part[q] or (part[q - step] and bank[q] and on[min(q, q - step)])
+                low[idx] = part
         if not (ok & ~low).any():
             return None
         return np.where(low, np.nan, z)
@@ -14059,6 +14105,8 @@ class BridgeProfiles:
                     # pulled a deck through the road under it (-1.8 m over I-95 at Springfield)
                     # (the ends as eased: the parts at a joint keep meeting at one height)
                     zz = np.r_[zz[0], np.maximum(zz, np.minimum(z, o))[1:-1], zz[-1]]
+                    if OBS_CURVE_ON and str(getattr(pool[comp[k]][0], "cls", "")) in FAST_DECK_CLASSES:
+                        zz = _drivable(s, zz, z)
                     measured.add(comp[k])
             out.append(zz)
         apart = ()
