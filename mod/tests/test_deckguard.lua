@@ -459,6 +459,28 @@ do
   T.check(df == nil, 'a fork\'s branch ahead, its tile missing: not braked for')
 end
 
+-- bug 383 (Atlanta, 33.74698,-84.38730, 2026-12-30): a street's bridge 8.4 m over the motorway, crossed under at 41 deg
+-- 38 m from its end on another bridge, its tile missing: held at 56 mph. Its deck's own height is known.
+do
+  local flat = { 296.4, 2985.3, 287.4, 2985.1, 225.3, 2984.6, 210.4, 2984.6 }
+  local function run(deck, z)
+    local g = guard({ flat }, { 1 })
+    g.spans[1] = G._makeSpan(flat, 1, deck)
+    local w = { deckAt = function() return 'missing', 'g17_1_2' end, groundAt = function() return 300 end }
+    local d
+    for i = 0, 12 do
+      for id in pairs(g.riding) do if id ~= g.spans[1].id then g.riding[id] = nil end end
+      g.riding.another = true                     -- (a deck of the list it has just come from)
+      d = d or look(g, w, 210 + 4 * i, 2957 + 3.47 * i, z, 18.5, 16, i * 0.25)
+    end
+    return d
+  end
+  local over = { 307.6, 10.9, 307.7, 2.0, 309.3, 10.9, 309.4, 9.2 }
+  T.check(run(over, 300.5) == nil, 'under a deck 8 m up: never held')
+  T.check(run(over, 307.0) ~= nil, 'a car at the deck\'s own height: braked for, as before')
+  T.check(run(nil, 300.5) ~= nil, 'its height not known: as before')
+end
+
 -- a fork on a bridge (Codex review rounds 6 / 7): the car taking one branch, the other's tile missing: never braked or
 -- held, before, at or past the fork; once only the branch it took is round it, that one's own gap is found
 do

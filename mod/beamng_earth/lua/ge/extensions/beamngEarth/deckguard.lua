@@ -47,6 +47,8 @@ M.FORK_MARGIN = 0.05        -- the route's branch must beat the next by this muc
 M.END_M = 40                -- m from a span's end the path may enter it (farther in: it crosses it or passes under)
 M.LEVEL_M = 6               -- m: the car this near the deck's level is at it
 M.DECK_RISE_M = 2           -- m: a set-back point is on a deck only if the surface under the car stands this far above the block's own ground (bug 331)
+M.BELOW_M = 3.5             -- m (and BELOW_GRADE of the way there) the car is under a deck whose own height is known: it
+M.BELOW_GRADE = 0.12        -- passes under it (bug 383)
 M.LEVEL_UP_M = 4            -- m more over the abutments' line a car on it may be mid-span (a deck raised over a road)
 M.LEVEL_NEAR_M = 80         -- ... tested only this near the end it enters (farther, the road there may climb or fall)
 M.DROP_M = 2.0              -- m: the block's ground this far under the deck's level is a gap (less: driven on as ground)
@@ -344,6 +346,13 @@ M._pointAt = pointAt
 entersAt = function(g, sp, k, d, u, x, y, z, groundAt, px, py)
   local fromEnd = d > 0 and u or (sp.len - u)
   if k == 1 and g.riding[sp.id] then return true end
+  -- (bug 383: Atlanta's Connector goes under Memorial Drive at 41 deg, inside COS_MIN, 40 m from an end that joins another
+  -- bridge: the car, a deck list's span still its own, was held at 56 mph for a tile of the street 8.4 m over it)
+  local dz = not sp.tunnel and deckLevelAt(sp, u)
+  if dz then
+    local off = sqrt((px[k] - x) ^ 2 + (py[k] - y) ^ 2)
+    if dz - z > M.BELOW_M + M.BELOW_GRADE * off then return false end
+  end
   local abutted = (d > 0 and sp.abut0) or (d < 0 and sp.abut1)
   local ez = abutted and levelAt(sp, d > 0 and 0 or sp.len, groundAt) or nil
   if fromEnd <= M.END_M then
