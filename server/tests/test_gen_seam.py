@@ -801,7 +801,7 @@ class LaneContext(unittest.TestCase):
         with mock.patch.object(roadlayercache, "has", lambda d, dec: False), \
                 mock.patch.object(roadlayercache, "pending", lambda d, dec: False), \
                 mock.patch.object(roadlayercache, "store_later", lambda *a: stored.append(a)):
-            md._dec_store(self.KEY, "roads", "dec", SimpleNamespace(_lanes_built="lt1", _osm_built="osm1"), ctx, {})
+            md._dec_store(self.KEY, "roads", "dec", SimpleNamespace(_lanes_built="lt1", _osm_built="osm1"), ctx, {}, "osm1")
         return ctx, bad, kept, stored, (made[0] if made else None)
 
     def assert_standin(self, got):

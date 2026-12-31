@@ -6,6 +6,7 @@ Every key roadlayercache.STATE keeps is decided here, so a new one has to be dec
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from test_lanesections import FRAME, merged  # noqa: E402  (first: it puts the server on the path)
@@ -24,8 +25,8 @@ DROPPED = {
     # of the same cell, >= 1 after its joins, in the memos keyed by cell and revision: roadsys._Cells.table,
     # paintlist._cell_key)
     "_road_revision",
-    # (marks the OSM road tags' build: mapdata._dec_store keeps a decode only with it, and the neighbour cells a split
-    # reads are not checked for their joins yet)
+    # (marks the OSM road tags' build of the source: mapdata._dec_store is given it as read before the split, and the
+    # neighbour cells a split reads are checked for theirs by _lane_sections' ctx: KeptOnDisk)
     "_osm_built",
 }
 
@@ -80,6 +81,34 @@ class SplitKeepsBuilt(unittest.TestCase):
         self.assertIsNot(g, f)
         for k in KEPT:
             self.assertFalse(k in g.__dict__, k)
+
+
+class KeptOnDisk(unittest.TestCase):
+    """A cell whose merged highway was split is kept on disk (mapdata._dec_store): its split layer has no _osm_built, so
+    none was, and every process decoded downtown Chicago's freeway cells again (2026-12-31)."""
+
+    def kept(self, built, ctx):
+        import mapdata
+        import mapcells
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md._dec_stamp = lambda layer, cell: "stamp"
+        md._dec_dir = lambda key, layer: "dir"
+        md._tags_read = lambda name, key: True
+        md._mirror_note = None
+        g = lanesections.split(joined(), FRAME)
+        got = []
+        with mock.patch.object(rc, "has", lambda d, dec: False), mock.patch.object(rc, "pending", lambda d, dec: False), \
+                mock.patch.object(rc, "store_later", lambda *a: got.append(a)):
+            md._dec_store(mapcells.CellKey(14, 4203, 6089), "roads", "dec", g, ctx,
+                          {"rail_tags": "R1", "lane_tags": "L1", "osm_tags": "W1"}, built)
+        return len(got)
+
+    def test_a_split_cell_is_kept(self):
+        near = "14/4203/6088"
+        self.assertEqual(self.kept("W1", [(near, True)]), 1)
+        self.assertEqual(self.kept("W0", [(near, True)]), 0, "joined from another build")
+        self.assertEqual(self.kept(None, []), 0, "no build joined")
+        self.assertEqual(self.kept("W1", [(near, False)]), 0, "a neighbour it read was not whole")
 
 
 if __name__ == "__main__":

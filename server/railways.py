@@ -745,6 +745,24 @@ def _under_deck(b, line, sc):
     return under_deck_at(b, np.array([dnp.interp(sc, s, line[:, 0]), dnp.interp(sc, s, line[:, 1])], np.float64))
 
 
+def part_boxes(parts):
+    """(n, 4) min x, min y, max x, max y of the bridge parts (under_deck_any's)."""
+    return np.array([[*np.asarray(b, np.float64)[:, :2].min(0), *np.asarray(b, np.float64)[:, :2].max(0)]
+                     for b in parts], np.float64).reshape(-1, 4)
+
+
+def under_deck_any(parts, boxes, pt, near):
+    """any(under_deck_at(b, pt, near) for b in parts), only the parts whose box (part_boxes) is within near of pt asked
+    (and 1 m: no rounding decides): a point near a line is near its box. Each crossing under a railway asked every rail
+    bridge of the cells round it, a million times in one plan of downtown Chicago (5 s, 2026-12-31). Pure."""
+    if not len(parts):
+        return False
+    r, x, y = near + 1.0, float(pt[0]), float(pt[1])
+    hit = np.flatnonzero((boxes[:, 0] <= x + r) & (boxes[:, 2] >= x - r) & (boxes[:, 1] <= y + r)
+                         & (boxes[:, 3] >= y - r))
+    return any(under_deck_at(parts[k], pt, near) for k in hit.tolist())
+
+
 def under_deck_at(b, pt, near=None):
     """Is pt (2,) under the rail bridge part b (m, 2) as _under_deck has it: the deck longer than UNDER_DECK_MIN_M,
     pt UNDER_DECK_END_M or more from either end along it (and, near given, within near m of its line)? Pure."""

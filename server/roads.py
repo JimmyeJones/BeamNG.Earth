@@ -15156,18 +15156,39 @@ def _short_piece(s, gc, f, k, oc, fc, pinned):
     return _shallow_full_low(s, gc, f, k)
 
 
+_GROUND_ENDS = threading.local()     # .kept: [(the dict's lists as they were, their signature, lines, ends)], newest last
+GROUND_ENDS_KEPT = 4
+
+
+def _ground_ends(ground):
+    """(the ground roads' lines of ground in its keys' order, their ends (n, 2, 2)), made once for the same lists: a
+    chain's tunnels ask for the same 4,000 lines 327 times in one plan of downtown Chicago (4 s, 2026-12-31). The lists
+    are held with it, so an id is never another list's; a list replaced, added or grown is another signature."""
+    ground = ground or {}
+    lists = list(ground.values())
+    sig = (tuple(ground), tuple(map(id, lists)), tuple(map(len, lists)))
+    kept = _GROUND_ENDS.__dict__.setdefault("kept", [])
+    for held, s_, lines, ends in kept:
+        if s_ == sig:
+            return lines, ends
+    lines = [np.asarray(ln, np.float64).reshape(-1, 2) for gk, lns in sorted(ground.items()) if gk[1] == "g"
+             for ln in lns if len(ln) >= 2]
+    ends = np.empty((len(lines), 2, 2), np.float64)
+    for k, ln in enumerate(lines):
+        ends[k, 0], ends[k, 1] = ln[0], ln[-1]
+    kept.append((lists, sig, lines, ends))
+    del kept[:-GROUND_ENDS_KEPT]
+    return lines, ends
+
+
 def _ground_lines_near(xy, ground):
     """The ground roads' lines of ground ({(fid, "g"): [lines]}) with an end within CHAIN_END_M of the line xy's box,
     in the keys' order. Their ends are tested all at once: line by line, six small numpy calls each, a chain's 4,690
     lines made this 17 % of a road tile in central Sydney (171 calls, 2026-11-15). Pure."""
-    lines = [np.asarray(ln, np.float64).reshape(-1, 2) for gk, lns in sorted((ground or {}).items()) if gk[1] == "g"
-             for ln in lns if len(ln) >= 2]
+    lines, ends = _ground_ends(ground)
     if not lines:
-        return lines
+        return []
     lo, hi = xy.min(axis=0) - CHAIN_END_M, xy.max(axis=0) + CHAIN_END_M
-    ends = np.empty((len(lines), 2, 2), np.float64)
-    for k, ln in enumerate(lines):
-        ends[k, 0], ends[k, 1] = ln[0], ln[-1]
     near = ((ends >= lo) & (ends <= hi)).all(axis=2).any(axis=1)
     return [ln for ln, keep in zip(lines, near.tolist()) if keep]
 

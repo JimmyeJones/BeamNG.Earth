@@ -6288,6 +6288,7 @@ class _Planner:
                     ground[(fid, j)] = (line, sg, med, cls, float(h_))
         if not bridges or not ground:
             return
+        rail_boxes = railwaysmod.part_boxes(rail_parts)
         # (single spans: neither end continues into another bridge part; deduplicated across cells, a piece lying
         # along a longer one of its kind dropped: a deck clipped at one cell's box beside the whole deck from the
         # next, joined at their shared end into a chain doubling back over its own carriageway, #1020)
@@ -6432,7 +6433,8 @@ class _Planner:
                     signed.add(len(cands))
                 elif road_sign is not None:     # (a road deck over one: the same, roads.signed_road_clear)
                     clear = float(roadsmod.signed_road_clear(road_sign, depth)) + ROAD_LIFT
-                if rail and RAIL_RISE_ON and any(railwaysmod.under_deck_at(r, pt, RAIL_RISE_NEAR_M) for r in rail_parts):
+                if rail and RAIL_RISE_ON and railwaysmod.under_deck_any(rail_parts, rail_boxes, pt,
+                                                                             RAIL_RISE_NEAR_M):
                     rises[len(cands)] = railwaysmod.UNDERPASS_CLEAR_M if sign is None else sign + RAIL_SIGN_MARGIN_M
                 cands.append((i, float(s[j] + t[j] * (s[j + 1] - s[j])), deck - clear))
                 decks.append((deck, fixed))
