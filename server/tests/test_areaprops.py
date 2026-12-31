@@ -214,7 +214,23 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(0.0 < d <= places.TC_SHIFT_M + 1e-6)
         self.assertTrue(-60 < moved[0][1] < 60 and -40 < moved[0][2] < 40)  # still on its site
         self.assertEqual(moved[0][4:], crane[4:])               # same yaw, height
-        self.assertEqual([r for r in got if r[0] != places.G_TC], [r for r in before if r[0] != places.G_TC])
+        rest = [r for r in before if r[0] != places.G_TC]       # (the fence under a deck 12 m up stays)
+        self.assertEqual([r for r in got if r[0] != places.G_TC], rest)
+
+    def test_site_fence_keeps_off_a_carriageway_on_a_low_deck(self):
+        # (bug 381: I-64 at the Hampton Roads tunnel's works, 36.96717,-76.29754: the road a structure's, not one of the
+        # ground roads the fence's gaps were cut for, and the panels across it)
+        md = self._crane_site()
+        fence = lambda rows: [r for r in rows if r[0] == places.G_HOARD]
+        before = fence(self.rows(md))
+        across = [r for r in before if abs(r[2]) < 7.0]
+        self.assertGreater(len(across), 8)                      # (both ends of the site)
+        for z in (0.0, 0.8):
+            deck = self._deck(0.0, z)
+            got = fence(places.tile_rows(FRAME, BOX, md, flat, (), "US", keys=KEYS, clearance=deck))
+            self.assertTrue(all(deck.clear(r) for r in got))
+            self.assertEqual([r for r in got if abs(r[2]) < 7.0], [])
+            self.assertEqual([r for r in got if abs(r[2]) > 11.0], [r for r in before if abs(r[2]) > 11.0])
 
     def test_crane_clear_of_roads_is_unchanged(self):
         md = self._crane_site()

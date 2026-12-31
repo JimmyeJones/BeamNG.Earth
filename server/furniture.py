@@ -865,6 +865,8 @@ COLLISION_BOXES = {
 COLLISION_BOXES.update(citylamps.COLLISION_BOXES)
 COLLISION_BOXES.update(poleprofiles.COLLISION_BOXES)     # (the regional poles: every group a pole style names)
 COLLISION_BOXES.update(designsigns.BOXES)
+# (a construction site's chain-link panel, s_chainlink_old: areaprops.construction_rows; fences.py draws the same one)
+COLLISION_BOXES["chainlink"] = (1.76, ((-2.02, -0.06, -0.16, 0.02, 0.06, 1.60),))
 ROAD_PROP_GAP_M = 0.15
 
 

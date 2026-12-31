@@ -823,8 +823,12 @@ def construction_rows(frame, places, box, elev, seg, clearance=None):
                                                                   dnp.sin(np.radians(got[:, 2]))]) * HOARD_LEN / 2,
                        got[:, 2], HOARD_LEN / 2)
             for (x, y, yaw), zz in zip(got.tolist(), z.tolist()):
-                rows.append([G_HOARD, round(x, 2), round(y, 2), round(zz + HOARD_LIFT, 2), round(yaw, 1), 1.0,
-                             HOARD_H, 0.0])
+                row = [G_HOARD, round(x, 2), round(y, 2), round(zz + HOARD_LIFT, 2), round(yaw, 1), 1.0, HOARD_H, 0.0]
+                # (seg is the ground roads' alone, every height of them: a carriageway on a low deck or a structure has
+                # to be asked too. Bug 381: a site's fence stood across I-64 at the Hampton Roads tunnel's works,
+                # 36.96717,-76.29754, 63 mph to 0)
+                if clearance is None or clearance.clear(row):
+                    rows.append(row)
         if area >= TC_MIN_M2:
             n = min(TC_MAX, 1 + int((area - TC_MIN_M2) / TC_EVERY_M2))
             spots = _grid(pts, off, float("nan"), (8.0, 8.0), (40.0, 40.0), (0, 0), (0.0, 0.0), 6.0, seg, (
