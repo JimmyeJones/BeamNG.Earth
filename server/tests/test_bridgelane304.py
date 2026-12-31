@@ -658,6 +658,32 @@ class OwnershipRuleTest(unittest.TestCase):
         self.assertFalse(bkeys & h.t.swap_required)
         self.assertEqual(h.promoted, [])
 
+    def test_the_extra_tiles_at_speed_start_no_bridge_later(self):
+        """Bug 79: above roads.FAST_MS up to WAY_EXTRA more tiles are asked for at once. At 100 mph over bridges, with
+        the lane and without, with a local swap and without: each bridge tile starts as early as before, or earlier."""
+        v = 100 * MPH
+        bridges = [(y, y + 40.0) for y in range(700, 6000, 450)]
+        sw = {8: "begin", 24: "end"}
+
+        def starts(extra, lane, swap):
+            with mock.patch.object(roads, "WAY_EXTRA", extra):
+                h = TrackerHarness(bridges, lane, v, build_s=3.0, length=8000.0,
+                                   swap=(lambda now: sw.get(int(round(now * 2)))) if swap else None)
+                h.drive(0.0, 4500.0)
+            first = {}
+            for t, k, _y in h.starts:
+                if k in h.all:
+                    first.setdefault(k, t)
+            return first
+        for lane in (True, False):
+            for swap in (True, False):
+                was, now = starts(0, lane, swap), starts(2, lane, swap)
+                self.assertTrue(was)
+                self.assertLessEqual(set(was), set(now))
+                self.assertEqual({k: (was[k], now[k]) for k in was if now[k] > was[k]}, {}, (lane, swap))
+                self.assertLess(sum(now[k] for k in was), sum(was.values()), "earlier in all")
+
+    @mock.patch.object(roads, "WAY_EXTRA", 0)      # (the lane alone: at speed the extra tiles start the bridges too, bug 79)
     def test_off_during_a_long_local_swap_and_back_after(self):
         """A drive at 100 mph over bridges with a local swap running from 4 s to 12 s: no lane key while the swap runs
         or still requires tiles; every tile that entered swap_required during it was wanted by its pose (the lane's
@@ -1112,6 +1138,7 @@ class OrdinaryShortResultTest(unittest.TestCase):
         h.drive(0.0, self.BRIDGE[0])
         return h, h.first_start(bkeys), set(first), bkeys
 
+    @mock.patch.object(roads, "WAY_EXTRA", 0)      # (the lane alone: at speed the extra tiles start the bridges too, bug 79)
     def test_a_short_result_mid_drive_leaves_the_lane_on(self):
         v = 100 * MPH
         arrive = self.BRIDGE[0] / v                 # (s: the car at the bridge)
