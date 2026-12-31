@@ -1232,6 +1232,9 @@ class DriveBase(unittest.TestCase):
         c.send({"type": "hello", "protocol": int(CORE["PROTOCOL"]), "format": int(CORE["FORMAT"]),
                 "modVersion": MOD_VERSION})
         st["pending"] = {"requestId": rid(), "purpose": "teleport", "wall": time.monotonic()}
+        # core.lua onClientPreStartMission: the server starts its worker processes while the level loads. Unsent, the first
+        # block built on demand beside a prefetched one waited 4.5 s for its process, 3-45 m late (bug 392)
+        c.send({"type": "level_loading"})
         c.send({"type": "prepare_anchor", "requestId": st["pending"]["requestId"], "lat": LAT, "lon": LON,
                 "cx": 0, "cy": 0})
         t0 = stats["t_teleport"] = time.monotonic()
