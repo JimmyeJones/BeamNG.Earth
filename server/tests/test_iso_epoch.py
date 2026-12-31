@@ -46,11 +46,12 @@ ISO1_SHARE_CODE = "f9e757b72d29c2af"
 # z here). Retake it when a deliberate grading change moves it. The two plans.npz retaken 2026-12-23: f64e6ea38
 # (2026-12-22) keeps each plan's `fit` (its drawn half width, road half and tapers) with it: a "fit" field per plan
 # and an empty array f_n, every other field and array byte for byte as before, z and the specs too)
+# (#190 gave the specs their "twin", null here: without it the bytes are facts 8cccc3b5..., specs 1972a8dd..., byte for byte, checked 2026-12-31.)
 PAYLOAD = {"z": "d42fd306c36c4058ad2808fe0c650264d80053cc2ada504932f9ee44668a818d",
-           "stores": [["cellfacts", "facts.json", "8cccc3b57cbbaa53f5ab25c2000adbcd782da82edbee0e6cc0d31748187faa62"],
+           "stores": [["cellfacts", "facts.json", "9e83696b8d93476ecdc3d3e5fe3560b1a70e6ecb4c1245df900259e7d7d94ee7"],
                       ["plans", "plans.npz", "3c4132009fa72ebe45855270489a6f71f2aee212d804ea7aead9811a8ff5199d"],
                       ["plans", "plans.npz", "e969f09bae2de94ae44d9b4fb30aed5d6fce1d9cc093efbf1ff4bd43b3addf77"]],
-           "specs": "1972a8dd37efb62647718b00803d3303659957bb869113d78ee480484cb3902a"}
+           "specs": "39711c4353012f52ba3bb94e645391e20cea93a36e7f3e546b30eec4657541e3"}
 
 
 def _plain_env():

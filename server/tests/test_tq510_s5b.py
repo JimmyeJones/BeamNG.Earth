@@ -37,7 +37,8 @@ OSM = "osmB"
 # every other array byte-identical: without it the digest is df7950ce3's 8b5ce3c4...)
 # (The "hpms" entry the versions gained is the only difference from 387dbe86...: every array the same, 2026-12-27.)
 GOLDEN_CD = "5c106a51ea39989ff10bf9b9cd80eddaceebb539b31a4ad37c909e84ca4f85e6"
-GOLDEN_SPECS = "dcf209a73411393e260e04f6839b14c7dcff6b5765fd82ad480abf73348de3e8"
+# (#190 gave the specs their "twin", null here: without it the bytes are dcf209a7..., byte for byte, checked 2026-12-31.)
+GOLDEN_SPECS = "e2d031b0ec18f5fd4e771ded759dcd4109db0b0bbc198ad93272157bc286cf7a"
 
 
 def content_digest(cd):

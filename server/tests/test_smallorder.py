@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.join(HERE, "..")
 sys.path.insert(0, SERVER)
 import blockworker  # noqa: E402
+import treejobs  # noqa: E402
 import earthd  # noqa: E402
 import pools  # noqa: E402
 import revisit  # noqa: E402
@@ -1012,7 +1013,7 @@ class CallSitesTest(unittest.TestCase):
                                 submit_low_lazy=lambda fn, mk: calls.append(("submit_low_lazy", fn, mk))
                                 or concurrent.futures.Future())
         self.veg(plain)
-        self.assertEqual(calls[0][:2], ("submit_low_lazy", blockworker.veg_geo_many))
+        self.assertEqual(calls[0][:2], ("submit_low_lazy", treejobs.veg_geo_many))
         # (made at handover, outside the batch's lock)
         self.assertEqual(calls[0][2](), ((3, 1.0, 2.0, 15, [(5, 6)], "/o", "/v", False), {}))
 
@@ -1023,7 +1024,7 @@ class CallSitesTest(unittest.TestCase):
             submit_soon_lazy=lambda fn, mk, tag=None: calls.append(("soon", fn, tag)) or (
                 calls.append(mk) or concurrent.futures.Future()))
         self.veg(classed)
-        self.assertEqual(calls[0], ("soon", blockworker.veg_geo_many, 3))
+        self.assertEqual(calls[0], ("soon", treejobs.veg_geo_many, 3))
         # (made at handover: the tile joined after the submit)
         self.assertEqual(calls[1](), ((3, 1.0, 2.0, 15, [(5, 6)], "/o", "/v", False), {}))
 
