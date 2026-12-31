@@ -181,10 +181,25 @@ class StandingLook(unittest.TestCase):
         return k.z, k.x, k.y
 
     def test_ahead_before_behind(self):
+        """The cells under the car's own block first, whichever way it looks; then the one ahead before the one behind."""
+        s, _a, _g, _pre = server()
+        r = s.layout.block * earthd.heightmap.SQUARE / 2 + earthd.gradingmod.T_MAX + 40.0
+        own = {self.cell(x, y) for x in (-r, 0, r) for y in (-r, 0, r)}
         for look in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
             o = self.order(look=look)
-            ahead, behind = self.cell(1900 * look[0], 1900 * look[1]), self.cell(-1900 * look[0], -1900 * look[1])
-            self.assertLess(o.index(ahead), o.index(behind), look)
+            self.assertEqual(set(o[:len(own)]), own, look)
+            rest = o[len(own):]
+            pos = [i for i, k in enumerate(rest) if self.side(k, look) > 0]
+            neg = [i for i, k in enumerate(rest) if self.side(k, look) < 0]
+            self.assertTrue(pos and neg, "cells on both sides")
+            self.assertEqual(min(pos), 0, look)
+            self.assertLess(sum(pos) / len(pos), sum(neg) / len(neg), look)
+
+    def side(self, k, look):
+        import mapcells
+        la, lo = mapcells.CellKey(*k).center()
+        e, n, _ = FRAME.geodetic_to_enu(la, lo, 0.0)
+        return float(e) * look[0] + float(n) * look[1]
 
     def test_the_own_cell_first_and_none_lost(self):
         plain = self.order()
