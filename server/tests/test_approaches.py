@@ -932,6 +932,26 @@ class FreewayMeetsItsMeasuredDeckTest(unittest.TestCase):
         self.assertLess(np.abs(np.diff(level, 2) / 4.0).max(), 0.0013, "a level deck's road bends down gently")
         self.assertEqual(float(grading.deck_descent(s, -0.2 * s, 5.0, 0.05)[161:].max()), 0.0, "out by the longest ramp")
 
+    def test_straight_over_a_hole_in_the_ground_data(self):
+        # (the Downtown Connector in Atlanta: its deck's end at 306.7 m, the ground there 299.1, the road level at 307.2)
+        s = np.arange(0.0, 206.0, 2.0)
+        z = np.interp(s, np.arange(18) * 12.0, [299.1, 299.8, 300.5, 301.2, 302.0, 302.8, 303.6, 304.3, 305.0, 305.7, 306.2,
+                                               306.5, 306.8, 307.0, 307.1, 307.2, 307.2, 307.3])
+        up = z + grading.deck_descent(s, z, 306.74, 0.0)
+        self.assertGreater(up.min(), 306.5)
+        self.assertLess(up.max(), 307.5)
+        with mock.patch.object(grading, "DESCENT_HOLE_ON", False):
+            self.assertLess((z + grading.deck_descent(s, z, 306.74, 0.0)).min(), 305.3, "the bug")
+
+    def test_a_dip_a_freeway_can_have_is_kept(self):
+        s = np.arange(0.0, 206.0, 2.0)
+        for z in (np.interp(s, [0, 90, 200], [300.0, 296.0, 301.5]),       # (out of it at 5 %)
+                  np.interp(s, [0, 60, 110, 200], [305.8, 301.0, 306.0, 306.2]),    # (its deck's end on the ground)
+                  np.interp(s, [0, 100, 200], [299.0, 299.0, 312.0])):     # (up a hill, over the deck)
+            on = grading.deck_descent(s, z, 306.0, 0.0)
+            with mock.patch.object(grading, "DESCENT_HOLE_ON", False):
+                np.testing.assert_array_equal(on, grading.deck_descent(s, z, 306.0, 0.0))
+
     def test_a_deck_on_the_ground_raises_nothing(self):
         np.testing.assert_allclose(self.heights(True, end=0.3), self.heights(False, end=0.3))
 

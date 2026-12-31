@@ -534,6 +534,18 @@ DESCENT_BREAK_M = 1.5       # ... this far off what its grades either side of a 
                             # ramp in Baltimore (39.26747, -76.55972) read 15 m over its first 36 m, the structure over it,
                             # and 9.8 m rising from 88 m on: its road, at 4 m, was raised 10 m to the other's height
 DESCENT_COS = 0.7           # a road leaving a fork goes on from its approach within this direction
+# ... and straight over a hole in the ground data under its bridge's unmapped end: the ground DESCENT_HOLE_OFF_M under the
+# measured deck's end is no road, nor is a climb out of it steeper than a freeway's (DESCENT_HOLE_CLIMB over
+# DESCENT_HOLE_RUN_M), back to about the deck's height. The Downtown Connector in Atlanta (33.7533, -84.37875) lies level at
+# 307 m before its bridge, the ground there 299 m: its road went down to 304.8 m and up again, 7 m/s2 at 80 mph.
+DESCENT_HOLE_ON = os.environ.get("BNE_DESCENT_HOLE", "on") != "off"
+DESCENT_HOLE_M = (20.0, 200.0)      # m past the deck's end the road is back at ...
+DESCENT_HOLE_OFF_M = 2.0
+DESCENT_HOLE_CLIMB = 0.06
+DESCENT_HOLE_RUN_M = 8.0
+DESCENT_HOLE_RISE = 0.03    # ... this much a metre over the deck's end at most (DESCENT_MAX_GRADE under it), ...
+DESCENT_HOLE_LEVEL = 0.04   # ... climbing no more than this itself there (the hole's bank is behind it)
+DESCENT_HOLE_MIN_M = 0.5    # m: a shallower dip stays
 JUNCTION_RAISE_ON = os.environ.get("BNE_JUNCTION_RAISE", "on") != "off"   # an approach's junction rises with it
 JUNCTION_ZONE_M = 40.0      # m from an approach's junction a road's end makes it one of the junction's arms
 JR_CAPS = os.environ.get("BNE_JR_CAPS", "on") != "off"      # (its parts apart, for A/B: the junction's arms out of the caps,
@@ -13015,6 +13027,28 @@ def deck_line_breaks(d, z):
     return False
 
 
+def descent_hole(s, z, top, line):
+    """The heights straight from a measured deck's end (height top) to where its road, heights z at arcs s, is back from a
+    hole in the ground data there (DESCENT_HOLE_ON), -inf past it; None: no hole, or the road drawn (heights line) lies
+    less than DESCENT_HOLE_MIN_M under that. Pure."""
+    r = np.flatnonzero((s >= DESCENT_HOLE_M[0]) & (s <= DESCENT_HOLE_M[1]))
+    if not DESCENT_HOLE_ON or s[0] > 0.0 or not len(r) or top - z[0] < DESCENT_HOLE_OFF_M:
+        return None
+    g = (z[r] - top) / s[r]
+    b = int(r[int(np.argmax(g))])
+    grade = float(g.max())
+    w = DESCENT_HOLE_RUN_M
+    if not -DESCENT_MAX_GRADE <= grade <= DESCENT_HOLE_RISE or \
+            z[b] - np.interp(s[b] - w, s, z) > DESCENT_HOLE_LEVEL * w:
+        return None
+    straight = top + grade * s
+    q = np.arange(0.0, s[b] - w + 1e-6, 2.0)
+    if (straight - np.maximum(line, z))[:b + 1].max() < DESCENT_HOLE_MIN_M or \
+            (np.interp(q + w, s, z) - np.interp(q, s, z)).max() < DESCENT_HOLE_CLIMB * w:
+        return None
+    return np.where(s <= s[b], straight, -np.inf)
+
+
 def deck_descent(s, z, top, fall):
     """m to add to a road's heights z at arcs s (m past a deck's end, rising) for it to go on down from the deck's height
     there, top, at the deck's own grade fall (0 to DESCENT_MAX_GRADE; a flatter one easing to DESCENT_GRADE,
@@ -13030,6 +13064,9 @@ def deck_descent(s, z, top, fall):
     under = np.flatnonzero(d <= -w)
     if len(under):
         add[under[0]:] = 0.0
+    over = descent_hole(s, z, float(top), z + add)
+    if over is not None:
+        add = np.maximum(add, over - z)
     return np.minimum(add, APPROACH_CAP_GRADE * np.maximum(0.0, APPROACH_MAX_RUN - s))
 
 
