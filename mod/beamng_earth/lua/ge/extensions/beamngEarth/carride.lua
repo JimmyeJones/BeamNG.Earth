@@ -9,6 +9,8 @@
 -- or off the block, a change under MIN_M or over MAX_M (another place altogether: the fall net's and the guards'), a
 -- rise that would take it through what is over it: in the Fort McHenry Tunnel's mouth the newer ground was the hill over
 -- the tube, and the car was set on top of it, 9.34 m up (39.26417,-76.58980, bug 349).
+-- A corner whose ground rises over SIDE_M more than the middle's is the foot of a wall or a bank beside the car, not
+-- its floor: it does not count (bug 387: a parked car 1.5 m from a 7 m bank was set 5 m up and fell, damage 8000).
 -- core.lua commitTerrain moves them, their speed kept. Pure but for what h asks: mod/tests/test_carride.lua.
 local M = {}
 
@@ -19,6 +21,7 @@ M.RIDE_M = 1.6          -- m the car's position stands over the ground at most (
 M.IN_M = 0.6            -- ... and under it (a car the ground came up over)
 M.MESH_M = 0.12         -- m: what a ray down meets this far over the ground is a mesh the car stands on
 M.HALF_L, M.HALF_W = 2.2, 0.9
+M.SIDE_M = 1.0          -- m a corner's ground may rise more than the middle's (a 45 % steeper slope) and still count
 M.TALL_M = 1.5          -- m of car over its position kept free under a roof
 M.FALL_FRAMES = 2       -- frames a lowered car waits: the old ground still collides in the swap's own frame
 
@@ -61,10 +64,15 @@ end
 function M.after(list, h)
   local out = {}
   for _, c in ipairs(list) do
-    local d = nil
-    for i, g in ipairs(c.g) do
+    local d, mid = nil, nil
+    for i, g in ipairs(c.g) do                  -- (the middle first; without it the car is off the new block)
       local n = g and h.groundAt(c.p[2 * i - 1], c.p[2 * i])
-      if n then d = d and math.max(d, n - g) or n - g end
+      if i == 1 then
+        if not n then break end
+        mid = n - g
+      end
+      local r = n and n - g
+      if r and (r <= 0 or r - mid <= M.SIDE_M) then d = d and math.max(d, r) or r end
     end
     if d and math.abs(d) >= M.MIN_M and math.abs(d) <= M.MAX_M and d <= c.room then out[c.id] = d end
   end

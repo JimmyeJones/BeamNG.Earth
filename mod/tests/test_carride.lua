@@ -28,6 +28,16 @@ T.check(move(car(65.2), flat(65.65), flat(66.0)) ~= nil, 'a car already a little
 d = move({ id = 1, x = 0, y = 0, z = 10.2, hx = 1, hy = 0 }, flat(10), function(x) return 9 + x * 0.1 end)
 T.check(d and math.abs(d - (-1 + 0.1 * R.HALF_L)) < 1e-6, 'a sloping new ground: the front wheels touch it: ' .. tostring(d))
 
+-- 387 (Atlanta, 33.76212,-84.38152): parked, its floor unchanged, the newer ground a bank 5 m high under one corner
+local function bank(floor, rise) return function(x, y) return (x > 1.5 and y < -0.5) and floor + rise or floor end end
+local parked = { id = 1, x = 0, y = 0, z = 10.2, hx = 1, hy = 0 }
+T.check(move(parked, flat(10), bank(10, 5.04)) == nil, '387: a bank at one corner does not lift the car')
+d = move(parked, flat(10), bank(10.3, 5.04))
+T.check(d and math.abs(d - 0.3) < 1e-6, '387: up with its own floor, not with the bank: ' .. tostring(d))
+d = move(parked, flat(10), bank(10, 0.8))
+T.check(d and math.abs(d - 0.8) < 1e-6, 'a corner a little higher still counts: ' .. tostring(d))
+T.check(move(parked, bank(10, 5), bank(5, 10)) == nil, 'a floor that falls away beside ground that stays: as before')
+
 T.check(move(car(66.817), flat(66.611), flat(66.60)) == nil, 'a change of 1 cm: nothing')
 T.check(move(car(69.5), flat(66.611), flat(65.6)) == nil, 'in the air: left alone')
 T.check(move(car(66.817), flat(66.611), flat(20)) == nil, '46 m lower: not this rule')
