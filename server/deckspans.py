@@ -12,8 +12,10 @@ abut its ends' flags (1: the first end, 2: the last, on the ground: no other bri
 whether each place's road tile is in (roads.lua deckAt) and its block's ground under it, so it slows the car down
 before a deck whose tile has not come, and only then.
 
-Only the map's own bridge / level tags (roads.tag_level_ranges, as a stand-in block's road paint: no lidar decision
-waited for); the decks the road tiles infer from the elevation (gradesep, lidar) are not listed. Nothing here changes
+The map's own bridge / level tags (roads.tag_level_ranges, as a stand-in block's road paint), and the untagged stretches
+this server run has decided stand high (the lidar's, roadz.gap_answers): read once decided, never waited for. Without them
+the guard and its strips knew nothing of a viaduct the map has as ground (Atlanta's Connector: a fall of 8 m at 56 mph,
+bug 386, 2026-12-30). The decks inferred from a grade separation (gradesep) are not listed. Nothing here changes
 what a plan, block or tile builds. Deterministic: the pieces by feature id, the chains in that order, coordinates
 rounded to 0.1 m.
 
@@ -38,6 +40,8 @@ CELL_MARGIN_M = 400.0   # m beyond it the map cells are read (a long bridge's pi
 MOVE_M = 150.0          # m the car moves before the list is made again ...
 EVERY_S = 4.0           # ... or this long (cells read meanwhile)
 RESEND_S = 20.0         # s after which the same list is sent again (the mod's level started again: it has none)
+MEASURED_OFF_M = 1.0    # m a measured stretch's ends may lie off its road's line
+MEASURED_SNAP_M = 15.0  # m: its end this near its road's end, or a tagged bridge's, is that one (a deck lengthened a little)
 JOIN_Q = 0.05           # m: pieces' ends this near (rounded to it) are one point
 MAX_PTS = 64            # points of a span at most (thinned evenly, its ends kept)
 MAX_SPANS = 400         # spans in a message at most (the nearest)
@@ -139,6 +143,79 @@ def cell_pieces(feats, frame, kind="bridge"):
             x, y, _ = geotiles.geodetic_to_world(frame, r[:, 1], r[:, 0])
             out.append((fid, np.stack([np.asarray(x, np.float64), np.asarray(y, np.float64)], 1)))
     return out
+
+
+def measured_pieces(feats, frame, gaps):
+    """[(fid, (k, 2) xy in frame's world)] of the stretches gaps [(fid, (lon, lat) from, (lon, lat) to)] of a cell's
+    drivable roads that a server run found elevated (roadz.gap_answers), less what the map tags off the ground. An end
+    within MEASURED_SNAP_M of its road's or of a tagged range's is that one, so chains() joins them."""
+    import geotiles
+    import mapgeom
+    import roads
+    out = []
+    if not gaps or feats is None or len(feats) == 0:
+        return out
+    by = {}
+    for fid, a, b in gaps:
+        by.setdefault(str(fid), []).append((a, b))
+    ok = drivable(feats)
+    ranges = roads._tag_ranges_list(feats)
+    for i in np.flatnonzero(ok).tolist():
+        fid = str(feats.ids[i])
+        if fid not in by or feats.kind[i] != mapgeom.LINE:
+            continue
+        rings = [np.asarray(r, np.float64) for part in feats.parts(i) for r in part if len(r) >= 2]
+        tags = sorted((float(a), float(b)) for a, b, _k in ranges[i])
+        for ab in by[fid]:
+            best = None
+            for ring in rings:
+                k = np.array([111320.0 * max(0.05, dmath.cos(math.radians(float(ring[0, 1])))), 111320.0])
+                xy = (ring[:, :2] - ring[0, :2]) * k
+                d = np.diff(xy, axis=0)
+                n = dnp.hypot(d[:, 0], d[:, 1])
+                s = np.r_[0.0, np.cumsum(n)]
+                if s[-1] < 1.0:
+                    continue
+                at, off = [], 0.0
+                for p in ab:
+                    q = (np.asarray(p, np.float64) - ring[0, :2]) * k
+                    t = np.clip(((q - xy[:-1]) * d).sum(1) / np.maximum(n * n, 1e-12), 0.0, 1.0)
+                    e = q - (xy[:-1] + t[:, None] * d)
+                    m = dnp.hypot(e[:, 0], e[:, 1])
+                    j = int(np.argmin(m))
+                    at.append(float(s[j] + t[j] * n[j]))
+                    off = max(off, float(m[j]))
+                if off <= MEASURED_OFF_M and (best is None or off < best[0]):
+                    best = (off, ring, float(s[-1]), at)
+            if best is None:
+                continue
+            _off, ring, length, at = best
+            marks = [0.0, 1.0] + [v for t in tags for v in t]
+            f = sorted(min(((abs(v - w), w) for w in marks if abs(v - w) * length <= MEASURED_SNAP_M),
+                           default=(0.0, v))[1] for v in (at[0] / length, at[1] / length))
+            left = [(f[0], f[1])]
+            for a, b in tags:
+                left = [q for u, v in left for q in ((u, min(v, a)), (max(u, b), v)) if q[1] > q[0]]
+            left = [(a, b) for a, b in left if b - a > roads.MIN_PART]
+            for r in roads.sub_polylines([ring], left) if left else ():
+                if len(r) < 2:
+                    continue
+                r = np.asarray(r, np.float64)
+                x, y, _ = geotiles.geodetic_to_world(frame, r[:, 1], r[:, 0])
+                out.append((fid, np.stack([np.asarray(x, np.float64), np.asarray(y, np.float64)], 1)))
+    return out
+
+
+def decided_stretches(key):
+    """[(fid, (lon, lat) from, (lon, lat) to)] this server run decided stand high in cell key; None: not decided yet.
+    Read only: nothing is decided, measured or fetched here."""
+    import mapcells
+    import roadz
+    prov = roadz.PROVIDER
+    if prov is None or not hasattr(prov, "_committed"):
+        return None
+    got = prov._committed("lidar", mapcells.CellKey(int(key[0]), int(key[1]), int(key[2])))
+    return None if got is ... else list(got or ())
 
 
 def _end(xy, i):
@@ -503,6 +580,7 @@ class Spans:
         self.aid = None
         self.cells = {}         # str(cell key) -> its pieces in the anchor's world
         self.tunnels = {}       # str(cell key) -> its tunnel pieces
+        self.measured = {}      # str(cell key) -> its measured stretches' pieces, once the run has decided them
         self.tiles = {}         # str(cell key) -> bridge_tiles of its pieces (LANE_ON only)
         self.lane = None
         self.last = None        # (aid, x, y, monotonic) of the last list made
@@ -590,11 +668,13 @@ class Spans:
         self.last = (aid, x, y, time.monotonic())
         if aid != self.aid:
             self.aid, self.cells, self.tunnels, self.tiles, self.lane = aid, {}, {}, {}, None
+            self.measured = {}
         keys = self.keys_near(frame, x, y, RADIUS_M + CELL_MARGIN_M)
         want = {str(k) for k in keys}
         for sk in [sk for sk in self.cells if sk not in want]:
             del self.cells[sk]
             self.tunnels.pop(sk, None)
+            self.measured.pop(sk, None)
             self.tiles.pop(sk, None)
         for k in keys:
             sk = str(k)
@@ -609,7 +689,21 @@ class Spans:
                 self.stats["cells"] += 1
             except Exception as e:      # (a cell that cannot be read: no spans from it)
                 log.debug("deck spans: cell %s: %s: %s", sk, type(e).__name__, e)
-        pieces = [p for sk in sorted(self.cells) for p in self.cells[sk]]
+        for k in keys:                  # (decided while the cell's roads are planned: looked for until then)
+            sk = str(k)
+            if sk not in self.cells or sk in self.measured:
+                continue
+            try:
+                gaps = decided_stretches(k)
+                if gaps is None:
+                    continue
+                self.measured[sk] = measured_pieces(self.md.layer_unkept(k, "roads", kind="background"), frame,
+                                                    gaps) if gaps else []
+                if self.measured[sk]:
+                    self.tiles.pop(sk, None)    # (the lane names their tiles too)
+            except Exception as e:      # (tried again with the next list)
+                log.debug("deck spans: measured stretches of %s: %s: %s", sk, type(e).__name__, e)
+        pieces = [p for sk in sorted(self.cells) for p in self.cells[sk] + self.measured.get(sk, [])]
         if LANE_ON:
             self.lane = self._lane(aid, frame, x, y)
         profiles = self._profiles(frame, x, y) if DECK_HEIGHTS else None
@@ -641,7 +735,7 @@ class Spans:
             got = self.tiles.get(sk)
             if got is None:
                 try:
-                    got = bridge_tiles(frame, self.cells[sk])
+                    got = bridge_tiles(frame, self.cells[sk] + self.measured.get(sk, []))
                 except Exception as e:  # (no lane from that cell)
                     log.debug("bridge lane: cell %s: %s: %s", sk, type(e).__name__, e)
                     got = {}

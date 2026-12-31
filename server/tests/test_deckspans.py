@@ -82,6 +82,60 @@ class CellPiecesTest(unittest.TestCase):
         self.assertAlmostEqual(float(got[0][1][0][0]), 60.0, delta=1.0)
 
 
+class MeasuredTest(unittest.TestCase):
+    """bug 386: a viaduct the map has as ground, found high by the lidar, was in no list: no brake, no strip, an 8 m fall."""
+
+    def feats(self):
+        return features([[(0, 0), (1000, 0)], [(1000, 0), (1200, 0)], [(0, 90), (200, 90)]],
+                        ["motorway", "motorway", "footway"], flags=[(0, "is_bridge", 0.4, 0.5)],
+                        subtypes=["road"] * 3)
+
+    @staticmethod
+    def at(x, y=0.0):
+        r = np.asarray(features([[(0, 0), (float(x) or 1.0, 0)], [(0, float(y) or 1.0), (float(x) or 1.0, float(y) or 1.0)]],
+                                ["motorway"] * 2).parts(1 if y else 0)[0][0])
+        return tuple(float(v) for v in (r[-1] if x else r[0]))     # (lon, lat, as features() lays its lines)
+
+    def test_a_stretch_from_a_bridges_end_is_one_span_with_it(self):
+        f = self.feats()
+        # (from 6 m past the bridge's end, where its deck was lengthened to, on to the next road)
+        got = deckspans.measured_pieces(f, FRAME, [("id000", self.at(506), self.at(1000)),
+                                                   ("id001", self.at(1000), self.at(1080))])
+        self.assertEqual([p[0] for p in got], ["id000", "id001"])
+        spans = deckspans.chains(deckspans.cell_pieces(f, FRAME) + got)
+        self.assertEqual(len(spans), 1)
+        xy, bits = spans[0]
+        self.assertEqual(bits, 3)
+        ends = sorted((float(xy[0][0]), float(xy[-1][0])))
+        self.assertAlmostEqual(ends[0], 400.0, delta=1.0)
+        self.assertAlmostEqual(ends[1], 1080.0, delta=2.0)     # (features() lays its lines 0.13 % long)
+
+    def test_tagged_part_left_out_and_others_ignored(self):
+        f = self.feats()
+        got = deckspans.measured_pieces(f, FRAME, [("id000", self.at(300), self.at(700)),
+                                                   ("id002", self.at(0, 90), self.at(200, 90)),
+                                                   ("gone", self.at(0), self.at(100))])
+        self.assertEqual([p[0] for p in got], ["id000", "id000"])
+        runs = sorted(sorted((float(p[1][0][0]), float(p[1][-1][0]))) for p in got)
+        np.testing.assert_allclose(runs, [[300, 400], [500, 700]], atol=1.0)
+        self.assertEqual(deckspans.measured_pieces(f, FRAME, []), [])
+
+    def test_listed_once_decided_and_not_before(self):
+        f = self.feats()
+        md = mock.Mock()
+        md.has.return_value = True
+        md.layer_unkept.return_value = f
+        s = deckspans.Spans(md)
+        s.keys_near = lambda *a: [(14, 1, 1)]
+        with mock.patch.object(deckspans, "DECK_HEIGHTS", False), \
+                mock.patch.object(deckspans, "decided_stretches", side_effect=[None, [("id001", self.at(1000),
+                                                                                      self.at(1200))]]) as ask:
+            self.assertEqual(len(s.make(1, FRAME, 900.0, 0.0)["spans"]), 1)
+            self.assertEqual(len(s.make(1, FRAME, 900.0, 0.0)["spans"]), 2)
+            s.make(1, FRAME, 900.0, 0.0)
+            self.assertEqual(ask.call_count, 2)
+
+
 class MessageTest(unittest.TestCase):
     def test_the_spans_near_the_car_nearest_first_rounded_once_each(self):
         ps = [piece("far", [(5000, 0), (5100, 0)]), piece("b", [(300.04, 0), (360, 0.06)]),
