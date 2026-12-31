@@ -445,6 +445,7 @@ def home_copy(feats, i):
         near = {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, {home})
                 if f is not None and f.__dict__.get("_bnge_cell")}
     except Exception as e:              # (this cell's own; not kept: made again with them, as _gradesep_many)
+        given_up(e)
         log.debug("home copy: neighbours: %s: %s", type(e).__name__, e)
         revisit.fault()
         return None
@@ -632,6 +633,7 @@ def _level_lists(feats, idx):
                 near = {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, away)
                         if f is not None and f.__dict__.get("_bnge_cell")}
             except Exception as e:          # (this cell's own; not kept: made again with them, as home_copy)
+                given_up(e)
                 log.debug("home copy: neighbours: %s: %s", type(e).__name__, e)
                 revisit.fault()
         standin = False
@@ -777,6 +779,15 @@ def _short_rows_get(st, part, idx):
     if got:
         _replay(ent[1])
     return got
+
+
+def given_up(e):
+    """In a handler that goes on without what could not be read: pools.Abandoned goes on up (the job's place was left),
+    as grading._caught. Taken for a failed read, the answer without it was kept short on the layer (_short_put), and
+    whatever this process built after, for the place the player is at, read it short too (bug 354: a teleport's first
+    anchor replaced at once, Atlanta: the cells ahead planned short and then all over again)."""
+    if type(e).__name__ == "Abandoned":
+        raise e
 
 
 # A cell's whole specs (_road_specs_kept, _cell_memo) made short are not the layer's: the next build makes them again,
@@ -2230,6 +2241,7 @@ def _lidar_answers(feats):
                                 if fid in fids:
                                     got.setdefault(fid, []).append((tuple(a), tuple(b)))
             except Exception as ex:             # (the rule rather than no ranges; this making's alone)
+                given_up(ex)
                 log.debug("lidar gaps: %s: %s", type(ex).__name__, ex)
                 revisit.fault(here=True)
                 got = {}
@@ -2380,6 +2392,7 @@ def _gradesep_many(feats, idx):
     try:
         near = [f for f in _near_layers(near_hook, want) if f is not None and f.__dict__.get("_bnge_cell")]
     except Exception as e:              # (not kept: made again with them)
+        given_up(e)
         log.debug("gradesep elsewhere: neighbours: %s: %s", type(e).__name__, e)
         revisit.fault()
         return {}
@@ -3050,6 +3063,7 @@ def _regional_unpaved_made(feats):
         try:
             layers += [f for f in hook() if f is not None and len(f)]
         except Exception as e:          # (this cell alone: not kept, tq503)
+            given_up(e)
             log.debug("regional surface: neighbours: %s: %s", type(e).__name__, e)
             import revisit
             revisit.fault(here=True)
@@ -3123,6 +3137,7 @@ def _ramp_junction_home_made(feats):
         near = {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, away)
                 if f is not None and f.__dict__.get("_bnge_cell") and f.__dict__["_bnge_cell"][0] in away}
     except Exception as e:              # (this cell's own: as lane_flow's homes, tq503)
+        given_up(e)
         log.debug("ramp junction: neighbours: %s: %s", type(e).__name__, e)
         import revisit
         revisit.fault(here=True)
@@ -3212,6 +3227,7 @@ def _dual_extras(feats, inp):
                        if f is not None and f.__dict__.get("_bnge_cell") and f.__dict__["_bnge_cell"][0] in want),
                       key=lambda f: f.__dict__["_bnge_cell"][0])
     except Exception as e:              # (this cell's own pairing then: as lane_flow's neighbours, tq503)
+        given_up(e)
         log.debug("dual context: neighbours: %s: %s", type(e).__name__, e)
         import revisit
         revisit.fault(here=True)
@@ -4077,6 +4093,7 @@ def _lane_flow_home(feats, which=0):
             return {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, away)
                     if f is not None and f.__dict__.get("_bnge_cell")}
         except Exception as e:          # (this cell's own: not kept, tq503)
+            given_up(e)
             log.debug("lane flow: neighbours: %s: %s", type(e).__name__, e)
             import revisit
             revisit.fault(here=True)
@@ -4159,6 +4176,7 @@ def _lane_flow_local_made(feats):
         try:
             layers += [f for f in hook() if f is not None and len(f)]
         except Exception as e:          # (this cell alone: not kept, tq503)
+            given_up(e)
             log.debug("lane flow: neighbours: %s: %s", type(e).__name__, e)
             import revisit
             revisit.fault(here=True)
@@ -5186,6 +5204,7 @@ def _context_layers(feats, i, r_m, partial=False):
         near = [f for f in _near_layers(hook, want)
                 if f is not None and f.__dict__.get("_bnge_cell") and f.__dict__["_bnge_cell"][0] in want]
     except Exception as e:              # (as home_copy: this road's rule left out, the cell revisited)
+        given_up(e)
         log.debug("context layers: %s: %s", type(e).__name__, e)
         import revisit
         revisit.fault()
@@ -14615,6 +14634,7 @@ class BridgeProfiles:
                                                      dict(ground), reqs)
                 prof_short = short.n > n0
             except Exception as ex:
+                given_up(ex)
                 prof_short = True
                 if roadshape.SURFACE_PROFILE:
                     roadshape.profile_skipped("error")
@@ -14654,6 +14674,7 @@ class BridgeProfiles:
                 prof = roadsys.chain_heights(self, list(comp), {k: shaped[k] for k in comp})
                 prof_short = short.n > n0
             except Exception as ex:
+                given_up(ex)
                 prof_short = True
                 with roadsys._memo_lock:
                     roadsys.STATS["error"] += 1
@@ -14948,6 +14969,7 @@ class BridgeProfiles:
                         with self.lock:
                             memo[str(key)] = got
                 except Exception as ex:     # (no waterways from it rather than no deck: not kept)
+                    given_up(ex)
                     log.debug("waterways: %s: %s", type(ex).__name__, ex)
                     revisit.fault()
                     got = []
@@ -16349,6 +16371,7 @@ class TunnelProfiles(BridgeProfiles):
             try:
                 gz = self._stage_ground(pts)
             except Exception as ex:     # (not read: not verified; the answer not kept)
+                given_up(ex)
                 log.debug("tunnel lanes: the road stage's ground: %s: %s", type(ex).__name__, ex)
                 import revisit
                 revisit.fault()
@@ -18081,6 +18104,7 @@ def _block_ground_cut(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
         try:
             z = roadsys.ground_cut(frame, cell_fn, la, lo, z, box, elev)
         except Exception as ex:     # no drop rather than no ground (nothing built with it kept)
+            given_up(ex)
             (log.debug if isinstance(ex, OSError) else log.warning)("deck ends' hand-over: %s: %s", type(ex).__name__, ex)
             import revisit
             revisit.fault()
@@ -18090,6 +18114,7 @@ def _block_ground_cut(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
             if d is not None:
                 z = np.asarray(z, np.float64) - d.reshape(np.shape(z))
         except Exception as ex:     # no drop rather than no ground (nothing built with it kept)
+            given_up(ex)
             (log.debug if isinstance(ex, OSError) else log.warning)("box mouths' hand-over: %s: %s", type(ex).__name__, ex)
             import revisit
             revisit.fault()
@@ -20091,6 +20116,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
                     if sheet_marks is not None:
                         sheet_marks.extend(skip)
                 except Exception as ex:
+                    given_up(ex)
                     import logging
                     revisit.fault()
                     logging.getLogger("earthd.roadsurf3").warning("deck surface: %s", ex)

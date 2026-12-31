@@ -462,6 +462,8 @@ def _areas(md, cells, frame):
     try:
         a = osmareas.areas_for(md, cells, frame)
     except Exception as ex:         # (no areas rather than no road: the build faults to be made again)
+        import roads
+        roads.given_up(ex)
         log.warning("roadsys areas: %s: %s", type(ex).__name__, ex)
         import revisit
         revisit.fault()
@@ -891,6 +893,8 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
                 with revisit.scope() as sb:     # (what it reads: its ground, the measured decks)
                     got = fast._ef.roadsys_square(segs, sq, _g(gfn, frame), CUT, dump, _obs(frame))
             except Exception as e:      # (its ground not at hand, a DEM tile missing: no square, the asker not kept)
+                import roads
+                roads.given_up(e)
                 revisit.fault(here=True)
                 with _memo_lock:
                     STATS["short"] += 1
@@ -1583,6 +1587,8 @@ def _kept_near(g0, h0, g1, h1, cell_fn):
                     kk = (ll.tobytes(), arc.tobytes(), float(dz0), float(ramp), float(half))
                     out.setdefault(kk, (ll, arc, float(dz0), float(ramp), float(half)))
         except Exception as ex:             # (no ramps rather than no ground: not kept)
+            import roads
+            roads.given_up(ex)
             (log.debug if isinstance(ex, OSError) else log.warning)("roadsys ramps: %s: %s", type(ex).__name__, ex)
             revisit.fault()
             return []
@@ -2034,6 +2040,8 @@ def _ceil_inputs(frame, cell_fn, keys, reg, view):
                 return None
             cells.append(cell)
         except Exception as ex:             # (no ceiling rather than no ground: nothing built with it kept)
+            import roads
+            roads.given_up(ex)
             log.debug("roadsys ceiling: cell %s: %s: %s", k, type(ex).__name__, ex)
             import revisit
             revisit.fault()
@@ -2248,6 +2256,8 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
                     keys = mapcells.cells_for_frame_box(frame, reg, roads.NEAR_M)
                 got = _ceil_inputs(frame, cell_fn, keys, reg, view)
         except Exception as ex:             # (no ceiling rather than no ground: not kept)
+            import roads
+            roads.given_up(ex)
             (log.debug if isinstance(ex, OSError) else log.warning)("roadsys ceiling: %s: %s", type(ex).__name__, ex)
             revisit.fault()
             got = None

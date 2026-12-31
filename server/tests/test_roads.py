@@ -2951,6 +2951,63 @@ class CellContextTest(unittest.TestCase):
         alone = roads._road_specs(east, None, False)[0]
         self.assertIsNone(alone.median, "the east cell's pieces alone: no other side")
 
+    def test_a_place_left_leaves_no_short_answers_behind(self):
+        """Bug 354 (Atlanta, 2026-12-31): a teleport's first anchor was replaced at once, its job stopped in the middle of
+        reading the neighbours (pools.Abandoned), and that was taken for a failed read: the answers without them stayed on
+        the process's layers, and the plans it made next, for the new anchor, were short by them."""
+        import mapcells
+        import pools
+        import revisit
+        k = mapcells.cell_of(LAT, LON)
+        e0 = (mapcells._lon_of(k.x + 1, 1 << k.z) - LON) * M_LON
+        y = 100.0
+        lines = [[(e0 - 400.0, y), (e0 + 60.0, y)], [(e0 - 20.0, y + 20.0), (e0 - 400.0, y + 20.0)]]
+        asks = {"specs": lambda f: roads.road_specs(f), "ramp": roads._ramp_junction_home, "flow": roads.lane_flow,
+                "town": roads.town_points, "home": lambda f: roads.home_copy(f, 0),
+                "context": lambda f: roads._context_layers(f, 0, 50.0)}
+        stopped = []
+        for name, ask in asks.items():
+            _, east, _ = self.split(lines, ["primary", "primary"], [], [0, 1], [0], tag="left-" + name)
+            for f in [east] + east.__dict__["_bnge_neighbours"]():
+                f.attrs["name"] = np.array(["Main Street"] * len(f), dtype=object)
+            whole = east.__dict__["_bnge_neighbours"]
+
+            def left(want=None):
+                raise pools.Abandoned()
+            left.names = whole.names
+            east.__dict__["_bnge_neighbours"] = left
+            with self.subTest(name):
+                try:
+                    ask(east)
+                except pools.Abandoned:
+                    stopped.append(name)
+                self.assertFalse(roads._marked(east.__dict__), "the layer is not marked short")
+                east.__dict__["_bnge_neighbours"] = whole
+                f0 = revisit.thread_faults()
+                ask(east)
+                self.assertEqual(revisit.thread_faults(), f0, "the next place reads it whole")
+        self.assertGreaterEqual(len(stopped), 4, f"the neighbours are read: {stopped}")
+
+    def test_no_handler_takes_a_place_left_for_a_failed_read(self):
+        """Every handler of the road modules that goes on short (revisit.fault) lets pools.Abandoned up: given_up first,
+        or a handler of its own before."""
+        import ast
+        from pathlib import Path
+        server = Path(roads.__file__).parent
+        bad = []
+        for m in ("roads", "gradesep", "roadsys"):
+            for t in ast.walk(ast.parse((server / f"{m}.py").read_text("utf8"))):
+                if not isinstance(t, ast.Try):
+                    continue
+                own = False
+                for h in t.handlers:
+                    said = ast.unparse(h)
+                    own = own or "Abandoned" in (ast.unparse(h.type) if h.type else "")
+                    if h.type is not None and ast.unparse(h.type) == "Exception" and "revisit.fault(" in said \
+                            and "given_up(" not in said and not own:
+                        bad.append(f"{m}.py:{h.lineno}")
+        self.assertEqual(bad, [])
+
     def test_the_town_test_s_points_are_known_ahead(self):
         """Bug 354 (Atlanta, 2026-12-31): the land cover was fetched under the layer's own roads, and the town test asked
         for it under the next cell's carriageway its divided road pairs with too: not there, the cell's plans were short

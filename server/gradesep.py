@@ -328,6 +328,7 @@ def _spans(md, key, feats):
     try:
         others = _neighbours(md, key)
     except Exception as e:      # (left out, and not kept: revisit.fault)
+        roads.given_up(e)
         log.debug("gradesep %s neighbours: %s: %s", key, type(e).__name__, e)
         revisit.fault()
         return {}
@@ -358,6 +359,7 @@ def _spans(md, key, feats):
         try:
             keep = _underpasses(md, frame, pts, starts, kinds, groups)
         except Exception as e:
+            roads.given_up(e)
             log.debug("gradesep %s underpasses: %s: %s", key, type(e).__name__, e)
             revisit.fault()
             return {}
@@ -402,6 +404,7 @@ def _spans(md, key, feats):
             la, lo, _ = frame.enu_to_geodetic(smp[good, 0], smp[good, 1], 0.0)
             z[good] = np.asarray(_dem(md).sample(np.asarray(la), np.asarray(lo), DEM_ZOOM), np.float64)
         except Exception as e:
+            roads.given_up(e)
             log.debug("gradesep %s ground: %s: %s", key, type(e).__name__, e)
             revisit.fault()
             return {}
