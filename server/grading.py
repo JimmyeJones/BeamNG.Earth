@@ -13039,12 +13039,12 @@ def descent_hole(s, z, top, line):
     grade = float(g.max())
     w = DESCENT_HOLE_RUN_M
     if not -DESCENT_MAX_GRADE <= grade <= DESCENT_HOLE_RISE or \
-            z[b] - np.interp(s[b] - w, s, z) > DESCENT_HOLE_LEVEL * w:
+            z[b] - dnp.interp(s[b] - w, s, z) > DESCENT_HOLE_LEVEL * w:
         return None
     straight = top + grade * s
     q = np.arange(0.0, s[b] - w + 1e-6, 2.0)
     if (straight - np.maximum(line, z))[:b + 1].max() < DESCENT_HOLE_MIN_M or \
-            (np.interp(q + w, s, z) - np.interp(q, s, z)).max() < DESCENT_HOLE_CLIMB * w:
+            (dnp.interp(q + w, s, z) - dnp.interp(q, s, z)).max() < DESCENT_HOLE_CLIMB * w:
         return None
     return np.where(s <= s[b], straight, -np.inf)
 
