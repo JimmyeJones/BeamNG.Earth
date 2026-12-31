@@ -142,7 +142,10 @@ class Islands:
         mx, my = seacarve._merc(la.reshape(-1), lo.reshape(-1))
         cx = np.floor(mx / seacarve.CELL_PX).astype(np.int64)
         cy = np.floor(my / seacarve.CELL_PX).astype(np.int64)
-        cells = sorted({(int(a), int(b)) for a, b in zip(cx.tolist(), cy.tolist())})
+        if len(cx) > 1:         # (a run of points in one cell once: a loop over each of a pad's million points before)
+            new = np.r_[True, (cx[1:] != cx[:-1]) | (cy[1:] != cy[:-1])]
+            cx, cy = cx[new], cy[new]
+        cells = sorted(set(zip(cx.tolist(), cy.tolist())))
         for c in cells:
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
