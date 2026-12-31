@@ -935,8 +935,18 @@ class DriveBase(unittest.TestCase):
                 return
             now = set(os.listdir(files["dir"]))
             t = time.monotonic()
-            for n in files["seen"] - now:
-                files["deleted"].append((t, os.path.join(files["dir"], n) in files["loaded"]))
+            # (spread over the time since the last look, ~0.6 s: two looks' files are no burst of one second)
+            gone, last = sorted(files["seen"] - now), files.get("looked", t)
+            files["looked"] = t
+            for i, n in enumerate(gone):
+                # (the far tiles shown are mostly global slots now, "far_0_...", kept over a rebase: the previous
+                # anchor's own far files count by their name. Its terrain blocks' files, hm_..., are not paced: the
+                # server removes a retired block's revisions at once, off its loop; 2026-12-31)
+                part = n.split("_", 2)
+                own = len(part) == 3 and part[0] == "far" and part[1].isdigit() \
+                    and 0 < int(part[1]) < int(st["anchor"] or 0)
+                files["deleted"].append((last + (t - last) * (i + 1) / len(gone),
+                                         own or os.path.join(files["dir"], n) in files["loaded"]))
             files["seen"] = now
 
         def check_near_ground():
