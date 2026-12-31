@@ -3231,6 +3231,21 @@ def _dual_extras(feats, inp):
     return out
 
 
+TOWN_REACH_M = max(URBAN_BESIDE_M, URBAN_HIGHWAY_BESIDE_M)
+
+
+def town_points(feats):
+    """The lines road_specs' town test asks the land cover along, [(k, 2) lon/lat]: the layer's own, and those of the
+    other cells' carriageways its divided roads pair with (_dual_extras), in cells of their own (remembered on
+    feats: _layer_memo_keyed). It asks up to TOWN_REACH_M beside them."""
+    if not len(feats):
+        return []
+    return [np.asarray(feats.lonlat, np.float64).reshape(-1, 2),
+            *_layer_memo_keyed(feats, "_town_others", 0, lambda: [
+                np.array(f.lonlat[slice(*_feat_span(f, k))], np.float64).reshape(-1, 2)
+                for f, k in _dual_extras(feats, _spec_inputs(feats))])]
+
+
 def _dual_context(feats, inp, off, rng):
     """(geo, cols, raw off, raw ranges, flow_fn) for road_specs' kernel: this layer's (cols with its home ramp
     junctions, _spec_cols_rj) and after them the other cells' carriageways _dual_extras finds, as dual's partners."""

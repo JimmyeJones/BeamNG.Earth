@@ -208,6 +208,28 @@ class DrawnCoreTest(unittest.TestCase):
         self.assertAlmostEqual(self.cores(f, town)[0][0][1], c.width / 2, msg="its parking lanes hold no ground")
         self.assertGreaterEqual(self.cores(f, None)[0][0][0], t.width / 2, "not known: it covers either")
 
+    def test_the_land_cover_under_the_neighbours_carriageways_is_fetched_first(self):
+        """Bug 354: every cell the town test asks for is there before it asks (surface.town_cells)."""
+        f = features([[(0.0, 0.0), (300.0, 0.0)]], ["primary"])
+        far = np.array([[LON + 0.1, LAT + 0.1], [LON + 0.1001, LAT + 0.1]])
+        g = self.planner(f, lambda la, lo: np.ones(np.shape(la), bool))
+        there, made = set(), []
+        g.md.has = lambda key, layer: str(key) in there
+
+        def cell(key, layers=(), kind=None):
+            made.append((str(key), tuple(layers), kind))
+            there.add(str(key))
+        g.md.cell = cell
+        with unittest.mock.patch.object(roads, "town_points", lambda feats: [np.asarray(feats.lonlat, float), far]):
+            self.assertIsNotNone(g._town_specs(f))
+        import surface
+        want = {str(k) for ll in (np.asarray(f.lonlat, float), far)
+                for k in mapcells.cells_for_points(*surface.warp(ll[:, 1], ll[:, 0]))}
+        self.assertLessEqual(want, {k for k, _l, _k in made})
+        self.assertLess(len(made), len(want) + 6, "the cells between the two are not")
+        self.assertEqual({(la, kd) for _k, la, kd in made}, {(("landcover",), "demand")})
+        self.assertEqual(len(made), len({k for k, _l, _k in made}), "each once")
+
     def test_a_copy_in_each_cell_gives_one_core(self):
         """The town test pools a way's pieces by cell: a road drawn as a street in one cell and a country road in the
         next has the wider's ground whichever cell plans it."""

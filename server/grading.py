@@ -4419,12 +4419,12 @@ class _Planner:
         surf = getattr(self.store, "surface", None)
         if surf is None:
             return None
-        import mapcells
         import revisit
         import surface as surfacemod
-        ll = np.asarray(feats.lonlat, np.float64)
         try:
-            for k in mapcells.cells_for_points(*surfacemod.warp(ll[:, 1], ll[:, 0])):
+            # (under the neighbours' carriageways it pairs with too: unfetched, the cell's plans were short by them and
+            # with them every plan that read its, all made again later, bug 354: Atlanta, five cells and their tiles)
+            for k in surfacemod.town_cells(feats):
                 if not self.md.has(k, "landcover"):
                     self.md.cell(k, layers=("landcover",), kind="demand")
         except Exception as e:          # (offline: the widest its class can be, below)

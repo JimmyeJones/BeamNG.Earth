@@ -2951,6 +2951,34 @@ class CellContextTest(unittest.TestCase):
         alone = roads._road_specs(east, None, False)[0]
         self.assertIsNone(alone.median, "the east cell's pieces alone: no other side")
 
+    def test_the_town_test_s_points_are_known_ahead(self):
+        """Bug 354 (Atlanta, 2026-12-31): the land cover was fetched under the layer's own roads, and the town test asked
+        for it under the next cell's carriageway its divided road pairs with too: not there, the cell's plans were short
+        in every first visit, with every plan that read them, and made twice."""
+        import mapcells
+        k = mapcells.cell_of(LAT, LON)
+        e0 = (mapcells._lon_of(k.x + 1, 1 << k.z) - LON) * M_LON
+        y = 100.0
+        lines = [[(e0 - 400.0, y), (e0 + 60.0, y)], [(e0 - 20.0, y + 20.0), (e0 - 2200.0, y + 20.0)]]
+        _, east, _ = self.split(lines, ["primary", "primary"], [], [0, 1], [0], tag="town-points")
+        for f in [east] + east.__dict__["_bnge_neighbours"]():
+            f.attrs["name"] = np.array(["Main Street"] * len(f), dtype=object)
+        asked = set()
+
+        def town(la, lo):
+            asked.update(zip(np.ravel(lo).tolist(), np.ravel(la).tolist()))
+            return np.ones(np.shape(la), bool)
+        roads.road_specs(east, town)
+        import surface
+
+        def cells(lo, la):      # (point by point: a box holds cells nothing asks for)
+            la, lo = surface.warp(np.array(la), np.array(lo))
+            return {str(c) for a, o in zip(la, lo) for c in mapcells.cells_for_points([a], [o])}
+        want = cells(*zip(*asked))
+        self.assertLessEqual(want, {str(c) for c in surface.town_cells(east)})
+        self.assertTrue(want - cells(east.lonlat[:, 0], east.lonlat[:, 1]), "the other cell's side: the case itself")
+        self.assertIs(roads.town_points(east)[1], roads.town_points(east)[1], "looked for once")
+
     def test_a_partner_s_bridge_is_counted_once(self):
         """The Gowanus Expressway (128d4781 beside 87d794b8, 66 % bridge): a bridge is a row of the flags and of the
         level; the other cell's partner was handed both, more bridge than road, and paired in one copy only."""

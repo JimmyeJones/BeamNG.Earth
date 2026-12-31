@@ -194,6 +194,18 @@ ROAD_MATERIAL = {"dirt": DIRT, "gravel": LOOSE, "cobble": COBBLE, "paved": ASPHA
 ROAD_ORDER = ("dirt", "gravel", "rock", "grass", "cobble", "paved")
 
 
+def town_cells(feats):
+    """The land cover cells the town test of the roads layer feats reads (Surface.urban by roads.road_specs): along
+    roads.town_points, as far beside them as it looks and warp shifts."""
+    out = {}
+    pad = roadsmod.TOWN_REACH_M + sum(a for _wave, a in WARP_OCTAVES) * math.sqrt(2.0) + 1.0
+    for ll in roadsmod.town_points(feats):
+        lat = float(np.abs(ll[:, 1]).max())
+        out.update(dict.fromkeys(mapcells.cells_for_points(
+            ll[:, 1], ll[:, 0], pad / 110540.0, pad / (111320.0 * max(0.05, dmath.cos(math.radians(lat)))))))
+    return list(out)
+
+
 def grid_affine(lat, lon):
     """Least-squares affine map (lon, lat) -> (col, row) of a sample grid given by its lat / lon arrays
     (a 1 km block is affine to well under a centimetre). Returns a function (lon, lat) -> (col, row)."""
