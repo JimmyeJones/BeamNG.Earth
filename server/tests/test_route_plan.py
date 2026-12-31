@@ -161,6 +161,50 @@ class OfTheServer(unittest.TestCase):
             self.assertEqual(pre.jobs, [])
 
 
+class StandingLook(unittest.TestCase):
+    """Bug 79: a standing car's cells in the order it would drive off the way the camera looks."""
+
+    def order(self, vx=0.0, vy=0.0, look=None):
+        s, a, g, pre = server()
+        got = []
+        ws = NS(grader_for=lambda _a: g, layout=s.layout, road_pool=object(), _ahead={}, late_focus=None,
+                anchors_preparing=(3,),
+                block_pools=[(object(), NS(put_nowait=got.append)), (object(), NS(put_nowait=got.append))])
+        with mock.patch("roadz.PROVIDER", None):
+            earthd.Server.warm_roads(ws, a, 0.0, 0.0, vx, vy, look=look)
+        return [(k.z, k.x, k.y) for k in got[0][3]]
+
+    def cell(self, x, y):
+        import mapcells
+        la, lo, _ = FRAME.enu_to_geodetic(x, y, 0.0)
+        k = mapcells.cell_of(float(la), float(lo))
+        return k.z, k.x, k.y
+
+    def test_ahead_before_behind(self):
+        for look in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+            o = self.order(look=look)
+            ahead, behind = self.cell(1900 * look[0], 1900 * look[1]), self.cell(-1900 * look[0], -1900 * look[1])
+            self.assertLess(o.index(ahead), o.index(behind), look)
+
+    def test_the_own_cell_first_and_none_lost(self):
+        plain = self.order()
+        for look in ((1.0, 0.0), (0.0, 1.0)):
+            o = self.order(look=look)
+            self.assertEqual(o[0], plain[0])
+            self.assertLessEqual(set(plain), set(o))
+            self.assertEqual(len(o), len(set(o)))
+
+    def test_a_moving_car_goes_by_its_speed(self):
+        self.assertEqual(self.order(20.0, 0.0, look=(-1.0, 0.0)), self.order(20.0, 0.0))
+
+    def test_look_way(self):
+        f = lambda **k: earthd.Connection.look_way(NS(**k))
+        self.assertEqual(f(cam={"fx": 0.0, "fy": 0.5}), (0.0, 1.0))
+        for k in ({}, {"cam": None}, {"cam": {}}, {"cam": {"fx": 0.0, "fy": 0.01}}, {"cam": {"fx": "a", "fy": 1}},
+                  {"cam": {"fx": 1.0, "fy": 0.0}, "map_open": True}):
+            self.assertIsNone(f(**k), k)
+
+
 class OneProcess(OfTheServer):
     """A PC with one process for the blocks ahead: its own look-ahead goes on along the route."""
     test_cells_the_warm_list_does_not_reach = test_a_cell_being_made_is_left_out = None

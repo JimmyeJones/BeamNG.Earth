@@ -5604,13 +5604,15 @@ class Server:
         reach = self.layout.block * heightmap.SQUARE / 2 + gradingmod.T_MAX + 40.0
         return routeplan.cells(anchor.frame, pts, reach)
 
-    def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None, route=None):
+    def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None, route=None, look=None):
         """Queue the road plans of the cells the physics block will cover along the player's straight path
         (WARM_STEPS_S; the block's half width + the grading pad), then those within WARM_AROUND. tree: the car's
         time-to-reach tree (reach.Tree): along its most probable path instead. first: map cells (z, x, y) of the
         bridge-ahead lane's tiles (Connection.bridge_lane): those of them already listed move up to just after the car's
         own (the first point's) cells; none is added (only the order of the same plans changes). route: the GPS route's
-        line, for the cells further on where the lane has one process (a PC of few threads or little memory)."""
+        line, for the cells further on where the lane has one process (a PC of few threads or little memory). look: the
+        way the camera looks (a unit vector): a standing car's cells in the order it would drive off that way (bug 79;
+        by distance alone the cells beside it were planned before the one ahead, Atlanta, 2026-12-31). The same cells."""
         g = self.grader_for(anchor)
         if g is None:
             return
@@ -5618,8 +5620,12 @@ class Server:
         keys = []
         v = math.hypot(vx, vy)
         steps = [max(t, m / v) if v > 1.0 else t for t, m in zip(WARM_STEPS_S, WARM_STEPS_MIN_M)]
-        ahead = tree.points_at(steps) if tree is not None else \
-            [(x + vx * t, y + vy * t) for t in steps]
+        if look is not None and v <= 1.0:
+            ahead, (ox, oy) = [(x + look[0] * m, y + look[1] * m) for m in WARM_STEPS_MIN_M], (2.0 * look[0], 2.0 * look[1])
+        else:
+            ox, oy = vx, vy             # (the ring's order: ahead of these before behind)
+            ahead = tree.points_at(steps) if tree is not None else \
+                [(x + vx * t, y + vy * t) for t in steps]
         n_own = n_way = None            # (keys of the first point: the car's own cells; of all the points ahead)
         for (px, py), r in [(p, reach) for p in ahead] + [((x, y), WARM_AROUND)]:
             la, lo, _ = anchor.frame.enu_to_geodetic(px, py, 0.0)
@@ -5629,7 +5635,7 @@ class Server:
             near = mapcells.cells_for_bbox(la - dlat, lo - dlon, la + dlat, lo + dlon)
             if r == WARM_AROUND:        # (the ring: nearest first, behind the car later; not the grid's order)
                 n_way = len(keys)
-                near = sorted(near, key=lambda k: warm_cell_key(anchor.frame, k, x, y, vx, vy))
+                near = sorted(near, key=lambda k: warm_cell_key(anchor.frame, k, x, y, ox, oy))
             for k in near:
                 if k not in keys:
                     keys.append(k)
@@ -14583,7 +14589,7 @@ class Connection:
                 log.debug("the road tiles along the way: %s: %s", type(e).__name__, e)
         if aid == self.active and self.following:
             self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, first=first,
-                              route=self.route_xy(aid))
+                              route=self.route_xy(aid), look=self.look_way())
             try:
                 self.s.plan_route(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, route=self.route_xy(aid))
             except Exception as e:      # (only the head start is lost)
@@ -14750,6 +14756,18 @@ class Connection:
             self.predicted_at = at
         self.predicted_chain = blocks
         return True
+
+    def look_way(self):
+        """The way the camera looks as a unit vector on the map, or None (no camera, or looking straight down)."""
+        cam = getattr(self, "cam", None)
+        if not isinstance(cam, dict) or getattr(self, "map_open", False) or getattr(self, "map_view", False):
+            return None
+        try:
+            fx, fy = float(cam["fx"]), float(cam["fy"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        f = math.hypot(fx, fy)
+        return (fx / f, fy / f) if 0.1 < f < 10.0 else None
 
     def park_build_ahead(self, aid):
         """A standing car's first block ahead (PARK_BUILD_N's note) as the predicted one. Whether it did."""
