@@ -84,6 +84,9 @@ WAIT_S = 4.0                    # s a roads layer waits for its blocks at most (
 THREADS = 4
 _MAGIC = b"BNEHPMS1"
 ONE_WAY_ROAD, TWO_WAY_ROAD, RAMP = 1, 2, 4     # facility_type
+GRID_DEG = 0.001        # Rows.near: its grid's step (some 100 m)
+GRID_MIN = 32           # fewer segments than this: all measured
+GRID_WIDE = 64          # cells: a segment (or an ask) over more of them is not looked up by them
 
 
 class Rows:
@@ -92,6 +95,41 @@ class Rows:
 
     def __init__(self, seg, val):
         self.seg, self.val = seg, val
+        self._grid = None
+
+    def near(self, lon, lat, dlon, dlat):
+        """The numbers, rising, of the segments that may come within dlon, dlat (degrees) of (lon, lat): every one
+        that does and some more. None: all of them (few rows). By a grid of GRID_DEG, made at the first ask: match
+        measured each road's samples to every segment of the block, 9 of the 40 s of a downtown Atlanta area's plans
+        (2026-12-31)."""
+        if len(self.seg) < GRID_MIN:
+            return None
+        g = self._grid
+        if g is None:
+            g = self._grid = self._grid_of()
+        cells, wide = g
+        x0, x1 = math.floor((lon - dlon) / GRID_DEG), math.floor((lon + dlon) / GRID_DEG)
+        y0, y1 = math.floor((lat - dlat) / GRID_DEG), math.floor((lat + dlat) / GRID_DEG)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > GRID_WIDE:
+            return None
+        got = [c for x in range(x0, x1 + 1) for y in range(y0, y1 + 1) if (c := cells.get((x, y))) is not None]
+        if len(wide):
+            got.append(wide)
+        if not got:
+            return wide
+        return got[0] if len(got) == 1 else np.unique(np.concatenate(got))
+
+    def _grid_of(self):
+        """({(x, y): the segments whose box is in that cell, rising}, those over more than GRID_WIDE cells)."""
+        a = np.floor(np.minimum(self.seg[:, :2], self.seg[:, 2:]) / GRID_DEG)
+        b = np.floor(np.maximum(self.seg[:, :2], self.seg[:, 2:]) / GRID_DEG)
+        wide = ~((b - a + 1).prod(1) <= GRID_WIDE)
+        cells = {}
+        for i in np.flatnonzero(~wide).tolist():
+            for x in range(int(a[i, 0]), int(b[i, 0]) + 1):
+                for y in range(int(a[i, 1]), int(b[i, 1]) + 1):
+                    cells.setdefault((x, y), []).append(i)
+        return {c: np.asarray(v, np.int64) for c, v in cells.items()}, np.flatnonzero(wide)
 
     def pack(self):
         body = zlib.compress(np.asarray([len(self.seg)], "<i8").tobytes() + self.seg.astype("<f8").tobytes()
@@ -193,8 +231,13 @@ def match(pts, oneway, rows_at):
         if rows is None or not len(rows.seg):
             continue
         k = _metres(lat)
-        a = (rows.seg[:, :2] - np.array([lon, lat])) * k
-        e = (rows.seg[:, 2:] - rows.seg[:, :2]) * k
+        # (only the segments that can be within reach, a hair more for the rounding: the rest never counted)
+        near = rows.near(lon, lat, reach * 1.01 / float(k[0]), reach * 1.01 / float(k[1])) if k[0] > 1.0 else None
+        if near is not None and not len(near):
+            continue
+        seg = rows.seg if near is None else rows.seg[near]
+        a = (seg[:, :2] - np.array([lon, lat])) * k
+        e = (seg[:, 2:] - seg[:, :2]) * k
         ee = np.maximum((e * e).sum(1), 1e-9)
         t = np.clip(-(a * e).sum(1) / ee, 0.0, 1.0)
         q = a + e * t[:, None]
@@ -204,7 +247,7 @@ def match(pts, oneway, rows_at):
         b = int(np.argmin(dist))
         if not np.isfinite(dist[b]):
             continue
-        n, ft, v = (int(x) for x in rows.val[b])
+        n, ft, v = (int(x) for x in rows.val[b if near is None else near[b]])
         lanes.append(lanes_of(n, ft, oneway))
         mph.append(v if MPH[0] <= v <= MPH[1] and v % 5 == 0 else None)
     return _agreed(lanes), _agreed(mph)

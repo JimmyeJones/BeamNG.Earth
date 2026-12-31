@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import types
+import math
 import unittest
 from unittest import mock
 
@@ -340,6 +341,45 @@ class HpmsTest(unittest.TestCase):
         with mock.patch.object(hpms, "ON", False):
             self.assertTrue(hpms.apply(s, roads([ll((0, 0), (300, 0))]), {}))
         self.assertEqual(s.fetcher.urls, [])
+
+class NearRowsTest(unittest.TestCase):
+    def test_the_rows_near_a_road_give_the_answer_all_of_them_give(self):
+        """Rows.near only leaves out segments that cannot count: match says the same with every segment measured. Ties
+        (a segment twice, with other values), long segments, blocks west, east and at high latitudes, points beside
+        the grid's lines."""
+        import random
+        import numpy as np
+        r = random.Random(79)
+        answers = 0
+        for la0, lo0 in ((33.76, -84.38), (0.0, 0.0), (61.2, -149.9), (21.3, -157.86), (-14.3, 170.7)):
+            segs, vals = [], []
+            for _ in range(400):
+                x, y = lo0 + r.uniform(-.006, .006), la0 + r.uniform(-.006, .006)
+                far = 0.2 if r.random() < .03 else 0.0015
+                s = [x, y, x + r.uniform(-far, far), y + r.uniform(-far, far)]
+                for _twice in range(r.choice((1, 1, 2))):
+                    segs.append(s)
+                    vals.append([r.choice((1, 2, 3, 4, 6)), r.choice((1, 2, 4)), r.choice((0, 25, 45, 55))])
+            segs.append([lo0, la0, lo0, la0])       # (a point)
+            vals.append([2, 1, 45])
+            rows = hpms.Rows(np.array(segs, np.float64), np.array(vals, np.int64))
+            whole = hpms.Rows(rows.seg, rows.val)
+            whole.near = lambda *a: None
+            self.assertIsNotNone(rows.near(lo0, la0, 1e-4, 1e-4))
+            for n in range(500):
+                s = segs[r.randrange(len(segs))]
+                u = r.random()
+                e, m = (s[2] - s[0]) * math.cos(math.radians(la0)), s[3] - s[1]
+                ln = math.hypot(e, m) or 1.0
+                px, py = s[0] + (s[2] - s[0]) * u + r.gauss(0, 1e-4), s[1] + (s[3] - s[1]) * u + r.gauss(0, 1e-4)
+                if n % 5 == 0:
+                    px, py = round(px, 3), round(py, 3)
+                pts = [(px + r.gauss(0, 1e-5), py, e / ln, m / ln) for _ in range(3)]
+                for oneway in (True, False):
+                    want = hpms.match(pts, oneway, lambda *_: whole)
+                    self.assertEqual(hpms.match(pts, oneway, lambda *_: rows), want)
+                    answers += want != (None, None)
+        self.assertGreater(answers, 500)
 
 
 if __name__ == "__main__":
