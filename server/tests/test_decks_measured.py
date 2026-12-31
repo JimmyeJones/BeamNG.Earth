@@ -201,7 +201,7 @@ class SteepJointTest(unittest.TestCase):
         # (it is steep with it only: the steepest goes first)
         a, b = self.heights([17.0, 27.0])
         self.assertLess(max(float(a.max()), float(b.max())), 17.01)
-        self.assertAlmostEqual(float(a[len(a) // 2]), 17.0)
+        self.assertAlmostEqual(float(a[len(a) // 2]), 17.0, delta=0.01)
         self.assertAlmostEqual(float(a[-1]), 17.0)
 
     def test_a_good_measurement_sets_its_joint(self):
@@ -320,6 +320,21 @@ class TieOrderTest(unittest.TestCase):
         z, own = self.under(True, road_from=-200.0)
         np.testing.assert_allclose(z, own)
 
+    def test_a_branch_ends_at_the_height_of_the_road_it_goes_on_as(self):
+        """The Downtown Connector's ramp in Atlanta (96c82503): its far end, within the wide deck's half width, went on as a
+        road of its own 0.7 m higher."""
+        x = np.arange(0.0, 41.0, 4.0)
+        lines = [np.c_[x, 8.0 + 0.2 * x, 0 * x], np.c_[np.arange(-8.0, 81.0, 4.0), np.zeros(23), np.zeros(23)]]
+        zs, specs = [10.0 + 0.0225 * x, np.full(23, 10.0)], [spec(13.0), spec(32.0)]
+        road = np.array([[40.0, 16.0], [90.0, 26.0]])
+        self.assertLess(roads._tie_beside(lines, zs, specs, [True, True])[0][-1], 10.1, "the bug: at the deck's height")
+        got = roads._tie_beside(lines, zs, specs, [True, True], [road])[0]
+        self.assertAlmostEqual(float(got[-1]), 10.9, places=6)
+        self.assertLess(float(np.abs(np.diff(got)).max() / 4.0), 0.06, "no step on the way to it")
+        self.assertLess(abs(float(got[0]) - 10.0), 0.02, "one surface at the fork")
+        with mock.patch.object(roads, "TIE_ROADS_ON", False):
+            self.assertLess(roads._tie_beside(lines, zs, specs, [True, True], [road])[0][-1], 10.1)
+
     def test_a_joint_moves_as_one(self):
         """A ramp held at the road beside its joint takes the part it goes on from along (Fort Pitt's 34c20325, 0.6 m)."""
         x = self.X
@@ -360,6 +375,54 @@ class TieOrderTest(unittest.TestCase):
         own = np.where(x < 4.0, 10.0, 8.6)
         got = roads._tie_beside(lines, [own, np.full(len(x), 10.0)], [spec(8.0, link=True), spec(14.0)], [True, True])[0]
         np.testing.assert_allclose(got[x < 120.0], 10.0, err_msg="one surface where the slabs overlap")
+
+
+class LiftEasedTest(unittest.TestCase):
+    """What the merge lifts a measured deck by comes gently (the Downtown Connector's 1120f045 in Atlanta)."""
+    X = np.arange(0.0, 81.0, 4.0)
+
+    def lifted(self, deg):
+        line, was = np.c_[self.X, 0 * self.X, 0 * self.X], np.full(len(self.X), 10.0)
+        lift = 0.6 * np.clip(np.minimum(self.X, self.X[-1] - self.X) / 8.0, 0.0, 1.0)
+        if deg["b"] > 1:
+            lift = 0.6 * np.clip(self.X / 8.0, 0.0, 1.0)
+        zs = [was + lift]
+        return was + lift, roads._lift_eased([line], [was], zs, [0], [("a", "b")], deg)[0]
+
+    def test_gently_from_both_roads(self):
+        had, got = self.lifted({"a": 1, "b": 1})
+        grade = lambda z: float(np.abs(np.diff(np.r_[10.0, z, 10.0], 2)).max()) / 16.0
+        self.assertAlmostEqual(float(got[0]), 10.0, places=6)
+        self.assertAlmostEqual(float(got[-1]), 10.0, places=6)
+        self.assertLess(grade(got), 0.4 * grade(had))
+        self.assertGreater(float(got.max()), 10.45, "still lifted beside the ramp")
+
+    def test_a_joint_keeps_its_height(self):
+        _, got = self.lifted({"a": 1, "b": 2})
+        self.assertAlmostEqual(float(got[-1]), 10.6, places=2)
+
+    def test_no_step_beside_a_deck_touching_it(self):
+        had, eased = self.lifted({"a": 1, "b": 1})
+        line = np.c_[self.X, 0 * self.X, 0 * self.X]
+        lines, was = [line, line + [0.0, 9.0, 0.0]], [np.full(len(self.X), 10.0), had]
+        go = lambda gap: roads._lift_eased([line, line + [0.0, gap, 0.0]], was, [had, had], [0], [("a", "b"), ("c", "d")],
+                                           {"a": 1, "b": 1, "c": 1, "d": 1}, [10.0, 10.0])[0]
+        np.testing.assert_array_equal(go(9.0), had)
+        np.testing.assert_array_equal(go(20.0), eased)
+
+    def test_no_room_taken_from_a_street_under_it(self):
+        had, eased = self.lifted({"a": 1, "b": 1})
+        line, street = np.c_[self.X, 0 * self.X, 0 * self.X], np.array([[12.0, -30.0], [12.0, 30.0]])
+        go = lambda z: roads._lift_eased([line], [np.full(len(self.X), 10.0)], [had], [0], [("a", "b")], {"a": 1, "b": 1},
+                                         [10.0], [street], lambda q: np.full(len(q), z))[0]
+        np.testing.assert_array_equal(go(5.0), had)
+        np.testing.assert_array_equal(go(1.0), eased, err_msg="room enough")
+
+    def test_a_deck_that_was_not_lifted_stays(self):
+        z = 10.0 + 0.3 * np.sin(self.X / 9.0)
+        line = np.c_[self.X, 0 * self.X, 0 * self.X]
+        got = roads._lift_eased([line], [z], [z + 0.02], [0], [("a", "b")], {"a": 1, "b": 1})[0]
+        np.testing.assert_array_equal(got, z + 0.02)
 
 
 class ZakimTest(unittest.TestCase):

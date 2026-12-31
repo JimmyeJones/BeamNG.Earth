@@ -7260,11 +7260,21 @@ TIE_LEVEL_M = 2.0           # m: a part further over or under the ramp's end is 
 #   joints and seams at Fort Pitt, Baltimore and West Seattle.
 
 
-def _tie_beside(lines, zs, specs, measured=None):
+# An end a road goes on from on the ground keeps that road's height, however near the deck beside it lies. A branch's end
+# within the other's half width was taken for one on that deck and held at its height: the Downtown Connector's ramp in
+# Atlanta (96c82503, 33.75203, -84.37934), 16 m beside a 32 m freeway deck, ended 0.7 m under its own road, 19 m/s2 at
+# 90 mph; two of Boston's Bowker Overpass 0.9 and 1.8 m off theirs. A freeway's and its ramps' alone: stubs of 2-6 m in
+# Vienna and the ramps under Porte Maillot in Paris came out worse. BNE_TIE_ROADS=off: as before
+TIE_ROADS_ON = os.environ.get("BNE_TIE_ROADS", "on") != "off"
+TIE_ROADS_M = 1.0           # m between such an end and the road's
+TIE_ROADS_DZ_M = float(os.environ.get("BNE_TIE_ROADS_DZ", "0.3"))    # m: nearer the other deck in height, held at it as before
+
+
+def _tie_beside(lines, zs, specs, measured=None, roads=()):
     """zs with each branch (a ramp, else the narrower part) that leaves or joins another part (its end on that part's
     deck) held at
     that part's height while their slabs are joined (TIE_*), eased into its own profile after. lines: (k, >= 2) per
-    part, zs: heights per point, specs: their Specs. Pure."""
+    part, zs: heights per point, specs: their Specs, roads: the lines of the roads on the ground. Pure."""
     zs = [np.asarray(z, np.float64).copy() for z in zs]
     pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
     n = len(pts)
@@ -7289,6 +7299,20 @@ def _tie_beside(lines, zs, specs, measured=None):
         return bool((k == 0 and raw[k] * off < -0.5) or (k == len(P) - 1 and (raw[k] - 1.0) * off > 0.5))
 
     own = [z.copy() for z in zs]
+    tips = np.array([np.asarray(g, np.float64)[e][:2] for g in roads if len(g) >= 2 for e in (0, -1)]
+                    if TIE_ROADS_ON else [], np.float64).reshape(-1, 2)
+
+    def on_road(i, e, j):
+        """Whether a road goes on on the ground from end e of part i, and no other part does, off part j's height."""
+        p = pts[i][e]
+        if str(getattr(specs[i], "cls", "")) != "motorway":
+            return False
+        if abs(project(j, p[None])[1] - float(own[i][e])) <= TIE_ROADS_DZ_M:
+            return False
+        if not len(tips) or not (dnp.hypot(tips[:, 0] - p[0], tips[:, 1] - p[1]) <= TIE_ROADS_M).any():
+            return False
+        return not any(k != i and len(pts[k]) >= 2 and min(dnp.hypot(*(pts[k][0] - p)), dnp.hypot(*(pts[k][-1] - p)))
+                       <= TIE_ROADS_M for k in range(n))
 
     def alike(i, j):
         return abs(float(specs[i].width) - float(specs[j].width)) <= 0.5 and \
@@ -7299,6 +7323,8 @@ def _tie_beside(lines, zs, specs, measured=None):
         on the ground from it) or a joint with another part (that part goes on at i's height there); only an end on
         j's own deck and on nothing else follows j."""
         p = pts[i][e]
+        if len(tips) and on_road(i, e, j):
+            return True
         for k in range(n):
             if k in (i, j) or len(pts[k]) < 2:
                 continue
@@ -7377,6 +7403,8 @@ def _tie_beside(lines, zs, specs, measured=None):
             if best is None or (other and past(best[1], best[3])):
                 continue
             _, j, wj, _q = best
+            if len(tips) and on_road(i, e, j):
+                continue
             z_end = float(zs[i][e])
             # (its other end an abutment or a joint: held no nearer it than its ease back to its own profile takes,
             # its own height there kept. A ramp beside its road the whole way from the fork to its abutment had been
@@ -7594,6 +7622,113 @@ def _beside_one(lines, zs, own, widths, levels, ends, deg, rounds=6):
         if _bend_of(s, new) <= max(_bend_of(s, was[i]), OBS_BESIDE_BEND):
             out[i] = new
     return out
+
+
+# What the merge lifts a measured freeway deck by, to meet a ramp's overlapping it, comes back down over the length there is:
+# kept at its full height to the last metres, the Downtown Connector's 78 m deck in Atlanta (1120f045, 33.75237, -84.37928)
+# fell 0.8 m to its road in 20 m, 9.9 m/s2 at 90 mph. (Without the lift, OBS_BESIDE_ON, the two slabs stood 0.7 m apart in
+# a lane.) BNE_OBS_LIFT=off: as before
+OBS_LIFT_ON = os.environ.get("BNE_OBS_LIFT", "on") != "off"
+OBS_LIFT_BEND = 0.0018      # 1/m the lift may bend up from a road's end (3 m/s2 at 90 mph)
+OBS_LIFT_EVEN_M = 16.0      # m either way it is evened out over, twice
+OBS_LIFT_STEP_M = 0.3       # m: never where a deck touching it would come to stand further than this off it ...
+OBS_LIFT_WORSE_M = 0.1      # ... that did not, and by this more than it did: a ramp by the freeway at 33.7577, -84.3785 got a 0.7 m wall
+OBS_LIFT_ROOM_M = 5.6       # m over a street under it, never less by it: a ramp over one in Chicago (41.8754, -87.6467)
+
+
+def _lift_eased(lines, was, zs, own, ends, deg, widths=None, streets=(), ground=None):
+    """zs with what each measured deck of own was moved by from its heights was let in gently from the ends a road goes on
+    from (OBS_LIFT_BEND) and evened out along it (OBS_LIFT_EVEN_M), where that bends less than it did, opens no step
+    beside a deck touching it (widths: the parts') and takes no room from a street under it (streets: their lines, ground:
+    their heights at points). Pure given ground."""
+    out = list(zs)
+    for i in own:
+        ln, a, b = np.asarray(lines[i], np.float64)[:, :2], np.asarray(was[i], np.float64), np.asarray(zs[i], np.float64)
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
+        c = b - a
+        if not np.isfinite(c).all() or float(np.abs(c).max()) < 0.05 or s[-1] < 2.0 * OBS_LIFT_EVEN_M:
+            continue
+        tips = [deg.get(nd, 0) == 1 for nd in ends[i]]
+        n = int(math.ceil(float(s[-1]) / 2.0))
+        x = np.linspace(0.0, float(s[-1]), n + 1)
+        f = dnp.interp(x, s, c)
+        for tip, d in zip(tips, (x, x[-1] - x)):
+            if tip:
+                f = np.clip(f, -0.5 * OBS_LIFT_BEND * d * d, 0.5 * OBS_LIFT_BEND * d * d)
+        step = float(x[1])
+        m = int(OBS_LIFT_EVEN_M / step)
+        w = 1.0 - np.abs(np.arange(-m, m + 1)) / (m + 1.0)
+
+        def past(v, k):         # (v with k more points at each end: none of it on a road, as at the end at a joint)
+            return np.r_[np.full(k, 0.0 if tips[0] else v[0]), v, np.full(k, 0.0 if tips[1] else v[-1])]
+        for _ in range(2):
+            v = past(f, m)
+            f = sum(float(wk) * v[j:len(v) - 2 * m + j] for j, wk in enumerate(w)) / float(w.sum())
+        for tip, d in zip(tips, (x, x[-1] - x)):
+            if tip:
+                u = np.clip(d / OBS_LIFT_EVEN_M, 0.0, 1.0)
+                f = f * u * u * (3.0 - 2.0 * u)
+        k = max(int(round(8.0 / step)), 1)
+
+        def bend(v):
+            v = past(v, 2 * k)
+            return float(np.abs(v[2 * k:] - 2.0 * v[k:-k] + v[:-2 * k]).max())
+        had = bend(dnp.interp(x, s, c))
+        if had > OBS_LIFT_BEND * (k * step) * (k * step) and bend(f) < had:        # (a gentle one stays as it is)
+            out[i] = a + dnp.interp(s, x, f)
+    moved = [i for i in own if out[i] is not zs[i]]
+    if widths is None or not moved:
+        return out
+    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
+    for i in list(moved):
+        now, had = _street_room(pts[i], out[i], zs[i], float(widths[i]) / 2.0, streets, ground)
+        if ((now < OBS_LIFT_ROOM_M) & (now < had - 0.05)).any():
+            out[i] = zs[i]
+            moved.remove(i)
+    pairs = [(i, j) for i in range(len(pts)) for j in range(len(pts)) if i != j and (i in moved or j in moved)]
+
+    def off(z, i, j):
+        return _beside(pts[i], np.asarray(z[i], np.float64), pts[j], np.asarray(z[j], np.float64),
+                       (float(widths[i]) + float(widths[j])) / 2.0)
+    before = {p: off(zs, *p) for p in pairs}
+    again = True
+    while again and moved:          # (a deck put back may leave the one beside it alone: until none does)
+        again = False
+        for i, j in pairs:
+            if i not in moved and j not in moved:
+                continue
+            now, had = off(out, i, j), before[i, j]
+            if len(now) and ((now > OBS_LIFT_STEP_M) & (now > had + OBS_LIFT_WORSE_M) & (had <= OBS_LIFT_STEP_M)).any():
+                for k in (i, j):
+                    if k in moved:
+                        out[k] = zs[k]
+                        moved.remove(k)
+                again = True
+    return out
+
+
+def _street_room(xy, new, old, half, streets, ground):
+    """(m of the heights new, of old, along xy over the streets within half of it: each point of xy over the nearest one of
+    each street there). Pure given ground."""
+    a, b = [np.zeros(0)], [np.zeros(0)]
+    lo, hi = xy.min(0) - half, xy.max(0) + half
+    for g in streets:
+        p = np.asarray(g, np.float64)[:, :2]
+        if len(p) < 2 or (p.max(0) < lo).any() or (p.min(0) > hi).any():
+            continue
+        q, d = p[:-1], np.diff(p, axis=0)
+        t = np.clip(((xy[:, None] - q) * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+        foot = q + t[..., None] * d
+        away = dnp.hypot(*(xy[:, None] - foot).transpose(2, 0, 1))
+        k = away.argmin(1)
+        on = np.flatnonzero(away[np.arange(len(xy)), k] < half)
+        if len(on):
+            z = np.asarray(ground(foot[on, k[on]]), np.float64)
+            a.append(new[on] - z)
+            b.append(old[on] - z)
+    now, had = np.concatenate(a), np.concatenate(b)
+    ok = np.isfinite(now) & np.isfinite(had) & (had > 1.0)      # (nearer: the road it goes on as)
+    return now[ok], had[ok]
 
 
 def _held(apart, seen, ends, lines, zs, widths, levels):
@@ -14232,10 +14367,15 @@ class BridgeProfiles:
             apart = _measured_apart(lines, out, seen, ends, [pool[k][3] for k in comp]) if OBS_APART_ON else ()
             own = [i for i, k in enumerate(comp) if OBS_BESIDE_ON and OBS_APART_ON and k in measured and str(
                 getattr(pool[k][0], "cls", "")) in FAST_DECK_CLASSES and np.isfinite(out[i]).all()]
+            alone = out
             out = _merge_overlaps(lines, out, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], pins=pins,
                                   apart=set(apart) | {(i, j) for i in own for j in own if i != j} if own else apart,
                                   hold=_held(apart, seen, ends, lines, out, [pool[k][0].width for k in comp],
                                              [pool[k][3] for k in comp]))
+            if OBS_LIFT_ON and not own:
+                out = _lift_eased(lines, alone, out, [i for i, k in enumerate(comp) if k in measured and str(
+                    getattr(pool[k][0], "cls", "")) in FAST_DECK_CLASSES], ends, deg,
+                                  [pool[k][0].width for k in comp], streets, self._ground)
             if own:
                 out = _beside_one(lines, out, own, [pool[k][0].width for k in comp], [pool[k][3] for k in comp], ends, deg)
             if OBS_REJOIN_ON:
@@ -14642,7 +14782,8 @@ class BridgeProfiles:
         zs = self._solve(comp, pool, ground) if reqs is None else self._solve(comp, pool, ground, req_out=reqs)
         apart = roadz.apart() != apart  # (not on what the run's other processes have: solved again, APART_TRIES)
         zs = _tie_beside([pool[k][1] for k in comp], zs, [pool[k][0] for k in comp],     # (ramps beside their road)
-                         [k in tl.measured for k in comp])
+                         [k in tl.measured for k in comp],
+                         [g for k, v in ground.items() if k[1] == "g" for g in v] if TIE_ROADS_ON else ())
         if jobtrace.ON:
             jobtrace.chain_at("rest", whole=block is None, apart=apart, cells=tuple(loaded))
         # STAGED until every read the chain depends on is done: the parts' piers (_precommit: the ground under them)

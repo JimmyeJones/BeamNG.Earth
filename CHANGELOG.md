@@ -39,6 +39,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Freeway bridges raised to meet a ramp beside them rise and fall gently instead of humping, and a ramp's bridge ends level with the road it continues as, such as on the Downtown Connector in Atlanta.
 - Freeway connectors with three or more lanes have normal lane widths, so a ramp's bridge beside them no longer stands in their left lane, such as on the Kennedy Expressway in Chicago.
 - Freeways no longer dip where the ground data has a hole just before a bridge, such as the 2 m dip on the Downtown Connector in Atlanta.
 - An exit lane that crosses a bridge beside its freeway is no longer lifted out of the freeway's lanes with a step at the bridge's end, and short freeway bridges near the coast rise and fall gently, such as on I-695 over North Point Boulevard near Baltimore.

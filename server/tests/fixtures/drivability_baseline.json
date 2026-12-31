@@ -160,7 +160,7 @@
   }
  },
  "boston_bowker": {
-  "steps": 112,
+  "steps": 109,
   "parts": {
    "bridge:347fec82-6337-4d8a-8851-d0e47606773c": {
     "step_m": 0.1954,
@@ -168,9 +168,9 @@
     "lift_g": 0.4671
    },
    "bridge:3cd5f587-05ba-484e-9cc2-c9cb050bb805": {
-    "step_m": 0.9101,
-    "grade": 0.2191,
-    "lift_g": 5.8303
+    "step_m": 0.1191,
+    "grade": 0.0675,
+    "lift_g": 3.0108
    },
    "bridge:60dcf877-481a-4ee6-b8b7-86abc631c77b": {
     "step_m": 0.0395,
@@ -183,9 +183,9 @@
     "lift_g": 0.8967
    },
    "bridge:7927d8ea-21ca-4c09-8b47-7f380ae08994": {
-    "step_m": 1.9004,
-    "grade": 0.5048,
-    "lift_g": 11.8052
+    "step_m": 0.0473,
+    "grade": 0.0763,
+    "lift_g": 1.675
    },
    "bridge:80110548-f34c-431a-aef4-de81855d5af6": {
     "step_m": 0.0838,
