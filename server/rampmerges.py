@@ -106,6 +106,14 @@ def _supported(points, rows, pavement=None, clearance=.2):
     return fits
 
 
+def _twin_shift(roads, sp, side):
+    """m sp's lanes lie further out toward side than on a road alone: kept off the other direction beside it
+    (roads.Spec.twin, #190)."""
+    if not getattr(sp, "twin", None):
+        return 0.
+    return float(roads.edge_inset(sp._replace(twin=None), side) - roads.edge_inset(sp, side))
+
+
 def _lane_continuation(plan, main, mains, geometry, pavement=None):
     """Connect a lane added/dropped at the join to 1.8's shifted wider mainline.
 
@@ -135,7 +143,10 @@ def _lane_continuation(plan, main, mains, geometry, pavement=None):
         normal = np.array([-forward[1], forward[0]]) * plan['side']
         span = float(dnp.matmul(edge[:2] - guide[:2], normal))
         drive = roads.lane_layout(sp)[0] / sp.lanes
-        if abs(span - drive * (sp.lanes-main[1].lanes)) < .5:
+        # (the lanes moved off a near other direction, on the one road and not on the other: no lane more or less, bug 390)
+        moved = _twin_shift(roads, sp, side) - _twin_shift(
+            roads, main[1], plan['side'] * (main[1].dir or 1) * (-1 if plan['entry'] else 1))
+        if abs(span - moved - drive * (sp.lanes-main[1].lanes)) < .5:
             choices.append((fid, edge, span))
     if len(choices) != 1:
         return False
