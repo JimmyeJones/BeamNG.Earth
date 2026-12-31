@@ -14828,9 +14828,8 @@ class BridgeProfiles:
         d = self.share() if self.share is not None and len(comp) >= CHAIN_SHARE_MIN else None
         if d is None or not (owner is None or owner is self) or self.region_of is None:
             return None
-        with self.lock:
-            if any(k in self.done for k in comp):
-                return None
+        if any(self._has(k) for k in comp):
+            return None
         import hashlib
         import xproc
         try:
@@ -14876,9 +14875,12 @@ class BridgeProfiles:
         import pickle
         import staging
         with self.lock:
-            if any(k not in self.done for k in comp):
+            if any(k in self.__dict__.get("short", {}) for k in comp):
+                return                  # (a part read short: each process's own, never the run's)
+            parts = {k: self._take_locked(k) for k in comp}
+            if any(v is None for v in parts.values()):
                 return
-            got = {"z": {k: np.asarray(self.done[k][2]) for k in comp}, "extra": self._adopt_extra(comp),
+            got = {"z": {k: np.asarray(v[2]) for k, v in parts.items()}, "extra": self._adopt_extra(comp),
                    "own": self._share_extra(comp)}
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)

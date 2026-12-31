@@ -213,6 +213,9 @@ class Preloader:
         if got is None or self.closed or gen != self.gen:
             return None
         log.info("level start place %.5f, %.5f (%s): loaded while the game loads", *got)
+        boost = getattr(self.s, "start_boost", None)
+        if boost is not None:
+            boost()
         self.request(got[0], got[1], "start")
         return got
 

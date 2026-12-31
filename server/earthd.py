@@ -3531,12 +3531,31 @@ class Server:
         self.lent_cpus = set(cpus)
         log.info("load boost: now on CPUs %s (%s)", ",".join(map(str, sorted(cpus))), why)
 
+    start_boost_until = None    # (start_boost: monotonic s it lasts to at most while no game is there; None: not on)
+
+    def start_boost(self):
+        """The place the level start goes to is made while the game itself still loads (preload "start"): with the CPUs
+        of a player who waits, as everything is asked for once the game is there (Connection.teleport_boost). Until
+        then five processes planned downtown Chicago's first squares on the server's own 4 of 16 threads for 37 s
+        (bug 360, 2026-12-31). The game keeps its cores that are never lent, and its higher priority. Ends when it
+        comes (its own waits decide from there) or after START_BOOST_MAX_S (boost_check)."""
+        if self.connections or self.boost_on or not self.boost_cpus:
+            return
+        self.load_boost(True, "the game is loading", half_only=True)
+        if self.boost_on:
+            self.start_boost_until = time.monotonic() + START_BOOST_MAX_S
+            self.lend((self.wait_cpus if getattr(self, "below_game", BELOW_GAME) or CATCHUP_LEND_AT_NORMAL else None)
+                      or self.boost_cpus, "the game is loading")
+
     def boost_check(self, now=None):
         """(once a minute, main_async's net_log) A boost nobody's game reports to any more ends: the game closed, or
         in its main menu. The poses drive every other end."""
         now = time.monotonic() if now is None else now
         if not self.boost_on:
             return
+        until = getattr(self, "start_boost_until", None)
+        if until is not None and not self.connections and now < until:
+            return                      # (start_boost: no game yet)
         for c in list(self.connections):
             if now - getattr(c, "pose_seen", 0.0) < BOOST_NO_POSE_S or Connection.arriving(c, now):
                 return
@@ -10957,6 +10976,7 @@ BOOST_MOVE_MS = 3.0         # the loading boost ends when the player moves faste
 BOOST_MAX_S = 120.0         # ... or this long after the player last waited for something (Connection.catch_up)
 BOOST_ENDS = ("moving", "timeout", "loaded", "far field done")      # ends not taken while a player waits (load_boost)
 BOOST_NO_POSE_S = 60.0      # s without a pose from any game: its boost ends (Server.boost_check)
+START_BOOST_MAX_S = 240.0   # s the start's boost lasts at most with no game connected (Server.start_boost)
 BOOST_GRACE_S = 5.0         # (the car dropped into place moves a little at first)
 # While driving: the loading boost again when the world falls behind (the user's Manhattan drive 2026-11-01: the server
 # saturated its 2 cores (4 CPUs) with the PC half idle, blocks queued 5-16 s and the edge guard held the car): the next
@@ -14305,6 +14325,9 @@ class Connection:
             self.catchup = False
             _catchup_note(self, False)
             s.load_boost(False, "teleport asked")
+        if getattr(s, "start_boost_until", None) is not None:   # (the game is there: this one's own from here)
+            s.start_boost_until = None
+            s.load_boost(False, "the game is there")
         s.load_boost(True, why)
         if s.boost_on:
             self.wait_now, self.caught_up_at = 2, None

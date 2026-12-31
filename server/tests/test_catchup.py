@@ -286,6 +286,50 @@ class TeleportBoostTest(unittest.TestCase):
         self.assertEqual(self.k.now_on, OWN)
 
 
+class StartBoostTest(unittest.TestCase):
+    """The start's place is made with a waiting player's CPUs until the game is there (Server.start_boost, bug 360)."""
+
+    def server(self, k, wait=WAIT):
+        c = conn(k)
+        s = c.s
+        s.start_boost = types.MethodType(earthd.Server.start_boost, s)
+        s.start_boost_until, s.connections, s.wait_cpus = None, set(), wait
+        return c, s
+
+    def test_on_until_the_game_is_there(self):
+        k = Clock(self)
+        c, s = self.server(k)
+        s.start_boost()
+        self.assertTrue(s.boost_on)
+        self.assertEqual(k.now_on, WAIT)
+        k.t += earthd.BOOST_NO_POSE_S + 1
+        s.boost_check()
+        self.assertTrue(s.boost_on, "ended with the game still loading")
+        s.connections = [c]
+        earthd.Connection.teleport_boost(c, "joining")
+        self.assertTrue(s.boost_on)
+        self.assertIsNone(s.start_boost_until)
+
+    def test_ends_without_a_game(self):
+        k = Clock(self)
+        _c, s = self.server(k)
+        s.start_boost()
+        k.t += earthd.START_BOOST_MAX_S + 1
+        s.boost_check()
+        self.assertFalse(s.boost_on)
+        self.assertEqual(k.now_on, OWN)
+
+    def test_nothing_to_lend_or_a_game_there(self):
+        k = Clock(self)
+        c, s = self.server(k)
+        s.boost_cpus = None
+        s.start_boost()
+        self.assertFalse(s.boost_on)
+        s.boost_cpus, s.connections = HALF, [c]
+        s.start_boost()
+        self.assertFalse(s.boost_on)
+
+
 class PoseBoostTest(unittest.TestCase):
     """The same through the native pose (host/pose.rs, motion), which holds the boost's own ends."""
 
