@@ -582,8 +582,13 @@ FAST_SAG_MAX_M = 1.5
 FAST_SAG_SHARE = 0.3        # (the deck climbs the rest)
 FAST_SAG_MIN_ASK_M = 3.0    # m the deck asks at least: a lower one climbs by itself (US 11W in Kingsport, a hump instead)
 FAST_SAG_BEND = 0.0004
+# (a shorter deck too where the road under it may not be dug deep enough, held over the sea (UNDER_SEA_M): it must climb, for
+# what is missing then; the curve as high as its road has room for. I-695 over North Point Boulevard, bugs 318, 362.)
+FAST_SAG_FITS = (1.0, 0.7, 0.45)
+FAST_SAG_LEAST_M = 0.3
 FAST_SAG_DECK_M = 70.0      # m: a shorter deck has no room to climb, it lies as its road does (the A5 near Heidelberg, I-95's
                             # 61 m ramp deck at Arbutus)
+MAIN_OVER_M = 1.0           # m a ramp's carriageway lies over a freeway's at a deck's end, to stay at its height (_lift_approaches)
 APPROACH_SKIP = ("motorway", "trunk")   # never raised (their links are: _never_raised); the roads over them rise
 DESCENT_CLASSES = frozenset(c + e for c in APPROACH_SKIP for e in ("", "_link"))     # (a cell's names: FAST_MEASURED_ON)
 # A freeway's deck ending at a tunnel's portal keeps its end where the bore has it: another road meeting it there is not
@@ -5633,6 +5638,11 @@ class _Planner:
         # deck alone, the exit ramp of I-95 at Arbutus lay 3.4 m high along the motorway's own lanes, bug 302)
         main = pe[(ok & touch.reshape(-1) & np.repeat([_never_raised(s) if s is not None else False for s in specs], 2))
                   if len(pe) else slice(0)] if LIFT_DUG_ON else pe[:0]
+        # (... or beside it with their carriageways overlapping there: two lines 4-7 m apart, the exit lane of I-695 over
+        # North Point Boulevard was raised 2 m from the freeway's own lane, 0.8 m over its deck's end, bug 362)
+        main_half = np.repeat([p.half for _f, p in plans], 2)[
+            (ok & touch.reshape(-1) & np.repeat([_never_raised(s) if s is not None else False for s in specs], 2))
+            if len(pe) else slice(0)] if len(main) else np.zeros(0)
         for i, (fid, p) in enumerate(plans):
             if not touch[i].any():
                 continue
@@ -5658,10 +5668,13 @@ class _Planner:
                     freeway_approach.add(i)     # (an overpass over a freeway: its ramp smoothed, ramp_envelope)
                 known = self._measured_end(e) if FAST_MEASURED_ON else False        # (a measured end, for a freeway too)
                 if not got[3] and not (len(got) > 5 and got[5]) and not known and (_never_raised(specs[i]) or (
-                        len(main) and float(dnp.hypot(main[:, 0] - e[0], main[:, 1] - e[1]).min()) <= APPROACH_TOUCH_M)):
+                        len(main) and bool((dnp.hypot(main[:, 0] - e[0], main[:, 1] - e[1]) <= np.maximum(
+                            APPROACH_TOUCH_M, (main_half + p.half if _is_link(specs[i]) else 0.0) - MAIN_OVER_M)).any()))):
                     # (where one road alone leads onto the deck: of two, the one with no room for the curve stayed down)
-                    if FAST_SAG_ON and len(got[2]) == 1 and self._sags(e) and not (PORTAL_END_HELD and self._freeway_portal(e)):
-                        a = fast_sag(p.xy, at_end, got[0], p.half, self._roads_beside(p.xy, e, FAST_SAG_MAX_M))
+                    ask = self._sags(e) if FAST_SAG_ON and len(got[2]) == 1 else None
+                    if ask is not None and not (PORTAL_END_HELD and self._freeway_portal(e)):
+                        a = fast_sag(p.xy, at_end, ask or got[0], p.half, self._roads_beside(p.xy, e, FAST_SAG_MAX_M),
+                                     fit=bool(ask))
                         if a is not None:
                             add = a if add is None else add + a     # (a short road between two decks: one curve)
                     continue
@@ -5740,9 +5753,10 @@ class _Planner:
                     self.__dict__.setdefault("_ramp_ctx", {})[str(key)] = (changed, held, floor)
 
     def _sags(self, b):
-        """Does the road at b go into its fast deck's climb on a curve (fast_sag)? _end_lift_raw noted it."""
+        """Does the road at b go into its fast deck's climb on a curve (fast_sag)? None: no; else the m its deck asks
+        there, 0.0: what _end_lift says. _end_lift_raw noted it."""
         with self.lock:
-            return (round(float(b[0]) * 2), round(float(b[1]) * 2)) in self.__dict__.get("_sag_ok", ())
+            return self.__dict__.get("_sag_ok", {}).get((round(float(b[0]) * 2), round(float(b[1]) * 2)))
 
     def _descent_of(self, b):
         """(the grade a measured fast deck comes down to its end b at, [(the far end of an approach there, its length m)]
@@ -9483,10 +9497,14 @@ class _Planner:
         # every junction near a deck stood measured decks 3-6 m high and lifted roads under other decks)
         if best is None:
             return None
-        if FAST_SAG_ON and (hc.get("bridge_cls") or [None] * len(hc["bridges"]))[hc["end_of"][int(hit[0])]] in APPROACH_SKIP \
-                and float(dnp.hypot(*np.diff(bridge[:, :2], axis=0).T).sum()) >= FAST_SAG_DECK_M:
-            with self.lock:
-                self.__dict__.setdefault("_sag_ok", set()).add((round(float(xy[0]) * 2), round(float(xy[1]) * 2)))
+        if FAST_SAG_ON and (hc.get("bridge_cls") or [None] * len(hc["bridges"]))[hc["end_of"][int(hit[0])]] in APPROACH_SKIP:
+            ask = 0.0
+            if float(dnp.hypot(*np.diff(bridge[:, :2], axis=0).T).sum()) < FAST_SAG_DECK_M:
+                ask = asked(lambda line, pt: _most_dug(float(np.asarray(z_at(np.asarray(pt, np.float64)[None, :2]))[0]))) \
+                    if UNDER_ON and UNDER_SEA_ON else None
+            if ask is not None:
+                with self.lock:
+                    self.__dict__.setdefault("_sag_ok", {})[round(float(xy[0]) * 2), round(float(xy[1]) * 2)] = ask
         return best, (others if best >= JUNCTION_MIN_LIFT else others_all), approaches, False
 
     def _water_lift(self, bridge, chain, xy, z_at):
@@ -12922,14 +12940,36 @@ def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, f
                                  float(APPROACH_CAP_GRADE), fz)
 
 
-def fast_sag(xy, at_end, lift, half, others=()):
+def _most_dug(z):
+    """m a road at height z may be dug for a deck over it: UNDER_MAX_DROP_M, and not under UNDER_SEA_M over the sea."""
+    import seatiles
+    floor = seatiles.SEA_E + UNDER_SEA_M
+    return min(UNDER_MAX_DROP_M, max(z - floor, 0.0)) if z >= UNDER_POLDER_M else UNDER_MAX_DROP_M
+
+
+def fast_sag(xy, at_end, lift, half, others=(), fit=False):
+    """_fast_sag; fit: whatever the lift, as high as there is room for (FAST_SAG_FITS), FAST_SAG_LEAST_M at least. Pure."""
+    if not fit:
+        return _fast_sag(xy, at_end, lift, half, others)
+    long = float(dnp.hypot(*np.diff(np.asarray(xy, np.float64)[:, :2], axis=0).T).sum())
+    top = min(FAST_SAG_SHARE * max(float(lift), 0.0), FAST_SAG_MAX_M, 0.5 * FAST_SAG_BEND * long * long * 0.98)
+    for share in FAST_SAG_FITS:
+        if share * top < FAST_SAG_LEAST_M:
+            break
+        got = _fast_sag(xy, at_end, share * top / FAST_SAG_SHARE, half, others, 0.0)
+        if got is not None:
+            return got
+    return None
+
+
+def _fast_sag(xy, at_end, lift, half, others=(), least=FAST_SAG_MIN_ASK_M):
     """m to add to a fast road's vertices (xy (n, 2)) for the vertical curve into its deck's climb at its first (at_end
     False) or last vertex (FAST_SAG_ON): FAST_SAG_BEND of bend a metre up to FAST_SAG_SHARE of `lift`, FAST_SAG_MAX_M at
     most, on a road long enough for it that no other runs into there; clear of the roads others beside it as an approach ramp is. None: no curve. Pure."""
     xy = np.asarray(xy, np.float64)[:, :2]
     s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
     run = dmath.sqrt(2.0 * min(FAST_SAG_SHARE * max(float(lift), 0.0), FAST_SAG_MAX_M) / FAST_SAG_BEND)
-    if float(lift) < FAST_SAG_MIN_ASK_M or run > float(s[-1]):
+    if float(lift) < least or run > float(s[-1]):
         return None         # (no room for it before the road's next piece, its ramps or another deck)
     on = xy[(s[-1] - s if at_end else s) <= run]
     for line, oh in others:

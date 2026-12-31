@@ -279,6 +279,61 @@ class OverpassIntegrationTest(unittest.TestCase):
             g = grading.Grader(FRAME, FakeMD(f), flat_elev)
             self.assertLess(np.abs(g.apply(la, lo, flat_elev(la, lo)) - FLAT).max(), 0.05, "off: on the ground")
 
+    def test_a_short_deck_over_a_street_held_over_the_sea(self):
+        # (I-695 over North Point Boulevard: the street may not be dug under the bay, the 63 m deck took all its climb)
+        a, b = (400 - 30) / 800, (400 + 30) / 800
+        f = features([[(-400, 0), (400, 0)], [(-12, -500), (-12, 500)]], ["motorway", "residential"],
+                     flags=[(0, "is_bridge", a, b)], ids=["i695", "street"])
+        x = np.r_[-399.0:-32.0:3.0, 33.0:399.0:3.0]
+        la, lo, _ = FRAME.enu_to_geodetic(x, np.zeros(len(x)), 0.0)
+
+        def up(level):
+            def elev(la, lo):
+                return np.full(np.shape(la), level)
+            return grading.Grader(FRAME, FakeMD(f), elev).apply(la, lo, elev(la, lo)) - level
+        low = up(3.0)
+        self.assertGreater(low.max(), grading.FAST_SAG_LEAST_M)
+        self.assertLess(low.max(), grading.FAST_SAG_MAX_M + 0.05)
+        self.assertLess(np.abs(up(30.0)).max(), 0.05, "dug under it: the deck lies as its road does")
+
+    def test_the_most_a_road_may_be_dug(self):
+        import seatiles
+        floor = seatiles.SEA_E + grading.UNDER_SEA_M
+        self.assertAlmostEqual(grading._most_dug(floor + 2.0), 2.0)
+        self.assertEqual(grading._most_dug(floor - 0.3), 0.0)
+        self.assertEqual(grading._most_dug(floor + 50.0), grading.UNDER_MAX_DROP_M)
+        self.assertEqual(grading._most_dug(grading.UNDER_POLDER_M - 1.0), grading.UNDER_MAX_DROP_M, "a polder")
+
+    def test_the_curve_as_high_as_there_is_room_for(self):
+        xy = np.c_[np.arange(0.0, 303.0, 3.0), np.zeros(101)]
+        self.assertAlmostEqual(float(grading.fast_sag(xy, False, 2.0, 8.0, fit=True)[0]), 0.6)
+        short = grading.fast_sag(xy[:18], False, 6.0, 8.0, fit=True)
+        self.assertLess(float(short[-1]), 0.02, "back on the ground at the road's far end")
+        self.assertGreater(float(short[0]), 0.4)
+        self.assertIsNone(grading.fast_sag(xy[:8], False, 6.0, 8.0, fit=True))
+
+    def test_a_ramp_over_the_freeways_lane_stays_at_its_height(self):
+        # (the exit lane beside I-695's own on one deck: its road rose 2 m from the freeway's, 0.8 m over the deck)
+        def low(la, lo):
+            return np.full(np.shape(la), 3.0)       # (by the sea: the street under them is not dug deep enough)
+
+        def rise(aside, on=1.0):
+            y = float(aside)
+            f = features([[(-90, 0), (-30, 0)], [(-30, 0), (30, 0)], [(30, 0), (400, 0)],
+                          [(-90, 0), (-30, y)], [(-30, y), (30, y)], [(30, y), (400, 3 * y)], [(0, -500), (0, 500)],
+                          [(-400, 0), (-90, 0)]],
+                         ["motorway"] * 6 + ["residential", "motorway"],
+                         flags=[(1, "is_bridge", 0.0, 1.0), (4, "is_bridge", 0.0, 1.0)],
+                         subclasses=[(k, "link", 0.0, 1.0) for k in (3, 4, 5)],
+                         ids=["m0", "m1", "m2", "l0", "l1", "l2", "s", "m"])
+            x = np.r_[-60.0:-32.0:2.0]
+            la, lo, _ = FRAME.enu_to_geodetic(x, y * (x + 90.0) / 60.0, 0.0)
+            with mock.patch.object(grading, "MAIN_OVER_M", on):
+                return float((grading.Grader(FRAME, FakeMD(f), low).apply(la, lo, low(la, lo)) - 3.0).max())
+        self.assertGreater(rise(6.0, on=1e6), 1.5, "(the case: raised without the rule)")
+        self.assertLess(rise(6.0), 0.3)
+        self.assertGreater(rise(40.0), 1.5, "a ramp's deck of its own")
+
     def test_the_curve_into_a_fast_decks_climb(self):
         xy = np.c_[np.arange(0.0, 303.0, 3.0), np.zeros(101)]
         a = grading.fast_sag(xy, False, 6.0, 8.0)
