@@ -268,7 +268,29 @@ class OverpassIntegrationTest(unittest.TestCase):
         g = grading.Grader(FRAME, FakeMD(f), flat_elev)
         la, lo, _ = FRAME.enu_to_geodetic(np.array([-100.0, -60.0, 100.0]), np.zeros(3), 0.0)
         z = g.apply(la, lo, flat_elev(la, lo))
-        self.assertLess(np.abs(z - FLAT).max(), 0.05, "the motorway's approaches stay on the ground")
+        self.assertLess(np.abs(z - FLAT)[[0, 2]].max(), 1.0, "(the curve into its deck's climb alone: fast_sag)")
+        x = np.r_[-399.0:-35.0:3.0, 36.0:399.0:3.0]
+        la, lo, _ = FRAME.enu_to_geodetic(x, np.zeros(len(x)), 0.0)
+        up = g.apply(la, lo, flat_elev(la, lo)) - FLAT
+        self.assertLess(up.max(), grading.FAST_SAG_MAX_M + 0.05)
+        self.assertGreater(up.max(), 0.8, "bugs 318, 376: the deck's whole bend at its abutment")
+        self.assertLess(np.abs(up[np.abs(x) > 130.0]).max(), 0.05, "on the ground 95 m from its abutments")
+        with mock.patch.object(grading, "FAST_SAG_ON", False):
+            g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+            self.assertLess(np.abs(g.apply(la, lo, flat_elev(la, lo)) - FLAT).max(), 0.05, "off: on the ground")
+
+    def test_the_curve_into_a_fast_decks_climb(self):
+        xy = np.c_[np.arange(0.0, 303.0, 3.0), np.zeros(101)]
+        a = grading.fast_sag(xy, False, 6.0, 8.0)
+        self.assertAlmostEqual(float(a[0]), grading.FAST_SAG_MAX_M)
+        np.testing.assert_allclose(grading.fast_sag(xy, True, 6.0, 8.0), a[::-1], atol=1e-9)
+        self.assertLessEqual(np.abs(np.diff(a, 2) / 9.0).max(), grading.FAST_SAG_BEND * 1.001)
+        self.assertEqual(float(a[xy[:, 0] > 90.0].max()), 0.0)
+        self.assertAlmostEqual(float(grading.fast_sag(xy, False, 4.0, 8.0)[0]), 1.2, msg="a share of what the deck asks")
+        self.assertIsNone(grading.fast_sag(xy, False, 2.0, 8.0), "the deck climbs that by itself")
+        self.assertIsNone(grading.fast_sag(xy, False, 6.0, 8.0, [(np.array([[40.0, 40.0], [60.0, 5.0]]), 4.0)]), "a ramp joins")
+        self.assertIsNone(grading.fast_sag(xy[:11], False, 6.0, 8.0), "no room before the road's next piece")
+        self.assertIsNone(grading.fast_sag(xy, False, 0.0, 8.0))
 
 
 class JunctionRaiseTest(unittest.TestCase):
@@ -782,7 +804,8 @@ class FreewayMeetsItsMeasuredDeckTest(unittest.TestCase):
                      ids=["deck"] + ["road%d" % i for i in range(len(roads_))])
         x, y = (np.arange(0.0, 700.0, 4.0), np.zeros(175)) if at is None else np.asarray(at, np.float64).T
         la, lo, _ = FRAME.enu_to_geodetic(x, y, 0.0)
-        with mock.patch.object(roadz, "PROVIDER", self.Prov(end, fall, over)), mock.patch.object(grading, "FAST_MEASURED_ON", on):
+        with mock.patch.object(roadz, "PROVIDER", self.Prov(end, fall, over)), \
+                mock.patch.object(grading, "FAST_MEASURED_ON", on), mock.patch.object(grading, "FAST_SAG_ON", False):
             g = grading.Grader(FRAME, FakeMD(f), elev)
             return np.asarray(g.apply(la, lo, elev(la, lo)), np.float64) - FLAT
 

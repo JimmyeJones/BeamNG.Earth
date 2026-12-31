@@ -567,6 +567,17 @@ JR_UNDER_ON_M = 1.5         # m: a crossing point this near a ground road's line
 JUNCTION_UNDER_CLASSES = {"motorway", "trunk"}     # ... over a road of these classes (a freeway overpass)
 JUNCTION_MIN_LIFT = 3.0     # m: an inferred abutment lift this big (or more) raises its junction with it ...
 JUNCTION_STUB_M = 60.0      # an approach this short (abutment to junction) carries its ramp on through the junction
+# A motorway's or trunk's own road, never raised on a ramp, goes into the climb of its deck on a vertical curve: up at most
+# FAST_SAG_MAX_M at the abutment, and FAST_SAG_SHARE of what the deck asks there, FAST_SAG_BEND a metre of road (0.9 m/s2 at 105
+# mph). The deck alone could not take the bend where it is short (deck_end_ease): I-695's over a street in Baltimore
+# (39.24257, -76.45891) climbed 6 % from a road falling 2 %, a crash at 106 mph (bugs 318, 362, 376, 2026-12-31).
+FAST_SAG_ON = os.environ.get("BNE_FAST_SAG", "on") != "off"
+FAST_SAG_MAX_M = 1.5
+FAST_SAG_SHARE = 0.3        # (the deck climbs the rest)
+FAST_SAG_MIN_ASK_M = 3.0    # m the deck asks at least: a lower one climbs by itself (US 11W in Kingsport, a hump instead)
+FAST_SAG_BEND = 0.0004
+FAST_SAG_DECK_M = 70.0      # m: a shorter deck has no room to climb, it lies as its road does (the A5 near Heidelberg, I-95's
+                            # 61 m ramp deck at Arbutus)
 APPROACH_SKIP = ("motorway", "trunk")   # never raised (their links are: _never_raised); the roads over them rise
 DESCENT_CLASSES = frozenset(c + e for c in APPROACH_SKIP for e in ("", "_link"))     # (a cell's names: FAST_MEASURED_ON)
 # A freeway's deck ending at a tunnel's portal keeps its end where the bore has it: another road meeting it there is not
@@ -5609,6 +5620,11 @@ class _Planner:
                 known = self._measured_end(e) if FAST_MEASURED_ON else False        # (a measured end, for a freeway too)
                 if not got[3] and not (len(got) > 5 and got[5]) and not known and (_never_raised(specs[i]) or (
                         len(main) and float(dnp.hypot(main[:, 0] - e[0], main[:, 1] - e[1]).min()) <= APPROACH_TOUCH_M)):
+                    # (where one road alone leads onto the deck: of two, the one with no room for the curve stayed down)
+                    if FAST_SAG_ON and len(got[2]) == 1 and self._sags(e) and not (PORTAL_END_HELD and self._freeway_portal(e)):
+                        a = fast_sag(p.xy, at_end, got[0], p.half, self._roads_beside(p.xy, e, FAST_SAG_MAX_M))
+                        if a is not None:
+                            add = a if add is None else add + a     # (a short road between two decks: one curve)
                     continue
                 lift, others = got[0], got[1]
                 zp = float(np.asarray(p.z, np.float64)[-1 if at_end else 0])
@@ -5683,6 +5699,11 @@ class _Planner:
                 ramp_envelope(plans, specs, changed, held, floor)
                 with self.lock:
                     self.__dict__.setdefault("_ramp_ctx", {})[str(key)] = (changed, held, floor)
+
+    def _sags(self, b):
+        """Does the road at b go into its fast deck's climb on a curve (fast_sag)? _end_lift_raw noted it."""
+        with self.lock:
+            return (round(float(b[0]) * 2), round(float(b[1]) * 2)) in self.__dict__.get("_sag_ok", ())
 
     def _descent_of(self, b):
         """(the grade a measured fast deck comes down to its end b at, [(the far end of an approach there, its length m)]
@@ -9421,6 +9442,10 @@ class _Planner:
         # every junction near a deck stood measured decks 3-6 m high and lifted roads under other decks)
         if best is None:
             return None
+        if FAST_SAG_ON and (hc.get("bridge_cls") or [None] * len(hc["bridges"]))[hc["end_of"][int(hit[0])]] in APPROACH_SKIP \
+                and float(dnp.hypot(*np.diff(bridge[:, :2], axis=0).T).sum()) >= FAST_SAG_DECK_M:
+            with self.lock:
+                self.__dict__.setdefault("_sag_ok", set()).add((round(float(xy[0]) * 2), round(float(xy[1]) * 2)))
         return best, (others if best >= JUNCTION_MIN_LIFT else others_all), approaches, False
 
     def _water_lift(self, bridge, chain, xy, z_at):
@@ -12845,6 +12870,31 @@ def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, f
                                  float(grade or 0.0), float(APPROACH_MIN_LIFT), float(APPROACH_GRADE),
                                  float(APPROACH_MIN_RUN), float(APPROACH_MAX_RUN), float(APPROACH_GAP_M),
                                  float(APPROACH_CAP_GRADE), fz)
+
+
+def fast_sag(xy, at_end, lift, half, others=()):
+    """m to add to a fast road's vertices (xy (n, 2)) for the vertical curve into its deck's climb at its first (at_end
+    False) or last vertex (FAST_SAG_ON): FAST_SAG_BEND of bend a metre up to FAST_SAG_SHARE of `lift`, FAST_SAG_MAX_M at
+    most, on a road long enough for it that no other runs into there; clear of the roads others beside it as an approach ramp is. None: no curve. Pure."""
+    xy = np.asarray(xy, np.float64)[:, :2]
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    run = dmath.sqrt(2.0 * min(FAST_SAG_SHARE * max(float(lift), 0.0), FAST_SAG_MAX_M) / FAST_SAG_BEND)
+    if float(lift) < FAST_SAG_MIN_ASK_M or run > float(s[-1]):
+        return None         # (no room for it before the road's next piece, its ramps or another deck)
+    on = xy[(s[-1] - s if at_end else s) <= run]
+    for line, oh in others:
+        ln = np.asarray(line, np.float64)[:, :2]
+        if len(ln) >= 2 and not (ln.max(0) < on.min(0) - half - oh).any() and not (ln.min(0) > on.max(0) + half + oh).any() \
+                and float(roadsmod._seg_dist(on, ln[:-1], ln[1:]).min()) < float(half) + float(oh):
+            return None     # (a ramp beside it keeps its height: a step between their lanes, Boston's Bowker Overpass)
+    t = np.maximum(run - (s[-1] - s if at_end else s), 0.0)
+    add = 0.5 * FAST_SAG_BEND * t * t
+    if not others:
+        return add
+    # (the caps of a fill alone: _descent_add's; approach_add makes none of a rise under APPROACH_MIN_LIFT)
+    cap = approach_add(xy, at_end, max(float(add.max()), APPROACH_MIN_LIFT), half, others, MEASURED_SIDE_RUN, 1e-6)
+    # (all of it or none: held down at the deck alone it left a hump 12 m out, 41.87544, -87.64595 in Chicago)
+    return None if cap is None or (cap < add - 0.02).any() else add
 
 
 def _heading(line, reach=12.0):

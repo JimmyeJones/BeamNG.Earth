@@ -39,6 +39,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- A freeway now goes into a bridge's climb on a gentle curve where there is room for it, instead of a sharp bend at the bridge's end that could damage a fast car, such as on I-695 near Baltimore.
 - In dense US cities the roads ahead are planned faster again: a road's official lane and speed records are looked up near it only, instead of among all of its area's, with exactly the same result.
 - After a teleport, or when the starting place changes right away, work stopped halfway no longer leaves incomplete roads in the server's memory, which made it plan the same areas a second time.
 - The first visit to a dense city is planned faster. One area's road plan reads the roads of over a hundred areas round it, and the buildings and structures read in between pushed them out of memory, so each was read and its roads were made again 5 to 9 times (by the White House one plan took about 115 s instead of 234 s on the same PC, with the same memory).
