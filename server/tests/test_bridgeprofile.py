@@ -475,6 +475,15 @@ class DrivableTest(unittest.TestCase):
         self.assertTrue((got >= np.minimum(seen, solve) - 0.02).all() and (got <= np.maximum(seen, solve) + 0.02).all())
         self.assertLess(float(np.abs(got[12:] - seen[12:]).max()), 0.03, "past it the deck stays as measured")
 
+    def test_one_kink_does_not_bring_the_whole_deck_to_the_solve(self):
+        s = np.arange(0.0, 1001.0, 4.0)
+        seen = np.interp(s, [0, 300, 312, 1000], [14.5, 23.0, 24.4, 24.4])      # (a solve 10 m under it, as at the Zakim)
+        got = roads._drivable(s, seen, np.full(len(s), 14.5))
+        self.assertLess(roads._kink(s, got), roads._kink(s, seen))
+        self.assertLessEqual(float(np.abs(got - seen).max()), roads.OBS_CURVE_M + 0.02)
+        away = np.abs(s - 306.0) > 50.0
+        self.assertLessEqual(float(np.abs(got - seen)[away].max()), roads.OBS_CURVE_REST_M + 0.02)
+
     def test_a_smooth_measurement_is_left_alone(self):
         s = np.arange(0.0, 201.0, 4.0)
         seen = 5.0 + 3.0 * np.sin(s / 200.0 * np.pi)

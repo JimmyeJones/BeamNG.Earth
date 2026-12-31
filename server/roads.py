@@ -12228,6 +12228,10 @@ OBS_BANK_SLOPE = 0.5        # (steeper from one station to the next is a deck se
 OBS_CURVE_ON = os.environ.get("BNE_OBS_CURVE", "on") != "off"
 OBS_KINK = 0.05
 OBS_KINK_RUN_M = 12.0
+OBS_CURVE_M = 1.2           # m such a curve may stand off the measurement within OBS_CURVE_NEAR_M of the kink, down to
+OBS_CURVE_REST_M = 0.1      # ... this OBS_CURVE_FAR_M from it and on
+OBS_CURVE_NEAR_M = 16.0
+OBS_CURVE_FAR_M = 40.0
 OBS_WATER_DEPTH_M = 0.5     # m of water depth a station stands over to count as over water
 OBS_END_MAX_M = float(os.environ.get("BNE_OBS_END_MAX", "inf"))  # m a measured deck's end may lie off the graded road at
                         # its abutment, else the inference (inf: always eased onto it; 4 m made Springfield worse)
@@ -12583,28 +12587,50 @@ def _alone_at_joint(lines, raws, obs, zs, ends):
     return out
 
 
-def _kink(s, z):
-    """The largest change of grade of the profile z (at arcs s) over OBS_KINK_RUN_M, its grades read over 4 m. Pure."""
+def _kinks(s, z):
+    """(at, kink): stations about 4 m apart along the profile z (at arcs s) and the largest change of grade over
+    OBS_KINK_RUN_M with one of its two grades there, the grades read over 4 m. Pure."""
     s, z = np.asarray(s, np.float64), np.asarray(z, np.float64)
     if len(s) < 3 or s[-1] < OBS_KINK_RUN_M + 4.0:
-        return 0.0
+        return np.zeros(1), np.zeros(1)
     at = np.linspace(0.0, s[-1], int(math.ceil(s[-1] / 4.0)) + 1)
     g = np.diff(dnp.interp(at, s, z)) / (at[1] - at[0])
-    n = max(1, int(round(OBS_KINK_RUN_M / (at[1] - at[0]))))
-    return float(max(np.abs(g[j:] - g[:-j]).max() for j in range(1, min(n, len(g) - 1) + 1)))
+    out = np.zeros(len(g))
+    for j in range(1, min(max(1, int(round(OBS_KINK_RUN_M / (at[1] - at[0])))), len(g) - 1) + 1):
+        d = np.abs(g[j:] - g[:-j])
+        out[j:], out[:-j] = np.maximum(out[j:], d), np.maximum(out[:-j], d)
+    return (at[1:] + at[:-1]) * 0.5, out
+
+
+def _kink(s, z):
+    """The largest change of grade of the profile z (_kinks). Pure."""
+    return float(_kinks(s, z)[1].max())
 
 
 def _drivable(s, zz, z):
-    """A measured deck's heights zz (at arcs s) without a grade change over OBS_KINK in OBS_KINK_RUN_M: a drivable curve
-    (_curve_deck) between them and the solve z, its ends kept; zz itself where it has none or that is no better. Pure."""
-    had = _kink(s, zz)
-    if had <= OBS_KINK:
+    """A measured deck's heights zz (at arcs s) without a grade change over OBS_KINK in OBS_KINK_RUN_M: near each a
+    drivable curve (_curve_deck) between them and the solve z, OBS_CURVE_M off the measurement at most, the rest as
+    measured, its ends kept; zz itself where there is none or that is no better. (Near it alone: along the whole deck
+    toward the solve a ramp at Boston's Zakim Bridge came down 8 m from where the lidar saw it.) Pure."""
+    at, k = _kinks(s, zz)
+    bad = at[k > OBS_KINK]
+    if not len(bad):
         return zz
-    # (from the lower of the two: a climb begins gently, the road before it is flat)
-    low = np.minimum(z, zz)
-    low[0], low[-1] = zz[0], zz[-1]
-    got = np.asarray(_curve_deck(s, low, low, np.maximum(z, zz)), np.float64)
-    return got if _kink(s, got) < had else zz
+    far = np.abs(np.asarray(s, np.float64)[:, None] - bad[None, :]).min(1)
+    room = dnp.interp(far, [OBS_CURVE_NEAR_M, OBS_CURVE_FAR_M], [OBS_CURVE_M, OBS_CURVE_REST_M])
+    low = np.minimum(np.maximum(np.minimum(z, zz), zz - room), zz)
+    high = np.maximum(np.minimum(np.maximum(z, zz), zz + room), zz + OBS_CURVE_REST_M)
+    start = np.r_[zz[0], low[1:-1], zz[-1]]
+    low = np.where(far >= OBS_CURVE_FAR_M, zz - OBS_CURVE_REST_M, low)
+    # (first from the lower of the two: a climb begins gently, the road before it is flat; where that finds no curve
+    # from the measurement itself)
+    best, had = zz, float(k.max())
+    for z0 in (start, zz):
+        got = np.asarray(_curve_deck(s, z0, low, high), np.float64)
+        now = _kink(s, got)
+        if now < had:
+            best, had = got, now
+    return best
 
 
 def _blend_grade(s, z):
