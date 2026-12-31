@@ -756,7 +756,9 @@ function M.look(g, inp)
         if dist <= M.LAT_M and abs(c) >= M.COS_MIN then
           local d = c > 0 and 1 or -1
           if not entersAt(g, sp, k, d, u, x, y, z, groundAt, px, py) then return nil end
-          return { sp = sp, kin = k, dir = d, uin = u }
+          -- (off: how far beside the span's line the path runs; dist counts the way still to go to its end too)
+          local qx, qy = pointAt(sp, u)
+          return { sp = sp, kin = k, dir = d, uin = u, off = abs((hx - qx) * sy - (hy - qy) * sx) }
         end
       end
     end
@@ -808,7 +810,7 @@ function M.look(g, inp)
     local rem = max(0, L - (kin - 1) * step)
     local b = dir > 0 and min(sp.len, uin + rem) or max(0, uin - rem)
     local laid = inp.strip and not sp.tunnel and kin > 1
-      and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx) or inp.strip and inp.strip.solid(sp.id)
+      and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx, e.off) or inp.strip and inp.strip.solid(sp.id)
     local committed = inCut and e.kin == 1
     if sp.tunnel and not committed and inp.routeDir then
       -- bug 351: a routed car heading along the tunnel is committed to it even before its mouth tile (or the block ground

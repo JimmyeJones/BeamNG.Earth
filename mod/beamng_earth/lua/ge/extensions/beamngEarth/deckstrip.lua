@@ -23,9 +23,10 @@ local geodesy = require('beamngEarth/geodesy')
 local M = {}
 
 M.ON = true
-M.MAX = 2
+M.MAX = 4
 M.WIDTH_M = 12              -- where the deck's own width is not known (sp.hw), and at least
 M.WIDTH_MAX_M = 36
+M.BESIDE_M = 4              -- m of strip past the car's path, however far beside the span's line it drives (bug 382)
 M.SIDE_M = 3                -- m at most between the points looked at across the strip
 M.THICK_M = 0.6
 M.DIP_M = 0.15              -- m: ground this far under the line somewhere on the span
@@ -122,9 +123,11 @@ function M.endHeights(sp, first, groundAt, outside)
   return min(max(g0, on), g0 + M.END_RISE_M), g1, x1, y1
 end
 
--- Pure: how wide the strip over span sp is: its deck's planned width (sp.hw), WIDTH_M at least.
-function M.widthOf(sp)
-  local hw = 0
+-- Pure: how wide the strip over span sp is: its deck's planned width (sp.hw), WIDTH_M at least, and with BESIDE_M of it
+-- past the car's path, off m from the span's line (bug 382: laid before the deck's width was known it was 12 m wide, the
+-- car in the right-hand lanes 8.4 m from the line fell past its edge at 64 mph, Atlanta, 33.75201,-84.37946).
+function M.widthOf(sp, off)
+  local hw = off and off + M.BESIDE_M or 0
   if sp.hw then for k = 1, sp.n do hw = max(hw, sp.hw[k] or 0) end end
   return min(max(M.WIDTH_M, 2 * hw), M.WIDTH_MAX_M)
 end
@@ -178,7 +181,7 @@ end
 
 -- Pure: the strip's line { x, y, z, ... } over span sp, or nil and why there is none. room: m before the span's end that
 -- a gentle ramp may take (the car is that far away).
-function M.line(sp, groundAt, outside, room)
+function M.line(sp, groundAt, outside, room, width)
   if sp.tunnel then return nil, 'a tunnel' end
   if not (sp.abut0 and sp.abut1) then return nil, 'an end on another bridge' end
   if sp.len < M.MIN_LEN_M or sp.len > M.MAX_LEN_M then return nil, 'its length' end
@@ -196,7 +199,8 @@ function M.line(sp, groundAt, outside, room)
   if dza then za = dza end
   if dzb then zb = dzb end
   if abs(zb - za) > M.MAX_GRADE * sp.len and not (elevA or elevB) then return nil, 'its ends too far apart in height' end
-  local pts, width = {}, M.widthOf(sp)
+  local pts = {}
+  width = width or M.widthOf(sp)
   local function add(x, y, z) pts[#pts + 1] = x; pts[#pts + 1] = y; pts[#pts + 1] = z end
   -- The edge the strip meets its ramp at: the deck height where published (dza/dzb), so the span's end sits at the deck
   -- and the ramp carries the car between the deck and the ground with no step at the seam. Without heights it is the
@@ -319,8 +323,8 @@ local function remove(i, why)
   for _, id in ipairs(s.objs) do pcall(M.engine.drop, id) end
   M.engine.gone({ s.box[1], s.box[2], 0, s.box[3], s.box[4], 0 })
   local t = M.engine.now()
-  M.engine.log(string.format('deck strip: %.0f m long, %d pieces, ground up to %.1f m under it, road tile %s missing; made '
-    .. '%.0f m before the car at %.0f m/s, %s, %s, laid anew %d times, gone after %.1f s (%s)', s.len, #s.objs, s.dip,
+  M.engine.log(string.format('deck strip: %.0f m long, %.0f m wide, %d pieces, ground up to %.1f m under it, road tile %s missing; made '
+    .. '%.0f m before the car at %.0f m/s, %s, %s, laid anew %d times, gone after %.1f s (%s)', s.len, s.width, #s.objs, s.dip,
     tostring(s.key), s.ahead, s.speed,
     s.solidS and (string.format('solid after %.2f s, %.0f m ahead of the car (collision rebuild %.0f ms)', s.solidS,
       s.solidD or -1, s.solidMs) .. (s.resolidS and string.format(', solid again after %.2f s', s.resolidS) or '')) or 'never solid',
@@ -350,23 +354,29 @@ local function refused(sp, ahead, v, why)
 end
 
 -- The guard's look: the car's path drives onto span sp ahead m from here at v m/s. Lays the strip if one is wanted there.
--- h = { groundAt, grid, outside, pointAt, cellsAlong, key }. Returns whether a solid one lies there.
-function M.want(sp, ahead, v, h)
+-- h = { groundAt, grid, outside, pointAt, cellsAlong, key }; off: how far beside the span's line the path runs (m, nil:
+-- not known). Returns whether a solid one lies there.
+function M.want(sp, ahead, v, h, off)
   if not M.ON then return false end
-  if find(sp.id) then return M.solid(sp.id) end
+  local there = find(sp.id)
+  if there then
+    there.sp = sp               -- (a later list's: its deck may be known by now, M.step)
+    there.off = max(there.off or 0, off or 0)
+    return M.solid(sp.id)
+  end
   if sp.stripFailed then return false end
   local tiles = M.tiles(sp, h.grid, h.cellsAlong)
   if tiles == 'ready' then return false end
   if ahead < (v < M.SLOW_MS and M.SLOW_AHEAD_M or M.AHEAD_M) then return refused(sp, ahead, v, 'too near') end
   if #M.list >= M.MAX then return refused(sp, ahead, v, 'enough strips already') end
   if tiles ~= 'missing' then return refused(sp, ahead, v, 'part of its road is there') end
-  local pts, za, zb = M.line(sp, h.groundAt, h.outside, ahead - M.OUT_M[1] - M.SLOW_AHEAD_M)
+  local pts, za, zb = M.line(sp, h.groundAt, h.outside, ahead - M.OUT_M[1] - M.SLOW_AHEAD_M, M.widthOf(sp, off))
   if not pts then return refused(sp, ahead, v, za) end
   local dip = M.dip(sp, za, zb, h.groundAt, h.pointAt)
   if dip < M.DIP_M then return false end
   local fx, fy = h.grid.xy(sp.pts[1], sp.pts[2])
   local _, key = h.grid.at(floor(fx), floor(fy))
-  local s = { id = sp.id, sp = sp, len = sp.len, dip = dip == math.huge and 99 or dip, width = M.widthOf(sp), key = key, ahead = ahead,
+  local s = { id = sp.id, sp = sp, len = sp.len, dip = dip == math.huge and 99 or dip, width = M.widthOf(sp, off), off = off, key = key, ahead = ahead,
     speed = v, again = 0, t0 = M.engine.now(), next = -math.huge }
   local ok, err = lay(s, pts)
   if not ok then
@@ -430,9 +440,11 @@ function M.step(pl, h)
       elseif not on and not soon then
         if M.tiles(s.sp, h.grid, h.cellsAlong) == 'ready' then remove(i, 'its road tile is there')
         else
-          local pts = M.line(s.sp, h.groundAt, h.outside)
-          if pts and M.moved(pts, s.pts) then
+          local width = M.widthOf(s.sp, s.off)
+          local pts = M.line(s.sp, h.groundAt, h.outside, nil, width)
+          if pts and (M.moved(pts, s.pts) or abs(width - s.width) > M.MOVED_M) then
             local old = s.objs
+            s.width = width
             if lay(s, pts) then
               for _, id in ipairs(old) do pcall(M.engine.drop, id) end
               -- keep the first solid time; time this re-lay's own solid from the re-lay, not from the first laying

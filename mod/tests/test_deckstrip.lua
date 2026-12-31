@@ -321,7 +321,24 @@ do
     'the log keeps the first solid time and adds the re-lay\'s own: ' .. lg)
 end
 
--- a curved ramp that climbs: no notch at the outer edge of a corner, level across; two at a time
+-- bug 382 (Atlanta, 33.75201,-84.37946, 2026-12-30): a 31.6 m wide deck, its width not known yet when the strip was laid:
+-- 12 m wide, the car 8.4 m beside the line drove past its edge. Wide enough for the path; the deck's own width once known.
+do
+  reset()
+  local w, g = world(valley), guard(FLAT)
+  w.look(g, 160, -8.4, 10.2, 40, 0)
+  T.check(#S.list == 1, 'laid for a car 8.4 m beside the line')
+  for _, y in ipairs({ -12, -8.4, -6.5, 0, 6 }) do T.near(top(330, y) or 0, 9.98, 0.05, 'there at ' .. y) end
+  T.check(top(330, -13) == nil, 'no wider than needed')
+  rebuilt()
+  local sp = G._makeSpan(FLAT, 3, { 10, 15.8, 10, 15.8, 10, 15.8 })
+  S.want(sp, 150, 5, w.h, 8.4)
+  E.t = E.t + 0.3; S.step({ x = 170, y = -8.4, z = 10.2, vx = 5, vy = 0 }, w.h)
+  T.check(top(330, -15.5) ~= nil and top(330, 15.5) ~= nil, 'the deck known: as wide as it')
+  T.near(S.list[1].width, 31.6, 1e-6, 'its width kept')
+end
+
+-- a curved ramp that climbs: no notch at the outer edge of a corner, level across; four at a time
 do
   reset()
   local pts, r = {}, 60
@@ -342,8 +359,8 @@ do
   end
   local function other(i) return G._makeSpan({ 1000 * i, 0, 1000 * i + 40, 0 }, 3) end
   local v = world(function(x) return x % 1000 > 2 and x % 1000 < 38 and 2 or 10 end)
-  S.want(other(2), 100, 20, v.h); S.want(other(3), 100, 20, v.h)
-  T.check(#S.list == 2, 'two at a time')
+  for i = 2, 6 do S.want(other(i), 100, 20, v.h) end
+  T.check(#S.list == 4, 'four at a time')
   S.clear('another frame')
   T.check(live() == 0, 'a new frame: none left')
 end
