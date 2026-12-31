@@ -39,6 +39,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- In dense US cities the roads ahead are planned faster again: a road's official lane and speed records are looked up near it only, instead of among all of its area's, with exactly the same result.
+- After a teleport, or when the starting place changes right away, work stopped halfway no longer leaves incomplete roads in the server's memory, which made it plan the same areas a second time.
 - The first visit to a dense city is planned faster. One area's road plan reads the roads of over a hundred areas round it, and the buildings and structures read in between pushed them out of memory, so each was read and its roads were made again 5 to 9 times (by the White House one plan took about 115 s instead of 234 s on the same PC, with the same memory).
 - On a first visit the heights round a cell's tunnel roads are fetched side by side, not one after another: near Natural
   Bridge the plan of the first roads stood 80 s on them.
