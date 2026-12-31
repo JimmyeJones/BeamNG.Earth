@@ -3041,6 +3041,8 @@ def _ride(s, z):
 PAD_MODE = os.environ.get("BNE_JUNCTION_PAD", "steep")
 PAD_ON = PAD_MODE != "0"
 PAD_ALL = PAD_MODE == "1"
+PAD_YIELD = 0.5             # ... only a branch of less authority than this tilts: the road it meets keeps its own cross
+                            # slope (a motorway leaned with its slip roads: Vienna's A23, Boston's Bowker Overpass)
 PAD_STEEP = 0.05            # m/m: a branch leaving the node steeper than this is on a hill (over a 4 m half: 20 cm)
 PAD_CLASS_W = {"motorway": 1.0, "trunk": 0.9, "primary": 0.8, "secondary": 0.65, "tertiary": 0.5,
                "residential": 0.35, "unclassified": 0.35, "living_street": 0.3, "service": 0.2, "track": 0.15}
@@ -3329,6 +3331,8 @@ def junction_pads(plans, specs, nodes=None):
         z0, g = pad_plane(zs, tang, dirs, dnp.power(auth, PAD_FIT_POW), [i[8] for i in info])
         nx, ny = float(node[0]), float(node[1])
         for n, (j, arc, sgn, avail, _d, z_n, _g, _w, _b) in enumerate(info):
+            if not PAD_ALL and auth[n] >= PAD_YIELD:
+                continue
             p = plans[j]
             s = arcs[j]
             # the pad along this branch: out to the other branches' cores (at their angle) and PAD_LANDING_M past
@@ -3364,6 +3368,10 @@ def junction_pads(plans, specs, nodes=None):
             pad = d <= reach
             if not pad.any():
                 continue
+            if not PAD_ALL:             # (a side road climbing off the other more than it lies askew on it: the tilt would
+                on = d <= max(reach - land, 0.0)        # lift its high side further: Riva del Garda, 19 % up, 14 -> 21 cm)
+                if np.abs(zw[on] - flat[on]).max(initial=0.0) > np.abs(bank_plane[on]).max(initial=0.0) * p.road_half:
+                    continue
             z = zw.copy()
             bank = own_bank.copy()
             z[pad] = plane[pad]

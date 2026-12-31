@@ -134,6 +134,21 @@ class PadTest(unittest.TestCase):
                 self.assertGreater(before, 0.1, "the bug")
                 self.assertLess(off_the_street(), 0.25 * before)
 
+    def test_the_road_met_keeps_its_cross_slope_and_a_steep_climb_is_left(self):
+        """Bug 388, the first try: a motorway leaned with its slip roads (Vienna's A23, Boston's Bowker Overpass), and a
+        side road climbing off at 19 % got its high side lifted further (Riva del Garda, a step of 14 -> 21 cm)."""
+        def tee(up):
+            a, b, c = line(-100, 0, 0, 0), line(0, 0, 100, 0), line(0, 0, 0, 100)
+            return [plan(a, 50.0 + 0.08 * a[:, 0], RESIDENTIAL, 1), plan(b, 50.0 + 0.08 * b[:, 0], RESIDENTIAL, 2),
+                    plan(c, 50.0 + up * c[:, 1], RESIDENTIAL, 3)]
+        for up, tilts in ((0.0, True), (0.25, False)):
+            ps = tee(up)
+            with mock.patch.object(grading, "PAD_ALL", False):
+                grading.junction_pads(ps, [RESIDENTIAL] * 3)
+            self.assertIsNone(ps[0].bank)
+            self.assertIsNone(ps[1].bank)
+            self.assertEqual(ps[2].bank is not None, tilts, up)
+
     def test_off_as_before(self):
         ps, sp = self.crossing(True)
         z = [p.z.copy() for p in ps]
