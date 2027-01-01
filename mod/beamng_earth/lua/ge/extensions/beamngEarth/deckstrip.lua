@@ -39,12 +39,13 @@ M.SLOW_AHEAD_M = 9          -- ground came once the car stood), this near is eno
 M.OUT_M = { 6, 16 }         -- m before an end: its road's height and slope are read there, where the block's dip has not
 M.END_RISE_M = 1.0          -- begun yet; the end is taken this much over its own ground at most
 M.RAMP_M = 40               -- m past an end the strip may carry on, following the ground down to it (bug 330)
-M.GRADES = { 0.03, 0.06 }   -- a ramp's grade: the first of these that meets the ground in RAMP_M, else MAX_GRADE (379)
+M.GRADES = { 0.03, 0.045, 0.06 }   -- a ramp's grade: the first of these that meets the ground in RAMP_M, else MAX_GRADE (379)
 M.APART_M = 0.6             -- m: strips nearer in height than this, over the same ground, are made to fit (M.under)
 M.RANK = 0.05               -- (cosine) goes the route's way better than another bridge by more than this
 M.TAIL_M = 0.15             -- m an end may stand over new ground that came while the car was on it, before it is carried on
 M.TAIL_S = 0.5              -- (s, and) m before the car comes to that end there must still be
 M.TAIL_NEAR_M = 8
+M.SLOPE_M = 4               -- m of the deck before its end its slope is read over
 M.LIP_M = 0.02              -- m the strip's first edge lies under the ground it starts on
 M.STEP_M = 2                -- m between the points looked at along the span
 M.CHECK_S = 0.25
@@ -127,6 +128,16 @@ function M.endHeights(sp, first, groundAt, outside)
   if not (g0 and g1 and g2) then return nil end
   local on = g1 + (g1 - g2) * M.OUT_M[1] / (M.OUT_M[2] - M.OUT_M[1])
   return min(max(g0, on), g0 + M.END_RISE_M), g1, x1, y1
+end
+
+-- Pure: the strip's height OUT_M[1] past an end whose deck stands at dz there, the ground at g: the deck's own slope goes
+-- on. (Level, a road going down left the strip 0.3 m under it, the ramp then dived at 6 %: a car at 79 mph took off at the
+-- kink and landed 20 m on, 1019 damage: Atlanta, 33.7581,-84.37846, 2027-01-01.) Never over both, nor under both.
+function M.edgeHeight(sp, first, dz, g)
+  local back = min(M.SLOPE_M, sp.len)
+  local z = back > 1e-6 and deckZAt(sp, first and back or sp.len - back) or nil
+  local s = z and min(M.MAX_GRADE, max(-M.MAX_GRADE, (dz - z) / back)) or 0
+  return min(max(dz + s * M.OUT_M[1], min(dz, g)), max(dz, g))
 end
 
 -- Pure: how wide the strip over span sp is: its deck's planned width (sp.hw), WIDTH_M at least, and with BESIDE_M of it
@@ -217,8 +228,8 @@ function M.line(sp, groundAt, outside, room, width)
   -- The edge the strip meets its ramp at: the deck height where published (dza/dzb), so the span's end sits at the deck
   -- and the ramp carries the car between the deck and the ground with no step at the seam. Without heights it is the
   -- ground, exactly as before. (An elevated end skips the cap and ramp entirely -- it meets no ground near it.)
-  local edgeA = (dza and (dza - M.LIP_M)) or (ga - M.LIP_M)
-  local edgeB = (dzb and (dzb - M.LIP_M)) or (gb - M.LIP_M)
+  local edgeA = (dza and (M.edgeHeight(sp, true, dza, ga) - M.LIP_M)) or (ga - M.LIP_M)
+  local edgeB = (dzb and (M.edgeHeight(sp, false, dzb, gb) - M.LIP_M)) or (gb - M.LIP_M)
   -- (an elevated end whose ground a ramp does reach gets one too: else the car drops off it)
   local function reach(elev, first, edge)
     local r, met = M.rampOut(sp, first, edge, groundAt, outside, width, room)

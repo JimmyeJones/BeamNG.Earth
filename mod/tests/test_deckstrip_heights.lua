@@ -65,6 +65,32 @@ do
   T.check(maxJump <= 0.3, 'no step onto the strip: consecutive heights change <= 0.3 m (a smooth ramp, not a jump)')
 end
 
+-- A deck and its road going down at 4 %, the block's ground 0.8 m low just past the end (Atlanta, 33.7581,-84.37846,
+-- 2027-01-01): the strip goes on down with the deck, no level piece and dive.
+do
+  local flat, deck = { 0, 0, 40, 0, 80, 0, 120, 0 }, { 14.8, 5, 13.2, 5, 11.6, 5, 10, 5 }
+  local function g(x)
+    local road = 10 - 0.04 * (x - 120)
+    if x < 0 then return 14.8 end
+    return x < 130 and road - 0.8 or road - 0.01
+  end
+  local pts = S.line(G._makeSpan(flat, 3, deck), g, out, nil)
+  local worst, last = 0, nil
+  for k = 2, #pts / 3 do
+    local x0, x1 = pts[3 * k - 5], pts[3 * k - 2]
+    if x1 > 80 and x1 <= 132 and x1 - x0 > 0.5 then
+      local s = (pts[3 * k] - pts[3 * k - 3]) / (x1 - x0)
+      if last then worst = math.max(worst, math.abs(s - last)) end
+      last = s
+    end
+  end
+  T.check(worst <= 0.025, 'past its end the strip keeps the deck\'s slope: greatest kink ' .. worst)
+  local sp = G._makeSpan(flat, 3, deck)
+  T.check(math.abs(S.edgeHeight(sp, false, 10, 9) - 9.76) < 1e-6, 'the deck\'s slope carried on')
+  T.check(S.edgeHeight(sp, false, 10, 9.9) == 9.9, 'not under the ground there')
+  T.check(S.edgeHeight(sp, true, 14.8, 14.8) == 14.8, 'not over both')
+end
+
 -- No server heights: the strip is the old ground-to-ground chord (here flat at the ground, 2), unchanged.
 do
   local sp = G._makeSpan({ 0, 0, 40, 0, 80, 0, 120, 0 }, 3)
