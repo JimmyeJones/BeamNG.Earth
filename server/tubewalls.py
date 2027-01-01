@@ -127,7 +127,13 @@ def plan(tubes, lines, road, shoulder, junctions=()):
             # (two tunnels that run into each other: one room, whatever they do elsewhere)
             if (on & (past < END_M) & (gap < -2 * (min(free, spare) - CLEAR_M))).any():
                 met.update(frozenset((c, chain[j])) for c in own)
-            got[j] = (np.where(on, gap + EASE * np.maximum(past - END_M, 0.0), np.inf), o > 0.0)
+            eased = np.where(on, gap + EASE * np.maximum(past - END_M, 0.0), np.inf)
+            # (never beside the tube, only ahead of its points and in its painted lanes: a road that starts on this one's
+            # own line, no neighbour. Fort Pitt's mouth was turned 48 degrees and its wall stood 3 m in the lanes for a
+            # 3 m service tunnel mapped from the motorway's axis, 9 m over its floor, 40.43746, -80.01380)
+            if not (on & (past < END_M)).any() and (eased < -2 * (min(free, spare) - CLEAR_M)).any():
+                continue
+            got[j] = (eased, o > 0.0)
         near.append(got)
     walls, apart = [], set()
     for n, t in enumerate(tubes):

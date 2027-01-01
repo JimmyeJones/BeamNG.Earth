@@ -2489,6 +2489,28 @@ class ApproachPlansTest(unittest.TestCase):
         self.assertIs(grading._Planner._approach_yield([("near", near)], [trench + (grading.APPROACH_YIELD_LAST_M,)],
                                                        set())[0][1], near)
 
+    def test_a_service_tunnels_open_stretch_in_a_portal_trench_gives_way(self):
+        """A small tunnel's own open stretch in the lanes of a bigger one's trench is cut back off them, 1 m over them too
+        (Fort Pitt's mouth, 40.43743, -80.01378: a bank in the motorway's right lane, 2027-01-01); a tunnel's open
+        stretch of any other class, and one at the trench's height, stay as they are."""
+        tx = -np.arange(0.0, 30.1, 2.0)
+        trench = (np.c_[tx, np.zeros_like(tx)], np.full(len(tx), -4.0), 8.0, 118)
+        sx = np.arange(-60.0, -5.9, 4.0)
+        fid = "service" + grading.TUNNEL_TAG
+
+        def cut(z, rank):
+            p = grading.Plan(np.c_[sx, -0.6 * (sx + 6.0)], np.full(len(sx), z), 4.0, road_half=3.0)
+            p.rank = rank
+            (_f, q), = grading._Planner._approach_yield([(fid, p)], [trench], set())
+            return p, q
+        for z in (3.0, -3.0):
+            p, q = cut(z, 102)
+            self.assertLess(len(q.xy), len(p.xy))
+            self.assertGreater(float(abs(q.xy[-1, 1])), 8.0 + grading.APPROACH_YIELD_PAD_M - 1e-9)
+        for z, rank in ((-3.8, 102), (3.0, 114), (3.0, 118)):
+            p, q = cut(z, rank)
+            self.assertIs(q, p)
+
 
 class SideBandCarriagewayTest(unittest.TestCase):
     """A paved street's lanes inside a higher road's side band (its core plus RANK_SIDE_FADE_M, where a lower road eases

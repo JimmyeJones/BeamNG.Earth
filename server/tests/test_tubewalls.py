@@ -127,6 +127,15 @@ class TubeWallsTest(unittest.TestCase):
             else:
                 self.assertLess(got, LANE, "as before")
 
+    def test_a_service_tunnel_from_the_roads_own_line_is_no_neighbour(self):
+        # (Fort Pitt, 40.43746, -80.01380, 2027-01-01: mapped from the motorway's axis 3 m before its mouth, 9 m over its
+        # floor and falling: the motorway's wall stood 3 m in its lanes, its mouth turned 48 degrees)
+        road = line((-200.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+        small = line((-4.0, 0.0, 9.2), (5.2, -7.7, -0.4), (14.0, -15.0, -1.8))
+        walls, _apart = tubewalls.plan([{"line": road, "of": (0,)}], [(road, W, 1.3), (small, 3.0, 0.25)], ["a", "b"],
+                                       roadmesh.TUNNEL_SHOULDER)
+        self.assertEqual(walls, [None])
+
     def test_past_the_neighbours_end_the_wall_moves_out_again(self):
         t = SimpleNamespace(**vars(tunnels([bore("a", 0.0, 0.0, 0.0), bore("b", 13.0, 3.0, 3.0, x1=60.0)])))
         got = hits(chunks(t), points(0.0, 0.0, 0.0, step=2.0))[:, 0]

@@ -9964,7 +9964,9 @@ class _Planner:
         its core's half width (+ PAD) further along it; the pieces left of 2 vertices or more, each a Plan of that
         road under the same id (its per-vertex values sliced with it). skip: the indices of the plans the approaches
         moved (they run along it or leave it: lowered with it). The tunnels' own plans and railway beds are left as
-        they are (_ramp_yield: the beds'). Pure."""
+        they are (_ramp_yield: the beds'), but a minor road's own open stretch: it gives way more than
+        APPROACH_YIELD_LAST_M off the height (Fort Pitt's mouth, 40.43743, -80.01378: a 3 m service tunnel mapped from
+        the motorway's axis stood as a bank 1.5 m high in its right lane). Pure."""
         import fast
         fast.require(302, "grow_along")
         lines = []
@@ -9975,7 +9977,9 @@ class _Planner:
         out = []
         for i, (fid, p) in enumerate(plans):
             rk = getattr(p, "rank", GRADE_RANK_NONE)
-            if (i in skip or TUNNEL_TAG in str(fid) or str(fid).startswith(RAIL_TAG) or rk == GRADE_RANK_NONE
+            own = TUNNEL_TAG in str(fid)
+            if (i in skip or (own and (rk % GRADE_RANK_BUILT) > APPROACH_YIELD_CROSS_RANK)
+                    or str(fid).startswith(RAIL_TAG) or rk == GRADE_RANK_NONE
                     or len(p.xy) < 2):
                 out.append((fid, p))
                 continue
@@ -9994,7 +9998,8 @@ class _Planner:
             if not inside.any():
                 out.append((fid, p))
                 continue
-            level = np.asarray(fast._ef.near_crossers(xy, pz, pts, st, reach, float(min(ln[7] for ln in near))), bool)
+            level = np.asarray(fast._ef.near_crossers(xy, pz, pts, st, reach,
+                                                    APPROACH_YIELD_LAST_M if own else float(min(ln[7] for ln in near))), bool)
             blk = inside & ~level
             # (a run through the plan's middle crosses the carriageway: only a minor road gives way there, a street
             # crossing out of grade is a bridge or a lid the map leaves out (Washington's I-395 trench: a primary cut

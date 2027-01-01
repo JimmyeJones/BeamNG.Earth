@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Fort Pitt Tunnel, Pittsburgh, inbound: the tunnel's concrete mouth no longer stands crooked in the lanes, and the bank of earth in the right lane in front of it is gone. A small service tunnel mapped from the middle of the motorway caused both.
 - Autodrive no longer waits at a highway exit whose ramp comes back to the highway near the end of the loaded road network.
 - A temporary bridge strip keeps the bridge's slope past its end; before, it went on level, then dived, and a fast car took off there and landed hard.
 - The deck guard sees a covered road's missing floor in time on a straight freeway too, and a car waiting in a tunnel or under a crossing street is never put onto that street.
