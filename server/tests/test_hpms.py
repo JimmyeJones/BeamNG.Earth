@@ -382,5 +382,31 @@ class NearRowsTest(unittest.TestCase):
         self.assertGreater(answers, 500)
 
 
+class AtOnceTest(unittest.TestCase):
+    """matches: every road's samples of a block in one pass, match's answers to the bit."""
+
+    def test_the_same_as_a_road_at_a_time(self):
+        rng = np.random.default_rng(7)
+        a = np.c_[rng.uniform(-80.0, -79.97, 900), rng.uniform(37.0, 37.03, 900)]
+        seg = np.c_[a, a + rng.normal(0.0, 8e-4, (900, 2))]
+        val = np.c_[rng.integers(1, 8, 900), rng.integers(1, 5, 900), rng.integers(3, 15, 900) * 5]
+        seg = np.r_[seg, seg[:50]]                          # (equals: the first one counts)
+        val = np.r_[val, val[50:100]]
+        blocks = {0: hpms.Rows(seg, val), 1: hpms.Rows(seg[:20], val[:20]), 2: None, 3: hpms.Rows(np.zeros((0, 4)), np.zeros((0, 3)))}
+        asked = []
+        for _ in range(400):
+            s, pts = seg[rng.integers(len(seg))], []
+            for u in hpms.SAMPLES:
+                p, d = s[:2] + (s[2:] - s[:2]) * u + rng.normal(0.0, 5e-5, 2), (s[2:] - s[:2]) * (0.8, 1.0)
+                pts.append((*p.tolist(), *(d / np.sqrt((d * d).sum())).tolist()))
+            asked.append((pts, bool(rng.integers(2))))
+
+        def key(lon, lat):
+            return 0 if lon > -79.997 else 1 + int(lat * 1e4) % 3
+        want = [hpms.match(p, o, lambda lon, lat: blocks[key(lon, lat)]) for p, o in asked]
+        self.assertEqual(hpms.matches(asked, lambda lon, lat: (key(lon, lat), blocks[key(lon, lat)])), want)
+        self.assertGreater(sum(w[0] is not None for w in want), 100)
+
+
 if __name__ == "__main__":
     unittest.main()

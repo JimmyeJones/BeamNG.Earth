@@ -97,11 +97,11 @@ class Rows:
         self.seg, self.val = seg, val
         self._grid = None
 
-    def near(self, lon, lat, dlon, dlat):
+    def near(self, lon, lat, dlon, dlat, once=True):
         """The numbers, rising, of the segments that may come within dlon, dlat (degrees) of (lon, lat): every one
         that does and some more. None: all of them (few rows). By a grid of GRID_DEG, made at the first ask: match
         measured each road's samples to every segment of the block, 9 of the 40 s of a downtown Atlanta area's plans
-        (2026-12-31)."""
+        (2026-12-31). once=False: in any order, some of them twice."""
         if len(self.seg) < GRID_MIN:
             return None
         g = self._grid
@@ -117,7 +117,9 @@ class Rows:
             got.append(wide)
         if not got:
             return wide
-        return got[0] if len(got) == 1 else np.unique(np.concatenate(got))
+        if len(got) == 1:
+            return got[0]
+        return np.unique(np.concatenate(got)) if once else np.concatenate(got)
 
     def _grid_of(self):
         """({(x, y): the segments whose box is in that cell, rising}, those over more than GRID_WIDE cells)."""
@@ -219,6 +221,75 @@ def samples(line):
 
 def _metres(lat):
     return np.array([111320.0 * dmath.cos(math.radians(lat)), 111320.0])
+
+
+def nearest(rows, pts, reach):
+    """[the number of the row each sample of pts (m, 4) lies along (the nearest within reach (m,) metres of it and
+    MATCH_COS of its way, the first of equals), or -1]: match's search for every sample of a block at once, the same
+    numbers (a sample at a time it was ~0.1 ms each in a cell's map thread, 22,000 of them in a downtown Chicago area's
+    plans, 2026-12-31)."""
+    out = np.full(len(pts), -1, np.int64)
+    if not len(rows.seg):
+        return out.tolist()
+    k = np.array([_metres(lat) for lat in pts[:, 1].tolist()], np.float64)
+    which, cand = [], []
+    for j, ((lon, lat), (kx, ky), r) in enumerate(zip(pts[:, :2].tolist(), k.tolist(), reach.tolist())):
+        near = rows.near(lon, lat, r * 1.01 / kx, r * 1.01 / ky, False) if kx > 1.0 else None
+        near = np.arange(len(rows.seg)) if near is None else near
+        if len(near):
+            cand.append(near)
+            which.append(np.full(len(near), j, np.int64))
+    if not cand:
+        return out.tolist()
+    which, cand = np.concatenate(which), np.concatenate(cand)
+    seg, p, k = rows.seg[cand], pts[which], k[which]
+    a = (seg[:, :2] - p[:, :2]) * k
+    e = (seg[:, 2:] - seg[:, :2]) * k
+    ee = np.maximum((e * e).sum(1), 1e-9)
+    t = np.clip(-(a * e).sum(1) / ee, 0.0, 1.0)
+    q = a + e * t[:, None]
+    dist = (q * q).sum(1)
+    along = np.abs(e[:, 0] * p[:, 2] + e[:, 1] * p[:, 3]) / np.sqrt(ee)
+    r = reach[which]
+    ok = (along >= MATCH_COS) & (dist <= r * r)
+    which, cand, dist = which[ok], cand[ok], dist[ok]
+    order = np.lexsort((cand, dist, which))
+    which = which[order]
+    first = np.r_[True, which[1:] != which[:-1]] if len(which) else np.zeros(0, bool)
+    out[which[first]] = cand[order][first]
+    return out.tolist()
+
+
+def matches(asked, rows_of):
+    """[match of each (samples, one way)] of asked; rows_of(lon, lat) -> (a block's key, its Rows or None)."""
+    by = {}
+    for n, (pts, oneway) in enumerate(asked):
+        for j, p in enumerate(pts):
+            key, rows = rows_of(p[0], p[1])
+            if rows is not None:
+                by.setdefault(key, (rows, [], [], []))
+                _r, at, ps, reach = by[key]
+                at.append((n, j))
+                ps.append(p)
+                reach.append(MATCH_ONEWAY_M if oneway else MATCH_M)
+    found = {}
+    for rows, at, ps, reach in by.values():
+        got = nearest(rows, np.array(ps, np.float64), np.array(reach, np.float64))
+        for a, b in zip(at, got):
+            if b >= 0:
+                found[a] = rows.val[b]
+    out = []
+    for n, (pts, oneway) in enumerate(asked):
+        lanes, mph = [], []
+        for j in range(len(pts)):
+            row = found.get((n, j))
+            if row is None:
+                continue
+            c, ft, v = (int(x) for x in row)
+            lanes.append(lanes_of(c, ft, oneway))
+            mph.append(v if MPH[0] <= v <= MPH[1] and v % 5 == 0 else None)
+        out.append((_agreed(lanes), _agreed(mph)))
+    return out
 
 
 def match(pts, oneway, rows_at):
@@ -683,12 +754,13 @@ def apply(source, f, tags, kind="demand"):
     blocks, ok = source.tiles(sorted({mapcells.cell_of(p[1], p[0], ZOOM) for _i, pts, _l, _v in asked for p in pts}),
                               kind)
 
-    def rows_at(lon, lat):
-        return blocks[mapcells.cell_of(lat, lon, ZOOM)]
+    def rows_of(lon, lat):
+        k = mapcells.cell_of(lat, lon, ZOOM)
+        return k, blocks[k]
 
     lanes, speed = {}, {}
-    for i, pts, has_l, has_v in asked:
-        m, v = match(pts, bool(one[i]), rows_at)
+    got = matches([(pts, bool(one[i])) for i, pts, _l, _v in asked], rows_of)
+    for (i, pts, has_l, has_v), (m, v) in zip(asked, got):
         if m is not None and not has_l:
             lanes[i] = m
         if v is not None and not has_v:
