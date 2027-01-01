@@ -480,7 +480,11 @@ function M.hold()
 end
 
 -- GE plans from the vehicle reference point; the stock AI drives from obj:getFrontPosition(). A queued restart
--- can therefore target a node already behind the AI. Drop only the passed prefix on its outgoing road.
+-- can therefore target a node already behind the AI. Drop only the passed prefix on its outgoing road: one the car points
+-- along, or, in the middle of a turn, any less than a quarter turn off once the node lies behind the car (at
+-- 41.87443,-87.64238 the graph was reloaded in a right turn: the car, 70 degrees off its new road, steered for the
+-- junction 5 m behind it, went round it at idle and into a kerb, 2027-01-01).
+M.TURN_COS = 0.1
 function M.forwardStart(ids, md, p, heading)
   if not md.positions then return ids end
   local first = 1
@@ -490,7 +494,9 @@ function M.forwardStart(ids, md, p, heading)
     local dx, dy = b.x - a.x, b.y - a.y
     local lengthSq = dx * dx + dy * dy
     if lengthSq < 1e-8 then break end
-    if dx * heading.x + dy * heading.y <= 0.5 * math.sqrt(lengthSq) then break end
+    local along = (dx * heading.x + dy * heading.y) / math.sqrt(lengthSq)
+    local behind = (a.x - p.x) * heading.x + (a.y - p.y) * heading.y < 0
+    if along <= 0.5 and not (behind and along > M.TURN_COS) then break end
     local t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq
     if t < 0 then break end
     local edge = md.graph[ids[first]][ids[first + 1]]

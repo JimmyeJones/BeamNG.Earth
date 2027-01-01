@@ -75,6 +75,11 @@ do
   T.check(same(A.forwardStart(ids, md, {x=100,y=2,z=0}, heading), 'c,d'), 'a waypoint at the front plane is reached')
   T.check(same(A.forwardStart(ids, md, {x=102,y=6,z=0}, heading), 'b,c,d'), 'a nearby parallel road does not count as passing')
   T.check(same(A.forwardStart(ids, md, {x=102,y=2,z=4}, heading), 'b,c,d'), 'a road on another level does not count as passing')
+  -- (b -> c runs along +x from x = 100: the car turning onto it, 70 degrees off)
+  T.check(same(A.forwardStart(ids, md, {x=102,y=2,z=0}, {x=0.34,y=0.94}), 'c,d'),
+    'in a turn: a junction behind the car is passed')
+  T.check(same(A.forwardStart(ids, md, {x=102,y=-2,z=0}, {x=0.34,y=0.94}), 'b,c,d'), 'in a turn: one still ahead is not')
+  T.check(same(A.forwardStart(ids, md, {x=102,y=2,z=0}, {x=0,y=1}), 'b,c,d'), 'straight across the next road: not passed')
   T.check(same(A.forwardStart(ids, md, {x=102,y=2,z=0}, {x=-1,y=0}), 'b,c,d'),
     'an intended turn back to the waypoint is not removed')
   md.graph.d.b, md.graph.b.d = {}, {}
