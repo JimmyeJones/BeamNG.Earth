@@ -49,6 +49,24 @@ class DeckEndEaseTest(unittest.TestCase):
         self.assertLessEqual(np.abs(np.diff(got) / 4.0).max(), 0.057 + roads.DECK_END_EASE_TAIL_MAX + 1e-9)
         self.assertAlmostEqual(float(got[-1]), float(self.deck()[0][-1]), places=9)   # (the far end's height kept)
 
+    def test_a_short_steep_ramp_gets_a_curve_at_its_foot(self):
+        # (a ramp of Chicago's I-290: 67 m at 8.5 %, onto a level street; too short for the gentle tail)
+        line = np.c_[np.arange(0.0, 69.0, 4.0), np.zeros(18)]
+        z = [7.8 + 0.085 * line[:, 0]]
+
+        def street(xy):
+            xy = np.asarray(xy, np.float64).reshape(-1, 2)
+            return np.where(xy[:, 0] >= 68.0, 7.8 + 0.085 * xy[:, 0], 7.8 - 0.06)
+        with mock.patch.object(roads, "DECK_FOOT_ON", False):
+            before = roads.deck_end_ease([line], z, street, speeds=[60.0])[0]
+        got = roads.deck_end_ease([line], z, street, speeds=[60.0])[0]
+        self.assertAlmostEqual(grade_at(line, before, 0.0, 4.0), 0.085, places=6)
+        self.assertLess(grade_at(line, got, 0.0, 4.0), 0.035)
+        self.assertLessEqual(np.diff(got).max() / 4.0, 0.085 + roads.DECK_FOOT_TAIL + 1e-9)
+        self.assertEqual((float(got[0]), float(got[-1])), (float(z[0][0]), float(z[0][-1])))
+        fast = roads.deck_end_ease([line], z, street, speeds=[90.0])[0]
+        self.assertTrue(np.array_equal(fast, z[0]), "a fast road's as before")
+
     @staticmethod
     def ramp_ground(xy):
         # (#173: the approach climbs 2.07 m over 60 m on a cosine ramp, level where it meets the abutment at x = 0;

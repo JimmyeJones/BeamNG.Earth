@@ -7443,15 +7443,19 @@ def _tie_beside(lines, zs, specs, measured=None, roads=()):
                 continue
             ss = arcs[i][sep]
             span = max(TIE_EASE_MIN_M, abs(delta) / TIE_EASE_GRADE)
+            # (near an end that keeps its height on a smooth curve: none of the tie's grade left there, a ramp's foot
+            # stays eased, DECK_FOOT_ON; half as long again, its steepest then the same, where there is room)
+            smooth = far and DECK_FOOT_ON and abs(s_far - ss) < span + 2.0 * DECK_FOOT_MAX_M
             if far:
-                span = min(span, max(abs(s_far - ss), 1e-3))
+                span = min(1.5 * span if smooth else span, max(abs(s_far - ss), 1e-3))
             for k in order:
                 along = abs(arcs[i][k] - ss)
                 if (e == 0 and k < sep) or (e == -1 and k > sep):
                     continue
                 if along >= span:
                     break
-                zs[i][k] += delta * (1.0 - along / span)
+                u = along / span
+                zs[i][k] += delta * (1.0 - (u * u * (3.0 - 2.0 * u) if smooth else u))
     return zs
 
 
@@ -9053,6 +9057,14 @@ DECK_END_EASE_MAX_M = 150.0     # m of curve at most
 DECK_END_EASE_SHORT_M = 8.0     # m: a curve that only fits shorter than this is left out
 DECK_END_EASE_TAIL = 0.005      # grade the tail adds at its steepest ...
 DECK_END_EASE_TAIL_MAX = 0.01   # ... and at most, on a short part
+# A steep ramp too short for that tail: its foot's curve wins its height back at up to DECK_FOOT_TAIL (a ramp off Chicago's
+# I-290 came down at 10 % onto a level street with no curve at all, 1058 damage at 39 mph, 41.87984, -87.64543, #395).
+# Slow roads (a ramp's 60 km/h) and sags of DECK_FOOT_MIN at least. BNE_DECK_FOOT=off: none.
+DECK_FOOT_ON = os.environ.get("BNE_DECK_FOOT", "on") != "off"
+DECK_FOOT_MIN = 0.06
+DECK_FOOT_TAIL = 0.03
+DECK_FOOT_KMH = 60.0
+DECK_FOOT_MAX_M = 20.0
 DECK_END_EASE_SAME_M = 0.02     # parts that overlap in plan within this height of each other stay so (deck_end_kept)
 DECK_END_EASE_MERGED_M = 0.05   # ... where over their overlap they are this close (median): one surface
 DECK_END_TWIN_LEVEL = os.environ.get("BNE_DECK_END_TWIN", "on") != "off"   # twins side by side not eased apart (#180)
@@ -9383,6 +9395,8 @@ def deck_end_ease(lines, zs, ground_fn, crossings=(), clear=None, lift=None, pin
             def fits(c, zz=zz, fl=fl, hd=hd):
                 return not (hd & (zz + c < fl - 1e-6)).any()            # (no clearance it met given up)
             c = _deck_end_fit2(dd, p["v"], room, lambda d, L, T, t=t: deck_end_bend(t, d, L, T), fits)
+            if c is None:
+                c = _deck_foot_fit(dd, p["v"], room, lambda d, L, T, t=t: deck_end_bend(t, d, L, T), fits)
             if c is not None:
                 z[o] = zz + c
         out[k] = z
@@ -9480,6 +9494,23 @@ def _deck_end_fit(d, v, room, bend, fits):
     """The ease bend(L, T) of grade d at v km/h in room m: L from the speed (DECK_END_EASE_MAX_M at most), its tail
     T the gentle one, else the shortest; L made shorter (x 0.75) until fits(c) or under DECK_END_EASE_SHORT_M (None)."""
     return _deck_end_fit_L(d, v, room, bend, fits)[0]
+
+
+def _deck_foot_fit(dd, v, room, bend, fits):
+    """The ease of a steep ramp's foot no gentle one fits (DECK_FOOT_ON): the longest curve up to DECK_FOOT_MAX_M whose
+    tail adds DECK_FOOT_TAIL at most; None: none. Pure."""
+    d = max(dd)             # (the milder of its two readings)
+    if not DECK_FOOT_ON or v > DECK_FOOT_KMH or d > -DECK_FOOT_MIN:
+        return None
+    L = DECK_FOOT_MAX_M
+    while L >= DECK_END_EASE_SHORT_M:
+        T = max(abs(d) * L / DECK_FOOT_TAIL, L)
+        if L + T <= room:
+            c = bend(d, L, T)
+            if c is not None and fits(c):
+                return c
+        L *= 0.75
+    return None
 
 
 def _deck_end_fit_L(d, v, room, bend, fits):

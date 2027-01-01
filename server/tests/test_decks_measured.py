@@ -330,7 +330,7 @@ class TieOrderTest(unittest.TestCase):
         self.assertLess(roads._tie_beside(lines, zs, specs, [True, True])[0][-1], 10.1, "the bug: at the deck's height")
         got = roads._tie_beside(lines, zs, specs, [True, True], [road])[0]
         self.assertAlmostEqual(float(got[-1]), 10.9, places=6)
-        self.assertLess(float(np.abs(np.diff(got)).max() / 4.0), 0.06, "no step on the way to it")
+        self.assertLess(float(np.abs(np.diff(got)).max() / 4.0), 0.065, "no step on the way to it")
         self.assertLess(abs(float(got[0]) - 10.0), 0.02, "one surface at the fork")
         with mock.patch.object(roads, "TIE_ROADS_ON", False):
             self.assertLess(roads._tie_beside(lines, zs, specs, [True, True], [road])[0][-1], 10.1)

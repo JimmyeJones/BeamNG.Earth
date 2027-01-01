@@ -10,6 +10,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Driving toward a bridge that has not loaded yet, a plain grey temporary strip is laid over it from end to end, so the car can drive on instead of being braked or falling into the dip under the bridge. It goes once the real bridge is there and the car is off it. Where it cannot be laid (an end not loaded, a tunnel), the car is braked as before.
 
 ### Changed
+- The place where you start gets most of the processor while the game is still loading, so the first ground and roads are ready sooner.
 - The world server gets more of the processor while you wait for it: a teleport on its way, the car held, or the car standing where ground or roads are still missing. It keeps that until they are there, with no time limit, and a quarter of the processor's cores (at least two) stays the game's alone. While you drive and the world falls behind, it borrows cores in steps and gives some back when the game's frame rate drops. Before, a teleport's extra cores were taken away after two minutes even if the place was not there, and a car standing at a missing bridge got none. "Borrow game cores when behind" off now also holds while the car is held. Tested offline only, not in the game yet.
 - Autodrive hands the car back at once when you take over: brake, accelerate, pull the handbrake or steer with a key or a stick, and what you hold down counts right away. Turning a steering wheel alone does not end it, because the AI's steering moves a force feedback wheel too; press a pedal. It also ends, and says why, when you pick another AI mode, change, delete or leave the car (that car brakes to a stop), teleport, or leave the level. Before, the AI kept steering against you or started the car again. Not tested in the game yet.
 - Autodrive waits at a bridge that has not loaded, also with "Slow down before bridges still loading" off. If the bridge does not come, Autodrive turns off and the car stays in front of it; before, it could drive on, or be set down past it. When it has to wait for a road to load, a message says so. In BeamMP it only ever drives your own car. Not tested in the game yet.
@@ -39,6 +40,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Short, steep bridge ramps no longer hit the street at the bottom with a hard edge: they level out on a curve first (seen on a ramp off I-290 in Chicago).
 - Freeway bridges raised to meet a ramp beside them rise and fall gently instead of humping, and a ramp's bridge ends level with the road it continues as, such as on the Downtown Connector in Atlanta.
 - Freeway connectors with three or more lanes have normal lane widths, so a ramp's bridge beside them no longer stands in their left lane, such as on the Kennedy Expressway in Chicago.
 - Freeways no longer dip where the ground data has a hole just before a bridge, such as the 2 m dip on the Downtown Connector in Atlanta.
