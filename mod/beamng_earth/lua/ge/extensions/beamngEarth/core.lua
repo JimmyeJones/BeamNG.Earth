@@ -3315,15 +3315,7 @@ M._deckCtx = {
     end
     local xs, ys, n = c.xs, c.ys, c.n
     if n < 2 then return nil end
-    local jn, jd2 = nil, math.huge
-    for j = 1, n do local dx, dy = nx - xs[j], ny - ys[j]; local d2 = dx * dx + dy * dy; if d2 < jd2 then jd2, jn = d2, j end end
-    if not jn or jd2 > 400 then return nil end            -- the route does not pass within ~20 m of this fork node
-    for j = jn + 1, n do                                  -- the first route vertex clearly past the node: its heading onto the branch
-      local dx, dy = xs[j] - nx, ys[j] - ny
-      local l2 = dx * dx + dy * dy
-      if l2 >= 25 then local l = math.sqrt(l2); return dx / l, dy / l end
-    end
-    return nil
+    return M._deckguard.dirAt(xs, ys, n, nx, ny)
   end,
   -- does the planned route, which the car is on, pass the bridge end (x, y) by: it runs farther than 12 m from it or
   -- more than ~32 degrees another way than (ux, uy), the bridge's from there? false: it does not, or cannot be told (no

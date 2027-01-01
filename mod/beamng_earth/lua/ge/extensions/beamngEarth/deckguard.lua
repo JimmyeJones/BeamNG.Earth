@@ -296,6 +296,29 @@ local function branchDir(e)
   return dx / l, dy / l
 end
 
+-- Pure: the way (a unit vector) the line xs, ys (n points) goes on from where it passes (x, y), within 20 m; nil: it does
+-- not. From the line, not from its points alone: on a straight freeway they lie far apart, no point was near a tunnel's
+-- end, and the car was not braked for the tunnel's missing floor (Atlanta, Piedmont Avenue, 2027-01-01).
+M.DIR_NEAR_M = 20
+function M.dirAt(xs, ys, n, x, y)
+  local at, best = nil, M.DIR_NEAR_M * M.DIR_NEAR_M
+  for j = 1, n - 1 do
+    local ax, ay, dx, dy = xs[j], ys[j], xs[j + 1] - xs[j], ys[j + 1] - ys[j]
+    local l2 = dx * dx + dy * dy
+    local t = l2 > 1e-9 and min(1, max(0, ((x - ax) * dx + (y - ay) * dy) / l2)) or 0
+    local ex, ey = ax + t * dx - x, ay + t * dy - y
+    local d2 = ex * ex + ey * ey
+    if d2 <= best then at, best = j, d2 end             -- (a tie at a shared point: the piece that leaves it)
+  end
+  if not at then return nil end
+  for j = at + 1, n do                                  -- (the first point clearly past it)
+    local dx, dy = xs[j] - x, ys[j] - y
+    local l2 = dx * dx + dy * dy
+    if l2 >= 25 then local l = sqrt(l2); return dx / l, dy / l end
+  end
+  return nil
+end
+
 -- Pure: whether the line xs, ys (n points) passes (x, y) by: farther than OFF_LINE_M from it, or there another way than
 -- the unit vector (ux, uy). cx, cy: the car, when it must be on the line itself (within ON_LINE_M, else false).
 M.OFF_LINE_M, M.OFF_LINE_COS, M.ON_LINE_M = 12, 0.85, 25
@@ -462,6 +485,7 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt, besid
   end
   us[#us + 1] = b
   local found = nil
+  local walk = {}       -- (a tunnel: the ground's height at the last WALL_RUN points looked at)
   local function cell(u0, u1, ix, iy)
     local st, key = grid.at(ix, iy)
     local missing = st == 'missing'
@@ -483,6 +507,15 @@ scanSpan = function(sp, dir, a, b, grid, groundAt, openAt, under, solidAt, besid
         if not committed and openAt then
           local gz = groundAt(qx, qy)
           if gz ~= nil and openAt(qx, qy, gz) then committed = true end
+          -- (the road lies in an open cut, and where its cover begins the floor is missing: the ground stands there like
+          -- a wall, closed, and the car dropped through under it: Atlanta, Piedmont Avenue, 2027-01-01)
+          if gz ~= nil and j > 0 then
+            if missing then
+              for i = 1, #walk do if gz > walk[i] + M.WALL_M then committed = true end end
+            end
+            walk[#walk + 1] = gz
+            if #walk > M.WALL_RUN then table.remove(walk, 1) end
+          end
         end
         if missing and committed then
           found = { u = u, x = qx, y = qy, key = key, level = levelAt(sp, u, groundAt) }
@@ -1298,6 +1331,17 @@ local function liftUp(g, ctx, veh, pl)
     end
   end
   if not best then return nil end
+  -- (a car in a tunnel, or on a road that goes under the deck at an angle: a street over it, not its way. Atlanta,
+  -- 2027-01-01: held in the Connector's cut for its late floor, put onto Piedmont Avenue over it, fell 5 m)
+  local riding = g.riding or {}
+  if not riding[best.id] then
+    if g.danger and g.danger.span and g.danger.span.tunnel then return nil end
+    for _, sp in ipairs(g.spans) do if sp.tunnel and riding[sp.id] then return nil end end
+    local wx, wy = nil, nil
+    if ctx.routeDir then wx, wy = ctx.routeDir(x, y) end
+    if not wx and g.theta then wx, wy = cos(g.theta), sin(g.theta) end
+    if wx and abs(wx * bdx + wy * bdy) < M.COS_MIN then return nil end
+  end
   if not (ctx.routeDir ~= nil or bdist <= M.LIFT_LANE_M) then return nil end   -- a player must have stood on the line
   local dirx, diry = bdx or 1, bdy or 0
   if ctx.routeDir then

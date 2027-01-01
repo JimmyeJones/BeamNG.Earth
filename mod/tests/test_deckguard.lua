@@ -144,6 +144,31 @@ do
   T.check(dc == nil, 'bug 351: a route crossing the tunnel (not into it) does not commit it')
 end
 
+-- Atlanta, Piedmont Avenue (2027-01-01): the road lies in an open cut (10) inside the mapped tunnel, and where its cover
+-- begins (x = 500, the ground 15, closed) the floor's tile is missing. No route.
+do
+  local function lk(miss, top, x)
+    local g = G.new()
+    G.onSpans(g, { anchorId = 1, spans = {}, abut = {}, tunnels = { { 300, 0, 600, 0, 900, 0 } }, tunnelAbut = { 3 } }, 1)
+    return G.look(g, { clock = 0, x = x, y = 0, z = 10.5, vx = 30, vy = 0, vehId = 1,
+      groundAt = function(gx) return gx >= 500 and top or 10 end, openAt = function() return false end,
+      deckAt = function(gx) return (gx >= 500 and miss) and 'missing' or 'ready' end })
+  end
+  local d = lk(true, 15, 380)
+  T.check(d ~= nil and math.abs(d.x - 500) <= 4, 'the floor missing where the cover begins: a gap: ' .. tostring(d and d.x))
+  T.check(lk(false, 15, 380) == nil, 'the floor in: driven on')
+  T.check(lk(true, 10.8, 380) == nil, 'flat ground over it: driven on')
+end
+do  -- the route's way at a place, from points far apart
+  local xs, ys = { 0, 400, 400 }, { 0, 0, 300 }
+  local a, b = G.dirAt(xs, ys, 3, 200, 5)
+  T.check(a and a > 0.99 and math.abs(b) < 0.05, 'between two points far apart')
+  a, b = G.dirAt(xs, ys, 3, 400, 0)
+  T.check(a and math.abs(a) < 1e-9 and b == 1, 'at a corner: the way out of it')
+  T.check(G.dirAt(xs, ys, 3, 200, 30) == nil, 'not near the line')
+  T.check(G.dirAt(xs, ys, 3, 400, 299) == nil, 'at its end: none')
+end
+
 -- #303 (Fort McHenry): a car genuinely in a tunnel's cut must have the next missing floor tile guarded even past the
 -- mouth (the old scan started only UNDER_M = 3 m deep, so a car still shallow on the descent fell back to the mouth-only
 -- openAt scan and drove into the next gap). But a car that is only "riding" by entersAt's line-229 memory while actually

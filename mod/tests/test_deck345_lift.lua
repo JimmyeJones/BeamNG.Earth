@@ -110,4 +110,18 @@ do
   T.check(g.held == nil, 'the hold is released by the lift (it is not re-lifted next frame)')
 end
 
+-- Atlanta, 2027-01-01: a car held in a tunnel's cut for its late floor, a street's deck in and solid over it
+do
+  local right = function() return 1, 0 end
+  local g = heldGuard(10, 5)
+  g.danger = { span = { tunnel = true } }
+  T.check(G._liftUp(g, ctx({ routeDir = right }), veh, { x = 60, y = 0, z = 2 }) == nil, 'held for a tunnel floor: stays down')
+  g = heldGuard(10, 5)
+  g.spans[#g.spans + 1] = { tunnel = true, id = 't1' }
+  g.riding = { t1 = true }
+  T.check(G._liftUp(g, ctx({ routeDir = right }), veh, { x = 60, y = 0, z = 2 }) == nil, 'in a tunnel: stays down')
+  g = heldGuard(10, 5)
+  T.check(G._liftUp(g, ctx({ routeDir = function() return 0.6, 0.8 end }), veh, { x = 60, y = 0, z = 2 }) == nil,
+    'its road crosses under the deck: stays down')
+end
 T.done('deck345_lift')
