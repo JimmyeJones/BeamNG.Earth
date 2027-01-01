@@ -562,6 +562,11 @@ def approach_pose(u, what, left_hand=False):
     return side, round(_yaw(right[0], right[1]), 1)
 
 
+SIGN_OUT_M = 1.0        # m a junction's sign stands off its own road's edge
+SIGNAL_OUT_M = 1.6      # ... a signal's pole (a sidewalk is 2.5 m): at 1 m a car turning right took it with it where the
+                        # street is narrow (South Canal Street, Chicago, 41.87447 N 87.63977 W, bug 394, 2026-12-31)
+
+
 def signal_spot(c, u, right, wide, half, lines, group=G_SIGNAL, base_z=0.0, ground=None, clearance=None, yaw=None):
     """The shared static/switchable junction spot, off every full segment, not merely nearby vertices.
 
@@ -570,7 +575,8 @@ def signal_spot(c, u, right, wide, half, lines, group=G_SIGNAL, base_z=0.0, grou
     model's (approach_pose; None: facing along right).
     """
     c = np.asarray(c, np.float64)[:2]
-    return _off_carriageways(c, u, right, wide + 2.5, half + 1.0, lines, group, base_z, ground, clearance, yaw)
+    out = SIGNAL_OUT_M if group in (G_SIGNAL, G_SIGNAL_LEFT) else SIGN_OUT_M
+    return _off_carriageways(c, u, right, wide + 2.5, half + out, lines, group, base_z, ground, clearance, yaw)
 
 
 def give_way_arms(roads, signals=None, country=None, priority=None, stops=False):
