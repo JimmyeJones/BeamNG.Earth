@@ -231,6 +231,48 @@ function M.keepStill(s, v, along, arcade, dt)
   if arcade and along < 0 then return M.KEEP_PEDAL, 0, park end
   return 0, M.KEEP_PEDAL, park
 end
+-- And one the stock stop has no path for (the game drops the AI's route when its road graph is replaced) brakes with the
+-- wheel straight: at 15.6 m/s on a ramp's bend it left its lane for the fork's divider (Chicago 41.8716,-87.6446,
+-- 2027-01-01). Such a car is taken over at once: braked the same, steered along the path it had last.
+M.HOLD_LOOK = { 6, 0.7 }      -- m ahead on the path it steers for: at least, and s of its speed
+M.HOLD_OFF_M = 6              -- m beside that path: farther off it is not its path any more
+M.HOLD_STEER_MAX = 0.8
+-- Pure: the steering (> 0: right, the stock AI's law: the angle to a place ahead) of a car at p heading dir at v m/s along
+-- path ({ { x, y, z } ... }), or nil: no path there, or one the other way.
+function M.holdSteer(p, dir, path, v)
+  local best, at, along
+  for i = 1, path and #path - 1 or 0 do
+    local a, b = path[i], path[i + 1]
+    local dx, dy = b.x - a.x, b.y - a.y
+    local l2 = dx * dx + dy * dy
+    if l2 > 1e-8 then
+      local t = math.max(0, math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2))
+      local d2 = (p.x - a.x - t * dx) ^ 2 + (p.y - a.y - t * dy) ^ 2
+      if d2 <= M.HOLD_OFF_M ^ 2 and math.abs(p.z - a.z - t * (b.z - a.z)) <= 4 and dx * dir.x + dy * dir.y > 0
+          and (not best or d2 < best) then best, at, along = d2, i, t end
+    end
+  end
+  if not best then return nil end
+  local left, x, y = math.max(M.HOLD_LOOK[1], M.HOLD_LOOK[2] * v), nil, nil
+  for i = at, #path - 1 do
+    local a, b = path[i], path[i + 1]
+    local dx, dy = b.x - a.x, b.y - a.y
+    local l = math.sqrt(dx * dx + dy * dy)
+    local from = i == at and along * l or 0
+    if l > 1e-4 and (l - from >= left or i == #path - 1) then       -- (past the path's end: straight on)
+      x, y = a.x + dx / l * (from + left), a.y + dy / l * (from + left)
+      break
+    end
+    left = left - (l - from)
+  end
+  if not x then return nil end
+  local tx, ty = x - p.x, y - p.y
+  local n = math.sqrt((tx * tx + ty * ty) * (dir.x * dir.x + dir.y * dir.y))
+  if n < 1e-6 or tx * dir.x + ty * dir.y <= 0 then return nil end
+  local s = math.asin(math.max(-1, math.min(1, (tx * dir.y - ty * dir.x) / n)))
+  return math.max(-M.HOLD_STEER_MAX, math.min(M.HOLD_STEER_MAX, s))
+end
+local lastPos                 -- the places of lastPath's nodes
 local keep = nil              -- keepStill's state while held
 local stopDead = false        -- the stock stop mode was set with its update not running
 local crawl = 0               -- s the stock stop has had it slow and not standing
@@ -239,11 +281,24 @@ local function keepStep(dt)
   if ai.mode == 'manual' or not (obj.getVelocity and obj.getDirectionVector) then return end
   local vel, dir = obj:getVelocity(), obj:getDirectionVector()
   local v = math.sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z)
+  local function steer()
+    if v < M.KEEP_MS or not (lastPos and obj.getPosition) then return nil end
+    return M.holdSteer(obj:getPosition(), dir, lastPos, v)
+  end
   if ai.mode == 'stop' and not stopDead then
+    local lost = false
+    if v >= M.KEEP_MS and ai.updateGFX and steer() then
+      local route, ego = M.aiState(ai.updateGFX)
+      lost = ego ~= nil and route == nil
+    end
     crawl = v < M.KEEP_MS and crawl + dt or 0
-    if crawl < M.KEEP_CRAWL_S then return end
+    if crawl < M.KEEP_CRAWL_S and not lost then return end
     ai.setMode('disabled')      -- (its path goes too: it steers no more; the next one starts it as after any stop)
-    keep = nil
+    keep = lost and { t = M.KEEP_AFTER_S, steers = true } or nil
+    if lost then
+      obj:queueGameEngineLua(string.format("log('I', 'beamngEarth', %q)", string.format(
+        'autodrive: held at %.1f m/s with the AI\'s route gone, braked along the last path', v)))
+    end
   end
   crawl = 0
   keep = keep or { t = 0 }
@@ -251,6 +306,11 @@ local function keepStep(dt)
   local was = keep.rolling
   local t, b, p = M.keepStill(keep, v, vel.x * dir.x + vel.y * dir.y + vel.z * dir.z, e.gearboxMode ~= 'realistic', dt)
   if not t then return end
+  if keep.steers then
+    local s = steer()
+    if not s then keep.steers = nil end
+    input.event('steering', s or 0, 'FILTER_AI', nil, nil, nil, 'ai')
+  end
   if keep.rolling and not was and not keep.said then
     keep.said = true
     obj:queueGameEngineLua(string.format("log('I', 'beamngEarth', %q)", string.format('autodrive: the held car rolls at '
@@ -590,7 +650,6 @@ function M.continues(old, new)
   return s >= 0 and s <= 1 and (n1.x + s * dx - e.x) ^ 2 + (n1.y + s * dy - e.y) ^ 2 <= M.CONT_M ^ 2
 end
 
-local lastPos                 -- the places of lastPath's nodes
 local function places(ids, md)
   local out = {}
   for i, id in ipairs(ids) do

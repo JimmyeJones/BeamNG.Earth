@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Autodrive, made to wait at speed just after the road network was renewed, brakes along its path; before, it braked with the wheel straight and could leave its lane in a bend or before a fork.
 - Where a two-way road splits into a divided one, its double centre line runs on and opens round the median; before, the road had no centre line for some 20 m there (Old Franklin Turnpike in Rocky Mount).
 - Where a ramp leaves a road that goes on with as many lanes, the road's edge, its lines and the raised median beside it change width smoothly; before, the curb jumped by up to a metre (Old Franklin Turnpike in Rocky Mount).
 - Autodrive drives on through short covered stretches of a road mapped as a tunnel (an underpass, a street bridge over a motorway in a cut) instead of stopping before them for good (Atlanta, I-75).
