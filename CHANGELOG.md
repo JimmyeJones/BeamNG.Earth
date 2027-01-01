@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- A ramp leaving a climbing bridge no longer stands up to 18 cm out of it at one corner when the ramp is the wider of the two: cars turning onto it hit the edge (West Adams Street over the Kennedy Expressway, Chicago).
 - Bridge columns no longer stand in the lanes of a wide road under them: they keep off by the road's real width (Atlanta's Downtown Connector, Chicago's Eisenhower Expressway).
 - Flyovers built after the height survey was flown, and the ramps that lead to them, no longer sink into the road they cross or start on the ground beside it (Chicago's Jane Byrne interchange).
 - Corners where a street with sidewalks meets a road without them are rounded too, and the sidewalk ends before the corner; its square curb stood in the way of a right turn.

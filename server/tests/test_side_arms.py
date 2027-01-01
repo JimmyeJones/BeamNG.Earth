@@ -56,6 +56,17 @@ class SideArmTest(unittest.TestCase):
             with self.subTest(split=split):
                 self.assertLess(self.through(tee(split)), 0.02)
 
+    def test_a_wider_side_road_bends_too(self):
+        """West Adams Street, Chicago: an 8.3 m ramp leaving a 7.1 m deck; a wider road going on across is left alone."""
+        main = tee()
+        for width in (14.0, 8.3):
+            wide = main[:2] + [("s", spec(width, "motorway"), main[2][2], 7.0)]
+            self.assertLess(self.through(wide), 0.02)
+        pts = [(f, s, p, d) for f, s, p, d in wide]
+        self.assertEqual(set(roadmesh.side_arms(pts)), {2})
+        on = wide + [("t", spec(8.3, "motorway"), line((0, 0), (-10, -95), 20.0, 20.0), 7.0)]
+        self.assertFalse({2, 3} & set(roadmesh.side_arms(on)))
+
     def test_the_bug_a_kerb_across_the_lanes(self):
         with mock.patch.object(roadmesh, "SIDE_ARMS_ON", False):
             self.assertGreater(self.through(tee()), 0.12)
@@ -107,7 +118,7 @@ class SideArmTest(unittest.TestCase):
         over = tee()[:2] + [("s", spec(6.0), line((0, 0), (10, 95), 27, 27), 7.0)]     # (7 m over it: no joint)
         self.assertEqual(roadmesh.side_arms(over), {})
         wide = tee()[:2] + [("s", spec(14.0), line((0, 0), (10, 95), 20, 20), 7.0)]
-        self.assertEqual(roadmesh.side_arms(wide), {})
+        self.assertEqual(sorted(roadmesh.side_arms(wide)), [2])     # (it ends there: its width is no reason)
         self.assertEqual(roadmesh.side_arms(tee()[1:]), {})         # (two arms only: a bend)
 
 

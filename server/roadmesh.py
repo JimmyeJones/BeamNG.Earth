@@ -856,7 +856,13 @@ def side_arms(decks, skip=(), wider=None):
                     key = (min(arms[m][1], arms[n][1]), max(arms[m][1], arms[n][1]), *sorted((arms[m][2], arms[n][2])))
                     if best is None or key > best[0]:
                         best = (key, m, n)
-            if best is None or best[0][0] < float(decks[i][1].width) - 0.5:
+            if best is None:
+                continue
+            # (a road going on across the joint leaves a narrower one's surface alone: of two crossing, the lesser bends. One
+            # that only ends there bends whatever its width: West Adams Street's 8.3 m ramp on a 7.1 m deck, 41.8793 N
+            # 87.6453 W, an 18 cm kerb a car turning onto it hit at 22 mph, 2027-01-01)
+            goes_on = any(float(u[0] * w[0] + u[1] * w[1]) < -SIDE_ARM_THROUGH_COS for w in ways)
+            if goes_on and best[0][0] < float(decks[i][1].width) - 0.5:
                 continue
             _key, m, n = best
             v = ways[m] - ways[n]
