@@ -415,10 +415,56 @@ def _over_gaps(s, on, most):
     return on
 
 
-def _buried(z, chains, active, ends, pins, nets, targets, weights, flat):
-    """(targets, weights, the networks) for the solve that buries the networks lying open under flat ground (BURY_ON), or
+BOX_REACH_M = 1.0       # m: a buried network's floor is held under its box's room (roads.BURY_OPEN_M) where the steepest
+                        # way down from its portals lies this far under that
+BURY_STREET_RUN_M = 60.0    # m: a stretch this long in the open under flat ground with a street over it is buried too
+
+
+def _under_street(xy, on, streets):
+    """Whether a street (streets: the ground roads, {(fid, "g"): [lines]}) passes over the line xy (k, 2) at its samples
+    on (k,): crossing it, no end of the street's on the line (a road the tunnel's goes on as). Pure."""
+    a, b = xy[:-1], xy[1:]
+    hot = np.asarray(on, bool)[:-1] & np.asarray(on, bool)[1:]
+    if not hot.any():
+        return False
+    a, b = a[hot], b[hot]
+    for gk in sorted(streets or {}, key=str):
+        if gk[1] != "g":
+            continue
+        for ln in streets[gk]:
+            ln = np.asarray(ln, np.float64).reshape(-1, 2)
+            if len(ln) < 2 or not np.isfinite(ln).all():
+                continue
+            p, q = ln[:-1, None], ln[1:, None]
+            left = lambda u, v, w: (v[..., 0] - u[..., 0]) * (w[..., 1] - u[..., 1]) - \
+                (v[..., 1] - u[..., 1]) * (w[..., 0] - u[..., 0]) >= 0
+            over = (left(a[None], b[None], p) != left(a[None], b[None], q)) & \
+                (left(p, q, a[None]) != left(p, q, b[None]))
+            if over.any():
+                return True
+    return False
+
+
+def _runs(s, on, least):
+    """on (k,) without its runs shorter than least m (arcs s). Pure."""
+    out = np.zeros(len(on), bool)
+    i = 0
+    while i < len(on):
+        j = i
+        while on[i] and j + 1 < len(on) and on[j + 1]:
+            j += 1
+        if on[i] and s[j] - s[i] >= least:
+            out[i:j + 1] = True
+        i = j + 1
+    return out
+
+
+def _buried(z, chains, active, ends, pins, nets, targets, weights, flat, streets=None):
+    """(targets, weights, the networks, the floor's upper bounds) for the solve that buries the networks lying open under flat ground (BURY_ON), or
     None where none does. z: per active chain its solved floor; nets: its network; targets, weights: per active chain;
-    flat(chain): where the ground beside its line is as high as over it, no cutting (k,) bool."""
+    flat(chain): where the ground beside its line is as high as over it, no cutting (k,) bool. streets: the ground roads
+    (_under_street): one over a shorter stretch in the open (BURY_STREET_RUN_M) buries the network as well (I-395's
+    northbound tunnel came up 110 m long in Constitution Avenue, Washington)."""
     import roads
     reach = _reach(chains, active, ends, pins, roads.BURY_GRADE)
     goals = [np.maximum(chains[i]["ground"] - roads.BURY_NEED_M, r) for i, r in zip(active, reach)]
@@ -427,16 +473,18 @@ def _buried(z, chains, active, ends, pins, nets, targets, weights, flat):
     for j, i in enumerate(active):
         c = chains[i]
         bare = want[j] & (c["ground"] - z[j] < roads.TUNNEL_OPEN_COVER)
-        if nets[j] in hit or _longest(c["s"], bare) < roads.BURY_RUN_M:
+        if nets[j] in hit or _longest(c["s"], bare) < (BURY_STREET_RUN_M if streets else roads.BURY_RUN_M):
             continue
         level[j] = flat(c)
-        if _longest(c["s"], bare & level[j]) >= roads.BURY_RUN_M:
+        bare = bare & level[j]
+        if _longest(c["s"], bare) >= roads.BURY_RUN_M or (
+                streets and _under_street(c["xy"], _runs(c["s"], bare, BURY_STREET_RUN_M), streets)):
             hit.add(nets[j])
     if not hit:
         return None
-    ts, ws = [], []
+    ts, ws, tops = [], [], []
     for j, i in enumerate(active):
-        t, w = targets[j], weights[j]
+        t, w, top = targets[j], weights[j], np.full(len(targets[j]), np.inf)
         if nets[j] in hit:
             # (a pit in the ground shorter than that between two buried stretches is none of the tunnel's: under it too.
             # I-93 came up in one, 42.36315, -71.05720, the streets over the tunnel there left standing in its lanes)
@@ -444,9 +492,12 @@ def _buried(z, chains, active, ends, pins, nets, targets, weights, flat):
             dry = ~chains[i]["wet"] & (w < FLAT_W)
             t = np.where(down & dry, goals[j], np.where(dry, np.minimum(t, z[j]), t))
             w = np.where(down & dry, 1., w)
+            fit = chains[i]["ground"] - roads.BURY_OPEN_M
+            top = np.where(down & dry & (fit > reach[j] + BOX_REACH_M), fit, top)
         ts.append(t)
         ws.append(w)
-    return ts, ws, hit
+        tops.append(top)
+    return ts, ws, hit, tops
 
 
 def _survey(owner, c, s, wet, t, w, upper):
@@ -867,9 +918,15 @@ def _profiles(owner, comp, pool, roads_ground=None, streets=None):
         buried.clear()
         if BURY_ON:
             got = _buried([z[offsets[j]:offsets[j + 1]] for j in range(len(active))], chains, active, ends, pins,
-                          [root(i) for i in active], targets, weights, flat)
+                          [root(i) for i in active], targets, weights, flat, streets)
             if got is not None:
-                z2, info2 = solve(last["up"], last["prm"], last["lo"], pack(got[0]), pack(got[1]))
+                # (its box's room first: the smoothing left it 4.5-5 m of cover, its roof through the street over it,
+                # where the ground steps up beside; then as it comes, where that cannot be met)
+                up = last["up"]
+                last_up = np.minimum(up, np.maximum(pack(got[3]), pack(last["lo"])))
+                z2, info2 = solve(last_up, last["prm"], last["lo"], pack(got[0]), pack(got[1]))
+                if not ok(info2):
+                    z2, info2 = solve(up, last["prm"], last["lo"], pack(got[0]), pack(got[1]))
                 if ok(info2):
                     z, info, (targets, weights) = z2, info2, got[:2]
                     buried.update(got[2])

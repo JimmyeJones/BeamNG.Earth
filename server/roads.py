@@ -15654,6 +15654,8 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     if sides is not None and BURY_ON:
         fast.require(248, "tunnel_sections_buried")
         gc = g if cover_g is None else np.ascontiguousarray(cover_g, np.float64)
+        if net_buried and not all(portals):
+            g = _room_for_box(s, g, gc, sides, portals, oc)
         f, k, buried = fast._ef.tunnel_sections_buried(
             s, g, gc, np.ascontiguousarray(sides[0], np.float64), np.ascontiguousarray(sides[1], np.float64),
             np.asarray([oc, fc, BURY_NEED_M, BURY_GRADE, BURY_FLAT_M, BURY_RUN_M, GAP_CLOSE_M,
@@ -15670,6 +15672,32 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     cover_g = np.ascontiguousarray(cover_g, np.float64)
     f, k = fast._ef.tunnel_sections_cover(s, g, cover_g, float(oc), float(fc), int(min_n))
     return _short_piece(s, cover_g, np.asarray(f), np.array(k, np.int64), oc, fc, True)
+
+
+def _room_for_box(s, g, gc, sides, portals, open_cover):
+    """g with the ground line of a buried network's part (joined inside it at an end) let down to BURY_NEED_M where its
+    hull has less over it under flat ground than its box needs (BURY_OPEN_M; not its way out to a portal), no lower than
+    BURY_GRADE from its portals: the hull then runs under it. The ramp up from the joint stood its box out of the street
+    over it (I-395 under Constitution Avenue, 5 m of cover). Pure."""
+    import fast
+    fast.require(28, "tunnel_sections")
+    floor = np.asarray(fast._ef.tunnel_sections(s, g, float(open_cover), float(TUNNEL_COVER), 1)[0], np.float64)
+    cover = gc - floor
+    flat = (np.abs(np.asarray(sides[0], np.float64) - gc) < BURY_FLAT_M) & \
+        (np.abs(np.asarray(sides[1], np.float64) - gc) < BURY_FLAT_M)
+    low = gc - BURY_NEED_M
+    if portals[0]:
+        low = np.maximum(low, g[0] - BURY_GRADE * (s - s[0]))
+    if portals[1]:
+        low = np.maximum(low, g[-1] - BURY_GRADE * (s[-1] - s))
+    tight = flat & (cover < BURY_OPEN_M) & (low < floor)
+    # (a stretch that runs out to a portal: only where it is closed, its way out in the open as it was)
+    for end, run in ((portals[0], np.cumprod(tight | (np.arange(len(s)) == 0))),
+                     (portals[1], np.cumprod((tight | (np.arange(len(s)) == len(s) - 1))[::-1])[::-1])):
+        if end:
+            tight &= (run == 0) | (cover >= open_cover)
+    tight[[0, -1]] = False
+    return np.ascontiguousarray(np.where(tight, low, g)) if tight.any() else g
 
 
 # An underwater network's dry stretch short of TUNNEL_COVER is open road only where it runs out to a portal, or where
@@ -15883,6 +15911,45 @@ def _shallow_full_low(s, g, floor, kinds):
             kinds[i:j + 1] = 1
         i = j + 1
     return floor, kinds
+
+
+def _full_where_it_fits(s, cover, kinds):
+    """kinds of a buried network's part with each full-tunnel run (2) that has less than its tube and soil over the floor
+    somewhere inside (ARCH_SIZE_SKIP_M from its ends) and nowhere FULL_DEEP_M a box (1): the 6.8 m tube under 6.5 m of
+    ground stood its vault 0.5 m out of Constitution Avenue (I-395, Washington). Pure."""
+    import roadmesh
+    kinds = np.array(kinds, np.int64)
+    i, n = 0, len(kinds)
+    while i < n:
+        j = i
+        while j + 1 < n and kinds[j + 1] == kinds[i]:
+            j += 1
+        if kinds[i] == 2:
+            c, r = cover[i:j + 1], s[i:j + 1]
+            inner = (r >= r[0] + ARCH_SIZE_SKIP_M) & (r <= r[-1] - ARCH_SIZE_SKIP_M)
+            if inner.any() and float(c[inner].min()) < roadmesh.TUNNEL_H + TUNNEL_SOIL_M and float(c.max()) < FULL_DEEP_M:
+                kinds[i:j + 1] = 1
+        i = j + 1
+    return kinds
+
+
+def _networks_without(dry, wet, pool):
+    """The parts of dry whose network (parts sharing ends, CHAIN_JOIN_M) holds no part of wet, in dry's order."""
+    nk, root = _EndJoin(CHAIN_JOIN_M), {}
+
+    def find(q):
+        while root.setdefault(q, q) != q:
+            q = root[q]
+        return q
+    node = {}
+    for k in sorted([*dry, *wet]):
+        line = pool[k][1]
+        if len(line) < 2:
+            continue
+        node[k] = nk(line[0])
+        root[find(node[k])] = find(nk(line[-1]))
+    under = {find(node[k]) for k in wet if k in node}
+    return [k for k in dry if k in node and find(node[k]) not in under]
 
 
 class TunnelProfiles(BridgeProfiles):
@@ -16559,10 +16626,13 @@ class TunnelProfiles(BridgeProfiles):
         shut = {}
         dry = [k for k in comp if k not in underwater_floors]
         # (bores solved each on its own, subsea._apart: the dry networks among them keep their joints inside the hill)
-        pins = self._chain_pins(dry, pool, ground, {
+        # (and those joined to no part of an underwater network that was solved: I-395's southbound tunnel in Washington
+        # came up to the street at every joint, the northbound one beside it under the Capitol's pool)
+        joined_dry = dry if len(dry) == len(comp) or getattr(underwater_floors, "apart", False) else \
+            _networks_without(dry, underwater_floors, pool)
+        pins = self._chain_pins(joined_dry, pool, ground, {
             k: (np.asarray(pool[k][1], np.float64)[:, :2], underwater_floors[k], pool[k][0].width)
-            for k in comp if k in getattr(underwater_floors, "buried", ())}) if dry and (
-            len(dry) == len(comp) or getattr(underwater_floors, "apart", False)) else {}
+            for k in comp if k in getattr(underwater_floors, "buried", ())}) if joined_dry else {}
         # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
         uw_box = UNDERWATER_BOX and olds is not None and not getattr(self._tls, "no_box", False)
         uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
@@ -16654,6 +16724,8 @@ class TunnelProfiles(BridgeProfiles):
                 floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl,
                                                portals=(not pinned[0], not pinned[1]),
                                                net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()))
+                if fl.get("buried") or self._part_id(k) in self.__dict__.get("_net_buried", ()):
+                    kinds = _full_where_it_fits(s, (g if gc is None else gc) - floor, kinds)
                 if not fl.get("buried"):
                     kinds = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
                 if ROAD_LID_ON:

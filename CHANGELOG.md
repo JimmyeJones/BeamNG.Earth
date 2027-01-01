@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- A city tunnel next to one that runs under water no longer comes up into the streets over it where its mapped pieces join, and its box stays under them (I-395 under Constitution Avenue and 2nd Street, Washington).
 - The GPS gets its route at once after a teleport near a tunnel; it could wait minutes behind the tunnel's own work, the autodrive standing still.
 - No building site's fence, lamp or pole stands in the open lanes between a tunnel's covered stretches (I-395 in Washington).
 - No small building stands in the lanes of a tunnel's open way in: one across I-395's in Washington stopped a car dead.
