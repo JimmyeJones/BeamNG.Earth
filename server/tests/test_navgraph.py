@@ -404,6 +404,33 @@ class GraphTest(unittest.TestCase):
         self.assertTrue(g["lines"], "built closed tubes still require their separate opt-in")
         self.assertFalse(any(130 < n[0] < 200 for n in g["nodes"].values()))
 
+    def test_a_short_cover_over_an_open_cut_is_the_ais(self):
+        # (I-75 in Atlanta, mapped as a tunnel, 27 m of it under a street bridge: Autodrive stopped there for good,
+        # 33.7621, -84.3815, 2027-01-01)
+        f = features([[(0, 0), (300, 0)]], ["motorway"], levels=[(0, -1.0, 0.2, 0.8)])
+        f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "B", 1.0, 1.0)])
+        fid = str(f.ids[0])
+
+        def part(a, b):
+            return (np.array([[a, 0.], [b, 0.]]), np.array([3., 3.]))
+
+        def graph(shut, opened):
+            with mock.patch.object(navgraph, "AI_TUNNELS", False):
+                return navgraph.build(FRAME, [f], flat, (0, 0), tunnels={fid: shut}, open_tunnels={fid: opened})
+        g = graph([part(140., 167.)], [part(55., 140.), part(167., 245.)])
+        self.assertFalse(g["lines"])
+        ends = sorted((g["nodes"][e[0]][0], g["nodes"][e[1]][0]) for e in g["edges"])
+        self.assertLess(ends[0][0], 1.0)
+        self.assertGreater(ends[-1][1], 299.0)
+        self.assertTrue(all(abs(a[1] - b[0]) < 0.1 for a, b in zip(ends, ends[1:])), "one road, end to end")
+        self.assertTrue(all(abs(n[2] - 3.0) < 0.05 for n in g["nodes"].values() if 70 < n[0] < 230), "on its floor")
+        for shut, opened, why in (([part(55., 245.)], [], "a long tube"),
+                                  ([part(55., 65.), part(65., 245.)], [], "a long tube's portal"),
+                                  ([part(140., 160.)], [part(55., 140.), part(175., 245.)], "a piece not built")):
+            self.assertTrue(graph(shut, opened)["lines"], why)
+        with mock.patch.object(navgraph, "SHORT_TUBES", False):
+            self.assertTrue(graph([part(140., 167.)], [part(55., 140.), part(167., 245.)])["lines"], "switched off")
+
     def test_open_floor_coverage_cannot_join_separate_open_sections(self):
         f = features([[(0, 0), (300, 0)]], ["primary"], levels=[(0, -1.0, 0.2, 0.8)])
         fid = str(f.ids[0])

@@ -472,6 +472,30 @@ def _open_floor(parts, points, reach=1.5, end_tol=None):
     return bool(points) and any(all(_part_z([part], *p, reach, end_tol) is not None for p in points) for part in parts)
 
 
+SHORT_TUBE_STEP_M = 5.0
+SHORT_TUBE_ON_M = 30.0      # m of the mapped tunnel past the edge's ends looked at too: no road into a long tube's first metres
+
+
+def _short_tube(tubes, opened, fid, ranges, lo, hi, s, p):
+    """Whether the mapped-tunnel stretches (ranges, in parts of its length) of the road p (arcs s) between the arcs lo and
+    hi, and SHORT_TUBE_ON_M on, lie on built floors all along, covered (tubes) or open, some of it covered."""
+    if not tubes or not _has_parts(tubes, fid):
+        return False
+    covered = False
+    for t0, t1 in ranges:
+        a, b = max(lo, t0 * s[-1]), min(hi, t1 * s[-1])
+        if b <= a:
+            continue
+        a, b = max(a - SHORT_TUBE_ON_M, t0 * s[-1]), min(b + SHORT_TUBE_ON_M, t1 * s[-1])
+        arc = np.linspace(a, b, max(int(math.ceil((b - a) / SHORT_TUBE_STEP_M)), 1) + 1)
+        for x, y in zip(dnp.interp(arc, s, p[:, 0]), dnp.interp(arc, s, p[:, 1])):
+            if _deck_z(tubes, fid, float(x), float(y)) is not None:
+                covered = True
+            elif not opened or _deck_z(opened, fid, float(x), float(y)) is None:
+                return False
+    return covered
+
+
 def _open_floor_of(store, fid, points):
     """_open_floor on fid's own open floors, else on its road family's within the family's sideways reach (a lane
     section placed beside the line its road's floor was planned on, Codex review of PR #1395)."""
@@ -559,6 +583,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     # (a lane section's nodes read its road's deck / tunnel floor and the other way round: _Roads)
     shifts = _section_shifts(feats_list) if (decks or tunnels or open_tunnels) else {}
     decks = _Roads(decks, shifts) if decks else decks
+    if tunnels and not AI_TUNNELS:
+        tunnels = {f_: [q_ for q_ in ps_ if float(dnp.hypot(*np.diff(q_[0], axis=0).T).sum()) <= SHORT_TUBE_M]
+                   for f_, ps_ in tunnels.items()} if SHORT_TUBES else None
     tunnels = _Roads(tunnels, shifts) if tunnels else tunnels
     open_tunnels = _Roads(open_tunnels, shifts) if open_tunnels else open_tunnels
     nodes, edges, edge_fids, seen = {}, [], [], lanesections.replaced_roads(feats_list)
@@ -799,6 +826,12 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                             _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None for _, q_ in ends_in):
                         for nm_, _q in ends_in:
                             tunnel_node[nm_] = fid      # (the AI's too: through the built tunnel)
+                        in_tunnel = True
+                    elif SHORT_TUBES and w >= TUNNEL_AI_MIN_W and _short_tube(
+                            tunnels, open_tunnels, fid, tunnel_ranges, full[j], full[j + 1], s, p):
+                        for nm_, q_ in ends_in:         # (open road and short covers under streets in turn)
+                            inside = _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None
+                            (tunnel_node if inside else open_node)[nm_] = fid
                         in_tunnel = True
                     else:
                         lines.append([round(float(xy[j][0]), 1), round(float(xy[j][1]), 1),
@@ -1501,7 +1534,8 @@ def part_fid(pid):
 
 
 def tunnel_floors(profiles, feats, box):
-    """The same classified floor sections the road renderer uses: closed tubes (opt-in) and dry open roads."""
+    """The same classified floor sections the road renderer uses: closed tubes (build takes the short ones alone,
+    SHORT_TUBE_M, without the opt-in) and dry open roads."""
     def collect(parts):
         out = {}
         for fid, _spec, xy, z, _lon in parts:
@@ -1509,13 +1543,18 @@ def tunnel_floors(profiles, feats, box):
                 continue
             out.setdefault(part_fid(fid), []).append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)))
         return out
-    return collect(profiles.parts(feats, box) if AI_TUNNELS else ()), collect(profiles.open_parts(feats, box))
+    return collect(profiles.parts(feats, box) if AI_TUNNELS or SHORT_TUBES else ()), collect(profiles.open_parts(feats, box))
 
 
 # The AI through built tunnels: off until their portals fit the roads leading in (Fort Pitt Tunnel, 2026-11-05: the
 # approach carriageways, shoulders and all, are wider than the tube openings and lead into the pier between the twin
 # tubes; an AI car hit it at 38-56 mph three times). Off, every tunnel stretch is the minimap's line only, as before.
 AI_TUNNELS = os.environ.get("BNE_AI_TUNNELS", "off") == "on"     # (off by default; on for the Fort Pitt drive tests)
+# A tunnel covered for no more than SHORT_TUBE_M (an underpass under a street; the covers over a motorway in a cut) is the
+# AI's all the same: Autodrive stopped for good before 27 m under a street bridge in the middle of I-75, its 17 lanes
+# mapped as a tunnel (Atlanta, 33.7621, -84.3815, 2027-01-01). BNE_AI_SHORT_TUBES=off: as before.
+SHORT_TUBES = os.environ.get("BNE_AI_SHORT_TUBES", "on") != "off"
+SHORT_TUBE_M = 60.0
 TUNNEL_AI_WALL_M = 2.5     # m the AI's road half width in a tunnel stays inside the tube's walls (a car's half width + room)
 TUNNEL_AI_MIN_W = 5.0       # m of driving width a tunnel needs to be the AI's: a one-lane one (3.4 m, the Park Avenue
                             # Tunnel's south portal in Manhattan) was entered at an angle off the wider approach and the
