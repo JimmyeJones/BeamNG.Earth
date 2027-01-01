@@ -270,6 +270,8 @@ APPROACH_YIELD_CROSS_RANK = 2      # road_rank (2 x JUNCTION_RANK["service"]) at
 # width), not TUNNEL_KEEP_M past it, where that open section's road lies within that reach: the kept
 # ground buried the open road under the bare ground (Fort McHenry's west approach, 8 m over its floor at its mouth;
 # the Shuto's Ukishima bores, 4.7 m across a mouth), 2026-12-21 (_uw_covers). BNE_OPEN_OVER_KEEP=off: as before.
+# A tunnel on land too, along an open section that passes it (not one that goes on from its end: its own way out): a ridge
+# 4 m high stood 90 m long in the lanes of I-75 in Atlanta beside a ramp's tunnel (33.7625, -84.3820, 2027-01-01).
 OPEN_OVER_KEEP = os.environ.get("BNE_OPEN_OVER_KEEP", "on").strip().lower() not in ("0", "off", "false", "no")
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
@@ -3814,8 +3816,8 @@ def _twin_trimmed(secs, lids=None):
 
 def _uw_covers(secs, uw, step=2.0):
     """[(xy, half width)] the covers (ground kept over the tube) of secs' covered sections ([(fid, spec, xy, z, kind)]):
-    TUNNEL_KEEP_M past the road's half width, but an underwater network's (fids in uw) only its half width along the stretches where an open section's road comes within that reach (OPEN_OVER_KEEP: its trench graded, not
-    buried under the kept ground). Its line cut there into runs, each with its points every `step` m or closer.
+    TUNNEL_KEEP_M past the road's half width, but only the half width along the stretches where an open section's road comes within that reach
+    (OPEN_OVER_KEEP: its trench graded, not buried under the kept ground); on land (fids not in uw) where it passes beside. Its line cut there into runs, each with its points every `step` m or closer.
     Pure."""
     opens = [(np.asarray(xy, np.float64)[:, :2], sp.width / 2 + shoulder(sp)) for _f, sp, xy, _z, k in secs
              if not k and len(xy) >= 2]
@@ -3825,7 +3827,7 @@ def _uw_covers(secs, uw, step=2.0):
             continue
         wide = spec.width / 2 + TUNNEL_KEEP_M
         xy = np.asarray(xy, np.float64)
-        if not (OPEN_OVER_KEEP and opens and fid in uw and len(xy) >= 2):
+        if not (OPEN_OVER_KEEP and opens and len(xy) >= 2):
             out.append((xy, wide))
             continue
         narrow = spec.width / 2
@@ -3836,7 +3838,8 @@ def _uw_covers(secs, uw, step=2.0):
             t = (np.arange(1, n + 1, dtype=np.float64) / n)[:, None]
             pts.append(a + (b - a) * t)
         p = np.concatenate(pts)
-        near = np.zeros(len(p), bool)
+        land = fid not in uw
+        half = np.full(len(p), wide)
         for oxy, ohw in opens:
             A, D = oxy[:-1], oxy[1:] - oxy[:-1]
             l2 = np.maximum(D[:, 0] * D[:, 0] + D[:, 1] * D[:, 1], 1e-12)
@@ -3844,7 +3847,19 @@ def _uw_covers(secs, uw, step=2.0):
                         / l2[None, :], 0.0, 1.0)
             ex = A[None, :, 0] + t * D[None, :, 0] - p[:, 0:1]
             ey = A[None, :, 1] + t * D[None, :, 1] - p[:, 1:2]
-            near |= (ex * ex + ey * ey <= (wide + ohw) * (wide + ohw)).any(axis=1)
+            d2 = ex * ex + ey * ey
+            close = (d2 <= (wide + ohw) * (wide + ohw)).any(axis=1)
+            if not land:
+                half[close] = narrow
+                continue
+            # (on land: where the open section passes beside, not past either of its ends, and no farther than its own
+            # road reaches, in whole metres: a street over a tunnel in Pittsburgh was cut 2.8 m down, 40.44142, -79.99316)
+            k_, at = d2.argmin(axis=1), np.arange(len(p))
+            tk = t[at, k_]
+            close &= ~(((k_ == 0) & (tk <= 0.0)) | ((k_ == len(A) - 1) & (tk >= 1.0)))
+            room = narrow + np.floor(np.clip(np.sqrt(d2[at, k_]) - ohw - narrow, 0.0, TUNNEL_KEEP_M))
+            half[close] = np.minimum(half[close], room[close])
+        near = half < wide
         if not near.any():
             out.append((xy, wide))
             continue
@@ -3854,11 +3869,11 @@ def _uw_covers(secs, uw, step=2.0):
         i = 0
         while i < len(p):
             j = i
-            while j + 1 < len(p) and near[j + 1] == near[i]:
+            while j + 1 < len(p) and half[j + 1] == half[i]:
                 j += 1
             run = p[max(i - reach, 0):min(j + reach + 1, len(p))] if near[i] else p[max(i - 1, 0):j + 1]
             if len(run) >= 2:
-                out.append((run, narrow if near[i] else wide))
+                out.append((run, float(half[i])))
             i = j + 1
     return out
 

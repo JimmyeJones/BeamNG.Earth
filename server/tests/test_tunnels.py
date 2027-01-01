@@ -352,6 +352,39 @@ class Sections(unittest.TestCase):
         self.assertFalse(m_one[:, xs > 25].any())
         self.assertTrue(m_one[:, xs < 4].any())
 
+    def test_no_wall_where_a_merging_arch_reaches_farther_out(self):
+        # (I-75 in Atlanta, 33.76278, -84.38223, 2027-01-01) the soil over a ramp's arch began across the lanes at the
+        # mouth of the wider arch it merges into: the squares from that mouth's floor up to the soil are cut
+        sq, n = 1.0, 64
+        spec = Spec(14.0, "paved", False, "motorway")
+        xs = np.arange(n) * sq - n * sq / 2
+        gx, gy = np.meshgrid(xs, xs)
+        for turn in (0.0, 0.7):                 # (and off the lattice's axes)
+            c, s = np.cos(turn), np.sin(turn)
+            rot = np.array([[c, s], [-s, c]])
+
+            def parts(z_b):
+                return [("b#0", spec, np.array([[-28.0, 9.0], [12.3, 9.0]]) @ rot, np.array([z_b, z_b]), 0.0),
+                        ("a#0", spec, np.array([[-28.0, 0.0], [0.3, 0.0]]) @ rot, np.array([10.0, 10.0]), 0.0)]
+            h = {"a#0": 5.0, "b#0": 5.0}
+            px, py = gx.ravel(), gy.ravel()
+            u = roads.arch_raise(parts(10.0), h, px, py, np.full(n * n, 10.0)).reshape(n, n)
+            m = roads.tunnel_hole_mask(parts(10.0), u, 0.0, 0.0, sq, h)
+            along, lat = (gx + sq / 2) * c + (gy + sq / 2) * s, -(gx + sq / 2) * s + (gy + sq / 2) * c
+            g = [u[v:n - 1 + v, w:n - 1 + w] for v in (0, 1) for w in (0, 1)]
+            steep = np.zeros(u.shape, bool)
+            steep[:-1, :-1] = np.maximum.reduce(g) - np.minimum.reduce(g) > 2.0
+            lanes = (np.abs(along) < 2.0) & (lat > 3.0) & (lat < 6.0)       # (both roads' own)
+            self.assertTrue((steep & lanes).any())
+            self.assertFalse((steep & lanes & ~m).any(), turn)
+            with mock.patch.object(roads, "_cut_merged_mouths", lambda *a: None):
+                was = roads.tunnel_hole_mask(parts(10.0), u, 0.0, 0.0, sq, h)
+                deep = roads.tunnel_hole_mask(parts(4.0), u, 0.0, 0.0, sq, h)
+            self.assertTrue((steep & lanes & ~was).any(), "a wall without it")
+            self.assertFalse((m & ~was & ((np.abs(along) > 5.0) | (lat < 0.0) | (lat > 9.0))).any(), "nothing else")
+            np.testing.assert_array_equal(roads.tunnel_hole_mask(parts(4.0), u, 0.0, 0.0, sq, h), deep,
+                                          "another floor below: none of it")
+
     def test_a_low_arch_s_mouth_cuts_no_square_past_its_portal(self):
         # GitHub #450 (Malaga): a portal facing +x had the squares of its last samples cut, reaching a grid step out
         # past the face into the open road in front (a hole cars fell through)

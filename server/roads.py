@@ -18159,7 +18159,71 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
     if MOUTH_HANDOVER and subsea:
         _spare_mouth_ground(mask, parts, n_own, x0, y0, square, heights, mouths, subsea)
     _spare_level_ground(mask, u, parts, x0, y0, square, heights, mouths)
+    _cut_merged_mouths(mask, parts[:n_own], x0, y0, square, heights, mouths)
     return mask
+
+
+def _cut_merged_mouths(mask, parts, x0, y0, square, heights, mouths):
+    """mask (tunnel_hole_mask's, in place) with the squares cut that go from a low arch's flat mouth up onto the soil
+    over another low arch that reaches farther out beside it, their floors one (a ramp merging inside): a wall 5 m high
+    across four lanes of I-75 in Atlanta (33.76278, -84.38223, 2027-01-01). Only squares with each corner in the one's
+    mouth or over the other: both have a floor there."""
+    import roadmesh
+    low = []
+    for fid, spec, xy, z, _lon in parts:
+        xy, z = np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)
+        if (heights or {}).get(fid, roadmesh.TUNNEL_H) < roadmesh.TUNNEL_H - 0.05 and len(xy) >= 2 and \
+                np.isfinite(xy).all() and np.isfinite(z).all():
+            hw = spec.width / 2 + roadmesh.TUNNEL_SHOULDER
+            low.append((fid, xy, z, hw, xy.min(0) - hw, xy.max(0) + hw))
+    if len(low) < 2:
+        return
+    ny, nx = mask.shape
+
+    def at(part, q):        # per point: within the arch's width between its ends, the arc there, the floor; its length
+        _f, xy, z, hw, _lo, _hi = part
+        a, ab = xy[:-1], np.diff(xy, axis=0)
+        l2 = np.maximum((ab * ab).sum(1), 1e-12)
+        s = np.r_[0.0, np.cumsum(dnp.hypot(ab[:, 0], ab[:, 1]))]
+        t0 = ((q[:, None, :] - a[None]) * ab[None]).sum(2) / l2
+        t = np.clip(t0, 0.0, 1.0)
+        e = a[None] + t[..., None] * ab[None] - q[:, None, :]
+        d2 = (e * e).sum(2)
+        k, n = d2.argmin(1), np.arange(len(q))
+        past = ((k == 0) & (t0[n, k] < 0.0)) | ((k == len(a) - 1) & (t0[n, k] > 1.0))
+        arc = s[k] + t[n, k] * (s[k + 1] - s[k])
+        return (d2[n, k] <= hw * hw) & ~past, arc, z[k] + t[n, k] * (z[k + 1] - z[k]), float(s[-1])
+
+    for i, a in enumerate(low):
+        for on, end in zip((mouths or {}).get(a[0], (True, True)), (0, -1)):
+            p, r = a[1][end], a[3] + LOW_HOLE_M + 2 * square
+            if not on:
+                continue
+            i0, j0 = (max(int(np.floor((p[c] - r - o) / square)), 0) for c, o in ((0, x0), (1, y0)))
+            i1, j1 = (min(int(np.ceil((p[c] + r - o) / square)), n - 1) for c, o, n in ((0, x0, nx), (1, y0, ny)))
+            if i1 <= i0 or j1 <= j0:
+                continue
+            others = [b for k, b in enumerate(low) if k != i and _tunnel_road(b[0]) != _tunnel_road(a[0])
+                      and (b[4] <= p + r).all() and (b[5] >= p - r).all()]
+            if not others:
+                continue
+            gx, gy = np.meshgrid(x0 + np.arange(i0, i1 + 1) * square, y0 + np.arange(j0, j1 + 1) * square)
+            q = np.c_[gx.ravel(), gy.ravel()]
+            ins, arc, fa, total = at(a, q)
+            band = ins & ((arc if end == 0 else total - arc) <= LOW_HOLE_M)
+            if not band.any():
+                continue
+            for b in others:
+                over, arc, fb, total = at(b, q)
+                m0, m1 = (mouths or {}).get(b[0], (True, True))
+                over &= ~ins & ~((arc <= LOW_HOLE_M) & m0) & ~((total - arc <= LOW_HOLE_M) & m1) & \
+                    (np.abs(fa - fb) <= TWIN_DZ_M)
+                A, B = band.reshape(gx.shape), over.reshape(gx.shape)
+                c = [(A[v:v + A.shape[0] - 1, w:w + A.shape[1] - 1], B[v:v + A.shape[0] - 1, w:w + A.shape[1] - 1])
+                     for v in (0, 1) for w in (0, 1)]
+                cut = np.logical_or.reduce([m for m, _ in c]) & np.logical_or.reduce([m for _, m in c]) & \
+                    np.logical_and.reduce([m | o for m, o in c])
+                mask[j0:j1, i0:i1] |= cut
 
 
 LEVEL_GROUND_IN = 5.0           # m in from a full tube's mouth its level ground is spared (_spare_level_ground) ...

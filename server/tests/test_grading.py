@@ -1597,7 +1597,21 @@ class OverTunnels(unittest.TestCase):
             g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": grading._uw_covers(secs, uw)})
             return grading.Grader._over_tunnels(g, e, n)
         np.testing.assert_array_equal(mask({"b.0#1"}), [False, True, False, True])
-        np.testing.assert_array_equal(mask(set()), [True, True, True, True], "a tunnel on land: kept as before")
+        # a tunnel on land the same (I-75 in Atlanta, 33.7625, -84.3820, 2027-01-01) ...
+        np.testing.assert_array_equal(mask(set()), [False, True, False, True])
+        # ... but where the open section goes on from its end, its own way out: as before, whatever lies beside the mouth
+        for way in ([[-100.0, 0.0], [0.0, 0.0]], [[0.0, 0.0], [-100.0, 9.0]], [[-90.0, 12.0], [-4.0, 12.0]]):
+            secs[1] = ("b.0#0", sp, np.array(way), np.zeros(2), 0)
+            g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": grading._uw_covers(secs, set())})
+            np.testing.assert_array_equal(
+                grading.Grader._over_tunnels(g, np.array([4.0, 4.0, 51.3]), np.array([lanes + 3.0, 0.0, 10.0])),
+                [True, True, True], str(way))
+        # ... and only as far as that road reaches: 3 m of the strip stay beside one 3 m farther off
+        secs[1] = ("a.0#0", sp, trench + [0.0, 2.5], np.zeros(2), 0)
+        g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": grading._uw_covers(secs, set())})
+        np.testing.assert_array_equal(grading.Grader._over_tunnels(
+            g, np.full(3, 51.3), np.array([lanes + 2.9, lanes + 3.6, -lanes - 2.9])), [True, False, True])
+        secs[1] = ("a.0#0", sp, trench, np.zeros(2), 0)
         with patch.object(grading, "OPEN_OVER_KEEP", False):
             np.testing.assert_array_equal(mask({"b.0#1"}), [True, True, True, True], "kept, as before")
 
