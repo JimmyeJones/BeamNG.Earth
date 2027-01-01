@@ -41,6 +41,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- No building site's fence, lamp or pole stands in the open lanes between a tunnel's covered stretches (I-395 in Washington).
+- No small building stands in the lanes of a tunnel's open way in: one across I-395's in Washington stopped a car dead.
 - An area loaded in the background keeps its own roads' lane counts, surfaces and sidewalks when the area beside it cannot be read yet: its roads were built up to a metre too narrow until then.
 - One failed download of the roads' OpenStreetMap tags no longer takes the lane counts, surfaces and sidewalks of every other area for ten minutes: those already on disk are still used.
 - The steel truss under a bridge no longer reaches down through the streets below it: posts of the Liberty Bridge in Pittsburgh stood in a lane by the Armstrong Tunnel.

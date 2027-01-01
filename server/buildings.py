@@ -5545,6 +5545,24 @@ def carriageway_segments(frame, road_layers, x0, y0, size=256.0, margin=60.0, ur
     return np.ascontiguousarray(np.concatenate(segs), np.float64), np.ascontiguousarray(np.concatenate(halves), np.float64)
 
 
+def _with_open_floors(carriageways, open_floors):
+    """carriageways with the open sections of the tunnels (open_floors: [(xy (k, 2), z, width)]) among them: a road there
+    as anywhere, but no ground road's part. An 8 x 2 m outline without a height stood across the lanes of the 3rd Street
+    Tunnel's way in (Washington, 38.89468, -77.01398): 26 mph into its wall, 2027-01-01."""
+    if not ROAD_CLEAR_ON:
+        return carriageways
+    segs, halves = ([], []) if carriageways is None else ([carriageways[0]], [carriageways[1]])
+    for d in open_floors or ():
+        xy = np.asarray(d[0], np.float64)[:, :2]
+        if len(d) < 3 or len(xy) < 2 or not np.isfinite(d[2]) or d[2] <= 0:
+            continue
+        segs.append(np.concatenate([xy[:-1], xy[1:]], 1))
+        halves.append(np.full(len(xy) - 1, float(d[2]) / 2.0))
+    if not segs:
+        return carriageways
+    return np.ascontiguousarray(np.concatenate(segs), np.float64), np.ascontiguousarray(np.concatenate(halves), np.float64)
+
+
 def _clearable(spec):
     """A building the road clearance may cut or leave out: on the ground, not a canopy driven under, a bridge's frame,
     a ship, a toll booth, a landmark's model, a parking deck or a tunnel's portal building."""
@@ -6883,6 +6901,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         isl = _toll_islands(frame, layers, parts_of, lines, x0, y0)
         if isl:
             out = _toll_mark(out, isl)
+    carriageways = _with_open_floors(carriageways, open_floors)
     if carriageways is not None or tun_passages[0]:
         passages = None
         if tun_passages[0]:

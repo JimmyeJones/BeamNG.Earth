@@ -348,6 +348,19 @@ class DevelopmentContextTest(unittest.TestCase):
         self.assertFalse(context[0].clear(row('stop', 190., 119., z=20.)))
         self.assertTrue(furniture.RoadClearance([], [(pts, 4.)]).clear(row('stop', 190., 119., z=20.)))
 
+    def test_a_tunnels_open_lanes_are_traffic(self):
+        """The 3rd Street Tunnel in Washington (38.89628, -77.01394, 2027-01-01): a building site's fence stood across
+        the lanes between its covered stretches. A panel high over them, or beside them, stays."""
+        from types import SimpleNamespace
+        spec = roads.Spec(8., 'paved', True, 'motorway', False)
+        xy, z = np.array([[0., 100.], [256., 100.]]), np.array([0., 0.])
+        for y, zs, want in ((100., z, False), (120., z, True), (100., z - 12., True), (100., z * np.nan, True)):
+            tunnels = SimpleNamespace(parts=lambda *_: [], open_parts=lambda *_: [('t#0', spec, xy, zs, 0.)])
+            context = []
+            with patch.object(roads, '_tunnel_chunks', return_value=[]):
+                roads.build_tile(FRAME, 0, 0, [], flat, tunnels=tunnels, clearance_out=context)
+            self.assertEqual(context[0].clear(row('chainlink', 100., y)), want, (y, zs))
+
     def test_tunnel_vault_is_not_a_second_traffic_deck(self):
         import roadmesh
         tunnel = {'tunnel': True, 'n': [[0., 100., 0.], [256., 100., 0.]], 'w': 8.}

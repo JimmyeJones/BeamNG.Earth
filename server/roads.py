@@ -23839,6 +23839,13 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     clearance = None
     if clearance_out is not None or (props is not None and walks is not None):
         import furniture
+        if getattr(tunnels, "open_parts", None) is not None:
+            # (the tunnels' open sections, roads too but none of `roads`: a building site's fence stood twice across
+            # I-395's lanes in the 3rd Street Tunnel, Washington, 38.89628,-77.01394, 2027-01-01)
+            for _fid, spec, xy, z, _lon in tunnels.open_parts(
+                    cells, (own_box[0] - 20.0, own_box[1] - 20.0, own_box[2] + 20.0, own_box[3] + 20.0)):
+                if np.isfinite(z).all():
+                    traffic_lines.append((spec.width / 2, np.c_[np.asarray(xy, np.float64)[:, :2], z]))
         # (the curbless corners' asphalt too: signals, poles and lamps stood on it, roadcorners.corner_spokes)
         clearance = furniture.RoadClearance(traffic_lines + roadcorners.corner_spokes(corner_fills), traffic_decks,
                                             bounds=own_box)

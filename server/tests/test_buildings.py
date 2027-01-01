@@ -4132,6 +4132,20 @@ class RoadPassageTest(unittest.TestCase):
         self.assertGreater(len(run(220, 120)), 1, "a big building holding a car park: a passage")
         self.assertEqual(len(run(100, 100)), 1, "a car park's own footprint: whole")
 
+    def test_no_kiosk_in_a_tunnels_open_lanes(self):
+        """The 3rd Street Tunnel in Washington (38.89468, -77.01398, 2027-01-01): an 8 x 2 m outline without a height
+        across the open lanes before the mouth; a tall building there keeps a way through it."""
+        floor = [(np.array([[0.0, 101.0], [256.0, 101.0]]), np.array([0.0, 0.0]), 13.0)]
+
+        def run(w, d, h, floors, y=100):
+            b = Feats(["B"], [self.ll(100, y, w, d)], **{"class": [""], "height": [h]})
+            return bld.tile_buildings(self.f, 0, 0, 256, 256, [b], self.ground, open_floors=floors)
+        self.assertEqual(len(run(8, 2, np.nan, None)), 1)
+        self.assertEqual(run(8, 2, np.nan, floor), [])
+        over = [it for it in run(40, 40, 30.0, floor, 80) if it[0].min_h > 0.5]
+        self.assertEqual(len(over), 1)
+        self.assertEqual(len(run(8, 2, np.nan, [(floor[0][0] + [0.0, 30.0], *floor[0][1:])])), 1, "beside the lanes")
+
     def test_the_switch_gives_the_old_wall(self):
         with unittest.mock.patch.object(bld, "ROAD_PASSAGE_ON", False):
             self.assertEqual(len(self.items([[0.0, 50.0], [256.0, 50.0]])), 1)
