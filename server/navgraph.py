@@ -612,6 +612,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     # the minimap's only (the AI's graph broke at every tunnel since they were built, 1.4.20; the user, 2026-11-05)
     tunnel_node = {}        # name -> fid of the tunnel its height is read from
     open_node = {}          # mapped tunnels rendered as open roads: their floor is drivable without tube/portal opt-in
+    tube_ends = {}          # name -> (tunnel_node or open_node, fid): a tunnel's end that is its road's own end too
+    surface = set()         # names of the nodes on a stretch outside every tunnel
     tube_edges = set()      # id() of the edges through a tunnel (portal_taper)
     mainline = _mainline_connectors(feats_list)     # (CROSSOVER_M)
     density_lines = []      # [(centreline xy, spec)] of the drivable roads near, for the traffic profile (_traffic_profile)
@@ -811,8 +813,12 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 in_tunnel = False
                 if tunnel_ranges and any(t0 <= at <= t1 for t0, t1 in tunnel_ranges):
                     # each end inside the tunnel on its built floor (an end past a portal is on the ground)
+                    # (at its road's own end: one tunnel mapped as two roads joins there, decided when all are read)
+                    ends_at = [nm_ for nm_, at_ in ((a, full[j]), (b, full[j + 1])) if any(
+                        (t0 * L < .01 and at_ < .01) or (t1 * L > L - .01 and at_ > L - .01) for t0, t1 in tunnel_ranges)]
                     ends_in = [(nm_, q_) for nm_, q_, at_ in ((a, deck_xy[j], full[j]), (b, deck_xy[j + 1], full[j + 1]))
-                               if any(t0 * L < at_ < t1 * L for t0, t1 in tunnel_ranges)]
+                               if nm_ not in ends_at and any(t0 * L < at_ < t1 * L for t0, t1 in tunnel_ranges)]
+                    surface.update({a, b} - {nm_ for nm_, _q in ends_in} - set(ends_at))
                     checks = []
                     for t0, t1 in tunnel_ranges:
                         lo_, hi_ = max(full[j], t0 * L), min(full[j + 1], t1 * L)
@@ -822,10 +828,14 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     if open_tunnels and _open_floor_of(open_tunnels, fid, checks):
                         for nm_, _q in ends_in:
                             open_node[nm_] = fid
+                        for nm_ in ends_at:
+                            tube_ends.setdefault(nm_, (open_node, fid))
                     elif AI_TUNNELS and _has_parts(tunnels, fid) and w >= TUNNEL_AI_MIN_W and all(
                             _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None for _, q_ in ends_in):
                         for nm_, _q in ends_in:
                             tunnel_node[nm_] = fid      # (the AI's too: through the built tunnel)
+                        for nm_ in ends_at:
+                            tube_ends.setdefault(nm_, (tunnel_node, fid))
                         in_tunnel = True
                     elif w >= TUNNEL_AI_MIN_W and _short_tube(
                             tunnels, open_tunnels, fid, tunnel_ranges, full[j], full[j + 1], s, p):
@@ -834,12 +844,16 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                                 tunnel_node[nm_] = fid
                             else:
                                 open_node[nm_] = fid
+                        for nm_ in ends_at:
+                            tube_ends.setdefault(nm_, (tunnel_node, fid))
                         in_tunnel = True
                     else:
                         lines.append([round(float(xy[j][0]), 1), round(float(xy[j][1]), 1),
                                       round(float(xy[j + 1][0]), 1), round(float(xy[j + 1][1]), 1), driv,
                                       round(legal, 2)])
                         continue            # no tunnel built there: the minimap's line only
+                else:
+                    surface.update((a, b))
                 if direction < 0:
                     a, b = b, a
                 pa, pb = xy[j] if direction >= 0 else xy[j + 1], xy[j + 1] if direction >= 0 else xy[j]
@@ -915,6 +929,11 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             # Yield through the stock AI's priority mechanism, not action 4 (which it ignores).
             e[6] = min(e[6], ENTRY_DRIVABILITY)
             e[5] = min(e[5], round(RING_MS, 2))
+    # One tunnel mapped as two roads: its floor at their joint, not the street over it (I-395 in Washington, 38.89366,
+    # -77.01370: a node 4.5 m over the floor, the AI found no way on and stood). A portal stays on the ground.
+    for nm, (store, fid) in tube_ends.items():
+        if nm not in surface and nm not in tunnel_node and nm not in open_node:
+            store[nm] = fid
     # keep the edges with both ends in the window; z of their nodes from the ground
     inside = {nm for nm, (x, y) in pending.items() if abs(x - cx) <= window and abs(y - cy) <= window}
     edges = [e for e in edges if e[0] in inside and e[1] in inside]

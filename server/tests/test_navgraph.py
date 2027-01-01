@@ -342,6 +342,25 @@ class GraphTest(unittest.TestCase):
         self.assertTrue(any(130 < m < 200 for m in mids), "an edge through it")
         self.assertFalse(g["lines"], "nothing left for the minimap alone")
 
+    def test_one_tunnel_mapped_as_two_roads_keeps_its_floor_at_the_joint(self):
+        """I-395 in Washington (38.89366, -77.01370): the node where its two pieces meet stood at the street's height
+        over the tunnel, the AI found no way on and stopped. The portals stay on the ground, as does a street's node."""
+        conns = [(0, "A", 0.0, 0.0), (0, "J", 1.0, 1.0), (1, "J", 0.0, 0.0), (1, "B", 1.0, 1.0)]
+        for street, m in [(s, m) for s in (False, True) for m in (150.0, 150.004, 150.007, 149.996, 151.33)]:
+            # (several lengths: a road's own end read as in the tunnel or not by its length's last digits)
+            lines = [[(0, 0), (m, 0)], [(m, 0), (300, 0)], [(m, 0), (m, 200)]]
+            f = features(lines[:3 if street else 2], ["primary"] * (3 if street else 2),
+                         levels=[(0, -1.0, 0.4, 1.0), (1, -1.0, 0.0, 0.6)])
+            f.rules["connectors"] = rules(conns + ([(2, "J", 0.0, 0.0), (2, "C", 1.0, 1.0)] if street else []))
+            floors = {str(f.ids[k]): [(np.array([[x0, 0.0], [x1, 0.0]]), np.array([3.0, 3.0]))]
+                      for k, (x0, x1) in enumerate(((50.0, m), (m, 250.0)))}
+            with mock.patch.object(navgraph, "AI_TUNNELS", True):
+                g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels=floors)
+            for x, want in ((0.0, 10.0), (m, 10.0 if street else 3.0), (300.0, 10.0)):
+                n = min((n for n in g["nodes"].values() if abs(n[1]) < 1), key=lambda n: abs(n[0] - x))
+                self.assertLess(abs(n[0] - x), 1.0)
+                self.assertAlmostEqual(n[2], want, delta=0.1, msg=(street, m, x))
+
     def test_open_underpass_uses_the_rendered_road_with_tube_ai_off(self):
         # (an open section: with tunnels under flat ground buried by default, PLANS_FORMAT 57, this flat fixture is
         # only open without the burial)

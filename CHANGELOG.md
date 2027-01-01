@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- AI cars and Autodrive drive on through a tunnel mapped as two roads: the point where the two meet stood at the height of the street above, the car found no way on and stopped (I-395, Washington).
 - A curved motorway ramp that ends in a street levels out before it: it kept its full bank to the end, a ledge of up to 0.7 m across the junction (Washington Avenue, Washington).
 - A city tunnel next to one that runs under water no longer comes up into the streets over it where its mapped pieces join, and its box stays under them (I-395 under Constitution Avenue and 2nd Street, Washington).
 - The GPS gets its route at once after a teleport near a tunnel; it could wait minutes behind the tunnel's own work, the autodrive standing still.
