@@ -338,6 +338,80 @@ do
   T.near(S.list[1].width, 31.6, 1e-6, 'its width kept')
 end
 
+-- what the car drives on: no step of more than most m between points a quarter metre apart along y
+local function steps(ground, x0, x1, y)
+  local worst, last, where = 0, nil, nil
+  for x = x0, x1, 0.25 do
+    local z = math.max(ground(x, y), top(x, y) or -math.huge)
+    if last and math.abs(z - last) > worst then worst, where = math.abs(z - last), x end
+    last = z
+  end
+  return worst, where
+end
+
+-- new ground under a car that waits on the strip, 3 m lower past its far end (Atlanta, 33.75809,-84.37846, 2027-01-01)
+do
+  reset()
+  local low = false
+  local w, g = world(function(x) if x > 357 and low then return 7 + 0.02 * (x - 357) end return valley(x) end), guard(FLAT)
+  w.look(g, 120, 0, 10.2, 40, 0); rebuilt()
+  local function at(x, v) E.t = E.t + 0.3; S.step({ x = x, y = 0, z = 10.2, vx = v or 0, vy = 0 }, w.h) end
+  at(320); local n = live(); at(320)
+  T.check(live() == n and E.due == 0, 'the ground as it was: nothing added')
+  low = true; at(320.1)
+  T.check(live() > n and E.due == 1, 'its end carried on, the collision asked for')
+  rebuilt()
+  T.check(steps(w.h.groundAt, 322, 430, 0) < 0.04, 'down to the new ground without a step: ' .. steps(w.h.groundAt, 322, 430, 0))
+  n = live(); at(321)
+  T.check(live() == n, 'once')
+  S.clear(); T.check(live() == 0, 'all of it goes')
+  reset(); low = false
+  w, g = world(w.ground), guard(FLAT)
+  w.look(g, 120, 0, 10.2, 40, 0); rebuilt(); at(355, 20); n = live(); low = true; at(359, 20)
+  T.check(live() == n, 'nothing put under a car already there')
+end
+
+-- an end 3 m over its ground, a ramp away: one is made (there, and only where it gets down)
+do
+  reset()
+  local ground = function(x) return x > 303 and x < 357 and 2 or 7 end
+  local pts = S.line(G._makeSpan(FLAT, 3, { 10, 6, 10, 6, 10, 6 }), ground, G._outside)
+  T.check(pts[3] <= 7 and pts[#pts] <= 7, 'both ends on the ground: ' .. pts[3] .. ' ' .. pts[#pts])
+end
+
+-- the ground dips only between the strip's edge and the next point out: no wall there either (33.75703,-84.37833)
+do
+  reset()
+  local function ground(x) if x > 303 and x < 357 then return 2 end
+    if x > 293 and x <= 303 then return 9.9 elseif x > 292 and x <= 293 then return 10 - 0.1 * (x - 292) end return 10 end
+  local w = world(ground)
+  S.want(G._makeSpan(FLAT, 3, { 10, 6, 10, 6, 10, 6 }), 180, 30, w.h)
+  T.check(#S.list == 1, 'laid')
+  local s, where = steps(ground, 270, 330, 0)
+  T.check(s < 0.03, 'no front standing over the road: ' .. s .. ' at ' .. tostring(where))
+end
+
+-- two bridges that part (33.75195,-84.37961): the route's strip whole, the other's under it
+do
+  for _, order in ipairs({ 1, 2 }) do
+    reset()
+    local function ground(x) return x > 303 and x < 357 and 2 or 10 - 0.03 * (x - 300) end
+    local w = world(ground)
+    w.h.routeDir = function() return 1, 0 end
+    local main = G._makeSpan({ 300, 0, 360, 0 }, 3, { 10, 15, 8.2, 15 })
+    local side = G._makeSpan({ 291, -6, 318, 7, 345, 30 }, 3, { 10.35, 11, 9.6, 11, 9, 11 })
+    for _, sp in ipairs(order == 1 and { main, side } or { side, main }) do S.want(sp, 120, 23, w.h) end
+    for _, x in ipairs({ 180, 181 }) do E.t = E.t + 0.3; S.step({ x = x, y = -3, z = 10.2, vx = 5, vy = 0 }, w.h) end
+    T.check(#S.list == 2, 'two strips')
+    for _, y in ipairs({ -4, -2, 0, 2 }) do
+      local s, where = steps(ground, 270, 356, y)
+      T.check(s < 0.04, 'order ' .. order .. ', ' .. y .. ' beside: no step on the route: ' .. s .. ' at ' .. tostring(where))
+    end
+    local n = E.n; E.t = E.t + 0.3; S.step({ x = 182, y = -3, z = 10.2, vx = 5, vy = 0 }, w.h)
+    T.check(E.n == n, 'not laid anew again and again')
+  end
+end
+
 -- a curved ramp that climbs: no notch at the outer edge of a corner, level across; four at a time
 do
   reset()

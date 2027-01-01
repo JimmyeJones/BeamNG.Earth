@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- The temporary strip over a bridge that has not loaded yet no longer damages the car: it reaches the ground when new ground arrives while the car is on it, has no raised front edge, and where two bridges part the strip of the other one stays below the one being driven on.
 - Autodrive no longer circles at walking pace into a kerb when the roads reload in the middle of a turn: it took the junction already behind the car as its next point.
 - Autodrive waiting for the next road no longer sinks and jumps back up by several metres while the ground ahead is swapped in: it waits up to 4 seconds for the finished ground.
 - A car waiting at a tunnel's entrance is no longer thrown several metres into the air when the ground around it loads (I-75 in Atlanta).

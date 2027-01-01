@@ -3336,7 +3336,7 @@ M._deckCtx = {
   hold = require('beamngEarth/simhold'),
   strip = require('beamngEarth/deckstrip'),       -- (a temporary strip over a bridge whose tile is late, bug 320)
 }
-M._deckCtx.stripCtx = { groundAt = M._deckCtx.groundAt, grid = roads.deckGrid, outside = M._deckguard._outside,
+M._deckCtx.stripCtx = { routeDir = M._deckCtx.routeDir, groundAt = M._deckCtx.groundAt, grid = roads.deckGrid, outside = M._deckguard._outside,
   pointAt = M._deckguard._pointAt, cellsAlong = M._deckguard._cellsAlong }
 function M._deckStripStep()
   local s, pl = M._deckCtx.strip, st.player
