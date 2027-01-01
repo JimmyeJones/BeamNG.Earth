@@ -12385,17 +12385,19 @@ PIER_SPAN_M = 32.0      # m between a bridge's piers (a span), longer under a hi
 PIER_SPAN_PER_M = 0.6
 PIER_SPAN_MAX = 60.0
 PIER_MIN_CLEAR = 1.5    # m from the ground up to a pier's top (under the girders): lower, the deck rests on the ground
-PIER_ROAD_M = 7.0       # m a pier keeps from the centre line of a road under the deck (its half width + room)
+PIER_ROAD_M = 7.0       # m a pier keeps from the centre line of a road under the deck (its half width + room) ...
+PIER_EDGE_M = 2.5       # ... and this from the edge of a wider one: columns stood in the lanes of Atlanta's Downtown Connector
+                        # (33.7591, -84.3796) and of the Eisenhower in Chicago (41.8757, -87.6468), 2026-12-31
 PIER_CHANNEL_CLEAR = 15.0   # no pier in water whose run wants this much clearance (water_clear): a ship channel
 PIER_IN_WATER_M = 8.0   # m a pier in water reaches under its surface
 
 
-def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
+def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, road_halves=None):
     """The piers under a bridge deck (xy (k, 2), deck top z (k,), width m): [(x, y, ux, uy, z_top, z_bottom, width)],
     (ux, uy) along the deck, z_top under its girders (roadmesh.DECK_DEPTH + GIRDER_D), z_bottom in the ground (or
     PIER_IN_WATER_M under water); evenly spaced inside the part (its ends are abutments or joints) at PIER_SPAN_M,
     longer under a higher deck; none where the deck is within PIER_MIN_CLEAR of the ground, moved along up to 40 % of
-    a span off a road under it (PIER_ROAD_M) or left out; none in a ship channel. The official maps' bridges stand
+    a span off a road under it (PIER_ROAD_M; PIER_EDGE_M off its edge, road_halves: each line's half width or 0) or left out; none in a ship channel. The official maps' bridges stand
     on piers (Italy's tapered walls, East Coast's) where ours floated (the user, 2026-10-17: "Bridges need a lot of
     work in general"). Pure given ground_fn(xy) -> heights, wet_fn(xy) -> bool."""
     import fast
@@ -12416,9 +12418,12 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
     if n < 2:
         return []
     under = DECK_FULL_DEPTH if depth is None else float(depth)
+    halves = [0.0] * len(road_lines) if road_halves is None else road_halves
+    near = [max(PIER_ROAD_M, float(hw) + PIER_EDGE_M) for ln, hw in zip(road_lines, halves) if len(ln) >= 2]
     segs = [np.asarray(ln, np.float64) for ln in road_lines if len(ln) >= 2]
     A = np.concatenate([ln[:-1] for ln in segs]) if segs else np.zeros((0, 2))
     B = np.concatenate([ln[1:] for ln in segs]) if segs else np.zeros((0, 2))
+    off_road = np.repeat(np.asarray(near, np.float64), [len(ln) - 1 for ln in segs]) if segs else np.zeros(0)
     wet_runs = None
     if wet_fn is not None:
         w = np.asarray(wet_fn(xy), bool)
@@ -12439,7 +12444,7 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
             foot = np.array([p + nrm * pw / 2, p - nrm * pw / 2, p])
             if len(A):
                 fast.require(0, "points_near_segments")
-                hit = fast._ef.points_near_segments(foot, A, B, np.full(len(A), PIER_ROAD_M))
+                hit = fast._ef.points_near_segments(foot, A, B, off_road)
                 if np.asarray(hit).any():
                     continue
             zt = float(dnp.interp(sc, s, z)) - under
@@ -12760,10 +12765,42 @@ OBS_CROSS_SIN = 0.25        # ... where their lines cross at this sine at least 
 OBS_CROSS_SKEW = 0.05       # ... (the solve is kept only where it clears every crossing from this sine up) ...
 OBS_CROSS_END_M = 20.0      # ... this far from either one's ends
 OBS_CROSS_NEAR_M = 60.0     # m: the lower one's own height is read from its open samples this near on both sides
+# (and one measured under it: Chicago's flyover f619123c over Harrison Street, 41.8744 N 87.6464 W, was read on the old
+# ramp 6 m under the street, and its deck went up through the street's, 2026-12-31. BNE_OBS_CROSS_UNDER=off: level only)
+# OBS_STALE_M under is no doubt of which surface was read: so near as OBS_CROSS_UNDER_END_M to an end too.
+OBS_CROSS_UNDER_END_M = 5.0
+OBS_CROSS_UNDER_ON = os.environ.get("BNE_OBS_CROSS_UNDER", "on") != "off"
+# (_observed: a measured deck the lidar hardly saw (OBS_UNSEEN_SHARE) over its last OBS_UNSEEN_M to a joint with a deck from
+# before it was built, and OBS_STALE_M or more under the solve there, led to the old road: no measurement either.
+# The flyover's two ramps, seen to 40 m from it, held its start 8 m too low. BNE_OBS_UNSEEN=off: kept)
+OBS_UNSEEN_ON = os.environ.get("BNE_OBS_UNSEEN", "on") != "off"
+OBS_UNSEEN_M = 30.0
+OBS_UNSEEN_SHARE = 0.25     # (a sample or two at the joint itself are the old road's)
+
+
+def _led_to_old(stale, lines, raws, obs, zs, ends):
+    """The measured parts (their numbers, sorted) leading, hardly seen over their last OBS_UNSEEN_M, to a joint with a part of
+    stale (parts the lidar saw before they were built) too low for it. lines, raws, zs: _crossed_level's; obs: per
+    part its measurement in the lines' frame, or None; ends: per part its two nodes. Pure."""
+    old = {n for i in stale for n in ends[i]}
+    out = []
+    for i, (ln, r, o, z, e) in enumerate(zip(lines, raws, obs, zs, ends)):
+        if i in stale or o is None or r is None or not (e[0] in old or e[1] in old):
+            continue
+        z, seen = np.asarray(z, np.float64), np.isfinite(r)
+        if len(z) != len(o) or not np.isfinite(z).all():
+            continue
+        xy = np.asarray(ln, np.float64)[:, :2]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        if any(n in old and z[at] - o[at] > OBS_STALE_M
+               and float(seen[np.abs(s - s[at]) <= OBS_UNSEEN_M].mean()) <= OBS_UNSEEN_SHARE
+               for n, at in ((e[0], 0), (e[1], -1))):
+            out.append(i)
+    return out
 
 
 def _crossed_level(lines, raws, zs, levels, covered):
-    """The parts (their numbers, sorted) measured level with a deck of a lower level they cross: measured before they were
+    """The parts (their numbers, sorted) measured level with (or under: OBS_CROSS_UNDER_ON) a deck of a lower level they cross: measured before they were
     built (one such crossing is enough: clear of others, it may be another high deck's top beside it that was read). lines [(k, 2+)]; raws: per part its measured heights (NaN where none) or
     None; zs: the solved ones, which must be out of the trim (OBS_STACK_GAP_M) over every lower deck the part crosses:
     kept 3 m over a slip road by its abutment, 8a7f1709 lost the lanes its measurement had whole; covered(i): the samples of part i
@@ -12794,10 +12831,11 @@ def _crossed_level(lines, raws, zs, levels, covered):
             for m, n in np.argwhere(ok & (t >= 0) & (t < 1) & (w >= 0) & (w < 1)):
                 si = float(arc[i][m] + t[m, n] * (arc[i][m + 1] - arc[i][m]))
                 sj = float(arc[j][n] + w[m, n] * (arc[j][n + 1] - arc[j][n]))
-                if min(si, arc[i][-1] - si, sj, arc[j][-1] - sj) < OBS_CROSS_END_M:
+                end = min(si, arc[i][-1] - si, sj, arc[j][-1] - sj)
+                if end < (OBS_CROSS_UNDER_END_M if OBS_CROSS_UNDER_ON else OBS_CROSS_END_M):
                     continue
                 if float(dnp.interp(si, arc[i], zs[i]) - dnp.interp(sj, arc[j], zs[j])) < OBS_STACK_GAP_M:
-                    blocked = True
+                    blocked |= end >= OBS_CROSS_END_M
                     continue
                 if abs(den[m, n]) < OBS_CROSS_SIN * n2[m, n]:
                     continue
@@ -12808,7 +12846,9 @@ def _crossed_level(lines, raws, zs, levels, covered):
                         or not (np.isfinite(r[m]) and np.isfinite(r[m + 1])):
                     continue
                 zi = float(dnp.interp(si, arc[i], r))
-                same |= abs(zi - float(dnp.interp(sj, arc[j][near], rj[near]))) < OBS_CROSS_SAME_M
+                over = zi - float(dnp.interp(sj, arc[j][near], rj[near]))
+                same |= (over < -OBS_STALE_M if end < OBS_CROSS_END_M else
+                         (over if OBS_CROSS_UNDER_ON else abs(over)) < OBS_CROSS_SAME_M)
         if same and not blocked:
             stale.append(i)
     return stale
@@ -12916,6 +12956,8 @@ def _blend_grade(s, z):
 # BNE_OBS_ROAD=off: taken as measured)
 OBS_ROAD_ON = os.environ.get("BNE_OBS_ROAD", "on") != "off"
 OBS_ROAD_SIDE_M = 15.0
+OBS_ROAD_END_M = 12.0       # m: not so near an end of the deck, where it may leave the road (20 until 2026-12-31: a ramp's
+                            # abutment 19 m from the Eisenhower in Chicago, 41.8757, -87.6467)
 OBS_ROAD_CLASSES = frozenset(("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                               "living_street"))
 
@@ -12938,7 +12980,7 @@ def _on_crossed_road(lines, raws, zs, halves, roads_, ground):
         ga = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(g, axis=0).T))]
         for n, si, q in crs:
             i, si, q = use[n], float(si), np.asarray(q, np.float64)[:2]
-            if min(si, arc[i][-1] - si) < OBS_CROSS_END_M:
+            if min(si, arc[i][-1] - si) < OBS_ROAD_END_M:
                 continue
             # (the road's place there, and its direction against the deck's)
             d = np.diff(g, axis=0)
@@ -14180,6 +14222,7 @@ class BridgeProfiles:
         hid = []            # (each part's ends under a deck of a higher level: (start, end) bool)
         reads = {}          # (the parts' heights as measured, by key: _tops_over)
         stacked = set()     # (the parts read as the storey under a higher deck: _own_runs)
+        stale = set()       # (the parts measured before they were built)
 
         def read(k):
             if k not in reads:
@@ -14251,6 +14294,7 @@ class BridgeProfiles:
                 log.debug("observed deck %s: level with the decks it crosses: from before it was built, the solve kept",
                           comp[i])
                 obs[i] = None
+                stale.add(i)
         # (over a part read as the storey under a higher deck too, stacked: that deck may stand 5 m over the street, and
         # the reading under it be the street. _over_streets hides none: it raises only what is OBS_STOREY_CLEAR_M less
         # OBS_STOREY_RAISE_M over the street at least)
@@ -14264,6 +14308,7 @@ class BridgeProfiles:
                 log.debug("observed deck %s: level with a road it crosses: from before it was built, the solve kept",
                           comp[i])
                 obs[i] = None
+                stale.add(i)
         if all(o is None for o in obs):
             return zs
         nk = _EndJoin()
@@ -14312,6 +14357,11 @@ class BridgeProfiles:
                     log.debug("observed deck %s: %.1f m over the ground, the solve %.1f m: from before the bridge, "
                               "the solve kept", comp[i], over_o, over_z)
                     obs[i] = None
+                    stale.add(i)
+        if OBS_UNSEEN_ON and stale:
+            for i in _led_to_old(stale, lines, raws, obs, zs, ends):
+                log.debug("observed deck %s: unseen up to one from before it was built, the solve kept", comp[i])
+                obs[i] = None
         if all(o is None for o in obs):
             return zs
         measured = self.__dict__.setdefault("_obs_tl", threading.local()).__dict__.setdefault("measured", set())
@@ -15228,9 +15278,11 @@ class BridgeProfiles:
         # (its ground roads and railways: the chain's ground also holds its cells' height limits, ("lim", cell), which
         # are no lines: pier_sites raised on them and the bridge lost every pier, the Bowker Overpass 2026-11-14)
         lines = [ln for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for ln in v]
+        hw = self.__dict__.get("_ghw", {})
+        halves = [hw.get(gk, 0.0) for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for _ln in v]
         try:
             return pier_sites(np.asarray(xy, np.float64), np.asarray(z, np.float64), spec.width,
-                              self._ground, lines, self._wet_at, self.__dict__.get("depth", {}).get(k))
+                              self._ground, lines, self._wet_at, self.__dict__.get("depth", {}).get(k), halves)
         except Exception as ex:             # no piers rather than no bridge
             log.debug("piers of %s: %s: %s", k, type(ex).__name__, ex)
             return []
@@ -15247,7 +15299,7 @@ class BridgeProfiles:
         return np.asarray(self.wet(la, lo), np.float64) > 0.5
 
     def _roads_near(self, xy):
-        """The ground road lines (k, 2) of the map cells around the points xy (n, 2) (an anchor pier's site)."""
+        """[(ground road line (k, 2), its half width)] of the map cells around the points xy (n, 2) (an anchor pier's site)."""
         la, lo, _ = self.frame.enu_to_geodetic(np.asarray(xy)[:, 0], np.asarray(xy)[:, 1], 0.0)
         out = []
         for key in {mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)}:
@@ -15259,7 +15311,7 @@ class BridgeProfiles:
                 if rs[i] is not None:
                     for ring in ground_parts(feats, i):
                         e, n = mapgeom.enu_xy(feats, self.frame, ring)
-                        out.append(np.stack([e, n], axis=1))
+                        out.append((np.stack([e, n], axis=1), rs[i].width / 2))
         return out
 
     def _waterways(self, comp, pool):

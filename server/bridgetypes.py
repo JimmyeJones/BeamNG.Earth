@@ -38,6 +38,7 @@ PANEL_M = 14.0          # m between a truss's verticals
 ANCHOR_ARM = 0.75       # a big truss reaches this share of its main span past the water (the Queensboro Bridge's
                         # anchor arms: 143 and 140 m for its 182 and 299 m channel spans)
 ROAD_GAP_M = 3.0        # m an anchor pier keeps off a road's centre line under it
+ROAD_EDGE_M = 1.5       # ... and from the edge of a road wider than that
 ANCHOR_T = 6.0          # m: the thickness along the bridge of the solid pier under each end of a big truss
 MIN_RUN_M = 24.0        # a truss shorter than this is left out
 HIGH_M = 9.0            # m of deck over the ground: the long spans a big truss stands over (its approaches are plain)
@@ -683,10 +684,12 @@ def _runs(mask, s, min_len):
 
 
 def _clear_of_roads(foot, road_lines, gap):
-    """Whether no road line (k, 2) comes within gap m of any of the points foot (n, 2)."""
+    """Whether no road line (k, 2), or (line, half width), comes within gap m (and ROAD_EDGE_M of its edge) of any of the
+    points foot (n, 2)."""
     for ln in road_lines:
+        ln, half = ln if isinstance(ln, tuple) else (ln, 0.0)
         ln = np.asarray(ln, np.float64)[:, :2]
-        if len(ln) >= 2 and min(_seg_dist(q, ln) for q in foot) < gap:
+        if len(ln) >= 2 and min(_seg_dist(q, ln) for q in foot) < max(gap, half + ROAD_EDGE_M):
             return False
     return True
 

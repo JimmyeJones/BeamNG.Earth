@@ -740,5 +740,53 @@ class DeckStopTest(unittest.TestCase):
         self.assertGreater(float(run[0]["out"][0][0]), 0.99)
 
 
+class LedToTheOldRoadTest(unittest.TestCase):
+    """_led_to_old: the ramps of a flyover the lidar saw before it was built (Chicago, 41.8745, -87.6465)."""
+
+    def led(self, seen_to, old_end, stale=(1,)):
+        x = np.arange(0.0, 161.0, 4.0)
+        ramp, fly = np.c_[x, 0.0 * x], np.c_[x + 160.0, 0.0 * x]
+        raw = np.where(x <= seen_to, 183.0, np.nan)
+        raw[-1] = old_end                                   # (the joint's own sample: the old road's)
+        obs = np.interp(x, x[np.isfinite(raw)], raw[np.isfinite(raw)])
+        return roads._led_to_old(set(stale), [ramp, fly], [raw, np.full(len(x), 176.6)], [obs, None],
+                                 [np.linspace(184.0, 187.7, len(x)), np.full(len(x), 188.0)], [(0, 1), (1, 2)])
+
+    def test_unseen_up_to_a_new_flyover_is_no_measurement(self):
+        self.assertEqual(self.led(120.0, 176.6), [0])
+
+    def test_seen_to_the_joint_it_is_one(self):
+        self.assertEqual(self.led(156.0, 176.6), [])
+
+    def test_near_the_solve_it_is_one(self):
+        self.assertEqual(self.led(120.0, 186.0), [])
+
+    def test_only_beside_a_part_from_before_it_was_built(self):
+        self.assertEqual(self.led(120.0, 176.6, stale=()), [])
+
+
+class MeasuredUnderTest(unittest.TestCase):
+    """_crossed_level: a deck of a higher level measured well under the one it crosses, near an end of it too."""
+
+    def stale(self, at, over, solved=188.0):
+        x = np.arange(0.0, 133.0, 4.0)
+        up, low = np.c_[x, 0.0 * x], np.c_[0.0 * x + 24.0, x - at]
+        return roads._crossed_level([up, low], [np.full(len(x), 183.0 + over), np.full(len(x), 183.0)],
+                                    [np.full(len(x), solved), np.full(len(x), 183.0)], [2.0, 1.0],
+                                    lambda j: np.zeros(len(x), bool))
+
+    def test_under_it(self):
+        self.assertEqual(self.stale(60.0, -6.0), [0])
+        self.assertEqual(self.stale(19.0, -6.0), [0])
+
+    def test_level_by_an_end_is_a_fork(self):
+        self.assertEqual(self.stale(19.0, 0.2), [])
+        self.assertEqual(self.stale(60.0, 0.2), [0])
+
+    def test_over_it_or_no_better_solved(self):
+        self.assertEqual(self.stale(60.0, 5.5), [])
+        self.assertEqual(self.stale(60.0, -6.0, solved=184.0), [])
+
+
 if __name__ == "__main__":
     unittest.main()

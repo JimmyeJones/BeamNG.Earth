@@ -626,6 +626,9 @@ OBS_NO_DECK_M = 2.0         # lift is stale: nowhere this far over the ground un
 # from before all of the bridge. One arm of a fork off US 220's new bridge in Roanoke kept its "measured" ground while the
 # other, not measured, rose 6.3 m: a wall between them, 37.2580, -79.9471, 2026-12-22)
 OBS_STALE_CHAIN = os.environ.get("BNE_OBS_STALE_CHAIN", "on") != "off"
+# (the part itself too: a ramp of Chicago's Jane Byrne interchange measured on the freeway 19 m past its abutment, and 7 m
+# over a cut farther on, kept its start on the ground, its deck 1-2 m over the Eisenhower, 41.8757, -87.6467, 2026-12-31)
+OBS_STALE_OWN = os.environ.get("BNE_OBS_STALE_OWN", "on") != "off"
 # An approach the clearance rules raise passes under another deck, a measured one, with OVERHEAD_CLEAR_M under its girders
 # (or as the ground leaves it), and climbs OVERHEAD_GRADE at most from there to its own abutment (_overhead). The same
 # fork's arms pass under I-581 25 m on: raised without it they left 2.5 m under it. BNE_OVERHEAD_CAP=off: not asked
@@ -9494,7 +9497,7 @@ class _Planner:
             log.debug("grading: measured deck end at %s on the ground, %.1f m needed: from before the bridge", xy, best)
             seen = None
         if OBS_STALE_CHAIN and seen is not None and seen[0] < APPROACH_MIN_LIFT and best is not None \
-                and best >= OBS_STALE_LIFT_M and self._chain_stale(chain, cs, z_at):
+                and best >= OBS_STALE_LIFT_M and self._chain_stale(([bridge] if OBS_STALE_OWN else []) + chain, cs, z_at):
             log.debug("grading: measured deck end at %s: its chain measured on the freeway it spans, %.1f m needed: from "
                       "before the bridge", xy, best)
             seen = None

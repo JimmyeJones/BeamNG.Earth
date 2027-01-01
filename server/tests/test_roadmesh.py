@@ -916,6 +916,10 @@ class PierSitesTest(unittest.TestCase):
         road = [np.array([[100.0, -50.0], [100.0, 50.0]])]
         ps2 = roads.pier_sites(xy, z, 10.0, flat, road)
         self.assertTrue(all(abs(p[0] - 100.0) > roads.PIER_ROAD_M for p in ps2))
+        # a freeway there 32 m wide: none in its lanes (Atlanta's Downtown Connector, 2026-12-31)
+        ps3 = roads.pier_sites(xy, z, 10.0, flat, road, road_halves=[16.0])
+        self.assertTrue(ps3)
+        self.assertTrue(all(abs(p[0] - 100.0) >= 16.0 + roads.PIER_EDGE_M for p in ps3))
         # a deck lying on the ground: none
         self.assertEqual(roads.pier_sites(xy, np.full(51, 1.0), 10.0, flat), [])
         # a short bridge: none
