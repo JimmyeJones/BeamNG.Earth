@@ -12388,6 +12388,8 @@ PIER_MIN_CLEAR = 1.5    # m from the ground up to a pier's top (under the girder
 PIER_ROAD_M = 7.0       # m a pier keeps from the centre line of a road under the deck (its half width + room) ...
 PIER_EDGE_M = 2.5       # ... and this from the edge of a wider one: columns stood in the lanes of Atlanta's Downtown Connector
                         # (33.7591, -84.3796) and of the Eisenhower in Chicago (41.8757, -87.6468), 2026-12-31
+PIER_TUNNEL_NEAR_M = 30.0   # m round a deck's line the tunnels are looked for (BridgeProfiles._shallow_tunnels) ...
+PIER_TUNNEL_STEP_M = 10.0   # ... the ground over them read this often
 PIER_CHANNEL_CLEAR = 15.0   # no pier in water whose run wants this much clearance (water_clear): a ship channel
 PIER_IN_WATER_M = 8.0   # m a pier in water reaches under its surface
 
@@ -15281,6 +15283,9 @@ class BridgeProfiles:
         hw = self.__dict__.get("_ghw", {})
         halves = [hw.get(gk, 0.0) for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for _ln in v]
         try:
+            for ln, half in self._shallow_tunnels(np.asarray(xy, np.float64)):
+                lines.append(ln)
+                halves.append(half)
             return pier_sites(np.asarray(xy, np.float64), np.asarray(z, np.float64), spec.width,
                               self._ground, lines, self._wet_at, self.__dict__.get("depth", {}).get(k), halves)
         except Exception as ex:             # no piers rather than no bridge
@@ -15298,6 +15303,36 @@ class BridgeProfiles:
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
         return np.asarray(self.wet(la, lo), np.float64) > 0.5
 
+    def _shallow_tunnels(self, xy):
+        """[(line (k, 2), its half width)] of the stretches of the map's tunnels near the deck line xy (k, 2) that a pier
+        over them would reach down into: the ground there less than TUNNEL_COVER over the straight line between the
+        tunnel's ends. A road mapped as a tunnel may lie in an open cut: a column stood between two lanes of I-75 in
+        Atlanta (33.76212, -84.38150, 2027-01-01). Piers stand on the ground over a deep one."""
+        lo, hi = xy[:, :2].min(0) - PIER_TUNNEL_NEAR_M, xy[:, :2].max(0) + PIER_TUNNEL_NEAR_M
+        la, lon, _ = self.frame.enu_to_geodetic(np.array([lo[0], hi[0]]), np.array([lo[1], hi[1]]), np.zeros(2))
+        out = []
+        for key in sorted(mapcells.cells_for_bbox(float(la.min()), float(lon.min()), float(la.max()), float(lon.max())),
+                          key=str):
+            feats = self.cell_fn(key)
+            if feats is None or len(feats) == 0:
+                continue
+            rs = tunnel_specs(feats)
+            for i in range(len(feats)):
+                if rs[i] is None:
+                    continue
+                for ln in mapgeom.enu_rings(feats, self.frame, _parts_by_level(feats, i, "tunnel")):
+                    ln = np.asarray(ln, np.float64)[:, :2]
+                    if len(ln) < 2 or (ln.max(0) < lo).any() or (ln.min(0) > hi).any():
+                        continue
+                    ln = densify(ln, PIER_TUNNEL_STEP_M)
+                    g = np.asarray(self._ground(ln), np.float64)
+                    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
+                    low = g - (g[0] + (g[-1] - g[0]) * s / max(float(s[-1]), 1e-6)) < TUNNEL_COVER
+                    low = low[:-1] | low[1:]                            # (per piece of the line)
+                    cut = np.flatnonzero(np.diff(np.r_[False, low, False].astype(np.int8)))
+                    out += [(ln[a:b + 1], rs[i].width / 2) for a, b in zip(cut[::2], cut[1::2])]
+        return out
+
     def _roads_near(self, xy):
         """[(ground road line (k, 2), its half width)] of the map cells around the points xy (n, 2) (an anchor pier's site)."""
         la, lo, _ = self.frame.enu_to_geodetic(np.asarray(xy)[:, 0], np.asarray(xy)[:, 1], 0.0)
@@ -15312,7 +15347,7 @@ class BridgeProfiles:
                     for ring in ground_parts(feats, i):
                         e, n = mapgeom.enu_xy(feats, self.frame, ring)
                         out.append((np.stack([e, n], axis=1), rs[i].width / 2))
-        return out
+        return out + self._shallow_tunnels(np.asarray(xy, np.float64))
 
     def _waterways(self, comp, pool):
         """[((fid, "w"), [xy (k, 2)], half width m)] of the mapped waterways (OSM waterway=river / stream / canal /

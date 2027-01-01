@@ -40,6 +40,40 @@ def decks(f):
             for fid, spec, xy, z, _lon in bp.parts([f], (-400, -400, 400, 400))}
 
 
+class PierTunnelTest(unittest.TestCase):
+    """A road mapped as a tunnel but lying open, or under little ground: a column of the bridge over it stood between
+    two of its lanes (I-75 in Atlanta, 33.76212, -84.38150, 2027-01-01). Over a deep one columns stand on the hill."""
+    def piers(self, hill, tunnel=True):
+        f = features([[(0, -200), (0, 200)]], ["motorway"], flags=[(0, "is_tunnel")] if tunnel else [])
+
+        def elev(la, lo):
+            _e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+            return np.where(np.abs(np.asarray(n)) < 150.0, hill, 0.0)
+        bp = roads.BridgeProfiles(FRAME, lambda key: f, elev)
+        xy = np.c_[np.arange(-80.0, 81.0, 4.0), np.zeros(41)]
+        spec = types.SimpleNamespace(width=10.0)
+        half = (roads.tunnel_specs(f) if tunnel else roads.road_specs(f))[0].width / 2
+        return bp, xy, half, bp._precommit(("b", 0), (spec, xy, np.full(41, hill + 15.0), 0.0))
+
+    def test_none_in_an_open_or_shallow_tunnel(self):
+        for hill in (0.0, 5.0):
+            bp, xy, half, got = self.piers(hill)
+            self.assertTrue(bp._shallow_tunnels(xy), hill)
+            self.assertTrue(got, "the bridge keeps its other piers")
+            for p in got:
+                self.assertGreater(abs(p[0]), half, hill)
+
+    def test_over_a_deep_one_they_stand(self):
+        bp, xy, half, got = self.piers(12.0)
+        near = bp._shallow_tunnels(xy)
+        self.assertTrue(all(np.abs(ln[:, 1]).min() > 100.0 for ln, _hw in near), "only its ends, by the portals")
+        self.assertTrue(any(abs(p[0]) < 1.0 for p in got), "the middle one stays")
+
+    def test_no_tunnel(self):
+        bp, xy, _half, _got = self.piers(0.0, tunnel=False)
+        self.assertEqual(bp._shallow_tunnels(xy), [])
+
+
 class DeckWidthScenarios(unittest.TestCase):
     def assert_deck_as_wide_as_its_road(self, f):
         ground, bridge = roads.road_specs(f), roads.bridge_specs(f)

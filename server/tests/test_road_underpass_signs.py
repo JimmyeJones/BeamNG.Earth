@@ -122,6 +122,7 @@ class PiersBesideLimitsTest(unittest.TestCase):
         import types
         bp = object.__new__(roads.BridgeProfiles)
         bp._ground, bp.wet = flat, None
+        bp._shallow_tunnels = lambda xy: []                         # (no map behind this one)
         xy = line(200.0)
         part = (types.SimpleNamespace(width=10.0), xy, np.full(len(xy), FLAT + 10.0), None)
         road = np.array([[100.0, -50.0], [100.0, 50.0]])
