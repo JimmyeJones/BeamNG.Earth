@@ -316,8 +316,12 @@ end
 -- 0.7 s later (2027-01-01). It gives that ground ROUGH_WAIT_S, while it has the block in use under it to spare.
 -- tp: the pending block (gets roughAt); d: m from the middle of the block in use. Is the commit put off this frame?
 M.ROUGH_WAIT_S = 4.0
+M.ROUGH_STILL_MS = 1.0
 function M.roughWaits(tp, block, blockMsg, waiting, d, speed, now)
-  if not waiting or not tp or not tp.ready or M.groundFit(tp.msg, block, blockMsg) then return false end
+  if not tp or not tp.ready or M.groundFit(tp.msg, block, blockMsg) then return false end
+  -- (a standing car too, and a wait begun is kept: a road came while the car stood, it waited no more and sank 6.8 m
+  -- with the stand-in 0.1 s later, 2.9 s before the graded ground: 33.75401,-84.37849)
+  if not (waiting or tp.roughAt or (speed or 0) < M.ROUGH_STILL_MS) then return false end
   tp.roughAt = tp.roughAt or now
   return now - tp.roughAt < M.ROUGH_WAIT_S
     and d + (speed or 0) * M.PHOTO_LEAD_S <= M.HALF - M.SQUARE_SIZE - edgeguard.STOP_M - M.COMMIT_MARGIN

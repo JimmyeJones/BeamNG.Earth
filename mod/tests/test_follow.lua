@@ -384,9 +384,11 @@ do
     'stand-in: a graded block, or over another stand-in or nothing known: taken')
   -- an Autodrive car waiting for its road: the graded ground gets ROUGH_WAIT_S, never near the edge nor for anyone else
   local p = { ready = true, msg = { rough = true } }
-  T.check(f.roughWaits(p, here, fine, false, 436, 0, 10) == false and p.roughAt == nil, 'rough wait: not when driving on')
+  T.check(f.roughWaits(p, here, fine, false, 436, 5, 10) == false and p.roughAt == nil, 'rough wait: not when driving on')
   T.check(f.roughWaits(p, here, fine, true, 436, 5, 10) and f.roughWaits(p, here, fine, true, 436, 0, 13.9),
     'rough wait: the waiting car keeps its graded ground')
+  T.check(f.roughWaits(p, here, fine, false, 444, 3, 11), 'rough wait: kept when its road comes meanwhile')
+  T.check(f.roughWaits({ ready = true, msg = { rough = true } }, here, fine, false, 444, 0, 10), 'rough wait: a standing car')
   T.check(not f.roughWaits(p, here, fine, true, 436, 0, 14.1), 'rough wait: for ROUGH_WAIT_S at most')
   T.check(not f.roughWaits({ ready = true, msg = { rough = true } }, here, fine, true, f.HALF - 20, 0, 10)
     and not f.roughWaits({ ready = true, msg = { rough = true } }, here, fine, true, 436, 40, 10), 'rough wait: not by the edge')
