@@ -382,6 +382,16 @@ do
   T.check(f.groundFit({}, here, fine) and f.groundFit({ rough = true }, here, { cx = 0, cy = 0, rough = true })
     and f.groundFit({ rough = true }, nil, nil) and f.groundFit({ rough = true }, here, { cx = 128, cy = 0 }),
     'stand-in: a graded block, or over another stand-in or nothing known: taken')
+  -- an Autodrive car waiting for its road: the graded ground gets ROUGH_WAIT_S, never near the edge nor for anyone else
+  local p = { ready = true, msg = { rough = true } }
+  T.check(f.roughWaits(p, here, fine, false, 436, 0, 10) == false and p.roughAt == nil, 'rough wait: not when driving on')
+  T.check(f.roughWaits(p, here, fine, true, 436, 5, 10) and f.roughWaits(p, here, fine, true, 436, 0, 13.9),
+    'rough wait: the waiting car keeps its graded ground')
+  T.check(not f.roughWaits(p, here, fine, true, 436, 0, 14.1), 'rough wait: for ROUGH_WAIT_S at most')
+  T.check(not f.roughWaits({ ready = true, msg = { rough = true } }, here, fine, true, f.HALF - 20, 0, 10)
+    and not f.roughWaits({ ready = true, msg = { rough = true } }, here, fine, true, 436, 40, 10), 'rough wait: not by the edge')
+  T.check(not f.roughWaits({ ready = true, msg = {} }, here, fine, true, 436, 0, 10)
+    and not f.roughWaits({ msg = { rough = true } }, here, fine, true, 436, 0, 10), 'rough wait: a graded or unready block: no')
   -- a drive, every block a stand-in first, its graded one `late` s after it
   local function drive(v, hdg, late, rule)
     local x, y, cx, cy, t, p = 0, 0, 0, 0, 0, nil

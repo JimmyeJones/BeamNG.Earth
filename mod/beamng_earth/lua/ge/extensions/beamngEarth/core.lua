@@ -3084,6 +3084,10 @@ local function updateWorld(dt)
   end
   local fa, tx, ty, preferred = follow.decide(pl.x, pl.y, pl.vx, pl.vy, b and b.cx, b and b.cy, st.terrainPending,
     st.clock, st.terrainRetryAt, gate, st.terrainLatency, photo)
+  if fa == 'commit' and b and follow.roughWaits(st.terrainPending, b, st.blockMsg, gps.waitsForRoad(),
+      follow.cheb(pl.x, pl.y, b.cx, b.cy), math.sqrt((pl.vx or 0) ^ 2 + (pl.vy or 0) ^ 2), st.clock) then
+    fa = nil
+  end
   if fa == 'prepare' then
     if net.isConnected() and anchorKnown() then
       local id = nextId()

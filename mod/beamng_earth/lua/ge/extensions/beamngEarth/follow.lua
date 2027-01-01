@@ -311,6 +311,18 @@ function M.groundFit(msg, block, blockMsg)
   return blockMsg.rough and true or false
 end
 
+-- An Autodrive car that waits for its road takes a ready block at once, graded or not (core.lua's gate), but its graded
+-- ground is often right behind: near 33.75624,-84.37828 the car sank 9.5 m with the stand-in's ground and was back up
+-- 0.7 s later (2027-01-01). It gives that ground ROUGH_WAIT_S, while it has the block in use under it to spare.
+-- tp: the pending block (gets roughAt); d: m from the middle of the block in use. Is the commit put off this frame?
+M.ROUGH_WAIT_S = 4.0
+function M.roughWaits(tp, block, blockMsg, waiting, d, speed, now)
+  if not waiting or not tp or not tp.ready or M.groundFit(tp.msg, block, blockMsg) then return false end
+  tp.roughAt = tp.roughAt or now
+  return now - tp.roughAt < M.ROUGH_WAIT_S
+    and d + (speed or 0) * M.PHOTO_LEAD_S <= M.HALF - M.SQUARE_SIZE - edgeguard.STOP_M - M.COMMIT_MARGIN
+end
+
 -- photo: function() -> false while the ready block has no photo and the one in use shows one (nil: never waits for it)
 function M.decide(px, py, vx, vy, cx, cy, pending, now, retryAt, gate, latency, photo)
   if not cx then return nil end

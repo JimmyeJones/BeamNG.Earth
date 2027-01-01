@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Autodrive waiting for the next road no longer sinks and jumps back up by several metres while the ground ahead is swapped in: it waits up to 4 seconds for the finished ground.
 - A car waiting at a tunnel's entrance is no longer thrown several metres into the air when the ground around it loads (I-75 in Atlanta).
 - A ramp leaving a climbing bridge no longer stands up to 18 cm out of it at one corner when the ramp is the wider of the two: cars turning onto it hit the edge (West Adams Street over the Kennedy Expressway, Chicago).
 - Bridge columns no longer stand in the lanes of a wide road under them: they keep off by the road's real width (Atlanta's Downtown Connector, Chicago's Eisenhower Expressway).
