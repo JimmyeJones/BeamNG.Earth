@@ -5,6 +5,7 @@ saved route keeps its points (a rate-limited off-route re-plan wiped them while 
 import asyncio
 import concurrent.futures
 import sys
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -21,6 +22,44 @@ def connection():
     c.send = sent.append
     c.route_download = lambda version, points, mode: c.downloads.append(points)
     return c, sent
+
+
+class TunnelFloorTest(unittest.TestCase):
+    """A teleport's tunnel floor solves the tunnels round it, minutes on a fresh place: no route came for 5 minutes after
+    two teleports by the 3rd Street Tunnel in Washington (2027-01-01), both of the map's threads held by them."""
+
+    def test_a_route_comes_while_tunnel_floors_are_solved(self):
+        c, sent = connection()
+        go, asked = threading.Event(), []
+
+        def tunnel_floor(anchor, e, n):
+            asked.append(anchor.id)
+            go.wait(20.0)
+            return 3.0
+        c.s.tunnel_pool = concurrent.futures.ThreadPoolExecutor(2)
+        c.s.tunnel_floor = tunnel_floor
+        c.s.is_abandoned = lambda aid: aid == 9
+        plan = earthd.routingmod.plan
+        earthd.routingmod.plan = lambda *a: {"points": [[1.0, 2.0], [1.0, 3.0]], "dist": 5.0, "dur": 1.0}
+
+        async def run():
+            late = [asyncio.ensure_future(earthd.Connection.tunnel_floor_late(c, types.SimpleNamespace(id=k), (0.0, 0.0), 30.0))
+                    for k in (1, 2, 9)]
+            await asyncio.sleep(0.05)
+            try:
+                await asyncio.wait_for(earthd.Connection.route(
+                    c, {"id": 4, "lat0": 1, "lon0": 2, "lat1": 1, "lon1": 3, "download": "off"}), 5.0)
+                before = [m["type"] for m in sent]
+            finally:
+                go.set()
+            await asyncio.gather(*late)
+            return before
+        try:
+            self.assertEqual(asyncio.run(run()), ["route_result"])
+        finally:
+            earthd.routingmod.plan = plan
+        self.assertEqual(sorted(asked), [1, 2], "a place left is not solved")
+        self.assertEqual(sorted(m["anchorId"] for m in sent if m["type"] == "tunnel_floor"), [1, 2])
 
 
 class RouteRetryTest(unittest.TestCase):

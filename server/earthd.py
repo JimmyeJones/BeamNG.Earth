@@ -1989,6 +1989,10 @@ class Server:
         # the world map's requests (GPS route, address search, map tiles): their own threads, so a teleport's tile
         # builds on the default pool do not hold them back (a route took 30 s after one, 2026-10-14)
         self.ui_pool = ThreadPoolExecutor(2, thread_name_prefix="map-ui")
+        # a teleport's tunnel floor (Connection.tunnel_floor_late) apart: on a fresh place it solves the tunnels round the
+        # car, minutes; two teleports by the 3rd Street Tunnel in Washington held both of the map's threads, no GPS
+        # route came for 5 minutes and the autodrive stood (2027-01-01)
+        self.tunnel_pool = ThreadPoolExecutor(2, thread_name_prefix="tunnel-floor")
         # the search box's own: a search can take seconds, and must not hold up a route or the map's tiles
         self.search_pool = ThreadPoolExecutor(4, thread_name_prefix="map-search")
         # the status bar's place names (placenames.py): a thread of their own, a region's first fetch takes seconds
@@ -13976,7 +13980,10 @@ class Connection:
         """A teleport's spot in a tunnel: its floor (more than TUNNEL_FLOOR_UNDER_M under the ground gz there) sent as
         'tunnel_floor' (core.floorCheck sets the car down on it once the tube collides); nothing when none."""
         e, n = float(place[0]), float(place[1])
-        fl = await asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.tunnel_floor, anchor, e, n)
+
+        def floor():                    # (a place left while it waited: not solved)
+            return None if self.s.is_abandoned(anchor.id) else self.s.tunnel_floor(anchor, e, n)
+        fl = await asyncio.get_running_loop().run_in_executor(self.s.tunnel_pool, floor)
         if fl is None or fl >= gz - TUNNEL_FLOOR_UNDER_M:
             return
         z = round(fl + gradingmod.ROAD_LIFT, 3)
