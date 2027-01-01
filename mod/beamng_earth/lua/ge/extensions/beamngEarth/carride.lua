@@ -11,6 +11,8 @@
 -- the tube, and the car was set on top of it, 9.34 m up (39.26417,-76.58980, bug 349).
 -- A corner whose ground rises over SIDE_M more than the middle's is the foot of a wall or a bank beside the car, not
 -- its floor: it does not count (bug 387: a parked car 1.5 m from a 7 m bank was set 5 m up and fell, damage 8000).
+-- Nor does ground that is a hole there: its height is the hill's over a tunnel's mouth, nothing stands on it, and the car's
+-- floor is the road in the cutting (387 again: I-75 in Atlanta, 33.76212,-84.38150, set 5.04 m up and dropped, 5710).
 -- core.lua commitTerrain moves them, their speed kept. Pure but for what h asks: mod/tests/test_carride.lua.
 local M = {}
 
@@ -39,7 +41,7 @@ end
 
 -- cars: { { id, x, y, z, hx, hy }, ... }; h = { groundAt(x, y) -> the block's ground or nil, meshAt(x, y, z) -> the
 -- height of the first solid thing under (x, y, z), the ground among them, or nil; roofAt(x, y, z) -> that of the
--- first one over it within MAX_M, or nil }.
+-- first one over it within MAX_M, or nil; holeAt(x, y) -> whether the new ground is open there, or nil }.
 function M.before(cars, h)
   local out = {}
   if not M.ON then return out end
@@ -66,7 +68,8 @@ function M.after(list, h)
   for _, c in ipairs(list) do
     local d, mid = nil, nil
     for i, g in ipairs(c.g) do                  -- (the middle first; without it the car is off the new block)
-      local n = g and h.groundAt(c.p[2 * i - 1], c.p[2 * i])
+      local x, y = c.p[2 * i - 1], c.p[2 * i]
+      local n = g and not (h.holeAt and h.holeAt(x, y)) and h.groundAt(x, y)
       if i == 1 then
         if not n then break end
         mid = n - g

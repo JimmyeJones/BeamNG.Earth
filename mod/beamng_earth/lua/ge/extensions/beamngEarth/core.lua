@@ -1174,6 +1174,13 @@ local frameTimer = hptimer and hptimer() or nil
 M._carride = require('beamngEarth/carride')
 M._rideCtx = {
   groundAt = function(x, y) return M._deckCtx.groundAt(x, y) end,
+  -- (the layer map's: right in the swap's own frame, when a ray still meets the old ground)
+  holeAt = function(x, y)
+    local tb = scenetree.findObject(terrain.NAME)
+    if not tb or not tb.getMaterialIdxWs then return false end
+    local ok, i = pcall(tb.getMaterialIdxWs, tb, vec3(x, y, 0))
+    return ok and i == 255
+  end,
   meshAt = function(x, y, z)
     local ray = rawget(_G, 'castRayStatic')
     local d = ray and ray(vec3(x, y, z), vec3(0, 0, -1), 6)

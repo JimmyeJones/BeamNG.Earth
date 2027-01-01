@@ -38,6 +38,16 @@ d = move(parked, flat(10), bank(10, 0.8))
 T.check(d and math.abs(d - 0.8) < 1e-6, 'a corner a little higher still counts: ' .. tostring(d))
 T.check(move(parked, bank(10, 5), bank(5, 10)) == nil, 'a floor that falls away beside ground that stays: as before')
 
+-- ... and again 2027-01-01: the whole car over the new block's hole (a tunnel's mouth), its height the hill's
+local function holed(floor, hill, hole)
+  local w = world(flat(hill))
+  w.holeAt = hole
+  return R.after(R.before({ parked }, world(flat(floor))), w)[1]
+end
+T.check(holed(289.169 - 279.169, 294.2 - 279.169, function() return true end) == nil, '387: a hole does not lift the car')
+T.check(holed(10, 11, function(x) return x > 1 end) == 1, 'a hole under the front wheels only: up with the rest')
+T.check(holed(10, 11, function() return false end) == 1, 'no hole: up with its ground')
+
 T.check(move(car(66.817), flat(66.611), flat(66.60)) == nil, 'a change of 1 cm: nothing')
 T.check(move(car(69.5), flat(66.611), flat(65.6)) == nil, 'in the air: left alone')
 T.check(move(car(66.817), flat(66.611), flat(20)) == nil, '46 m lower: not this rule')
