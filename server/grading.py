@@ -276,6 +276,17 @@ OPEN_OVER_KEEP = os.environ.get("BNE_OPEN_OVER_KEEP", "on").strip().lower() not 
 # Only a cover on land that an open section passes for OPEN_BESIDE_MIN_M somewhere: where they but touch at their mouths it
 # moved the trench's edge under the streets over it (Porte Maillot, Paris: a 0.9 m step in a service road became 2.0 m).
 OPEN_BESIDE_MIN_M = 30.0
+# The ground stretch of a road between two tunnels of its own, this long at most, is open road like the sections at its
+# ends, and cuts a cover it passes for OPEN_GAP_BESIDE_M: the Harbor Tunnel's bores in Baltimore surface 46 m, staggered,
+# and the bank kept over the one stood 2 m into the other's lane, 3 to 6 m high (39.26318, -76.56484, 2027-01-01).
+# A freeway's own carriageway at its mouth is cleared however short it passes (OPEN_MOUTH_CLASSES): where I-395's north
+# end in Washington comes out of the ground beside the other bore's (38.90263, -77.01460), the hill kept over that one
+# stood 6.5 m high across half its lanes. Not under a street OPEN_MOUTH_UNDER_M or more over the tunnel's floor: dug
+# away beside the trench it stepped 2 to 9 m (Porte Maillot, Paris).
+OPEN_MOUTH_UNDER_M = 3.5
+OPEN_MOUTH_CLASSES = ("motorway", "trunk")
+OPEN_GAP_M = 60.0
+OPEN_GAP_BESIDE_M = 15.0
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
@@ -3827,15 +3838,63 @@ def _longest_run(on, p):
     return best
 
 
-def _uw_covers(secs, uw, step=2.0):
+def _open_gaps(secs):
+    """[(line (m, 2), z (m,), spec)] of the open road between two tunnels of one road (OPEN_GAP_M): its open sections at both
+    ends and the ground stretch between them, of secs' ([(fid, spec, xy, z, kind)]). Pure."""
+    by = {}
+    for fid, sp, xy, _z, k in secs:
+        if not k and len(xy) >= 2:
+            by.setdefault(roadsmod._tunnel_road(fid), {}).setdefault(str(fid).split("#", 1)[0], []).append(
+                (np.asarray(xy, np.float64)[:, :2], np.asarray(_z, np.float64), sp))
+    out = []
+    for parts in by.values():
+        names = sorted(parts)
+        for a in names:
+            for b in names:
+                if a == b:
+                    continue
+                for xa, za, sp in parts[a]:
+                    for xb, zb, _sp in parts[b]:
+                        g = xb[0] - xa[-1]
+                        d = float(dnp.hypot(*g))
+                        da, db = xa[-1] - xa[-2], xb[1] - xb[0]
+                        if 0.5 < d <= OPEN_GAP_M and float(dnp.dot(da, g)) > 0.0 and float(dnp.dot(db, g)) > 0.0:
+                            out.append((np.concatenate([xa, xb]), np.concatenate([za, zb]), sp))
+    return out
+
+
+def _under_streets(p, z, wide, streets):
+    """Which points p (k, 2) of a tunnel's way out, its floor at heights z (k,), have a street's core within `wide` m of them,
+    OPEN_MOUTH_UNDER_M or more over the floor. streets: [Plan]. Pure."""
+    out = np.zeros(len(p), bool)
+    lo, hi = p.min(0) - wide, p.max(0) + wide
+    for s in streets:
+        xy = np.asarray(s.xy, np.float64)[:, :2]
+        if len(xy) < 2 or (xy.max(0) + s.half < lo).any() or (xy.min(0) - s.half > hi).any():
+            continue
+        a, d = xy[:-1], np.diff(xy, axis=0)
+        t = np.clip(((p[:, None, 0] - a[None, :, 0]) * d[None, :, 0] + (p[:, None, 1] - a[None, :, 1]) * d[None, :, 1])
+                    / np.maximum(d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1], 1e-12)[None], 0.0, 1.0)
+        e = dnp.hypot(a[None, :, 0] + t * d[None, :, 0] - p[:, None, 0], a[None, :, 1] + t * d[None, :, 1] - p[:, None, 1])
+        sz = np.asarray(s.z, np.float64)
+        out |= ((e <= wide + s.half) & (sz[None, :-1] + t * np.diff(sz)[None] - z[:, None] >= OPEN_MOUTH_UNDER_M)).any(1)
+    return out
+
+
+def _uw_covers(secs, uw, step=2.0, streets=()):
     """[(xy, half width)] the covers (ground kept over the tube) of secs' covered sections ([(fid, spec, xy, z, kind)]):
     TUNNEL_KEEP_M past the road's half width, but only the half width along the stretches where an open section's road comes within that reach
     (OPEN_OVER_KEEP: its trench graded, not buried under the kept ground); on land (fids not in uw) where it passes beside, on a cover one passes for OPEN_BESIDE_MIN_M. Its line cut there into runs, each with its points every `step` m or closer.
     Pure."""
     opens = [(np.asarray(xy, np.float64)[:, :2], sp.width / 2 + shoulder(sp)) for _f, sp, xy, _z, k in secs
              if not k and len(xy) >= 2]
+    gaps = _open_gaps(secs) if opens else []
+    opens = [(a, b, OPEN_BESIDE_MIN_M) for a, b in opens] + [
+        (np.asarray(xy, np.float64)[:, :2], sp.width / 2, 0.0) for _f, sp, xy, _z, k in secs
+        if not k and len(xy) >= 2 and sp.cls in OPEN_MOUTH_CLASSES] + [
+        (a, sp.width / 2 + shoulder(sp), OPEN_GAP_BESIDE_M) for a, _z, sp in gaps]
     out = []
-    for fid, spec, xy, _z, k in secs:
+    for fid, spec, xy, cz, k in secs:
         if not k:
             continue
         wide = spec.width / 2 + TUNNEL_KEEP_M
@@ -3845,16 +3904,19 @@ def _uw_covers(secs, uw, step=2.0):
             continue
         narrow = spec.width / 2
         # (the line every `step` m at most, its own vertices kept)
-        pts = [xy[:1, :2]]
-        for a, b in zip(xy[:-1, :2], xy[1:, :2]):
+        cz = np.asarray(cz, np.float64)
+        pts, pzs = [xy[:1, :2]], [cz[:1]]
+        for a, b, za, zb in zip(xy[:-1, :2], xy[1:, :2], cz[:-1], cz[1:]):
             n = max(int(np.ceil(float(dnp.hypot(*(b - a))) / step)), 1)
             t = (np.arange(1, n + 1, dtype=np.float64) / n)[:, None]
             pts.append(a + (b - a) * t)
-        p = np.concatenate(pts)
+            pzs.append(za + (zb - za) * t[:, 0])
+        p, pz = np.concatenate(pts), np.concatenate(pzs)
         land = fid not in uw
         beside = not land
         half = np.full(len(p), wide)
-        for oxy, ohw in opens:
+        mouths = half.copy()            # (by the freeways' own carriageways alone)
+        for oxy, ohw, long_ in opens:
             A, D = oxy[:-1], oxy[1:] - oxy[:-1]
             l2 = np.maximum(D[:, 0] * D[:, 0] + D[:, 1] * D[:, 1], 1e-12)
             t = np.clip(((p[:, 0:1] - A[None, :, 0]) * D[None, :, 0] + (p[:, 1:2] - A[None, :, 1]) * D[None, :, 1])
@@ -3871,11 +3933,18 @@ def _uw_covers(secs, uw, step=2.0):
             k_, at = d2.argmin(axis=1), np.arange(len(p))
             tk = t[at, k_]
             close &= ~(((k_ == 0) & (tk <= 0.0)) | ((k_ == len(A) - 1) & (tk >= 1.0)))
-            beside = beside or _longest_run(close, p) >= OPEN_BESIDE_MIN_M
             room = narrow + np.floor(np.clip(np.sqrt(d2[at, k_]) - ohw - narrow, 0.0, TUNNEL_KEEP_M))
+            if long_ == 0.0:
+                if close.any() and streets:
+                    at_ = np.c_[p[:, 0] + ex[at, k_], p[:, 1] + ey[at, k_]]       # (the places cleared: the open road's)
+                    close &= ~_under_streets(at_, pz, ohw + 1.0, streets)
+                mouths[close] = np.minimum(mouths[close], room[close])
+                continue
+            beside = beside or _longest_run(close, p) >= long_
             half[close] = np.minimum(half[close], room[close])
+        half = np.minimum(half, mouths) if beside else mouths
         near = half < wide
-        if not (beside and near.any()):
+        if not near.any():
             out.append((xy, wide))
             continue
         # (a narrow run reaches on past its stretch by TUNNEL_KEEP_IN_M and a step: the cover's own ends are left
@@ -4312,6 +4381,8 @@ class _Planner:
                         trench.append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
                                        float(spec.width) / 2, p.rank)
                                       + ((APPROACH_YIELD_LAST_M,) if fid in last else ()))
+            if APPROACH_YIELD_ON:
+                trench += [(xy, z, float(sp.width) / 2, grade_rank(sp)) for xy, z, sp in _open_gaps(secs)]
             dry = []
             appr = self._approach_profiles(key, dry)
             if dry:                     # (a dry tunnel's under roads near its mouth: roads.LID_APPROACH)
@@ -4321,7 +4392,8 @@ class _Planner:
             elif trench:
                 plans = self._approach_yield(plans, trench, set())
             plans.extend(self._mouth_plans(secs, portals, lids))
-            covers = _uw_covers(_twin_trimmed(secs, lids), uw)
+            covers = _uw_covers(_twin_trimmed(secs, lids), uw,
+                                streets=[p for f, p in plans if TUNNEL_TAG not in str(f) and getattr(p, "rank", -1) >= 0])
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -9963,8 +10035,10 @@ class _Planner:
         it more than dz (APPROACH_YIELD_DZ_M) off the approach's height: its vertices within the carriageway (+ PAD) so, and
         its core's half width (+ PAD) further along it; the pieces left of 2 vertices or more, each a Plan of that
         road under the same id (its per-vertex values sliced with it). skip: the indices of the plans the approaches
-        moved (they run along it or leave it: lowered with it). The tunnels' own plans and railway beds are left as
-        they are (_ramp_yield: the beds'), but a minor road's own open stretch: it gives way more than
+        moved (they run along it or leave it: lowered with it). A railway's bed gives way as a minor road (the Harbor
+        Tunnel's south portal in Baltimore, 39.26256, -76.56564: mapped just outside it, a ridge 1.7 m high slantwise
+        over its lanes; a median's track, at the road's height, stays). The tunnels' own plans are left as
+        they are, but a minor road's own open stretch: it gives way more than
         APPROACH_YIELD_LAST_M off the height (Fort Pitt's mouth, 40.43743, -80.01378: a 3 m service tunnel mapped from
         the motorway's axis stood as a bank 1.5 m high in its right lane). Pure."""
         import fast
@@ -9978,8 +10052,9 @@ class _Planner:
         for i, (fid, p) in enumerate(plans):
             rk = getattr(p, "rank", GRADE_RANK_NONE)
             own = TUNNEL_TAG in str(fid)
+            rail = str(fid).startswith(RAIL_TAG)
             if (i in skip or (own and (rk % GRADE_RANK_BUILT) > APPROACH_YIELD_CROSS_RANK)
-                    or str(fid).startswith(RAIL_TAG) or rk == GRADE_RANK_NONE
+                    or (rk == GRADE_RANK_NONE and not rail)
                     or len(p.xy) < 2):
                 out.append((fid, p))
                 continue
@@ -10004,7 +10079,7 @@ class _Planner:
             # (a run through the plan's middle crosses the carriageway: only a minor road gives way there, a street
             # crossing out of grade is a bridge or a lid the map leaves out (Washington's I-395 trench: a primary cut
             # out sagged 1.2 m deeper under its tube's top); a run at an end leading onto a bridge is its abutment)
-            minor = (rk % GRADE_RANK_BUILT) <= APPROACH_YIELD_CROSS_RANK
+            minor = rail or (rk % GRADE_RANK_BUILT) <= APPROACH_YIELD_CROSS_RANK
             edges = np.flatnonzero(np.diff(np.concatenate([[0], blk.astype(np.int8), [0]])))
             for a, b in zip(edges[::2], edges[1::2]):
                 at0, at1 = a == 0, b == len(blk)

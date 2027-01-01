@@ -4384,11 +4384,68 @@ def sandy_at(lat, lon):
     return climate.koppen_at(float(lat), float(lon)) in (4, 5)
 
 
-def tunnel(chunks, origin, walls=(), sandy=False):
+TUBE_DECK_MIN_M = 3.5       # m a bridge deck lies over a tunnel's floor at least to be one over it (not one leading in)
+TUBE_DECK_SKIN_M = 0.1      # m the tube's roof stays under that deck's road
+TUBE_DECK_ROOM_M = 3.6      # m of room the tube keeps under it at least
+
+
+def _along(line, q):
+    """(m off, height, m past its ends) of points q (n, 2) at the nearest place of line (k, 3). Pure."""
+    a, d = line[:-1], np.diff(line, axis=0)
+    l2 = np.maximum(d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1], 1e-12)
+    t = ((q[:, None, 0] - a[None, :, 0]) * d[None, :, 0] + (q[:, None, 1] - a[None, :, 1]) * d[None, :, 1]) / l2[None]
+    tc = np.clip(t, 0.0, 1.0)
+    e = dnp.hypot(a[None, :, 0] + tc * d[None, :, 0] - q[:, None, 0], a[None, :, 1] + tc * d[None, :, 1] - q[:, None, 1])
+    k, at = e.argmin(1), np.arange(len(q))
+    return e[at, k], a[k, 2] + tc[at, k] * d[k, 2]
+
+
+def _roofs_under_decks(P, tubes, decks):
+    """P (n, 3) with the tubes' roofs pressed down under the bridge decks over them (in place): a tube is sized by the ground
+    over it, and where a street crosses it on a bridge its roof slab stood through the street (New York Avenue over I-395
+    in Washington, 38.90257, -77.01464: an edge of 0.7 m across it; a ramp at 38.89470, -77.01437: 1.06 m). tubes:
+    [(floor line (k, 3), half width)], decks: [(line (k, 3), half width)], all in P's frame. Row by row of a tube: the
+    rows of every stretch that touches the deck. Pure but for P."""
+    for line, hw in tubes:
+        if len(line) < 2:
+            continue
+        lo, hi = line[:, :2].min(0) - hw - 2.0, line[:, :2].max(0) + hw + 2.0
+        near = None
+        for dl, dh in decks:
+            if len(dl) < 2 or (dl[:, :2].max(0) + dh < lo).any() or (dl[:, :2].min(0) - dh > hi).any():
+                continue
+            n = np.maximum(np.ceil(dnp.hypot(*np.diff(line[:, :2], axis=0).T)), 1).astype(np.int64)
+            seg = np.repeat(np.arange(len(n)), n)
+            t = (np.arange(len(seg)) - np.repeat(np.cumsum(n) - n, n) + 0.5) / n[seg]
+            q = line[seg] + t[:, None] * (line[seg + 1] - line[seg])
+            off, dz = _along(dl, q[:, :2])
+            on = (off <= dh + hw) & (dz - q[:, 2] >= TUBE_DECK_MIN_M)
+            if not on.any():
+                continue
+            rows = np.zeros(len(line), bool)
+            rows[seg[on]] = rows[seg[on] + 1] = True
+            if near is None:
+                vin = np.flatnonzero(((P[:, :2] >= lo) & (P[:, :2] <= hi)).all(1))
+                if not len(vin):
+                    break
+                d2 = dnp.sq(P[vin, None, 0] - line[None, :, 0]) + dnp.sq(P[vin, None, 1] - line[None, :, 1])
+                row = d2.argmin(1)
+                near = _along(line, P[vin, :2])[0] <= hw + 2.0
+            v = vin[near & rows[row]]
+            if not len(v):
+                continue
+            off, dz = _along(dl, P[v, :2])
+            top = np.maximum(dz - TUBE_DECK_SKIN_M, _along(line, P[v, :2])[1] + TUBE_DECK_ROOM_M)
+            k = (P[v, 2] > top) & (P[v, 2] < dz + 4.0)
+            P[v[k], 2] = top[k]
+
+
+def tunnel(chunks, origin, walls=(), sandy=False, decks=()):
     """The tunnels of a tile as one colliding mesh: around every "tunnel" chunk (its road surface: a deck, deck()
     makes its slab) a tube of concrete (TUNNEL_SIDE) faced inwards: shoulders, walls and a vault TUNNEL_H over the
     floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. (positions,
-    tris, uvs, materials, tri material index) or None. Pure."""
+    tris, uvs, materials, tri material index) or None. decks: the bridge decks round the tile (chunks; chunks' own are
+    known): no roof stands through one (_roofs_under_decks). Pure."""
     tc = [c for c in chunks if c.get("tunnel") and not c.get("no_tube")]     # (twins: one tube_only round both)
     rb = [(r, c) for r, c in zip(ribbons(tc), tc) if r[5] is not None] if tc else []
     if not rb and not walls:
@@ -4583,7 +4640,15 @@ def tunnel(chunks, origin, walls=(), sandy=False):
     used = sorted(set(int(v) for v in np.unique(Mall)) | {0, 1})     # (concrete and lamps first, as before)
     remap = np.zeros(len(allm), np.int64)
     remap[used] = np.arange(len(used))
-    return (np.concatenate(P), Tall, np.concatenate(UV), [allm[i] for i in used], remap[Mall])
+    Pall = np.concatenate(P)
+    over = [(np.asarray(c["n"], np.float64)[:, :3] - np.asarray(origin, np.float64), float(c.get("w") or 0.0) / 2)
+            for c in {id(c): c for c in [*chunks, *decks]}.values() if c.get("deck") and not c.get("tunnel")]
+    if over and rb:
+        o = np.asarray(origin, np.float64)
+        _roofs_under_decks(Pall, [(np.c_[(r[0][:, :2] + r[1][:, :2]) / 2 - o[:2], r[5] - o[2]],
+                                   float(np.median(dnp.hypot(*(r[0] - r[1])[:, :2].T))) / 2 + TUNNEL_SHOULDER)
+                                  for r, _c in rb], over)
+    return (Pall, Tall, np.concatenate(UV), [allm[i] for i in used], remap[Mall])
 
 
 def _join_tubes(c, P, T, UV, M, t0, p0, nv0, floors, mid, u, z, sec, scale, th, mat, origin):

@@ -579,6 +579,98 @@ def home_ranges(feats, i, other, j, rngs):
     return out
 
 
+STAND_MIN_M = 0.5           # m a bridge range must reach on in its own cell to be lengthened (less: one range, as it was)
+
+
+def _standing_ranges(feats, rows, src):
+    """rows ({i: level ranges of feature i as its home copy has them, on feats' copy}) with each bridge range that stands
+    in another cell (its middle; src: {i: the cell its ranges are from}) as long as that cell's copy has it, where longer:
+    a range is lengthened over the roads crossing under it (_skew_decks), and the home cell, kilometres along the road,
+    has not got those (I-376 over Beechwood Boulevard by the Squirrel Hill Tunnel, 40.42820, -79.92690: its deck 18 m
+    short of its skew, a hole 6 m deep in the left lane). Every copy asks the same cell, so they stay one; never into the
+    range beside it, never shorter, and as many ranges as before (part_keys). {i: ranges}, those unchanged the same
+    lists."""
+    me, hook = feats.__dict__.get("_bnge_cell"), feats.__dict__.get("_bnge_neighbours")
+    if me is None or hook is None or not rows:
+        return rows
+    import mapcells
+    memo = feats.__dict__.setdefault("_standing", {})
+    out, asks = dict(rows), {}
+    cb = _cell_bounds(feats)
+    boxes = _feature_boxes(feats)
+    for i, rngs in rows.items():
+        if not any(r[2] == "bridge" for r in rngs):
+            continue
+        got = memo.get(i)
+        if got is not None and got[0] is rngs:
+            out[i] = got[1]
+            continue
+        b = boxes[i]
+        if cb is None or (src[i] == me[0] and cb[0] <= b[0] and b[2] <= cb[2] and cb[1] <= b[1] and b[3] <= cb[3]):
+            continue                    # (it stays in this cell, its home)
+        ring = _single_ring(feats, i)
+        if ring is None:
+            continue
+        m = _ring_metric(ring)
+        for n, (a, b_, kind) in enumerate(rngs):
+            if kind == "bridge":
+                q = _metric_point(ring, m, 0.5 * (a + b_))
+                c = str(mapcells.cell_of(float(q[1]), float(q[0])))
+                if c != src[i]:
+                    asks.setdefault(c, {}).setdefault(i, (ring, float(m[5][-1]), []))[2].append(n)
+    if not asks:
+        return out
+    import mapdata
+    import revisit
+    f0 = revisit.thread_faults()
+    near = {me[0]: feats}
+    away = {c for c in asks if c != me[0]}
+    names = getattr(hook, "names", None)
+    if names is not None:
+        away &= set(names)
+    if away:
+        try:
+            near.update({f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, away)
+                         if f is not None and f.__dict__.get("_bnge_cell")})
+        except Exception as e:          # (the home copy's alone; not kept: made again with them, as home_copy)
+            given_up(e)
+            log.debug("standing ranges: neighbours: %s: %s", type(e).__name__, e)
+            revisit.fault()
+    done = {}
+    for c, by in asks.items():
+        other = near.get(c)
+        if other is None:
+            continue
+        if other is not feats and ("_bnge_fallback" in other.__dict__ or mapdata._layer_stale(other)):
+            revisit.fault(here=True)
+        pos = other.__dict__.get("_id_pos")
+        if pos is None:
+            pos = other.__dict__["_id_pos"] = {fid: k for k, fid in enumerate(other.ids.tolist())}
+        js = {i: pos[feats.ids[i]] for i in by if feats.ids[i] in pos}
+        got = _level_memo(other, list(js.values()))
+        for i, j in js.items():
+            ring, length, ns = by[i]
+            there = got[j] if other is feats else map_ranges(_single_ring(other, j), ring, got[j])
+            new = done.setdefault(i, [tuple(r) for r in out[i]])
+            tol = STAND_MIN_M / max(length, 1e-9)
+            for n in ns:
+                a, b, kind = new[n]
+                on = [r for r in there if r[2] == "bridge" and r[0] < b and r[1] > a]
+                if not on:
+                    continue
+                a2 = max(min(r[0] for r in on), new[n - 1][1] if n else 0.0)
+                b2 = min(max(r[1] for r in on), new[n + 1][0] if n + 1 < len(new) else 1.0)
+                new[n] = (a2 if a - a2 > tol else a, b2 if b2 - b > tol else b, kind)
+    clean = revisit.thread_faults() == f0
+    for i, new in done.items():
+        was = out[i]
+        if new != [tuple(r) for r in was]:
+            out[i] = new
+        if clean:
+            memo[i] = (rows[i], out[i])
+    return out
+
+
 def level_ranges(feats, i, _home=True):
     """The off-ground ranges of feature i as sorted (start, end, "bridge" | "tunnel") fractions of its
     length, from its flags (is_bridge / is_tunnel) and level (> 0 bridge, < 0 tunnel) rules. Overture
@@ -592,7 +684,10 @@ def level_ranges(feats, i, _home=True):
     if _home and HOME_RANGES_ON:
         h = home_copy(feats, i)
         if h is not None:
-            return list(home_ranges(feats, i, h[0], h[1], level_ranges(h[0], h[1], _home=False)))
+            got = home_ranges(feats, i, h[0], h[1], _level_memo(h[0], [h[1]])[h[1]])
+            return list(_standing_ranges(feats, {i: got}, {i: h[0].__dict__["_bnge_cell"][0]})[i])
+        if feats.__dict__.get("_bnge_neighbours") is not None and feats.__dict__.get("_bnge_cell") is not None:
+            return list(_standing_ranges(feats, _level_memo(feats, [i]), {i: feats.__dict__["_bnge_cell"][0]})[i])
     st = feats.__dict__
     snap = st.get("_rows")
     got = snap.lvl.get(i) if snap is not None else None
@@ -663,11 +758,16 @@ def _level_lists(feats, idx):
             revisit.fault(here=True)
     else:
         own = list(idx)
+    src = {}
     for other, pairs in by.values():
         got = _level_memo(other, [j for _, j in pairs])
         for i, j in pairs:
             out[i] = home_ranges(feats, i, other, j, got[j])
+            src[i] = other.__dict__["_bnge_cell"][0]
     out.update(_level_memo(feats, own))
+    if HOME_RANGES_ON and me is not None and hook is not None and len(idx):
+        src.update(dict.fromkeys(own, me[0]))
+        out = _standing_ranges(feats, out, src)
     return out
 
 
@@ -7250,6 +7350,9 @@ LANDING_ROAD_M = 3.0        # m: a ground road's point this near a loose end mak
 # the portal (40.4375, -80.0138), 2026-12-22. BNE_PORTAL_DECK_Z=off: the ground.
 PORTAL_DECK_Z_ON = os.environ.get("BNE_PORTAL_DECK_Z", "on") != "off"
 PORTAL_DECK_NODE_M = 1.0    # m: ends this near are one place; a ground road's point this near is a road meeting it
+END_LIP_M = (0.5, 1.0)      # m past a deck's free end its road's height is read where the end lies on a lip (_lip_ground) ...
+END_LIP_RISE_M = 0.2        # ... that much lower than the road there at least ...
+END_LIP_FLAT_M = 0.1        # ... and the road no steeper than this between the two
 PORTAL_DECK_READ_M = 40.0   # m of the deck from the portal its height is read along ...
 PORTAL_DECK_IN_M = 20.0     # m into the tunnel lower ground is taken at the deck's height (portal_hold)
 PORTAL_DECK_OFF_M = 1.0     # ... each point at most this far off their line (a portal's roof or a truck: no reading)
@@ -13533,6 +13636,37 @@ class BridgeProfiles:
                 return float(np.asarray(self.frame.geodetic_to_enu(np.array([la]), np.array([lo]), np.array([h]))[2])[0])
         return None
 
+    def _lip_ground(self, base, lines):
+        """base (a ground function) with the chain's free ends that lie on a lip at their road's height a step on
+        (END_LIP_M): where the street under a deck runs up to its end, the ground at the very end is part that street's,
+        part the road's (I-376 west of the Squirrel Hill Tunnel, 40.42820, -79.92690: 292.2 m, 298.2, 298.9 within a
+        metre; the deck ended 0.7 m under the motorway, a ledge over all its lanes). base itself where there is none."""
+        ends = [(np.asarray(ln, np.float64)[at, :2], np.asarray(ln, np.float64)[nb, :2])
+                for ln in lines if len(ln) >= 2 for at, nb in ((0, 1), (-1, -2))]
+        if not ends:
+            return base
+        p, q = np.asarray([e[0] for e in ends]), np.asarray([e[1] for e in ends])
+        d = p - q
+        far = dnp.hypot(d[:, 0], d[:, 1])
+        free = (dnp.hypot(p[:, None, 0] - p[None, :, 0], p[:, None, 1] - p[None, :, 1]) < 1.0).sum(1) == 1
+        free &= far > 1e-6
+        if not free.any():
+            return base
+        p, d = p[free], d[free] / far[free][:, None]
+        z = np.asarray(base(np.concatenate([p, p + d * END_LIP_M[0], p + d * END_LIP_M[1]])), np.float64).reshape(3, -1)
+        lip = (z[2] - z[0] > END_LIP_RISE_M) & (np.abs(z[2] - z[1]) <= END_LIP_FLAT_M)
+        if not lip.any():
+            return base
+        keep = [(float(a[0]), float(a[1]), float(zt)) for a, zt in zip(p[lip], z[2][lip])]
+
+        def ground(xy):
+            z = np.asarray(base(xy), np.float64)
+            xy = np.asarray(xy, np.float64).reshape(-1, 2)
+            for px, py, zt in keep:
+                z = np.where((np.abs(xy[:, 0] - px) < 1e-6) & (np.abs(xy[:, 1] - py) < 1e-6), zt, z)
+            return z
+        return ground
+
     def _portal_ground(self, base, lines):
         """base (a ground function) with the chain's ends at a tunnel's portal at the deck's measured height
         (_portal_deck_z); base itself where there is none."""
@@ -14067,7 +14201,7 @@ class BridgeProfiles:
         rails = [(c[0], c[1], z, deck_road_clear(depth, ["rail"] if LEVEL_SPACING else None))
                  for c, z in zip(rcr, rail_z)]
         pins = _ground_pins(lines, gl)          # (once: pure in lines and gl, which stay)
-        base = self._portal_ground(self._landing_ground(lines, gl), lines)
+        base = self._portal_ground(self._lip_ground(self._landing_ground(lines, gl), lines), lines)
         raw_elev = self.__dict__.get("raw_elev")
         required0 = list(required)
 
@@ -19613,6 +19747,23 @@ def hairpin_extra(frame, spec, xy):
     return None if ws is None else (ws - spec.width) / 2
 
 
+WALL_TUBE_M = 8.0           # m: a tube's roof this far over a wall's road at most: the wall would stand in the tube
+
+
+def _in_tubes(xy, z, tubes):
+    """Which points xy (k, 2) at road heights z lie in a tunnel's tube (tubes: {"n" its roof's line, "w"}). Pure."""
+    return _deck_floor(xy, z, tubes) - np.asarray(z, np.float64) <= WALL_TUBE_M
+
+
+def _off_tubes(base, out, depth, z, tubes):
+    """How far (up to depth (k,)) a wall reaches back from its face line base along out, short of any tube. Pure."""
+    steps = np.arange(0.5, float(np.max(depth)) + 0.51, 0.5)
+    q = (base[:, None, :] + out[:, None, :] * steps[None, :, None]).reshape(-1, 2)
+    hit = _in_tubes(q, np.repeat(z, len(steps)), tubes).reshape(len(base), len(steps))
+    first = np.where(hit.any(axis=1), steps[np.argmax(hit, axis=1)] - 0.5, np.inf)
+    return np.minimum(np.asarray(depth, np.float64), np.maximum(first, 0.0))
+
+
 def retaining_walls(frame, roads, elev, exact, decks=()):
     """Stone retaining walls along the ground roads cut deeper than grading.WALL_CUT_M into the ground (the grading
     leaves the ground at its natural height right behind them): [dict(base (k, 2) the wall's face line, top (k,),
@@ -19624,6 +19775,9 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
     2026-10-17). Pure given elev."""
     import grading
     import roadmesh
+    # (none in a tunnel's tube, which is no bridge with room under it: the Harbor Tunnel's bores in Baltimore surface
+    # staggered, and the one's wall stood in the other's lanes, 39.26315, -76.56497, 2027-01-01; GitHub #84)
+    tubes = [d for d in decks if d.get("tube")]
     x0, y0, x1, y1 = exact
     pts_all, info = [], []
     centres = []                # (the road's own ground along it, read with the probes below)
@@ -19754,6 +19908,8 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
         full = _wall_runs(gg - z) & deck_ok & ~bends
         # (no face standing on a carriageway: a hairpin's other leg, the same road, the Stelvio Pass 2026-10-21)
         full &= ~_on_carriageways(xy + out_n * face[:, None], others, 0.0)
+        if tubes:
+            full &= ~_in_tubes(xy + out_n * face[:, None], z, tubes)
         # (its ends lowered over WALL_TAPER_M toward the road, the whole wall's ends, not a tile edge's)
         taper = _taper(xy, full)
         cut = full & inside
@@ -19778,6 +19934,8 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
                 # (never over another road: a hairpin's wall top covered the road above, the Stelvio Pass, the user's
                 # report 2026-10-21)
                 th = np.minimum(th, _clear_depth(base, out_n[sl], th, others, fid))
+                if tubes:
+                    th = _off_tubes(base, out_n[sl], th, z[sl], tubes)
                 # (no taller than that; under a deck up to its underside: no slope above the wall there to grade)
                 tp = np.minimum(top_g[sl], z[sl] + np.where(np.isfinite(floor[sl]), floor[sl] - z[sl], max_h)) + WALL_TOP_M
                 tp = z[sl] + WALL_TAPER_LOW_M + (tp - z[sl] - WALL_TAPER_LOW_M).clip(0) * taper[sl]
@@ -23021,7 +23179,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             if c.get("tunnel") and not c.get("no_tube"):
                 n = np.array(c["n"], np.float64)
                 n[:, 2] += float(c.get("tunnel_h") or roadmesh.TUNNEL_H)
-                decks_near.append({"n": n, "w": float(c["w"]) + 2 * roadmesh.TUNNEL_SHOULDER})
+                decks_near.append({"n": n, "w": float(c["w"]) + 2 * roadmesh.TUNNEL_SHOULDER, "tube": True})
     exact = (x0, y0, x1, y1)
     sm = float(skin_margin or 0.0)
     wexact = (x0 - sm, y0 - sm, x1 + sm, y1 + sm) if sm else exact    # (the skin's pieces: skin_margin)

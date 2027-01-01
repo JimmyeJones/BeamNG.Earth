@@ -51,6 +51,26 @@ class LandingTest(unittest.TestCase):
         bp.wet = lambda la, lo: np.zeros(np.shape(la))
         self.assertEqual(bp._landing_ground([self.line], []), bp._ground)
 
+    def lip(self, x, lines=None):
+        """The ground _lip_ground gives at x on the line, over a street at 292 m, its bank from 24 m, the road from 24.4."""
+        def gl(xy):
+            return np.interp(np.asarray(xy, np.float64).reshape(-1, 2)[:, 0], [0.0, 10.0, 23.8, 24.4, 60.0],
+                             [299.0, 292.0, 292.0, 299.0, 299.0])
+        return float(profiles()._lip_ground(gl, lines or [self.line])(np.array([[x, 0.0]]))[0])
+
+    def test_a_deck_ending_on_the_streets_bank_takes_the_roads_height(self):
+        # I-376 west of the Squirrel Hill Tunnel (40.42820, -79.92690, 2027-01-01): a ledge of 0.7 m over all lanes
+        self.assertAlmostEqual(self.lip(24.0), 299.0, delta=0.01)
+        self.assertAlmostEqual(self.lip(0.0), 299.0, delta=0.01)        # (the other end: no lip)
+        self.assertAlmostEqual(self.lip(12.0), 292.0, delta=0.01)       # (under the deck: the street)
+        on = np.c_[np.linspace(24.0, 60.0, 5), np.zeros(5)]
+        self.assertLess(self.lip(24.0, [self.line, on]), 295.0)         # (the chain goes on there: no end)
+
+    def test_a_plain_slope_at_a_decks_end_is_no_lip(self):
+        bp = profiles()
+        gl = lambda xy: 290.0 + 0.3 * np.asarray(xy, np.float64).reshape(-1, 2)[:, 0]     # noqa: E731
+        self.assertIs(bp._lip_ground(gl, [self.line]), gl)
+
 
 if __name__ == "__main__":
     unittest.main()

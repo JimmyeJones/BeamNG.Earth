@@ -2326,6 +2326,12 @@ class RetainingWallTest(unittest.TestCase):
             ws = [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev, (0.0, -128.0, 256.0, 128.0),
                                                    decks=[deck]) if "base" in w]
             self.assertFalse(any(w["concrete"] for w in ws if (abs(w["base"][:, 0] - 100.0) < 4.0).any()))
+        # (a tunnel's tube there is no deck with room under it: no wall in it, the Harbor Tunnel, 39.26315, -76.56497)
+        tube = dict(deck, n=deck["n"] - [0.0, 0.0, 3.0], tube=True)
+        ws = [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev, (0.0, -128.0, 256.0, 128.0),
+                                               decks=[tube]) if "base" in w]
+        self.assertTrue(ws)
+        self.assertFalse([w for w in ws if (abs(w["base"][:, 0] - 100.0) < 4.0).any()], "a wall in the tube")
 
     def test_mountain_road_parapet_from_a_smaller_drop(self):
         """Ground falling 1.5 m within 2 m of the edge: a pass road gets its parapet (PARAPET_DROP_MOUNTAIN_M), a

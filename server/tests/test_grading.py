@@ -1612,9 +1612,32 @@ class OverTunnels(unittest.TestCase):
         np.testing.assert_array_equal(grading.Grader._over_tunnels(
             g, np.full(3, 51.3), np.array([lanes + 2.9, lanes + 3.6, -lanes - 2.9])), [True, False, True])
         # ... and not where they only touch at their mouths (Porte Maillot, Paris), which under water it does
-        secs[1] = ("a.0#0", sp, np.array([[41.0, 16.0], [61.0, 16.0]]), np.zeros(2), 0)
+        street = roads.Spec(14.0, "paved", False, "primary")
+        touch = np.array([[41.0, 16.0], [61.0, 16.0]])
+        secs[1] = ("a.0#0", street, touch, np.zeros(2), 0)
         np.testing.assert_array_equal(mask(set()), [True, True, True, True])
         np.testing.assert_array_equal(mask({"b.0#1"}), [False, True, False, True])
+        # ... but for a freeway's own lanes there (I-395's north end in Washington, 38.90263, -77.01460, 2027-01-01)
+        secs[1] = ("a.0#0", sp, touch, np.zeros(2), 0)
+        np.testing.assert_array_equal(mask(set()), [False, True, False, True])
+        # (not under a street over it; one at the tunnel's own level is none)
+        for z, kept in ((5.0, True), (1.0, False)):
+            over = grading.Plan(np.array([[50.0, -30.0], [50.0, 30.0]]), np.full(2, z), 4.0)
+            g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": grading._uw_covers(secs, set(), streets=[over])})
+            self.assertEqual(bool(grading.Grader._over_tunnels(g, e[:2], n[:2])[0]), kept)
+        # ... and a road's ground stretch between two tunnels of its own is open road too (the Harbor Tunnel, 39.26318,
+        # -76.56484, 2027-01-01): short open sections at its ends, one of them beside the cover's end only
+        secs[1] = ("a.0#2", street, np.array([[-20.0, 16.0], [-12.0, 16.0]]), np.zeros(2), 0)
+        secs.append(("a.1#0", street, np.array([[30.0, 16.0], [38.0, 16.0]]), np.ones(2), 0))
+        (gap, z, _sp), = grading._open_gaps(secs)
+        np.testing.assert_array_equal(gap[:, 0], [-20.0, -12.0, 30.0, 38.0])
+        np.testing.assert_array_equal(z, [0.0, 0.0, 1.0, 1.0])
+        g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": grading._uw_covers(secs, set())})
+        np.testing.assert_array_equal(grading.Grader._over_tunnels(g, np.array([21.3, 21.3, 81.3]),
+                                                                   np.array([10.0, 0.0, 10.0])), [False, True, True])
+        secs[2] = ("a.1#0", street, secs[2][2] + [grading.OPEN_GAP_M, 0.0], np.ones(2), 0)
+        self.assertEqual(grading._open_gaps(secs), [], "farther apart: a road of its own between them")
+        secs.pop()
         secs[1] = ("a.0#0", sp, trench, np.zeros(2), 0)
         with patch.object(grading, "OPEN_OVER_KEEP", False):
             np.testing.assert_array_equal(mask({"b.0#1"}), [True, True, True, True], "kept, as before")
@@ -2510,6 +2533,11 @@ class ApproachPlansTest(unittest.TestCase):
         for z, rank in ((-3.8, 102), (3.0, 114), (3.0, 118)):
             p, q = cut(z, rank)
             self.assertIs(q, p)
+        # (a railway's bed over the trench too, 39.26256, -76.56564 by the Harbor Tunnel; a median's track stays)
+        fid = grading.RAIL_TAG + "r"
+        for z, cut_ in ((3.0, True), (-3.8, False)):
+            p, q = cut(z, grading.GRADE_RANK_NONE)
+            self.assertEqual(len(q.xy) < len(p.xy), cut_)
 
 
 class SideBandCarriagewayTest(unittest.TestCase):

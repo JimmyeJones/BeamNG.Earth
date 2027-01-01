@@ -48,6 +48,10 @@ SIDE_GAP_M = 0.8        # m from the outermost deck's edge (parapet) to a truss'
 PARALLEL_COS = 0.94     # decks within ~20 degrees of each other run side by side
 SIDE_REACH_M = 30.0     # m sideways a deck is taken as beside another
 HEADROOM_M = 6.5        # m from the highest deck inside a through truss to its top chord
+UNDER_TRUSS_M = 6.0     # m a deck truss's bottom chord stays over the ground: the Liberty Bridge's in Pittsburgh reached
+                        # past the river, down through the streets under its ramps, a post in a lane (40.43432,
+                        # -79.98975, 2027-01-01)
+UNDER_TRUSS_MIN_M = 2.0 # ... its trusses this deep at least there, or none
 PONY_SPAN_M = 35.0      # a through truss with a shorter span is a pony truss: low, no cross beams
 CHORD = (0.9, 1.1)      # (width, height) m of the chords
 POST = (0.6, 0.7)       # verticals
@@ -886,6 +890,12 @@ def truss_members(parts, info, ground_fn, wet_fn=None, with_piers=False, road_li
                 L, R = p + nrm * hi, p + nrm * lo
                 if deck:
                     top, bot = zhi - DECK_DEPTH, zlo - DECK_DEPTH - depth
+                    bot = max(bot, float(np.max(np.asarray(ground_fn(np.stack([p, L, R])), np.float64))) + UNDER_TRUSS_M)
+                    if top - bot < UNDER_TRUSS_MIN_M:
+                        if run:
+                            groups.append(run)
+                            run = []
+                        continue
                 elif pony:
                     top, bot = zhi + float(np.clip(span / 10.0, 1.8, 3.5)), zlo - DECK_DEPTH
                 else:

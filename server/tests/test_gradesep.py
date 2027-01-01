@@ -7,6 +7,7 @@ import sys
 import unittest
 import weakref
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -420,6 +421,27 @@ class ElsewhereTest(unittest.TestCase):
                               _bnge_gradesep=lambda f: {0: [(0.7, 0.71, "bridge")]})
         self.assertEqual(roads._gradesep_elsewhere(mid, 0), [(0.7, 0.71, "bridge")])
         self.assertEqual(roads._level_ranges(mid, 0), [(0.7, 0.71, "bridge")])
+
+    def standing(self, there, home_row, line=None):
+        home, other = self.copies({})
+        rows = {id(home): home_row, id(other): there}
+        memo = lambda f, idx: {i: rows[id(f)] for i in idx}     # noqa: E731
+        with mock.patch.object(roads, "_level_memo", memo):
+            got = [(roads.level_ranges(f, 0), list(roads._level_lists(f, [0])[0])) for f in (home, other)]
+        for one, many in got:
+            self.assertEqual([tuple(r) for r in one], [tuple(r) for r in many], "one way to read them")
+        self.assertEqual(got[0][0], got[1][0], "every copy the same")
+        return got[0][0]
+
+    def test_a_bridge_is_as_long_as_the_cell_it_stands_in_has_it(self):
+        # I-376 over Beechwood Boulevard (40.42820, -79.92690, 2027-01-01): at home kilometres east, its skewed deck's
+        # end stayed 18 m short, a hole in the left lane
+        tunnel, home = (0.05, 0.7, "tunnel"), (0.72, 0.8, "bridge")
+        self.assertEqual(self.standing([tunnel, (0.71, 0.86, "bridge")], [tunnel, home]), [tunnel, (0.71, 0.86, "bridge")])
+        self.assertEqual(self.standing([(0.65, 0.86, "bridge")], [tunnel, home]), [tunnel, (0.7, 0.86, "bridge")],
+                         "never into the range beside it")
+        self.assertEqual(self.standing([tunnel, (0.74, 0.78, "bridge")], [tunnel, home]), [tunnel, home], "never shorter")
+        self.assertEqual(self.standing([tunnel], [tunnel, home]), [tunnel, home])
 
     def test_nothing_found_elsewhere_changes_nothing(self):
         home, _other = self.copies({})

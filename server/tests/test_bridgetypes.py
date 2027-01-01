@@ -189,6 +189,17 @@ class TrussTest(unittest.TestCase):
                         "posts outside both decks, none between them")
         self.assertGreaterEqual(ends[:, 2].max(), 30.0 + bt.HEADROOM_M - 1e-6)
 
+    def test_a_deck_truss_stays_over_the_streets_under_it(self):
+        # the Liberty Bridge in Pittsburgh (40.43432, -79.98975, 2027-01-01): posts down through the streets by the river
+        info = {"type": bt.NBI_DECK_TRUSS, "span": 144.0}
+        ground = lambda xy: np.where(np.asarray(xy)[:, 0] < 0.0, 0.0, 18.0)      # noqa: E731
+        ends = np.array([p for b in bt.truss_members([deck()], info, ground) for p in b[:2]])
+        west, east = ends[ends[:, 0] < -1.0], ends[ends[:, 0] > 1.0]
+        self.assertAlmostEqual(west[:, 2].min(), 30.0 - roadmesh.DECK_DEPTH - 18.0, places=6)     # (as deep as before)
+        self.assertAlmostEqual(east[:, 2].min(), 18.0 + bt.UNDER_TRUSS_M, places=6)
+        flat = bt.truss_members([deck()], info, lambda xy: np.full(len(xy), 20.9))
+        self.assertEqual(flat == [], 30.0 - roadmesh.DECK_DEPTH - 20.9 - bt.UNDER_TRUSS_M < bt.UNDER_TRUSS_MIN_M)
+
     def test_plain_or_low_deck_no_truss(self):
         self.assertEqual(bt.truss_members([deck()], None, lambda xy: np.zeros(len(xy))), [])
         info = {"type": bt.NBI_THROUGH_TRUSS, "span": 180.0}

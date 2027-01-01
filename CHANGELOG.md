@@ -41,6 +41,13 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- An area loaded in the background keeps its own roads' lane counts, surfaces and sidewalks when the area beside it cannot be read yet: its roads were built up to a metre too narrow until then.
+- One failed download of the roads' OpenStreetMap tags no longer takes the lane counts, surfaces and sidewalks of every other area for ten minutes: those already on disk are still used.
+- The steel truss under a bridge no longer reaches down through the streets below it: posts of the Liberty Bridge in Pittsburgh stood in a lane by the Armstrong Tunnel.
+- I-395's tunnel in Washington: the hill over the one tube no longer blocks half the other's lanes at its north end, and tunnel roofs no longer stick up through the street bridges that cross over them.
+- The Harbor Tunnel in Baltimore: where one tube is in the open beside the other, still covered, its walls no longer stand in the other's lanes, the bank over the covered one no longer reaches into the open one's lane, and the railway above no longer lies as a ridge across the mouth.
+- A bridge that ends just where the street below banks up to the road no longer ends lower than the road, a ledge across every lane.
+- A bridge on a long road is as long as the map cell it stands in needs it: where its end stayed short over a slanted street, there was a hole in the outer lane (I-376 by the Squirrel Hill Tunnel in Pittsburgh).
 - Fort Pitt Tunnel, Pittsburgh, inbound: the tunnel's concrete mouth no longer stands crooked in the lanes, and the bank of earth in the right lane in front of it is gone. A small service tunnel mapped from the middle of the motorway caused both.
 - Autodrive no longer waits at a highway exit whose ramp comes back to the highway near the end of the loaded road network.
 - A temporary bridge strip keeps the bridge's slope past its end; before, it went on level, then dived, and a fast car took off there and landed hard.

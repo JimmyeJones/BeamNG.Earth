@@ -185,6 +185,13 @@ class LoaderOverShortRow(Base):
     """R's lazy row made short while another thread holds the layer; then the layer's loader runs: its payload wins,
     and the row read after is the clean one, read clean (never R's short row without a fault)."""
 
+    def setUp(self):
+        super().setUp()
+        # (this layer's own rows and faults alone: no neighbour asked for a longer bridge, roads._standing_ranges)
+        p = mock.patch.object(roads, "_standing_ranges", lambda feats, rows, src: rows)
+        p.start()
+        self.addCleanup(p.stop)
+
     def short_first(self):
         data, raw0, lvl0 = SameLayerRace.clean_rows(self)
         lay = gk.far_layer(gk.FarMd(standin_east()))

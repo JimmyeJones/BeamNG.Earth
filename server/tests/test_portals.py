@@ -279,5 +279,29 @@ class Box(unittest.TestCase):
         self.assertAlmostEqual(sec[:, 1].max(), 5.0)
 
 
+class RoofUnderDeckTest(unittest.TestCase):
+    """A tunnel's roof does not stand through the street that crosses it on a bridge (New York Avenue over I-395 in
+    Washington, 38.90257, -77.01464, 2027-01-01: an edge of 0.7 m across it)."""
+
+    def tops(self, deck):
+        y = np.arange(0.0, 60.1, 6.0)
+        tube = {"n": np.c_[np.zeros_like(y), y, np.zeros_like(y)], "w": 8.0, "tl": 11.0, "m": "road_asphalt_2lane",
+                "p": 20, "deck": True, "fixed": True, "tunnel": True, "portal": [True, True], "tunnel_h": 5.3}
+        P = roadmesh.tunnel([tube], (0.0, 0.0, 0.0), decks=[deck] if deck else ())[0]
+        at = lambda a, b: float(P[(P[:, 1] > a) & (P[:, 1] < b), 2].max())      # noqa: E731
+        return at(23.0, 37.0), at(47.0, 55.0)
+
+    def test_the_roof_ends_under_the_deck(self):
+        x = np.linspace(-20.0, 20.0, 9)
+        deck = lambda z: {"n": np.c_[x, np.full_like(x, 30.0), np.full_like(x, z)], "w": 9.0, "deck": True}    # noqa: E731
+        plain = self.tops(None)
+        self.assertAlmostEqual(plain[0], 5.3, places=6)
+        under = self.tops(deck(4.9))
+        self.assertAlmostEqual(under[0], 4.9 - roadmesh.TUBE_DECK_SKIN_M, places=6)
+        self.assertEqual(under[1], plain[1], "as it was past the deck")
+        self.assertEqual(self.tops(deck(12.0)), plain, "a deck well over it")
+        self.assertEqual(self.tops(deck(0.0)), plain, "a deck at its floor: one leading in")
+
+
 if __name__ == "__main__":
     unittest.main()

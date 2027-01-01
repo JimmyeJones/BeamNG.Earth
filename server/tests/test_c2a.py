@@ -508,6 +508,13 @@ class CachedRuleAnswer(Base):
     the rule's lidar fault, so its rows are not shared clean (a join copy taken before the flag would read them as
     clean and key bridge_specs through its cell) (adjudication2 sec. 5; FAILS on 005ce0726 and 12eaf2214)."""
 
+    def setUp(self):
+        super().setUp()
+        # (this layer's own rows and faults alone: no neighbour asked for a longer bridge, roads._standing_ranges)
+        p = mock.patch.object(roads, "_standing_ranges", lambda feats, rows, src: rows)
+        p.start()
+        self.addCleanup(p.stop)
+
     def run_owner(self, start_reader_in_ask):
         lay = layer()
         st = lay.__dict__
