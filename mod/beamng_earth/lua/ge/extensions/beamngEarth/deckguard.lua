@@ -296,6 +296,29 @@ local function branchDir(e)
   return dx / l, dy / l
 end
 
+-- Pure: whether the line xs, ys (n points) passes (x, y) by: farther than OFF_LINE_M from it, or there another way than
+-- the unit vector (ux, uy). cx, cy: the car, when it must be on the line itself (within ON_LINE_M, else false).
+M.OFF_LINE_M, M.OFF_LINE_COS, M.ON_LINE_M = 12, 0.85, 25
+function M.offLine(xs, ys, n, x, y, ux, uy, cx, cy)
+  local best, bx, by, car = math.huge, 0, 0, math.huge
+  for i = 2, n do
+    local ax, ay = xs[i - 1], ys[i - 1]
+    local dx, dy = xs[i] - ax, ys[i] - ay
+    local l2 = dx * dx + dy * dy
+    if l2 > 1e-6 then
+      local t = max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / l2))
+      local d = (ax + t * dx - x) ^ 2 + (ay + t * dy - y) ^ 2
+      if d < best then local l = sqrt(l2); best, bx, by = d, dx / l, dy / l end
+      if cx then
+        t = max(0, min(1, ((cx - ax) * dx + (cy - ay) * dy) / l2))
+        car = min(car, (ax + t * dx - cx) ^ 2 + (ay + t * dy - cy) ^ 2)
+      end
+    end
+  end
+  if best == math.huge or cx and car > M.ON_LINE_M ^ 2 then return false end
+  return best > M.OFF_LINE_M ^ 2 or bx * ux + by * uy < M.OFF_LINE_COS
+end
+
 -- Which branch of a fork a route takes: the entry whose heading out of the node (branchDir) aligns best with the route's
 -- own direction there -- routeDir(nx, ny) -> a world unit vector along the route toward the destination, or nil -- and
 -- clearly beats the next branch (COS_MIN and FORK_MARGIN). nil without a route, where the route does not pass the node,
@@ -819,7 +842,7 @@ function M.look(g, inp)
     local rem = max(0, L - (kin - 1) * step)
     local b = dir > 0 and min(sp.len, uin + rem) or max(0, uin - rem)
     local laid = inp.strip and not sp.tunnel and kin > 1
-      and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx, e.off) or inp.strip and inp.strip.solid(sp.id)
+      and inp.strip.want(sp, (kin - 1) * step, v, inp.stripCtx, e.off, dir) or inp.strip and inp.strip.solid(sp.id)
     local committed = inCut and e.kin == 1
     if sp.tunnel and not committed and inp.routeDir then
       -- bug 351: a routed car heading along the tunnel is committed to it even before its mouth tile (or the block ground

@@ -105,6 +105,7 @@ M.engine = {
   reloadMs = function() return require('beamngEarth/roads').lastReloadMs or 0 end,
   now = os.clock,
   log = function(s) log('I', 'beamngEarth', s) end,
+  trace = function(s) log('D', 'beamngEarth', s) end,
 }
 
 M.list = {}                 -- the strips there are
@@ -404,6 +405,11 @@ local function lay(s, pts, only)
   local half = s.width / 2
   s.box = { x0 - half, y0 - half, x1 + half, y1 + half }
   s.reloads = M.engine.reloads()
+  if M.engine.trace then
+    local o = {}
+    for k = 1, #pts / 3 do o[k] = string.format('%.1f,%.1f,%.2f', pts[3 * k - 2], pts[3 * k - 1], pts[3 * k]) end
+    M.engine.trace(string.format('deck strip laid, %.0f m wide: %s', s.width, table.concat(o, ' ')))
+  end
   M.engine.rebuild({ s.box[1], s.box[2], 0, s.box[3], s.box[4], 0 })
   return true
 end
@@ -445,8 +451,8 @@ end
 
 -- The guard's look: the car's path drives onto span sp ahead m from here at v m/s. Lays the strip if one is wanted there.
 -- h = { groundAt, grid, outside, pointAt, cellsAlong, key }; off: how far beside the span's line the path runs (m, nil:
--- not known). Returns whether a solid one lies there.
-function M.want(sp, ahead, v, h, off)
+-- not known); dir: 1 driven onto from its first point, -1 from its last. Returns whether a solid one lies there.
+function M.want(sp, ahead, v, h, off, dir)
   if not M.ON then return false end
   local there = find(sp.id)
   if there then
@@ -460,6 +466,15 @@ function M.want(sp, ahead, v, h, off)
   if ahead < (v < M.SLOW_MS and M.SLOW_AHEAD_M or M.AHEAD_M) then return refused(sp, ahead, v, 'too near') end
   if #M.list >= M.MAX then return refused(sp, ahead, v, 'enough strips already') end
   if tiles ~= 'missing' then return refused(sp, ahead, v, 'part of its road is there') end
+  -- (the path guessed 230 m ahead met a small bridge 20 m beside the motorway's bend: its strip's ramp stood across the
+  -- lanes, 37 mph to 4 mph: Atlanta, 33.74617,-84.38837, 2027-01-01)
+  if dir and h.offRoute then
+    local u0, u1 = dir > 0 and 0 or sp.len, dir > 0 and min(sp.len, 10) or max(0, sp.len - 10)
+    local ax, ay = h.pointAt(sp, u0)
+    local bx, by = h.pointAt(sp, u1)
+    local l = max(1e-6, sqrt((bx - ax) ^ 2 + (by - ay) ^ 2))
+    if h.offRoute(ax, ay, (bx - ax) / l, (by - ay) / l) then return refused(sp, ahead, v, 'the route passes it by') end
+  end
   local pts, za, zb = lineOf({ sp = sp }, h, ahead - M.OUT_M[1] - M.SLOW_AHEAD_M, M.widthOf(sp, off))
   if not pts then return refused(sp, ahead, v, za) end
   local dip = M.dip(sp, za, zb, h.groundAt, h.pointAt)

@@ -3325,6 +3325,18 @@ M._deckCtx = {
     end
     return nil
   end,
+  -- does the planned route, which the car is on, pass the bridge end (x, y) by: it runs farther than 12 m from it or
+  -- more than ~32 degrees another way than (ux, uy), the bridge's from there? false: it does not, or cannot be told (no
+  -- route, or a driver who has left it)
+  offRoute = function(x, y, ux, uy)
+    M._deckCtx.routeDir(x, y)                              -- (the route's points in this frame)
+    local r, c = gps.route(), M._deckRoute
+    if not r or not st.anchor or c.version ~= r.version or c.anchor ~= st.anchor or c.points ~= r.points then return false end
+    local veh = not gps.autodrive() and be and be:getPlayerVehicle(0)
+    local car = veh and veh:getPosition()
+    if not car and not gps.autodrive() then return false end
+    return M._deckguard.offLine(c.xs, c.ys, c.n, x, y, ux, uy, car and car.x, car and car.y)
+  end,
   -- is the block's ground there a provisional one's (terrain message "rough") whose tunnels' mouths the server could not
   -- open (message "mouthsOpen": it did)?
   roughAt = function(x, y)
@@ -3336,7 +3348,7 @@ M._deckCtx = {
   hold = require('beamngEarth/simhold'),
   strip = require('beamngEarth/deckstrip'),       -- (a temporary strip over a bridge whose tile is late, bug 320)
 }
-M._deckCtx.stripCtx = { routeDir = M._deckCtx.routeDir, groundAt = M._deckCtx.groundAt, grid = roads.deckGrid, outside = M._deckguard._outside,
+M._deckCtx.stripCtx = { routeDir = M._deckCtx.routeDir, offRoute = M._deckCtx.offRoute, groundAt = M._deckCtx.groundAt, grid = roads.deckGrid, outside = M._deckguard._outside,
   pointAt = M._deckguard._pointAt, cellsAlong = M._deckguard._cellsAlong }
 function M._deckStripStep()
   local s, pl = M._deckCtx.strip, st.player

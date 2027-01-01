@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- No temporary bridge strip is laid for a bridge that the planned route passes by: its ramp could stand across the lanes (Atlanta, I-75/85).
 - Where a ramp's tunnel merges into a motorway's tunnel, no ridge of ground stands along the lanes between them and no wall of soil across them at the mouth (Atlanta, I-75; Pittsburgh, Crosstown Boulevard).
 - Bridge columns no longer stand in the lanes of a road that the map calls a tunnel but that lies open or only just under the ground (Atlanta, I-75).
 - The temporary strip over a bridge that has not loaded yet no longer damages the car: it reaches the ground when new ground arrives while the car is on it, has no raised front edge, and where two bridges part the strip of the other one stays below the one being driven on.

@@ -412,6 +412,29 @@ do
   end
 end
 
+-- a small bridge beside the motorway's bend, met by the path as guessed 230 m before it (33.74617,-84.38837): no strip,
+-- its ramp's front stood across the lanes; the bridge the route takes has one
+do
+  local xs, ys = { 40, 103.9, 147.9, 185.5, 238.5, 325 }, { 2805, 2860.8, 2900.5, 2934.1, 2981.3, 3050.5 }
+  local function off(x, y, ux, uy, cx, cy) return G.offLine(xs, ys, #xs, x, y, ux, uy, cx, cy) end
+  T.check(off(188.9, 2910.9, 0.986, -0.164), 'passed by')
+  T.check(off(185.5, 2934.1, 0.986, -0.164), 'another way from a point on it')
+  T.check(off(238.5, 2981.3, -0.75, -0.66), 'the other way')
+  T.check(not off(190, 2930, 0.75, 0.66), 'a wide road beside the line, its way')
+  T.check(not off(188.9, 2910.9, 0.986, -0.164, 100, 2900), 'a driver who left the route: not told by it')
+  T.check(off(188.9, 2910.9, 0.986, -0.164, 50, 2820), 'a driver on it')
+  T.check(not G.offLine({}, {}, 0, 1, 1, 1, 0), 'no route')
+  for _, away in ipairs({ true, false }) do
+    reset()
+    local w = world(function(x) return x > 303 and x < 357 and 2 or 10 end)
+    local got
+    w.h.offRoute = function(x, y, ux, uy) got = { x, y, ux, uy } return away end
+    S.want(G._makeSpan(FLAT, 3), 180, 30, w.h, 0, -1)
+    T.check(#S.list == (away and 0 or 1), away and 'none' or 'laid')
+    T.check(got and math.abs(got[1] - 360) < 1 and got[3] < -0.99, 'asked at the end it is driven onto, its way from there')
+  end
+end
+
 -- a curved ramp that climbs: no notch at the outer edge of a corner, level across; four at a time
 do
   reset()
