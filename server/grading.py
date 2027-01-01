@@ -1589,7 +1589,7 @@ def stub_beside(node, way, sigma, cands, reach):
 
 def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, coarse=False, obs=None, decks=None,
                rings=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None,
-               portals=None, beside=None):
+               portals=None, beside=None, level_ends=None):
     """plan_road for many (lonlat, spec) parts with one elev call (its cost is per call); abut: per part (start, end)
     flags, the ends leading onto a bridge (fill_abutment); ext: per part (before, after), the lines (k, 2) in the frame
     from its start / end outward along the part the road goes on in (Grader._extensions), or None: their ground is in
@@ -1607,7 +1607,9 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     with it (a simple structure's, roadshape) keeps its curve's context and is not faded level there. Pure given elev,
     obs and bank_through. portals: per part (start, end) flags, the ends at a tunnel's portal (_Planner._portal_ends):
     a wall in the ground there is graded through (portal_wall). beside: {(part, end): line} of short parts leading onto
-    a bridge at their other end: the line the road goes on along beside that end (stub_beside), read for the fill alone."""
+    a bridge at their other end: the line the road goes on along beside that end (stub_beside), read for the fill alone.
+    level_ends: per part (start, end) flags, the ends where it goes on in a road that is never banked (_extensions): its
+    own bank is faded out there, as at a loose end."""
     if not parts:
         return []
     ll = np.concatenate([lonlat for lonlat, _ in parts])
@@ -1765,6 +1767,9 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             bank_before = bank_before[:0]
         if ab[1] and not thr[1]:
             bank_after = bank_after[:0]
+        if level_ends is not None:      # (two ramps of I-395 ended in a street of Washington's tilted 8 % either way)
+            bank_before = bank_before[:0] if level_ends[j][0] else bank_before
+            bank_after = bank_after[:0] if level_ends[j][1] else bank_after
         bank_xy = np.concatenate([bank_before, xy, bank_after])
         p = _plan(xy, zx, spec, ab, (nb, na), step, bank_xy=bank_xy,
                   bank_ext=(len(bank_before), len(bank_after)),
@@ -4746,13 +4751,14 @@ class _Planner:
                     _caught(e)
                     log.debug("grading: abutments of %s: %s: %s", key, type(e).__name__, e)
             ext = pins = ext_ids = None
+            level_ends = []
             if CHAIN_ON and parts:
                 try:
                     self._chain_cands(key, feats, specs)        # (this cell's own: its specs are at hand)
                     if FAST_GAP:        # (and the extensions' own roads: a sample's provenance, gap_apply)
-                        ext, ext_ids = self._extensions(parts, ids, with_ids=True)
+                        ext, ext_ids = self._extensions(parts, ids, with_ids=True, level=level_ends)
                     else:
-                        ext = self._extensions(parts, ids)
+                        ext = self._extensions(parts, ids, level=level_ends)
                     pins = self._pins(parts, ids, ext, key)
                 except Exception as e:      # each part smoothed alone rather than no grading
                     _caught(e)
@@ -4780,7 +4786,7 @@ class _Planner:
             planned = plan_roads(self.frame, parts, self.elev, abut, ext, pins, coarse=coarse, obs=self._obs(key),
                                  decks=self._decks_near(key), rings=rings, landings=landings, part_ids=pids,
                                  ext_ids=ext_ids, bank_through=through, rough=rough, portals=portals,
-                                 beside=self._beside_ends(parts, abut, ext))
+                                 beside=self._beside_ends(parts, abut, ext), level_ends=level_ends or None)
             for pn, (fid, part, cl, p) in enumerate(zip(ids, parts, clipped, planned)):
                 if p is not None:
                     p.rid = road_id(fid)
@@ -5138,11 +5144,11 @@ class _Planner:
             out.append((bool(hit[2 * j]), bool(hit[2 * j + 1])))
         return out
 
-    def _extensions(self, parts, ids, with_ids=False):
+    def _extensions(self, parts, ids, with_ids=False, level=None):
         """plan_roads' ext of a cell's parts [(lonlat, spec)] (ids: their features'): per part (before, after), the line
         from each end outward along the part the road goes on in there (earthfast.chain_extensions), 3 sigma of its
         smoothing long, or None. with_ids: (ext, the features those lines are of: per part (before, after), the feature
-        id or None) (FAST_GAP: a sample's own road)."""
+        id or None) (FAST_GAP: a sample's own road). level (a list): filled with plan_roads' level_ends."""
         import fast
         fast.require(412, "road chains")    # (412: the chosen candidates too)
         f64 = np.float64
@@ -5177,6 +5183,7 @@ class _Planner:
             q_cell = mapcells.cells_of(qll[:, 1], qll[:, 0])
         out = [[None, None] for _ in parts]
         oid = [[None, None] for _ in parts]
+        flat = [[False, False] for _ in parts]
         for key in sorted(set(q_cell), key=str):
             cands = self._chain_cands(key)
             qs = [i for i, c in enumerate(q_cell) if c == key]
@@ -5191,8 +5198,13 @@ class _Planner:
             for j, i in enumerate(qs):
                 if off[j + 1] - off[j] >= 2:
                     out[i // 2][i % 2] = np.asarray(pts[off[j]:off[j + 1]])
+                    if int(which[j]) >= 0:
+                        sp = cands[int(which[j])][4]
+                        flat[i // 2][i % 2] = sp.cls not in BANK_DESIGN or sp.kind not in roadsmod.BUILT
                     if with_ids and int(which[j]) >= 0:
                         oid[i // 2][i % 2] = cands[int(which[j])][6]       # (the selector's own choice's piece)
+        if level is not None:
+            level[:] = [tuple(v) for v in flat]
         if with_ids:
             return [tuple(o) for o in out], [tuple(o) for o in oid]
         return [tuple(o) for o in out]

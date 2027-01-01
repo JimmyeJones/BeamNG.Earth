@@ -130,6 +130,22 @@ class MotorwaySeamTest(unittest.TestCase):
         self.assertAlmostEqual(plans[0].bank[-1], -grading.BANK_E_MAX, delta=1e-5)
         self.assertAlmostEqual(plans[1].bank[0], -grading.BANK_E_MAX, delta=1e-5)
 
+    def test_the_chain_lookup_says_where_a_banked_road_goes_on_in_a_street(self):
+        from test_roads import features, LAT, LON
+        from test_grading import FakeMD
+        import mapcells
+        ranges = ((128., 256.), (256., 384.))
+        for cls, want in (("primary", True), ("trunk", False)):
+            f = features([self.xy(np.arange(a, b + 1, 2.)) for a, b in ranges], ["trunk", cls])
+            f.lonlat = np.concatenate([self.ll(np.arange(a, b + 1, 2.)) for a, b in ranges])
+            specs = roads.road_specs(f)
+            parts = [(roads.ground_parts(f, i)[0], specs[i]) for i in range(2)]
+            g, level = grading._Planner(FRAME, FakeMD(f), self.raw), []
+            g._chain_cands(mapcells.cell_of(LAT, LON), f, specs)
+            ext = g._extensions(parts, [str(fid) for fid in f.ids], level=level)
+            self.assertIsNotNone(ext[0][1], cls)
+            self.assertEqual(level[0], (False, want), cls)
+
     def test_terrain_follow_overlap_keeps_collision_heights(self):
         parts, _ = self.plans()
 

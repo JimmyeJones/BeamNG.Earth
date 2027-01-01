@@ -105,6 +105,19 @@ class WyomingBankingTest(unittest.TestCase):
                 zb = b.z[0] + side * b.road_half * b.bank[0]
                 self.assertAlmostEqual(za, zb, delta=.003)
 
+    def test_a_bank_ends_level_where_the_road_goes_on_in_a_street(self):
+        """Two ramps of I-395 ended in Washington's 38.88607, -77.01232 tilted 8 % either way: a 0.7 m ledge."""
+        p, (_, sp) = self.plans[0], self.parts[0]
+        i = int(np.argmax(np.where(np.linalg.norm(p.xy, axis=1) < 500., np.abs(p.bank), 0.)))       # (inside the curve)
+        la, lo, _ = self.frame.enu_to_geodetic(p.xy[:i + 1, 0], p.xy[:i + 1, 1], 0.)
+        go = lambda **k: grading.plan_roads(self.frame, [(np.c_[lo, la], sp)], self.raw,  # noqa: E731
+                                            ext=[(None, p.xy[i:i + 51])], cuts=False, **k)[0]
+        on, off = go(), go(level_ends=[(False, True)])
+        self.assertGreater(abs(float(on.bank[-1])), .01)
+        self.assertEqual(float(off.bank[-1]), 0.)
+        np.testing.assert_array_equal(on.z, off.z)
+        self.assertGreater(float(np.abs(off.bank).max()), .01)
+
     def test_rendered_mesh_matches_collision_ground_at_tile_seam(self):
         # The road ribbon is render-only; use the same graded/quantized ground
         # as the real TerrainBlock. Two independently built tiles meet at x=0.
