@@ -273,6 +273,9 @@ APPROACH_YIELD_CROSS_RANK = 2      # road_rank (2 x JUNCTION_RANK["service"]) at
 # A tunnel on land too, along an open section that passes it (not one that goes on from its end: its own way out): a ridge
 # 4 m high stood 90 m long in the lanes of I-75 in Atlanta beside a ramp's tunnel (33.7625, -84.3820, 2027-01-01).
 OPEN_OVER_KEEP = os.environ.get("BNE_OPEN_OVER_KEEP", "on").strip().lower() not in ("0", "off", "false", "no")
+# Only a cover on land that an open section passes for OPEN_BESIDE_MIN_M somewhere: where they but touch at their mouths it
+# moved the trench's edge under the streets over it (Porte Maillot, Paris: a 0.9 m step in a service road became 2.0 m).
+OPEN_BESIDE_MIN_M = 30.0
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
@@ -3814,10 +3817,20 @@ def _twin_trimmed(secs, lids=None):
     return out
 
 
+def _longest_run(on, p):
+    """m along the line p of the longest run of its points that are on (a flag each). Pure."""
+    d = np.diff(p, axis=0)
+    best = run = 0.0
+    for k, step in enumerate(dnp.hypot(d[:, 0], d[:, 1])):
+        run = run + float(step) if on[k] and on[k + 1] else 0.0
+        best = max(best, run)
+    return best
+
+
 def _uw_covers(secs, uw, step=2.0):
     """[(xy, half width)] the covers (ground kept over the tube) of secs' covered sections ([(fid, spec, xy, z, kind)]):
     TUNNEL_KEEP_M past the road's half width, but only the half width along the stretches where an open section's road comes within that reach
-    (OPEN_OVER_KEEP: its trench graded, not buried under the kept ground); on land (fids not in uw) where it passes beside. Its line cut there into runs, each with its points every `step` m or closer.
+    (OPEN_OVER_KEEP: its trench graded, not buried under the kept ground); on land (fids not in uw) where it passes beside, on a cover one passes for OPEN_BESIDE_MIN_M. Its line cut there into runs, each with its points every `step` m or closer.
     Pure."""
     opens = [(np.asarray(xy, np.float64)[:, :2], sp.width / 2 + shoulder(sp)) for _f, sp, xy, _z, k in secs
              if not k and len(xy) >= 2]
@@ -3839,6 +3852,7 @@ def _uw_covers(secs, uw, step=2.0):
             pts.append(a + (b - a) * t)
         p = np.concatenate(pts)
         land = fid not in uw
+        beside = not land
         half = np.full(len(p), wide)
         for oxy, ohw in opens:
             A, D = oxy[:-1], oxy[1:] - oxy[:-1]
@@ -3857,10 +3871,11 @@ def _uw_covers(secs, uw, step=2.0):
             k_, at = d2.argmin(axis=1), np.arange(len(p))
             tk = t[at, k_]
             close &= ~(((k_ == 0) & (tk <= 0.0)) | ((k_ == len(A) - 1) & (tk >= 1.0)))
+            beside = beside or _longest_run(close, p) >= OPEN_BESIDE_MIN_M
             room = narrow + np.floor(np.clip(np.sqrt(d2[at, k_]) - ohw - narrow, 0.0, TUNNEL_KEEP_M))
             half[close] = np.minimum(half[close], room[close])
         near = half < wide
-        if not near.any():
+        if not (beside and near.any()):
             out.append((xy, wide))
             continue
         # (a narrow run reaches on past its stretch by TUNNEL_KEEP_IN_M and a step: the cover's own ends are left

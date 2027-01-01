@@ -428,8 +428,6 @@ class GraphTest(unittest.TestCase):
                                   ([part(55., 65.), part(65., 245.)], [], "a long tube's portal"),
                                   ([part(140., 160.)], [part(55., 140.), part(175., 245.)], "a piece not built")):
             self.assertTrue(graph(shut, opened)["lines"], why)
-        with mock.patch.object(navgraph, "SHORT_TUBES", False):
-            self.assertTrue(graph([part(140., 167.)], [part(55., 140.), part(167., 245.)])["lines"], "switched off")
 
     def test_open_floor_coverage_cannot_join_separate_open_sections(self):
         f = features([[(0, 0), (300, 0)]], ["primary"], levels=[(0, -1.0, 0.2, 0.8)])

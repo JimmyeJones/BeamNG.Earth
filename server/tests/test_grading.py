@@ -1611,6 +1611,10 @@ class OverTunnels(unittest.TestCase):
         g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": grading._uw_covers(secs, set())})
         np.testing.assert_array_equal(grading.Grader._over_tunnels(
             g, np.full(3, 51.3), np.array([lanes + 2.9, lanes + 3.6, -lanes - 2.9])), [True, False, True])
+        # ... and not where they only touch at their mouths (Porte Maillot, Paris), which under water it does
+        secs[1] = ("a.0#0", sp, np.array([[41.0, 16.0], [61.0, 16.0]]), np.zeros(2), 0)
+        np.testing.assert_array_equal(mask(set()), [True, True, True, True])
+        np.testing.assert_array_equal(mask({"b.0#1"}), [False, True, False, True])
         secs[1] = ("a.0#0", sp, trench, np.zeros(2), 0)
         with patch.object(grading, "OPEN_OVER_KEEP", False):
             np.testing.assert_array_equal(mask({"b.0#1"}), [True, True, True, True], "kept, as before")
