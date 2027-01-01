@@ -23360,6 +23360,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         if roadwear.tier_of(wear) > 0:
             grassy, leaves = roadwear.verges(frame, roads, cover_fn, has_sidewalks,
                                              roadwear.fall_of(wear, frame.lat0) if roadwear.tier_of(wear) >= 2 else 0.0)
+    import splitpaint                           # (a two-way road's centre line on into a divided road's two sides)
+    split_fids = {f for s in splitpaint.splits(roads) for f, _ in (s["two"], *s["sides"])} - set(jinternal)
+    split_edges, split_centred = {}, set()
     for fid, spec, pts, lon in roads:
         ws = None                               # (tapered where it meets a road of another width: road_tapers)
         if fid in seen:
@@ -23420,6 +23423,12 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             if rampmerges.related(fid, fids_l[j], merge_layouts) or \
                     rampmerges.continuation(fid, spec, fids_l[j], roads[j][1], paint_joins):
                 line_ok[j] = False
+        if fid in split_fids:
+            for look, w, line in ex:
+                if look.get("kind") == "centre":
+                    split_centred.add(fid)
+                elif look.get("kind") == "edge" and not look.get("dash") and look.get("side"):
+                    split_edges.setdefault((fid, look["side"]), (look, w, line))
         for look, w, line in ex:
             french_paint = franceroads.enabled(spec) and look["m"] == franceroads.PAINT_MATERIAL
             paint_cuts = paint_blockers if french_paint else blockers
@@ -23520,6 +23529,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     for c in split(densify(simplify(run))):
                         if len(c) >= 2:
                             chunks.append(_chunk(look, w, c))
+    for look, w, line in splitpaint.lines(roads, split_edges, split_centred, CUT_MARGIN) if split_edges else ():
+        for piece in clip_polyline(line, *box):
+            chunks.extend(_chunk(look, w, c) for c in split(densify(simplify(piece))) if len(c) >= 2)
     if wear and roads:                          # road wear (roadwear.py): pieces of the road mesh, cut at the other
         import roadwear                         # carriageways but a road's straight continuation and a ramp's merge
         spec_of = {f: sp for f, sp, _, _ in roads}

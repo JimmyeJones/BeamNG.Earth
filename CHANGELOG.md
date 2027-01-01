@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Where a two-way road splits into a divided one, its double centre line runs on and opens round the median; before, the road had no centre line for some 20 m there (Old Franklin Turnpike in Rocky Mount).
 - Where a ramp leaves a road that goes on with as many lanes, the road's edge, its lines and the raised median beside it change width smoothly; before, the curb jumped by up to a metre (Old Franklin Turnpike in Rocky Mount).
 - Autodrive drives on through short covered stretches of a road mapped as a tunnel (an underpass, a street bridge over a motorway in a cut) instead of stopping before them for good (Atlanta, I-75).
 - No temporary bridge strip is laid for a bridge that the planned route passes by: its ramp could stand across the lanes (Atlanta, I-75/85).
