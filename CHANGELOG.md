@@ -40,6 +40,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Ramps leaving side by side from a bridge the lidar measured each start at their own height again; they were all brought to one height, which left walls of half a metre beside the freeway (Downtown Connector, Atlanta).
 - Short, steep bridge ramps no longer hit the street at the bottom with a hard edge: they level out on a curve first (seen on a ramp off I-290 in Chicago).
 - Freeway bridges raised to meet a ramp beside them rise and fall gently instead of humping, and a ramp's bridge ends level with the road it continues as, such as on the Downtown Connector in Atlanta.
 - Freeway connectors with three or more lanes have normal lane widths, so a ramp's bridge beside them no longer stands in their left lane, such as on the Kennedy Expressway in Chicago.

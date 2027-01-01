@@ -1203,11 +1203,16 @@ TWIN_ENDS_COS = 0.94        # ... leaving the same way (within 20 degrees)
 TWIN_ENDS_DZ_M = (0.1, 3.5)     # m apart in height: more is another level
 TWIN_ENDS_GRADE = 0.03      # each is eased back into its own profile at this grade at most ...
 TWIN_ENDS_RUN_M = (24.0, 80.0)  # ... over this
+# An end whose deck the lidar measured goes to its own height there, not to the mean: four ramps off Atlanta's Downtown Connector (33.75783,
+# -84.37855), measured at 301.1-302.0 m, were all brought to 300.9, a 0.6 m wall at the freeway's deck beside them, and
+# to 301.5 in the next map cell. BNE_TWIN_MEASURED=off: those too
+TWIN_MEASURED_ON = os.environ.get("BNE_TWIN_MEASURED", "on") != "off"
 
 
-def meet_twin_ends(plans, specs):
+def meet_twin_ends(plans, specs, measured=None):
     """The bridge ends (Plan.abut) of plans [(fid, Plan)] lying side by side (TWIN_ENDS_*) brought to one height, the mean
-    by their widths, each eased back into its own profile. Plans changed in place; whether any was. Pure."""
+    by their widths, each eased back into its own profile; an end the lidar measured to its own height there
+    (measured(xy), None: not measured; TWIN_MEASURED_ON). Plans changed in place; whether any was. Pure given measured."""
     ends = []
     for n, ((fid, p), sp) in enumerate(zip(plans, specs)):
         ab = getattr(p, "abut", None)
@@ -1247,9 +1252,12 @@ def meet_twin_ends(plans, specs):
             continue
         # (in the order of their heights: the same sum whatever order a cell has its roads in)
         own.sort(key=lambda e: (e[4], e[5]))
-        mean = sum(e[4] * e[5] for e in own) / sum(e[5] for e in own)
-        for n, end, _q, _v, ze, _h, s in own:
-            move.setdefault(n, []).append((end, mean - ze, s))
+        seen = [measured(e[2]) if measured is not None and TWIN_MEASURED_ON else None for e in own]
+        seen = [None if m is None or abs(m - e[4]) > TWIN_ENDS_DZ_M[1] else float(m) for m, e in zip(seen, own)]
+        zt = [e[4] if m is None else m for m, e in zip(seen, own)]
+        mean = sum(z_ * e[5] for z_, e in zip(zt, own)) / sum(e[5] for e in own)
+        for (n, end, _q, _v, ze, _h, s), m in zip(own, seen):
+            move.setdefault(n, []).append((end, (mean if m is None else m) - ze, s))
     for n, ms in move.items():
         fid, p = plans[n]
         z = np.array(p.z, np.float64)
@@ -4797,7 +4805,7 @@ class _Planner:
                     log.debug("grading: junctions after welding of %s: %s: %s", key, type(e).__name__, e)
             if TWIN_ENDS_ON and plans:
                 try:            # the roads off two decks lying side by side as one start from one height
-                    if meet_twin_ends(plans, pspecs) and JUNCTION_SNAP_ON:
+                    if meet_twin_ends(plans, pspecs, self._end_surveyed) and JUNCTION_SNAP_ON:
                         snap_junctions([p for _f, p in plans], pspecs)      # (the side roads meet it again)
                 except Exception as e:      # the plans as the passes left them rather than no grading
                     _caught(e)
@@ -5785,6 +5793,11 @@ class _Planner:
             return False
         with self.lock:
             return self.__dict__.get("_descents", {}).get((round(float(b[0]) * 2), round(float(b[1]) * 2))) is not False
+
+    def _end_surveyed(self, b):
+        """The height the lidar measured the deck ending at b at (_end_lift), or None."""
+        got = self._end_lift(np.asarray(b, np.float64))
+        return float(got[4]) if got is not None and len(got) > 4 and got[4] is not None else None
 
     def _descent_add(self, p, at_end, top, fall, arc, others):
         """m to add to plan p's vertices for the line coming down from a deck's end (height top, grade fall), arc m past

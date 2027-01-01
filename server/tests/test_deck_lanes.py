@@ -441,6 +441,17 @@ class TwinEndsTest(unittest.TestCase):
         self.assertAlmostEqual(float(za[-1]), 273.8)
         self.assertAlmostEqual(float(zb[-1]), 276.5)
 
+    def test_a_measured_end_goes_to_its_own_height(self):
+        # (four ramps off Atlanta's Downtown Connector, each measured, were all brought to the lowest one's height)
+        p, q = self.plans(), self.plans()
+        at = float(p[0][1].xy[0][1])
+        self.assertTrue(grading.meet_twin_ends(p, [object(), object()], lambda xy: 276.3 if xy[1] == at else 274.0))
+        self.assertAlmostEqual(float(p[0][1].z[0]), 276.3)
+        self.assertAlmostEqual(float(p[1][1].z[0]), 274.0)
+        grading.meet_twin_ends(p := self.plans(), [object(), object()], lambda xy: None)
+        grading.meet_twin_ends(q, [object(), object()])
+        np.testing.assert_array_equal(p[0][1].z, q[0][1].z)
+
     def test_same_whatever_the_order(self):
         p, q = self.plans(), self.plans()[::-1]
         grading.meet_twin_ends(p, [object(), object()])
