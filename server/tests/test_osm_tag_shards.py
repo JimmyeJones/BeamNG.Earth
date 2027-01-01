@@ -344,6 +344,26 @@ class ShardsMatchLayercakeTest(unittest.TestCase):
         b = osmtags.from_tile(sh.tile(k), k.bounds())
         self.assertEqual(canon(a), canon(b))
 
+    def test_tiles_on_disk_answer_after_another_failed(self):
+        # one failed download took every cell's tags for ten minutes, those on disk too (2027-01-01)
+        f = FakeFetcher(self.files())
+        cache = os.path.join(self.tmp, "c2b")
+        k = self.cells()[24]
+        want = osmtags.from_tile(self.shards(cache, f).tile(k), k.bounds())
+        sh = self.shards(cache, f)
+        self.assertIsNotNone(sh.manifest())
+        sh.down(OSError("another tile's"))
+        self.assertIsNone(sh.manifest())
+        n = len(f.asked) if hasattr(f, "asked") else None
+        for _ in range(2):              # (from the disk, then from memory)
+            self.assertEqual(canon(osmtags.from_tile(sh.tile(k), k.bounds())), canon(want))
+        far = mapcells.CellKey(14, (k.x + 4096) % 16384, k.y)
+        with mock.patch.object(sh, "_fetch", side_effect=AssertionError("asked for")), \
+                self.assertRaises(osmtagshards.NotInUse):
+            sh.tile(far)
+        if n is not None:
+            self.assertEqual(len(f.asked), n)
+
     def test_damaged_tile_on_disk_is_read_again(self):
         f = FakeFetcher(self.files())
         cache = os.path.join(self.tmp, "c3")

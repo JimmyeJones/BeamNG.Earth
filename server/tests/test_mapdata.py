@@ -1361,6 +1361,31 @@ class OsmReachTest(unittest.TestCase):
         got, _ = self.run_reach(key, f, {601098879: {}}, {})
         self.assertEqual(got, "none")
 
+    def test_a_busy_neighbour_leaves_the_cells_own_tags(self):
+        # dropped with the neighbour's in a background read, kept in a demand one: the same cell had its lane counts or
+        # none by who decoded it first (Fells Point's far lamps, 2027-01-01)
+        import hpms
+        import oneway_joins
+        import osmtags
+        key = mapcells.cell_of(37.5498, -77.4299)
+        own, seen = {601098879: {"lanes": 3.0}}, []
+
+        class Fake:
+            def _osm_read(self, k, kind):
+                return dict(own), [], (lambda need: {}), "build-1"
+
+            def _osm_reach(self, *a):
+                raise netfetch.Deferred("no room", "https://a.test/x", "a.test")
+        f = _Len(self.layer(key, [(-77.43, 37.55), (-77.42, 37.55)]))
+        f.attrs.update(cx=np.zeros(1), cy=np.zeros(1))
+        with mock.patch.object(osmtags, "join", lambda f, tags, geometry: seen.append(dict(tags))), \
+                mock.patch.object(hpms, "apply", return_value=True), \
+                mock.patch.object(oneway_joins, "apply", return_value=0), \
+                mock.patch.object(mapdata.joinwit, "ON", False):
+            got, ok, _ = mapdata.MapData._osm_join(Fake(), key, f, "background", "build-1")
+        self.assertEqual(seen, [own])
+        self.assertFalse(ok, "a stand-in still: joined again later")
+
 
 class _Len:
     """A layer stand-in with a length (SimpleNamespace has none)."""

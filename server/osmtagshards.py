@@ -177,7 +177,7 @@ class TagShards:
     # --- the build in use ---------------------------------------------------------------------------------------
     def manifest(self):
         """(build, manifest) of the shards in use, or None (off, not published, unreachable a moment ago)."""
-        if not self._on() or self.fetcher is None or time.monotonic() - self._down < DOWN_S:
+        if not self._on() or self.fetcher is None or self._resting():
             return None
         built = self.pages.version()
         if built is None:
@@ -260,6 +260,10 @@ class TagShards:
             return None
         p = m["_parts"][i]
         return p if p[1] is None or t <= p[1] else None
+
+    def _resting(self):
+        """Did a read fail less than DOWN_S ago (down)?"""
+        return time.monotonic() - self._down < DOWN_S
 
     def down(self, e):
         log.warning("%s: %s: %s; not asked for %.0f min", self.LABEL, type(e).__name__, e, DOWN_S / 60)
@@ -390,8 +394,15 @@ class TagShards:
 
     def tile(self, key, kind="demand"):
         """The decoded tile (otg_decode's dict, None: no tile there, the cell has no tagged highway) holding map
-        cell key, or raises (ShardError, netfetch's errors); NotInUse when the shards are not in use."""
+        cell key, or raises (ShardError, netfetch's errors); NotInUse when the shards are not in use. After a failed read
+        (DOWN_S) the tiles in memory and on disk still answer, only the others are not asked for: one tile's failed
+        download took the lane counts of every cell for ten minutes, those on disk too (838 of a Baltimore cell's 1247
+        roads, 7.2 m wide for 8.0, 2027-01-01)."""
         got = self.manifest()
+        resting = got is None and self._resting()
+        if resting:
+            with self._lock:
+                got = self._man
         if got is None:
             raise NotInUse(f"{self.LABEL}: none in use")
         built, m = got
@@ -424,6 +435,8 @@ class TagShards:
                     log.warning("%s: %s: %s; reading it again", self.LABEL, path, e)
                     b = None
             if b is None:
+                if resting:
+                    raise NotInUse(f"{self.LABEL}: not asked for a while after a failed read")
                 try:
                     b = self._fetch(built, m, z, x, y, kind)
                 except Changed:

@@ -1718,7 +1718,13 @@ class MapData:
         try:
             tags, ways, geometry, src = self._osm_read(key, kind)
             if REACH_ON and src != "none":
-                src = self._osm_reach(key, kind, f, tags, src)
+                try:
+                    src = self._osm_reach(key, kind, f, tags, src)
+                except DEFERRED:
+                    # (a cell beside this one the host had no room for: this one's own tags, read already, stay, as a
+                    # demand read keeps them. Dropped with the neighbour's, the same cell had its lane counts or had
+                    # none by who decoded it first: 838 of a Baltimore cell's 1247 roads, 7.2 m for 8.0, 2027-01-01)
+                    src, deferred = "none", True
         except DEFERRED:
             # (a prefetch's / background read's tile the host had no room for: the layer without tags, a stand-in,
             # decoded again after STAND_IN_S; the file is there, the read is not refused for want of its tags)
