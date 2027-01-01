@@ -408,5 +408,31 @@ class AtOnceTest(unittest.TestCase):
         self.assertGreater(sum(w[0] is not None for w in want), 100)
 
 
+class SamplesTest(unittest.TestCase):
+    """samples in plain floats: the arrays' answers to the bit."""
+
+    def test_the_same_as_with_arrays(self):
+        rng = np.random.default_rng(11)
+        n = 0
+        for _ in range(500):
+            line = np.cumsum(np.r_[[[-84.38, 33.76]], rng.normal(0.0, 2e-4, (int(rng.integers(0, 9)), 2))], axis=0)
+            if len(line) > 3:
+                line[2] = line[1]                           # (a point twice: a segment of no length)
+            want = []
+            if len(line) >= 2:
+                d = np.diff(line, axis=0) * hpms._metres(float(line[0, 1]))
+                seg = np.sqrt((d * d).sum(1))
+                cum = np.concatenate([[0.0], np.cumsum(seg)])
+                for u in hpms.SAMPLES if cum[-1] >= hpms.MIN_LEN_M else ():
+                    s = u * float(cum[-1])
+                    j = min(max(int(np.searchsorted(cum, s)) - 1, 0), len(seg) - 1)
+                    if seg[j] > 0:
+                        p = line[j] + (line[j + 1] - line[j]) * ((s - cum[j]) / seg[j])
+                        want.append((float(p[0]), float(p[1]), float(d[j, 0] / seg[j]), float(d[j, 1] / seg[j])))
+            self.assertEqual(hpms.samples(line), want)
+            n += len(want)
+        self.assertGreater(n, 500)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,6 +80,28 @@ class SmallBlocks:
 
 
 # --- cells ---------------------------------------------------------------------------------------
+class CellsReachedTest(unittest.TestCase):
+    """_cells_reached: each feature's corner cells, as a feature at a time gives them."""
+
+    def test_the_same_as_a_road_at_a_time(self):
+        import types
+        rng = np.random.default_rng(3)
+        sizes = rng.integers(0, 6, 300)                     # (some without a point, the last one too)
+        sizes[-1] = 0
+        off = np.r_[0, np.cumsum(sizes)]
+        ll = np.c_[rng.uniform(-87.7, -87.6, off[-1]), rng.uniform(41.85, 41.9, off[-1])]
+        f = types.SimpleNamespace(lonlat=ll, coord_off=off, ring_off=np.arange(301), part_off=np.arange(301))
+        for feats in (list(range(300)), list(range(0, 300, 7)), [298], [299], []):
+            want = set()
+            for i in feats:
+                p = ll[off[i]:off[i + 1]]
+                if len(p):
+                    a = mapcells.cell_of(float(p[:, 1].max()), float(p[:, 0].min()), 14)
+                    b = mapcells.cell_of(float(p[:, 1].min()), float(p[:, 0].max()), 14)
+                    want.add((min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y)))
+            self.assertEqual(mapdata._cells_reached(f, feats, 14), want)
+
+
 class CellKeyTest(unittest.TestCase):
     def test_benchmark_cells(self):
         self.assertEqual(mapcells.cell_of(39.2834, -76.5934), mapcells.CellKey(14, 4706, 6244))

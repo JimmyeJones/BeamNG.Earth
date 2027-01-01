@@ -34,8 +34,10 @@ lidar read along them came too late to count (bug 373, 2026-12-28). The blocks t
 next one (_later).
 BNE_HPMS=off: none.
 """
+import bisect
 import collections
 import concurrent.futures
+import itertools
 import json
 import logging
 import math
@@ -204,18 +206,24 @@ def samples(line):
     line = np.asarray(line, np.float64)
     if len(line) < 2:
         return []
-    d = np.diff(line, axis=0) * _metres(float(line[0, 1]))
-    seg = np.sqrt((d * d).sum(1))
-    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    # (plain floats: a road has a few points, ten array calls each were most of it; the same operations, the same bits)
+    kx, ky = _metres(float(line[0, 1])).tolist()
+    line = line[:, :2].tolist()
+    dx = [(q[0] - p[0]) * kx for p, q in zip(line, line[1:])]
+    dy = [(q[1] - p[1]) * ky for p, q in zip(line, line[1:])]
+    seg = [math.sqrt(a * a + b * b) for a, b in zip(dx, dy)]
+    cum = [0.0]
+    for v in itertools.accumulate(seg):
+        cum.append(v)
     if not cum[-1] >= MIN_LEN_M:
         return []
     out = []
     for u in SAMPLES:
-        s = u * float(cum[-1])
-        j = min(max(int(np.searchsorted(cum, s)) - 1, 0), len(seg) - 1)
+        s = u * cum[-1]
+        j = min(max(bisect.bisect_left(cum, s) - 1, 0), len(seg) - 1)
         if seg[j] > 0:
-            p = line[j] + (line[j + 1] - line[j]) * ((s - cum[j]) / seg[j])
-            out.append((float(p[0]), float(p[1]), float(d[j, 0] / seg[j]), float(d[j, 1] / seg[j])))
+            p, q, w = line[j], line[j + 1], (s - cum[j]) / seg[j]
+            out.append((p[0] + (q[0] - p[0]) * w, p[1] + (q[1] - p[1]) * w, dx[j] / seg[j], dy[j] / seg[j]))
     return out
 
 

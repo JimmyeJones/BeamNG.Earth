@@ -22,6 +22,7 @@ build is in every key made of them (MapData.versions() "osmtags"). This file is 
 (the decode is then keyed "layercake"), or stands in for a shard that could not be read (a stand-in: nothing kept is
 made of it). Unreachable: no tags, the roads use their width guesses (roads.carriageway), as before.
 """
+import functools
 import json
 import logging
 import os
@@ -105,6 +106,7 @@ ONEWAY_YES = ("yes", "1", "-1", "true")
 RACEWAY_COLUMNS = ("id", "highway", "name", "surface", "width", "lanes", "layer", "bridge", "tunnel", "oneway")
 
 
+@functools.lru_cache(maxsize=1 << 16)      # (each record of a cell asked several times a decode)
 def way_id(record):
     """The OSM way id of an Overture source record ("w1360453999@2" -> 1360453999), else None."""
     m = re.match(r"^w(\d+)", record or "")

@@ -644,6 +644,27 @@ def _fresh(arrays, since):
     return out
 
 
+def _cells_reached(f, feats, z):
+    """{(x0, y0, x1, y1)}: the cells at zoom z from the north west to the south east corner of each of f's features feats
+    (their numbers), those without a point left out. All at once: a road at a time was a tenth of a cell's decode, which a
+    first visit's plans wait for (downtown Chicago, 2026-12-31)."""
+    at = np.asarray(feats, np.int64)
+    a = np.asarray(f.coord_off)[np.asarray(f.ring_off)[np.asarray(f.part_off)[at]]].astype(np.int64)
+    b = np.asarray(f.coord_off)[np.asarray(f.ring_off)[np.asarray(f.part_off)[at + 1]]].astype(np.int64)
+    a, b = a[b > a], b[b > a]
+    if not len(a):
+        return set()
+    # (reduceat takes each start to the next index: every second one is a feature's; one row more, for an end at the end)
+    ll = np.asarray(f.lonlat, np.float64)
+    ll = np.concatenate([ll, ll[-1:]])
+    cut = np.stack([a, b], axis=1).ravel()
+    lo, hi = np.minimum.reduceat(ll, cut, axis=0)[::2], np.maximum.reduceat(ll, cut, axis=0)[::2]
+    xa, ya = mapcells.cells_xy(hi[:, 1], lo[:, 0], z)
+    xb, yb = mapcells.cells_xy(lo[:, 1], hi[:, 0], z)
+    return set(zip(np.minimum(xa, xb).tolist(), np.minimum(ya, yb).tolist(), np.maximum(xa, xb).tolist(),
+                   np.maximum(ya, yb).tolist()))
+
+
 class MapData:
     """See the module docstring. fetcher: the server's netfetch.Fetcher (None: one of its own);
     release: the Overture release (default: overture.effective(), the process's own)."""
@@ -1748,31 +1769,25 @@ class MapData:
         rec = f.attrs.get("src_record")
         if not n or rec is None or f.lonlat is None:
             return src
-        want = {}                       # way id -> the features naming it
-        for i in range(n):
-            w = osmtags.way_id(str(rec[i]))
+        want, feats = set(), set()      # (the way ids, the features naming them)
+        for i, r in enumerate(np.asarray(rec).tolist()):
+            w = osmtags.way_id(str(r))
             if w is not None and w not in tags:
-                want.setdefault(w, set()).add(i)
+                want.add(w)
+                feats.add(i)
         table = f.rules.get("src_ways")
         if table is not None and len(table):
             for i, r in zip(np.asarray(table.feature, np.int64).tolist(), np.asarray(table.value).tolist()):
                 w = osmtags.way_id(str(r))
                 if w is not None and w not in tags and 0 <= i < n:
-                    want.setdefault(w, set()).add(i)
+                    want.add(w)
+                    feats.add(i)
         if not want:
             return src
-        feats = sorted(set().union(*want.values()))
         cells = {}
-        for i in feats:
-            a = f.coord_off[f.ring_off[f.part_off[i]]]
-            b = f.coord_off[f.ring_off[f.part_off[i + 1]]]
-            ll = np.asarray(f.lonlat[a:b], np.float64)
-            if not len(ll):
-                continue
-            k0 = mapcells.cell_of(float(ll[:, 1].max()), float(ll[:, 0].min()), key.z)
-            k1 = mapcells.cell_of(float(ll[:, 1].min()), float(ll[:, 0].max()), key.z)
-            for x in range(min(k0.x, k1.x), max(k0.x, k1.x) + 1):
-                for y in range(min(k0.y, k1.y), max(k0.y, k1.y) + 1):
+        for x0, y0, x1, y1 in _cells_reached(f, sorted(feats), key.z):
+            for x in range(x0, x1 + 1):
+                for y in range(y0, y1 + 1):
                     if (x, y) != (key.x, key.y):
                         cells[(x, y)] = max(abs(x - key.x), abs(y - key.y))
         order = sorted(cells, key=lambda c: (cells[c], c))[:REACH_MAX]
