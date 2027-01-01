@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- Autodrive no longer waits at a highway exit whose ramp comes back to the highway near the end of the loaded road network.
 - A temporary bridge strip keeps the bridge's slope past its end; before, it went on level, then dived, and a fast car took off there and landed hard.
 - The deck guard sees a covered road's missing floor in time on a straight freeway too, and a car waiting in a tunnel or under a crossing street is never put onto that street.
 - Autodrive, made to wait at speed just after the road network was renewed, brakes along its path; before, it braked with the wheel straight and could leave its lane in a bend or before a fork.

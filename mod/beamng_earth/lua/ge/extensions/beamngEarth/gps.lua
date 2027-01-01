@@ -614,7 +614,8 @@ end
 -- Nearby projected samples need a nearby road connection too. Otherwise the next sample can jump onto a
 -- service road at the highway's loaded end, sending the planner back through a distant junction to reach it.
 -- rear: the node of from's edge the car came by; the way then goes on from the other end only, never back over it.
-function M.routeConnected(links, from, to, limit, rear)
+-- by(node): the nodes the way may go over (nil: any).
+function M.routeConnected(links, from, to, limit, rear, by)
   local a, b = from.segment, to.segment
   local la = math.sqrt((a[3] - a[1])^2 + (a[4] - a[2])^2)
   local lb = math.sqrt((b[3] - b[1])^2 + (b[4] - b[2])^2)
@@ -622,7 +623,7 @@ function M.routeConnected(links, from, to, limit, rear)
   if a == b and (a[6] == 0 or delta * a[6] >= 0) and math.abs(delta) <= limit then return true end
   local pending, distance = {}, {}
   local function add(id, d)
-    if d <= limit and (not distance[id] or d < distance[id]) then distance[id], pending[id] = d, d end
+    if d <= limit and (not distance[id] or d < distance[id]) and (not by or by(id)) then distance[id], pending[id] = d, d end
   end
   if a[6] ~= 1 and a.a ~= rear then add(a.a, from.t * la) end
   if a[6] ~= -1 and a.b ~= rear then add(a.b, (1 - from.t) * la) end
@@ -840,6 +841,27 @@ local function routeTarget(e, nodes, i, t)
     end
     missing = near
   end
+  -- Does the route's line pass this node (the ends of the car's own edge: yes)? A road that leaves the line on its way is
+  -- not the route's own, wherever it ends: an exit whose ramp came back beside the motorway at the graph's rim, 640 m on,
+  -- held the car at the exit for good: the next graph comes only once it has driven on (I-81, 37.31295,-80.05817,
+  -- 2027-01-01).
+  local passes = {}
+  local function byLine(id)
+    if passes[id] ~= nil then return passes[id] end
+    local cs, p, yes = start and start.segment, nodes[id] and nodes[id].pos, false
+    if not p or cs and (id == cs.a or id == cs.b) then yes = true end
+    local j, reach = i, s0 + M.LOOKAHEAD_M
+    while not yes and j < n and e.cum[j] < reach do
+      local ax, ay = e.x[j], e.y[j]
+      local dx, dy = e.x[j + 1] - ax, e.y[j + 1] - ay
+      local l2 = dx * dx + dy * dy
+      local f = l2 > 0 and math.max(0, math.min(1, ((p.x - ax) * dx + (p.y - ay) * dy) / l2)) or 0
+      yes = (ax + f * dx - p.x)^2 + (ay + f * dy - p.y)^2 <= M.ON_GRAPH_M^2
+      j = j + 1
+    end
+    passes[id] = yes
+    return yes
+  end
   -- sample along the route every SAMPLE_M from the player's spot (the simplified route's vertices can be far apart)
   local s = s0
   local k = i
@@ -870,7 +892,7 @@ local function routeTarget(e, nodes, i, t)
       local bz, pz = M.pointZ(bp, nodes), M.pointZ(previous, nodes)
       if bz and pz and math.abs(bz - pz) > M.OTHER_LEVEL_M then return false end
       if not (distanceSq < previousDistanceSq and start
-        and M.routeConnected(segCache.links, start, bp, s - startS + 2 * M.ON_GRAPH_M)) then return false end
+        and M.routeConnected(segCache.links, start, bp, s - startS + 2 * M.ON_GRAPH_M, nil, byLine)) then return false end
       -- The road followed so far only ends for now (the next piece is not loaded): another one from before the fork is
       -- not its continuation, unless it lay as near the route there already.
       if previous == start or not M.roadEnds(links, previous) then return true end
@@ -890,7 +912,7 @@ local function routeTarget(e, nodes, i, t)
         if math.sqrt(dsq) >= d - M.SWITCH_M or q.segment.unsure then return false end
         local qz, pz = M.pointZ(q, nodes), M.pointZ(previous, nodes)
         if qz and pz and math.abs(qz - pz) > M.OTHER_LEVEL_M then return false end
-        return M.routeConnected(links, start, q, s - startS + 2 * M.ON_GRAPH_M)
+        return M.routeConnected(links, start, q, s - startS + 2 * M.ON_GRAPH_M, nil, byLine)
       end)
       if bp2 then d, z, bp = d2, z2, bp2 end
     end
@@ -907,6 +929,7 @@ local function routeTarget(e, nodes, i, t)
           return dsq <= M.ON_GRAPH_M^2 and q.t > 0 and q.t < 1 and q.dx * hx + q.dy * hy > 0.7 * l * lh
             and M.routeConnected(links, start, q, s - startS + 2 * M.ON_GRAPH_M)
             and M.routeConnected(links, followed, q, M.LOOKAHEAD_M, rear) == own
+            and (own or M.routeConnected(links, start, q, s - startS + 2 * M.ON_GRAPH_M, nil, byLine))
         end
       end
       local near = math.min(d, (M.nearestEdge(missing, x, y, hx, hy, wayOn(true))))

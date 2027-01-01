@@ -161,6 +161,39 @@ for name, line in pairs({ straight = straight, simplified = simplified }) do
   end
 end
 
+-- An exit whose ramp comes back beside the road right at the graph's rim (I-81, 37.31295,-80.05817, 2027-01-01): it lies
+-- 50 m off the line in between, so it is not the route's own, and the car does not wait at the exit for the next graph
+-- (the server sends that one only once the car has driven on).
+do
+  local function back(x)
+    local d = x - 500
+    if d <= 300 then return -50 * d / 300 end
+    return math.min(-2.8, -50 + (d - 300) * 47.2 / 250)
+  end
+  for _, rim in ipairs({ 1060, 1100, 1140 }) do
+    local g = { nodes = {}, edges = {}, signals = {}, cx = rim - 1100, cy = 0 }
+    local function road(prefix, from, step, y, lanes, half, last)
+      for x = from, rim, step do
+        local id = prefix .. x
+        g.nodes[id] = { x, y(x), 0, half }
+        if last then g.edges[#g.edges + 1] = { last, id, 1, lanes, 0, 27, 1, half } end
+        last = id
+      end
+    end
+    road('m', 0, 50, function() return 0 end, 2, 4)
+    road('r', 525, 25, back, 1, 2.4, 'm500')
+    local nodes, _, _, _, ends = NG.toNodes(g, { -5000, -5000, 5000, 5000 }, NG.EDGE_M, false, nil, 0, 0)
+    for _, line in ipairs({ straight, { { 0, 0 }, { 700, 0 }, { 1100, -2 }, { 3000, 0 } } }) do
+      for _, x in ipairs({ 300, 490 }) do
+        local f = drive(line, x)
+        f:load(nodes, ends); f:step(3)
+        T.check(f:has('m', 900) and not f:has('r', 500), string.format(
+          'a ramp back beside the road at the rim %d, the car at %d: on past the exit (%s)', rim, x, tostring(f.path and f.path[#f.path])))
+      end
+    end
+  end
+end
+
 -- The road's own next piece is left out by the ground block's box, not by the server.
 do
   local f = drive(simplified, 380)
