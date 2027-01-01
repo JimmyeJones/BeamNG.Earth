@@ -3999,6 +3999,9 @@ def _map_walks(src, dst, walks):
         else:
             src_pts = np.asarray(wk["pts"], np.float64)
             wk["pts"] = mp(src_pts)
+            if "sec" in wk:                     # (a raised median's half: medianslab)
+                wk["sec"] = np.concatenate([
+                    mp(np.c_[np.asarray(wk["sec"], np.float64)[:, c:c + 2], src_pts[:, 2]])[:, :2] for c in (0, 2, 4)], 1)
             if wk.get("end_n") is not None:     # (sidewalks v2: a bent end's mitre: at the mapped end, turned)
                 ends = []
                 for i, e in zip((0, -1), wk["end_n"]):

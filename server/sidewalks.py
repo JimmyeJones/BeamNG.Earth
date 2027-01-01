@@ -291,6 +291,7 @@ class Builder:
         self.areas = []
         self.materials = TOWN_MATERIALS if V2 else MATERIALS
         self.discs = []             # island plantings (add_disc)
+        self.slabs = []             # raised medians' halves (medianslab.mesh: drawn, collision)
         self.col = _Lean(self) if collision else None
 
     def add_walk(self, walk, default_width):
@@ -303,6 +304,9 @@ class Builder:
         if "disc" in walk:
             d = walk["disc"]
             self.add_disc(d["ring"], d["apex"], d["mat"], d["h"], d["dome"])
+            return
+        if "sec" in walk:
+            self.add_slab(walk)
             return
         from europewalks import LOW_EDGE_HEIGHT
 
@@ -384,6 +388,19 @@ class Builder:
         self.discs.append((ring, np.asarray(apex, np.float64)[:3], int(mat), float(h), float(dome)))
         self._built = None
 
+    def add_slab(self, walk):
+        """A raised median's half (medianslab.halves, draped), in a median sidewalk's own materials."""
+        import medianslab
+        europe = bool(walk.get("europe"))
+        brick = BRICK_REPEAT_M if walk.get("brick") else 0.0
+        full, lean = medianslab.mesh(
+            walk["sec"], np.asarray(walk["lone"], bool), walk["sec_z"], float(walk.get("h", CURB_H)), self.origin, SINK,
+            CURB_W, (NOSE_W, NOSE), (V_BAND_LOW, V_LIGHT_LOW, V_BAND_TOP, V_SLAB_IN, V_SLAB_OUT),
+            (CURB_REPEAT_M, SLAB_REPEAT_M), europe, brick)
+        mats = np.array([4 if europe else 0, BRICK if brick else 5 if europe else 1], np.int64)
+        self.slabs.append(([(P, T, UV, mats[M]) for P, T, UV, M in full], lean))
+        self._built = None
+
     def _disc_mesh(self):
         """(positions, tris, uvs, materials) of the fans, relative to the origin, or None."""
         if not self.discs:
@@ -401,7 +418,7 @@ class Builder:
                 np.concatenate([p[2] for p in parts]), np.concatenate([p[3] for p in parts]))
 
     def empty(self):
-        return not self.pieces and not self.discs and not self.areas
+        return not self.pieces and not self.discs and not self.areas and not self.slabs
 
     def _native(self, ps):
         """Unmodified 1.7.2 native geometry, for a batch of pieces with one palette."""
@@ -532,6 +549,9 @@ class Builder:
             if disc is not None:
                 full.append(disc)
                 lean.append(disc[:3] + (np.zeros(len(disc[3]), np.int64),))
+            for drawn, collision in self.slabs:
+                full.extend(drawn)
+                lean.extend(collision)
             for a in self.areas:
                 area = _ef.town_area_mesh(a["pts"], a["tri"], a["mat"], a["edges"], self.origin)
                 full.append(area)
@@ -687,9 +707,9 @@ def clear_overlaps(walks):
     """A junction slab, then a surveyed path, takes precedence over an intersecting inferred run."""
     if len(walks) < 2 or not any(w.get("europe") for w in walks):
         return walks
-    discs = [w for w in walks if "disc" in w]       # (an island's planting: no slab, kept as it is)
+    discs = [w for w in walks if "disc" in w or "sec" in w]     # (an island's planting, a raised median: kept as they are)
     if discs:
-        return clear_overlaps([w for w in walks if "disc" not in w]) + discs
+        return clear_overlaps([w for w in walks if "disc" not in w and "sec" not in w]) + discs
     from frontage_geometry import Coverage
 
     edges = [_slab_edges(w) for w in walks]

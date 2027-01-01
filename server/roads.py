@@ -42,6 +42,7 @@ import junctions
 import mapcells
 import oneheight
 import mapgeom
+import medianslab
 import racedig
 import roadmesh
 import tubejoins
@@ -11314,7 +11315,7 @@ def join_walk_ends(runs, carriageways):
         o0 = ri["open"][0] if ei else ri["open"][1]
         o1 = rj["open"][1] if not ej else rj["open"][0]
         runs[ki] = {"pts": densify(simplify(pts)), "side": si, "w": ri["w"], "fid": ri["fid"], "j": (j0, j1),
-                    "open": (o0, o1), "median": bool(ri.get("median")),
+                    "open": (o0, o1), "median": bool(ri.get("median")), "slab": ri.get("slab", 0.),
                     "ramp_keys": sorted(set(ri.get("ramp_keys", [(ri["fid"], ri["side"])])
                                                                + rj.get("ramp_keys", [(rj["fid"], rj["side"])])))}
         if "footway" in ri:
@@ -11713,6 +11714,12 @@ def drape_walks(frame, elev, walks, ground=None):
             items.append((wk, arc))
             xy.append(arc[:, :2])
             continue
+        if "sec" in wk:                     # (a median's half: under its curb, its inner edge and the curb opposite)
+            sec = np.asarray(wk["sec"], np.float64)
+            pts = np.concatenate((sec[:, :2], sec[:, 2:4], sec[:, 4:6]))
+            items.append((wk, pts))
+            xy.append(pts)
+            continue
         pts = densify(np.asarray(wk["pts"], np.float64), WALK_DRAPE_M if ground is None else WALK_GROUND_M)
         curb, _ = sidewalks.run_geometry(pts, wk["side"], wk.get("w", SIDEWALK["w"]))
         items.append((wk, pts))
@@ -11743,6 +11750,10 @@ def drape_walks(frame, elev, walks, ground=None):
             outer = [tuple(q) for q in c["outer"]]
             outer = [(*outer[0][:2], z[-1])] + [(*q[:2], zo) for q in outer[1:-1]] + [(*outer[-1][:2], z[0])]
             wk["corner"] = {**c, "arc": arc, "outer": outer}
+            continue
+        if "sec" in wk:
+            wk["sec_z"] = medianslab.heights(wk["sec"], wk["lone"], z)
+            wk["pts"] = np.c_[wk["pts"][:, :2], wk["sec_z"][:, 0]]
             continue
         pts = pts.copy()
         pts[:, 2] = z
@@ -22941,6 +22952,15 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                       "fid": "ringcurb", "h": roundabouts.OUTER_H})
             if f["ring"] is None:
                 continue
+            slabs = None if f.get("round") or _sw_v2() else medianslab.island(f["poly"], f["sides"])
+            if slabs is not None:               # (narrower than its curb's band twice: one raised island, medianslab)
+                zi = float(np.mean(f["ring"][:, 2]))
+                for half in slabs:
+                    line = {**half, "pts": np.c_[(half["sec"][:, :2] + half["sec"][:, 2:4]) / 2, np.full(len(half["sec"]), zi)]}
+                    walks.extend({"pts": c["pts"], "side": 1, "caps": (False, False), "ramps": [], "w": half["w"],
+                                  "fid": "island", "h": 0.15, "brick": False, "mat": 0, "sec": c["sec"], "lone": c["lone"]}
+                                 for c in medianslab.clipped(line, lambda ln: clip_polyline(ln, *wexact)))
+                continue
             # (from its south-west-most point: each tile finds the loop from its own roads, starting anywhere)
             ring = np.roll(f["ring"], -int(np.lexsort((f["ring"][:, 1], f["ring"][:, 0]))[0]), axis=0)
             # (closed: offset with a vertex either side of its start, so its ends meet mitred, not 5 cm apart)
@@ -23226,6 +23246,15 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 continue                        # a link's gore: no made-up sidewalk (gore_sides)
             if walk and walks is not None:
                 footway = look.get("footway")
+                slab = 0.
+                if look.get("median") and medianslab.ON and not _sw_v2() and median_width(spec) <= MEDIAN_SLAB_M:
+                    # (a raised median's half: a narrow band at its curb is cut, medianslab fits the rest to the gap)
+                    import sidewalks
+                    slab = median_width(spec)
+                    curb_, out_ = sidewalks.run_geometry(line, side, w)
+                    w = medianslab.BAND_M
+                    line = np.array(line, np.float64)
+                    line[:, :2] = curb_[:, :2] + out_ * (w / 2)
                 detached = footway is not None and footway.setback > 0.
                 path_cuts = ([(mapped[:, :2], max(2.9, .5 * (w + style.width)))
                               for _, mapped, style in mapped_walks] if footway is not None else [])
@@ -23243,7 +23272,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                             at_j0 = j0 and dnp.hypot(*(run[0, :2] - cpiece[0, :2])) < 0.6
                             at_j1 = j1 and dnp.hypot(*(run[-1, :2] - cpiece[-1, :2])) < 0.6
                             runs_near.append({"pts": run, "side": side, "w": w, "fid": fid, "j": (at_j0, at_j1),
-                                              "median": bool(look.get("median")),
+                                              "median": bool(look.get("median")), "slab": slab,
                                               "open": (not _on_box(run[0], near), not _on_box(run[-1], near)),
                                               **({"footway": footway} if footway is not None else {})})
                 continue
@@ -23300,6 +23329,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         runs_near = join_walk_ends(runs_near, [(p2[:, :2], s2.width / 2) for _, s2, p2, _ in roads]
                                    + list(walk_cuts) + rail_cuts    # (a cut's gap stays open: a driveway, a railway)
                                    + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks])
+        walks[:] = medianslab.without_corners(walks, runs_near, MEDIAN_RETURN_M)
+        import sidewalks as _sw
+        runs_near = medianslab.halves(runs_near, _sw.run_geometry)
         for fid, run, style in mapped_walks:
             runs_near.append({"fid": fid, "pts": run, "w": style.width, "side": 1,
                               "j": (False, False), "footway": style, "mapped": True})
@@ -23336,6 +23368,11 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             kerb_of = road_rolls(seen, country, widths)
         for rn in runs_near:
             fid, side, w, run0 = rn["fid"], rn["side"], rn["w"], rn["pts"]
+            if "sec" in rn:
+                walks.extend({"pts": c["pts"], "side": side, "caps": (False, False), "ramps": [], "w": w, "fid": fid,
+                              "median": True, "sec": c["sec"], "lone": c["lone"]}
+                             for c in medianslab.clipped(rn, lambda ln: clip_polyline(ln, *walk_box)))
+                continue
             footway = rn.get("footway")
             detached = footway is not None and footway.setback > 0.
             v2_extra = {}
