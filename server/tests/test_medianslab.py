@@ -88,6 +88,17 @@ class IslandTest(unittest.TestCase):
         for h, k in zip(a, b):
             np.testing.assert_allclose(h["sec"], k["sec"], atol=1e-6)
 
+    def test_a_side_as_wide_all_along_or_at_each_point(self):
+        poly, sides = self.loop(3.0)
+        each = [(ln, np.full(len(ln), float(hw))) for ln, hw in sides]
+        for a, b in zip(medianslab.island(poly, sides), medianslab.island(poly, each)):
+            np.testing.assert_allclose(a["sec"], b["sec"], atol=1e-9)
+        # a road 1 m narrower at one end than at the other: the clear width between goes evenly over its length
+        line = np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]])
+        box = np.array([[-5.0, -9.0], [25.0, -9.0], [25.0, 9.0], [-5.0, 9.0]])
+        got = medianslab._clear(np.array([[0.0, 5.0], [5.0, 5.0], [20.0, 5.0]]), box, [(line, np.array([3.0, 3.5, 4.0]))])
+        np.testing.assert_allclose(got, [2.0, 1.75, 1.0], atol=1e-9)
+
     def test_a_wide_island_keeps_its_band(self):
         self.assertIsNone(medianslab.island(*self.loop(12.0)))
 

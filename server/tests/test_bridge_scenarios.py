@@ -188,6 +188,32 @@ class LaneTaperScenarios(unittest.TestCase):
         f = chain([10.0, 16.0], classes=["primary", "secondary"])
         self.assertEqual(roads.road_tapers(f)[0], (), "another class: a junction, not the same road")
 
+    def test_a_ramp_leaving_a_road_of_as_many_lanes(self):
+        """(Old Franklin Turnpike, Rocky Mount VA, 37.00852,-79.87422: the curb stepped 1 m where a ramp left)"""
+        def tapers(f, **change):
+            specs = [sp._replace(oneway=True, lanes=2) for sp in roads.road_specs(f)]
+            specs[2] = specs[2]._replace(link=True, lanes=1)
+            specs[1] = specs[1]._replace(**change)
+            return [list(t) for t in roads._tapers(f, specs)]
+        ramp = ([(0.0, 0.0), (200.0, 20.0)], "primary")
+        f = chain([7.0, 9.0], extra=[ramp])
+        plain = [list(t) for t in roads.road_tapers(chain([7.0, 9.0]))]
+        self.assertTrue(plain[0] and plain[1])
+        self.assertEqual(tapers(f), plain + [[]], "as with no ramp there; the ramp keeps its width")
+        none = [[], [], []]
+        self.assertEqual(tapers(f, lanes=3), none, "a lane more or less: its width goes with the ramp")
+        self.assertEqual(tapers(f, lanes=None), none, "its lanes not known")
+        self.assertEqual(tapers(f, oneway=False), none)
+        self.assertEqual(tapers(f, link=True), none, "a ramp's own fork")
+        attrs = np.zeros((3, 5))
+        specs = [roads.road_specs(f)[0]._replace(oneway=True, lanes=2, link=k == 2) for k in range(3)]
+        lonlat = np.concatenate([f.lonlat[f.coord_off[k]:f.coord_off[k + 1]] for k in range(3)])
+        off = np.r_[0, np.cumsum(np.diff(f.coord_off))]
+        self.assertEqual(roads._ramp_joints(specs, attrs, lonlat, off), {(0, 1), (1, 0)})
+        attrs[1, 2] = 1.0
+        self.assertEqual(roads._ramp_joints(specs, attrs, lonlat, off), set(), "a deck's end")
+        self.assertEqual(roads._ramp_joints([specs[0], None, specs[2]], attrs, lonlat, off), set(), "all deck")
+
     def test_edge_lines_follow_the_taper(self):
         f = chain([10.0, 16.0], classes=["trunk", "trunk"])
         sp = roads.road_specs(f)[0]

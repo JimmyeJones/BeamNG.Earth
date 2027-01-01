@@ -227,7 +227,8 @@ def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False))
         sides = [(edges[k][2][:, :2], edges[k][1].width / 2.0) for k, _ in cyc]
         slip_triangle = len(cyc) == 3 and any(getattr(edges[k][1], "link", False) for k, _ in cyc)
         ring = _island_ring(poly, sides, z, plain=not is_roundabout, slip_triangle=slip_triangle)
-        found.append({"poly": poly, "inner": inner, "ring": ring, "round": is_roundabout, "sides": sides})
+        found.append({"poly": poly, "inner": inner, "ring": ring, "round": is_roundabout, "sides": sides,
+                      "fids": [edges[k][0] for k, _ in cyc]})
     # A roundabout's island wins over entry teardrops that reuse its ring edges (those left four short curb
     # scraps and no central island at Chavagnes-en-Paillers).
     ring_roads = {fid for f in found if f.get("round") for fid in f["inner"]}

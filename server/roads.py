@@ -3935,21 +3935,67 @@ def _tapers(feats, specs, decks=False):
                 if b0 >= 1 - 1e-3:
                     attrs[i, 3] = 1.0
                 own.extend((i, f) for f in (a0, b0) if 1e-3 < f < 1 - 1e-3)
-    rows, line_off, line_ll, s_joint = fast._ef.road_tapers(
-        np.ascontiguousarray(lonlat, np.float64), off, attrs, np.asarray(own, np.float64).reshape(-1, 2),
-        np.array([TAPER_M_PER_M, TAPER_M[0], TAPER_M[1], TAPER_SHARE, TAPER_MIN_DW, TAPER_MAX_TURN]
-                 + ([1.0 if decks else 0.0, 1.0] if SPEED_TAPERS else [1.0] if decks else []), np.float64))
+    def kernel(attrs, own):
+        return fast._ef.road_tapers(
+            np.ascontiguousarray(lonlat, np.float64), off, attrs, np.asarray(own, np.float64).reshape(-1, 2),
+            np.array([TAPER_M_PER_M, TAPER_M[0], TAPER_M[1], TAPER_SHARE, TAPER_MIN_DW, TAPER_MAX_TURN]
+                     + ([1.0 if decks else 0.0, 1.0] if SPEED_TAPERS else [1.0] if decks else []), np.float64))
     got = {}
-    for k, r in enumerate(np.asarray(rows)):
+
+    def add(k, r, line_off, line_ll, s_joint):
         t = (float(r[1]), float(r[2]), float(r[3]), float(r[4]))
         if SPEED_TAPERS:                        # (its stretch of the road's line: taper_widths along the road)
             # (as tuples: taper rows compare and hash like the plain ones)
             t += ((tuple(map(tuple, np.asarray(line_ll[line_off[k]:line_off[k + 1]], np.float64).tolist())),
                    float(s_joint[k])),)
         got.setdefault(int(r[0]), []).append(t)
+    rows, *lines = kernel(attrs, own)
+    for k, r in enumerate(np.asarray(rows)):
+        add(k, r, *lines)
+    # A ramp leaving where a road goes on with as many lanes (the map's width alone changes there): as with none there. The
+    # curb and the median stepped 1 m in 2 m before the lights of Old Franklin Turnpike, Rocky Mount VA (37.00852,
+    # -79.87422, 2027-01-01). Where the lane count changes the width goes with the ramp, on its side: as before.
+    at = {} if decks else {(i, *np.round(lonlat[off[i + e] - e], 6).tolist()) for i, e in
+                           _ramp_joints(specs, attrs, lonlat, off)}
+    if at:
+        plain = attrs.copy()
+        plain[[i for i, sp in enumerate(specs) if sp is not None and sp.link], 1] = -1.0
+        rows, *lines = kernel(plain, [])
+        for k, r in enumerate(np.asarray(rows)):
+            joint = (round(float(r[1]), 6), round(float(r[2]), 6))
+            if (int(r[0]), *joint) in at and not any((round(t[0], 6), round(t[1], 6)) == joint
+                                                     for t in got.get(int(r[0]), ())):
+                add(k, r, *lines)
     for i, t in got.items():
         out[i] = tuple(t)
     return _section_tapers(feats, specs, bridge, out)
+
+
+def _ramp_joints(specs, attrs, lonlat, off):
+    """{(road, end)} where a one-way road goes on as another of its class with as many lanes, on the ground, and only ramps
+    leave or join. Pure."""
+    ends = {}
+    for i, sp in enumerate(specs):
+        if sp is None or off[i + 1] - off[i] < 2:
+            if off[i + 1] > off[i]:             # (a road that is all deck: no such joint)
+                for k in (off[i], off[i + 1] - 1):
+                    ends.setdefault(tuple(np.round(lonlat[k], 6).tolist()), []).append(None)
+            continue
+        for e, k in ((0, off[i]), (1, off[i + 1] - 1)):
+            ends.setdefault(tuple(np.round(lonlat[k], 6).tolist()), []).append((i, e))
+    out = set()
+    for got in ends.values():
+        if len(got) < 3 or None in got:
+            continue
+        main = [(i, e) for i, e in got if not specs[i].link]
+        if len(main) != 2 or len(main) == len(got):
+            continue
+        (i, e), (j, f) = main
+        a, b = specs[i], specs[j]
+        if (i != j and e != f and a.oneway and b.oneway and a.cls == b.cls and a.lanes and a.lanes == b.lanes
+                and not attrs[i, 2 + e] > 0.5 and not attrs[j, 2 + f] > 0.5):
+            out |= {(i, e), (j, f)}
+    return out
 
 
 def _section_tapers(feats, specs, bridge, out):
@@ -23091,6 +23137,13 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     def ring_walk(fid_, sp_, side_):    # (an entry's sidewalk goes on round the ring; the European streets' own styles: not)
         return sp_.walk if not european_town and sp_.street is None and has_sidewalks(sp_) \
             and side_ in walk_sides(sp_, left_hand) and (fid_, side_) not in inner else 0.0
+    def tapered_half(fid_, hw_, line_):         # (its half width at each point where it tapers, as it is drawn below)
+        if fid_ not in seen:
+            return hw_
+        tp_ = joint_desc(road_copies.get(fid_, [seen[fid_][:2]]), lambda f_: road_tapers(f_, urban_fn, widths, left_hand))
+        la_, lo_, _ = frame.enu_to_geodetic(line_[:, 0], line_[:, 1], 0.0)
+        ws_ = taper_widths(2 * hw_, tp_, lo_, la_) if tp_ else None
+        return hw_ if ws_ is None else ws_ / 2
     if walks is not None:
         for f in isl:
             # the ring's outside curb between its entries (towns: roundabouts.outer_curbs)
@@ -23103,7 +23156,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                       "fid": "ringcurb", "h": roundabouts.OUTER_H})
             if f["ring"] is None:
                 continue
-            slabs = None if f.get("round") or _sw_v2() else medianslab.island(f["poly"], f["sides"])
+            slabs = None if f.get("round") or _sw_v2() else medianslab.island(
+                f["poly"], [(ln, tapered_half(fid, hw, ln)) for fid, (ln, hw) in zip(f["fids"], f["sides"])])
             if slabs is not None:               # (narrower than its curb's band twice: one raised island, medianslab)
                 zi = float(np.mean(f["ring"][:, 2]))
                 for half in slabs:

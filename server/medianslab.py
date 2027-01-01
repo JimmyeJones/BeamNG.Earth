@@ -172,8 +172,8 @@ ACROSS_M = 0.1
 
 
 def _clear(p, poly, sides):
-    """(n,) m each point p lies clear of the carriageways sides [(line (k, 2), half width)]; under 0 on one, or outside
-    the loop poly."""
+    """(n,) m each point p lies clear of the carriageways sides [(line (k, 2), half width, or (k,) one at each of its
+    points)]; under 0 on one, or outside the loop poly."""
     a, b = poly, np.roll(poly, -1, 0)
     dy = b[:, 1] - a[:, 1]
     cross = (a[None, :, 1] > p[:, None, 1]) != (b[None, :, 1] > p[:, None, 1])
@@ -185,13 +185,16 @@ def _clear(p, poly, sides):
         v = p[:, None] - q[None]
         t = np.clip((v * d[None]).sum(2) / np.maximum((d * d).sum(1), 1e-12)[None], 0.0, 1.0)
         r = v - d[None] * t[:, :, None]
-        out = np.minimum(out, np.sqrt((r * r).sum(2).min(1)) - hw)
+        if np.ndim(hw):                 # (a tapered road: roads.road_tapers)
+            out = np.minimum(out, (np.sqrt((r * r).sum(2)) - hw[:-1] - t * np.diff(hw)).min(1))
+        else:
+            out = np.minimum(out, np.sqrt((r * r).sum(2).min(1)) - hw)
     return np.where(inside, out, np.minimum(out, -ACROSS_M))
 
 
 def island(poly, sides):
     """[{"sec", "lone", "w"}] the two halves of a traffic island mostly at most ISLAND_MAX_M wide, along its longest way, or None
-    (wider, or too small). poly: the loop's centreline (k, 2); sides: its roads [(line, half width)]. The island's curb
+    (wider, or too small). poly: the loop's centreline (k, 2); sides: its roads [(line, half width: _clear)]. The island's curb
     went round inside as a band 1.2 m wide with a sloped back: in a narrow one the band lay in itself (Old Franklin
     Turnpike, 37.0083 N 79.8746 W)."""
     poly = np.asarray(poly, np.float64)[:, :2]
@@ -203,7 +206,7 @@ def island(poly, sides):
     a, b = np.asarray(a), np.asarray(b)
     L = float(dnp.hypot(*(b - a)))
     area = abs(float((poly[:, 0] * np.roll(poly[:, 1], -1) - poly[:, 1] * np.roll(poly[:, 0], -1)).sum())) / 2
-    if L < MIN_M or area / L > ISLAND_WIDEST_M + 2 * max(hw for _, hw in sides):
+    if L < MIN_M or area / L > ISLAND_WIDEST_M + 2 * max(float(np.max(hw)) for _, hw in sides):
         return None
     t = (b - a) / L
     n = np.array([-t[1], t[0]])
@@ -211,7 +214,7 @@ def island(poly, sides):
     x = np.linspace(0.0, L, int(math.ceil(L / ISLAND_STEP_M)) + 1)
     y = np.linspace(float(off.min()), float(off.max()), int(math.ceil(float(off.max() - off.min()) / ACROSS_M)) + 2)
     c = _clear((a + x[:, None, None] * t + y[None, :, None] * n).reshape(-1, 2), poly,
-               [(np.asarray(ln, np.float64), float(hw)) for ln, hw in sides]).reshape(len(x), len(y))
+               [(np.asarray(ln, np.float64), np.asarray(hw, np.float64) if np.ndim(hw) else float(hw)) for ln, hw in sides]).reshape(len(x), len(y))
     lo, hi = np.zeros(len(x)), np.zeros(len(x))
     for k, row in enumerate(c):
         best = max(_spans(row > 0.0), key=lambda s: s[1] - s[0], default=None)
