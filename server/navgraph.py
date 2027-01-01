@@ -476,6 +476,11 @@ SHORT_TUBE_STEP_M = 5.0
 SHORT_TUBE_ON_M = 30.0      # m of the mapped tunnel past the edge's ends looked at too: no road into a long tube's first metres
 
 
+def _floor_store(tubes, opened, fid, q):
+    """tubes or opened, whichever has road fid's floor at q (the covered one first), or None."""
+    return next((st for st in (tubes, opened) if st and _deck_z(st, fid, float(q[0]), float(q[1])) is not None), None)
+
+
 def _short_tube(tubes, opened, fid, ranges, lo, hi, s, p):
     """Whether the mapped-tunnel stretches (ranges, in parts of its length) of the road p (arcs s) between the arcs lo and
     hi, and SHORT_TUBE_ON_M on, lie on built floors all along, covered for no more than SHORT_TUBE_M at a time (tubes) or
@@ -830,14 +835,14 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                             open_node[nm_] = fid
                         for nm_ in ends_at:
                             tube_ends.setdefault(nm_, (open_node, fid))
-                    elif AI_TUNNELS and _has_parts(tunnels, fid) and w >= TUNNEL_AI_MIN_W and all(
-                            _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None for _, q_ in ends_in):
-                        for nm_, _q in ends_in:
-                            tunnel_node[nm_] = fid      # (the AI's too: through the built tunnel)
+                    elif AI_TUNNELS and _has_parts(tunnels, fid) and tunnel_fits(spec, w) and None not in (
+                            stores := [_floor_store(tunnels, open_tunnels, fid, q_) for _, q_ in ends_in]):
+                        for (nm_, _q), store in zip(ends_in, stores):   # (the AI's too: through the built tunnel; one
+                            (tunnel_node if store is tunnels else open_node)[nm_] = fid     # end where it is still open)
                         for nm_ in ends_at:
                             tube_ends.setdefault(nm_, (tunnel_node, fid))
                         in_tunnel = True
-                    elif w >= TUNNEL_AI_MIN_W and _short_tube(
+                    elif tunnel_fits(spec, w) and _short_tube(
                             tunnels, open_tunnels, fid, tunnel_ranges, full[j], full[j + 1], s, p):
                         for nm_, q_ in ends_in:         # (open road and short covers under streets in turn)
                             if _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None:
@@ -1579,6 +1584,15 @@ TUNNEL_AI_WALL_M = 2.5     # m the AI's road half width in a tunnel stays inside
 TUNNEL_AI_MIN_W = 5.0       # m of driving width a tunnel needs to be the AI's: a one-lane one (3.4 m, the Park Avenue
                             # Tunnel's south portal in Manhattan) was entered at an angle off the wider approach and the
                             # car hit the portal's pier (2026-11-05); narrower ones stay the minimap's only
+TUNNEL_AI_MIN_ROAD_M = 7.0  # m ... or of road with its shoulders: a one-lane motorway ramp (4.8 m of lane in 8.3 m of road,
+                            # I-395's to Massachusetts Avenue, 38.89366, -77.01370: Autodrive stood before it, 2027-01-01)
+
+
+def tunnel_fits(spec, w):
+    """Whether a tunnel of a road spec with w m of driving width has the room an AI car needs."""
+    return w >= TUNNEL_AI_MIN_W or spec.width >= TUNNEL_AI_MIN_ROAD_M
+
+
 REBUILD_M = 400.0           # a new graph once the player is this far from the last one's centre
 
 

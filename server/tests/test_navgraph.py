@@ -361,6 +361,39 @@ class GraphTest(unittest.TestCase):
                 self.assertLess(abs(n[0] - x), 1.0)
                 self.assertAlmostEqual(n[2], want, delta=0.1, msg=(street, m, x))
 
+    def test_the_edge_from_a_tunnels_open_cut_into_its_tube_is_kept(self):
+        """I-395 northbound under Independence Avenue (38.88767, -77.01383): open to there, then a long tube; the edge
+        with one end on each was left out and the road was cut in two."""
+        f = features([[(0, 0), (900, 0)]], ["primary"], levels=[(0, -1.0, 0.1, 0.9)])
+        f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "B", 1.0, 1.0)])
+        fid = str(f.ids[0])
+        cut, tube = (np.array([[90.0, 0.0], [330.0, 0.0]]), np.array([4.0, 4.0])), \
+                    (np.array([[330.0, 0.0], [815.0, 0.0]]), np.array([3.0, 3.0]))
+        with mock.patch.object(navgraph, "AI_TUNNELS", True):
+            g = navgraph.build(FRAME, [f], flat, (450.0, 0.0), tunnels={fid: [tube]}, open_tunnels={fid: [cut]})
+            gap = navgraph.build(FRAME, [f], flat, (450.0, 0.0), tunnels={fid: [tube]})
+        self.assertFalse(g["lines"], "no stretch left out")
+        for x, _y, z, _r in g["nodes"].values():
+            self.assertAlmostEqual(z, 10.0 if x < 89 or x > 812 else 4.0 if x < 329 else 3.0, delta=.1, msg=x)
+        self.assertTrue(gap["lines"], "no floor known in the cut: still left out")
+
+    def test_a_one_lane_ramp_with_shoulders_is_driven_through_its_tunnel(self):
+        """I-395's ramp at 38.89366, -77.01370: one lane, 8.3 m with its shoulders; the lane alone kept it out of the
+        graph. A narrow one-lane tunnel stays out (the Park Avenue Tunnel's portal pier)."""
+        for cls, width, want in (("motorway", 8.3, True), ("residential", 3.4, False)):
+            f = features([[(0, 0), (300, 0)]], [cls], levels=[(0, -1.0, 0.4, 0.7)])
+            f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "B", 1.0, 1.0)])
+            floor = (np.array([[110.0, 0.0], [220.0, 0.0]]), np.array([3.0, 3.0]))
+            real = roads.road_specs
+
+            def narrow(*a, **k):
+                return [s and s._replace(width=width, lanes=1, oneway=True, link=cls == "motorway") for s in real(*a, **k)]
+            with mock.patch.object(roads, "road_specs", narrow), mock.patch.object(navgraph, "AI_TUNNELS", True):
+                g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={str(f.ids[0]): [floor]})
+            inside = [n for n in g["nodes"].values() if 130 < n[0] < 200]
+            self.assertEqual(bool(inside), want, cls)
+            self.assertEqual(not g["lines"], want, cls)
+
     def test_open_underpass_uses_the_rendered_road_with_tube_ai_off(self):
         # (an open section: with tunnels under flat ground buried by default, PLANS_FORMAT 57, this flat fixture is
         # only open without the burial)
