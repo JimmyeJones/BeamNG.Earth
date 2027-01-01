@@ -74,7 +74,7 @@ def _consts(curb_w):
 
 
 def find(roads, has_walk, walk_w, parking_m=0.0, has_parking=lambda spec: False, pavement=False,
-         pavement_bounds=None, left_hand=False, single_lane=None):
+         pavement_bounds=None, left_hand=False, single_lane=None, curbed=None):
     """Corners, cuts and crosswalks of the junctions among `roads` [(fid, spec, pts (k, 3), lon)].
     has_walk(spec) -> bool; walk_w: sidewalk width. Returns
         corners: [dict(arc (n, 3) curb points, inward (n, 2) unit vectors toward the sidewalk,
@@ -91,7 +91,8 @@ def find(roads, has_walk, walk_w, parking_m=0.0, has_parking=lambda spec: False,
     (fid, side)): the two road edges it joins (side +1 left / -1 right of the geometry), and edge_cuts: their cuts.
     pavement_bounds: (x0, y0, x1, y1) for pavement callers: the junctions provably outside it are skipped (every road
     still groups and tests the others). single_lane(spec) -> bool: a two-way road of one lane (too narrow for a centre
-    line): its stop lines across the whole of it, like a one-way road's (spec.oneway / spec.dir: only on the arms its
+    line; curbed(spec) -> bool, for pavement callers: the roads whose corners with each other have the curb's radius,
+    has_sidewalks when not given): its stop lines across the whole of it, like a one-way road's (spec.oneway / spec.dir: only on the arms its
     traffic comes in by; the same half line on every arm stood across one-way exits, the user's London report
     2026-11-12).
 
@@ -148,13 +149,14 @@ def find(roads, has_walk, walk_w, parking_m=0.0, has_parking=lambda spec: False,
     per = {}                                    # id(spec) -> its facts (specs are shared between rows)
     if pavement:
         from roads import has_sidewalks
+        curbed = curbed or has_sidewalks
     for i, (_f, sp, _p, _l) in enumerate(roads):
         got = per.get(id(sp))
         if got is None:
             fl = (1 if has_walk(sp) else 0) | (2 if has_parking(sp) else 0) | \
                 (4 if getattr(sp, "roundabout", False) else 0)
             if pavement:
-                fl |= (8 if has_sidewalks(sp) else 0) | (16 if sp.cls == "service" else 0) | \
+                fl |= (8 if curbed(sp) else 0) | (16 if sp.cls == "service" else 0) | \
                     (32 if sp.cls in PAVE_MAJOR else 0)
             elif getattr(sp, "oneway", False):
                 fl |= 64 if (getattr(sp, "dir", None) or 1) > 0 else 128     # (along / against its points)

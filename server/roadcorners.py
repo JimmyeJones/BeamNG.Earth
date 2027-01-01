@@ -12,12 +12,16 @@ edges' old square corner. That corner is
     - outlined: the gravel edge decal (roads.EDGE_DECAL) follows its arc, and where both roads have edge lines a curved
       edge line joins them, the straight lines and decals cut at the tangent points (tile).
 Corners between roads with sidewalks are curb returns (junctions.find(has_sidewalks) in roads.build_tile): left out.
+Where one of the two has sidewalks (MIXED_ON) the corner is rounded with the curb's radius and that road's sidewalk ends at
+the tangent (roads.build_tile's walk cuts): it ended square at the other road's edge, its curb in a right turn's way
+(South Canal Street at Harrison, Chicago, 41.87447 N 87.63977 W, bug 394, 2026-12-31).
 Deterministic: pure functions of the roads (sorted by id), kept for a few calls (_CACHE).
 """
 from collections import OrderedDict
 from concurrent.futures import Future
 from threading import Lock
 import math
+import os
 
 import numpy as np
 import dmath
@@ -25,6 +29,7 @@ import dnp
 
 import junctions
 
+MIXED_ON = os.environ.get("BNE_MIXED_CORNERS", "on") != "off"
 _CACHE = OrderedDict()          # key -> (the cells and spec memos it was made from, kept alive: ids, entry)
 _PENDING = {}                   # key -> Future: a build in flight (the photo, mask and material ask at once)
 _LOCK = Lock()
@@ -114,6 +119,14 @@ def find(rows, bounds=None, rings=(), ground=False):
     good = {id(sp) for fid, sp, _, _ in rows if ok(fid, sp)}
     # (roads with sidewalks get no pavement corner: not tried at all)
     corners = junctions.find(rows, lambda sp: id(sp) in good, 0.0, pavement=True, pavement_bounds=bounds)[0]
+    if MIXED_ON and not ground:
+        both = {id(sp) for fid, sp, _, _ in rows if _paved(sp) and fid not in rings}
+        if len(both) > len(good) > 0:
+            walked = {fid for fid, sp, _, _ in rows if id(sp) in both and id(sp) not in good}
+            corners = list(corners) + [
+                c for c in junctions.find(rows, lambda sp: id(sp) in both, 0.0, pavement=True, pavement_bounds=bounds,
+                                          curbed=lambda sp: True)[0]
+                if (c["road_sides"][0][0] in walked) != (c["road_sides"][1][0] in walked)]
     if not corners:
         return []
     by_id = {fid: sp for fid, sp, _, _ in rows}
@@ -122,7 +135,8 @@ def find(rows, bounds=None, rings=(), ground=False):
     for c in corners:
         (fa, sa), (fb, sb) = c["road_sides"]
         a, b = by_id[fa], by_id[fb]
-        if roads.has_sidewalks(a) or roads.has_sidewalks(b):
+        if (roads.has_sidewalks(a) or roads.has_sidewalks(b)) and not (
+                MIXED_ON and not ground and roads.has_sidewalks(a) != roads.has_sidewalks(b)):
             continue                            # (a curb return's: roads.build_tile)
         ua, ub = c["edge_cuts"][0][1], c["edge_cuts"][1][1]
         if a.oneway and b.oneway and float(dnp.dot(ua, ub)) > dmath.cos(math.radians(MERGE_DEG)):

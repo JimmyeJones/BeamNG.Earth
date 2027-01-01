@@ -43,6 +43,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Fixed
 - Bridge columns no longer stand in the lanes of a wide road under them: they keep off by the road's real width (Atlanta's Downtown Connector, Chicago's Eisenhower Expressway).
 - Flyovers built after the height survey was flown, and the ramps that lead to them, no longer sink into the road they cross or start on the ground beside it (Chicago's Jane Byrne interchange).
+- Corners where a street with sidewalks meets a road without them are rounded too, and the sidewalk ends before the corner; its square curb stood in the way of a right turn.
 - Traffic signal poles stand 0.6 m farther from the curb, so a car turning right into a narrow street does not clip them.
 - Ramps leaving side by side from a bridge the lidar measured each start at their own height again; they were all brought to one height, which left walls of half a metre beside the freeway (Downtown Connector, Atlanta).
 - Short, steep bridge ramps no longer hit the street at the bottom with a hard edge: they level out on a curve first (seen on a ramp off I-290 in Chicago).

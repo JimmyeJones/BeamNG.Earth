@@ -391,6 +391,34 @@ class RuralTeeTest(unittest.TestCase):
             self.assertEqual(got, before)
 
 
+class MixedCornerTest(unittest.TestCase):
+    """A street with sidewalks meeting a road without: rounded with the curb's radius, the sidewalk ending at the tangent
+    (Canal Street at Harrison, Chicago: its square curb stood in a right turn's way)."""
+
+    def rows(self, walk_main=False):
+        side = roads.Spec(6.2, "paved", True, "tertiary")
+        main = roads.Spec(12.0, "paved", walk_main, "secondary")
+        self.assertTrue(roads.has_sidewalks(side))
+        self.assertEqual(roads.has_sidewalks(main), walk_main)
+        x = np.arange(-100.0, 101.0, 20.0)
+        return [("main", main, np.c_[x, 0.0 * x, 0.0 * x], 0.0),
+                ("side", side, np.c_[0.0 * x[5:], x[5:], 0.0 * x[5:]], 0.0)]
+
+    def test_both_corners_are_rounded(self):
+        import junctions
+        got = roadcorners.find(self.rows())
+        self.assertEqual(len(got), 2)
+        for c in got:
+            self.assertEqual({f for f, _s in c["road_sides"]}, {"main", "side"})
+            t = [cut[2] for (f, _s), cut in zip(c["road_sides"], c["edge_cuts"]) if f == "side"][0]
+            self.assertAlmostEqual(t, 6.0 + junctions.RADII["secondary"], delta=0.05)
+
+    def test_off_or_both_with_sidewalks_none(self):
+        with patch.object(roadcorners, "MIXED_ON", False):
+            self.assertEqual(roadcorners.find(self.rows()), [])
+        self.assertEqual(roadcorners.find(self.rows(walk_main=True)), [])
+
+
 def junctions_pave():
     import junctions
     return junctions.PAVE_RADIUS

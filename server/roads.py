@@ -23160,6 +23160,12 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact,
         fills_out=corner_fills)
     chunks.extend(corner_chunks)
+    # (a sidewalk ends at the tangent of a corner rounded with a road without one: roadcorners.MIXED_ON)
+    wcuts = dict(jcuts) if jcuts else {}
+    walked = {fid for fid, sp, _p, _l in roads if has_sidewalks(sp)} if corner_cuts else ()
+    for side_, cuts_ in corner_cuts.items():
+        if side_[0] in walked:
+            wcuts[side_] = list(wcuts.get(side_, ())) + cuts_
     import rampmerges, roadmarkings
     merge_layouts = rampmerges.ground(frame, cells, urban_fn, widths, left_hand)
     ramp_connections = rampmerges.connections(roads)
@@ -23315,7 +23321,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 wb = wb + path_cuts
                 # whole runs near the tile first (joined across tile borders below), clipped to the tile after
                 for piece in clip_polyline(line, *near):
-                    for cpiece, (j0, j1) in junctions.apply_cuts(piece, [] if detached else jcuts.get((fid, side), [])):
+                    for cpiece, (j0, j1) in junctions.apply_cuts(piece, [] if detached else wcuts.get((fid, side), [])):
                         pieces = (densify(simplify(r0)) for r0 in (cut_outside(cpiece, wb, 0.5) if detached else
                                                                    cut_outside_curb(cpiece, wb, pts, 0.5 * w)))
                         for run in (pieces if detached else (r for p in pieces for r in _on_level(frame, elev, p))):
@@ -23329,7 +23335,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                               **({"footway": footway} if footway is not None else {})})
                 continue
             if walks is not None and gutter:     # gutters end where their curb turns
-                gcuts = jcuts.get((fid, side), [])
+                gcuts = wcuts.get((fid, side), [])
                 pieces = [cp for p in clip_polyline(line, *box) for cp, _ in junctions.apply_cuts(p, gcuts)]
             elif walks is not None and jlines.get(fid):             # markings stop at the crosswalks
                 pieces = [cp for p in clip_polyline(line, *box) for cp, _ in junctions.apply_cuts(p, jlines[fid])]
