@@ -200,13 +200,17 @@ def _flat_floors(z, info, solve, last, wets, offsets, targets, weights, name):
 
 def _wall_at(p, d, gfn, cls=None):
     """Whether the raw elevation gfn((n, 2)) along the line from portal p (2,) outward along d (unit (2,)) falls
-    grading.portal_wall_min(cls) or more within grading.PORTAL_WALL_M of the portal: a wall at its mouth."""
+    grading.portal_wall_min(cls) or more within grading.PORTAL_WALL_M of the portal: a wall at its mouth (or as far out
+    and as high as grading.portal_wall_reaches has it)."""
     import grading
     if not grading.PORTAL_WALL_ON:
         return False
-    run = np.arange(0.0, grading.PORTAL_WALL_M + 1e-6, WALL_RUN_STEP_M)
-    z = np.asarray(gfn(p + np.outer(run, d)), np.float64)
-    return bool(np.isfinite(z).all() and z[0] - float(z.min()) >= grading.portal_wall_min(cls))
+    for reach, least in grading.portal_wall_reaches(cls):
+        run = np.arange(0.0, reach + 1e-6, WALL_RUN_STEP_M)
+        z = np.asarray(gfn(p + np.outer(run, d)), np.float64)
+        if np.isfinite(z).all() and z[0] - float(z.min()) >= least:
+            return True
+    return False
 
 
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade

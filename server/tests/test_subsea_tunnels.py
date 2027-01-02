@@ -514,6 +514,10 @@ class PortalWallPinTest(unittest.TestCase):
         self.assertFalse(subsea._wall_at(np.zeros(2), d, cut))
         with patch.object(grading, "PORTAL_WALL_ON", False):
             self.assertFalse(subsea._wall_at(np.zeros(2), d, wall))
+        face = ground(lambda x: np.where(x < 5.5, 9.7, 3.5))     # (I-395's exit in Washington: mapped short of its face)
+        self.assertTrue(subsea._wall_at(np.zeros(2), d, face, "motorway"))
+        self.assertFalse(subsea._wall_at(np.zeros(2), d, face, "primary"))
+        self.assertFalse(subsea._wall_at(np.zeros(2), d, ground(lambda x: 9.7 - 0.1 * x), "trunk"))
 
 
 class SagTest(unittest.TestCase):

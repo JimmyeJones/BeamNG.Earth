@@ -1522,6 +1522,11 @@ PORTAL_WALL_MIN_M = 5.0     # ... of this much or more over the ground's line be
 # BNE_PORTAL_FAST=off: one limit for all.
 PORTAL_WALL_FAST_ON = os.environ.get("BNE_PORTAL_FAST", "on") != "off"
 PORTAL_WALL_FAST_M = 1.0
+# ... and a freeway's up to this far out, of a height no road climbs there: the tunnel mapped short of its own face, its
+# end on the street over it (I-395 in Washington, 38.89486, -77.01408: the face 5 m on, the road went up to the street,
+# 9.7 m, and off the 6 m wall into its cut: 44 mph over a hump, 2027-01-01)
+PORTAL_WALL_FAR_M = (8.0, 12.0)
+PORTAL_WALL_FAR_MIN_M = 3.0
 PORTAL_WALL_BASE_M = 20.0   # ... that line fitted to this much of the road's ground from there on ...
 PORTAL_WALL_FIT_M = 0.5     # ... every sample of it within this of the line ...
 PORTAL_WALL_TREND = 0.15    # ... and the line's grade no steeper than this (a road's): the ground a road lies on
@@ -1530,6 +1535,12 @@ PORTAL_WALL_TREND = 0.15    # ... and the line's grade no steeper than this (a r
 def portal_wall_min(cls):
     """The least height (m) of a wall at a tunnel's mouth for a road of class cls (portal_wall, subsea._wall_at)."""
     return PORTAL_WALL_FAST_M if PORTAL_WALL_FAST_ON and cls in DESCENT_CLASSES else PORTAL_WALL_MIN_M
+
+
+def portal_wall_reaches(cls):
+    """[(m from the portal, least height m)] a wall is looked for at a tunnel's mouth on a road of class cls, in turn."""
+    far = PORTAL_WALL_FAR_M if PORTAL_WALL_FAST_ON and cls in DESCENT_CLASSES else ()
+    return [(PORTAL_WALL_M, portal_wall_min(cls))] + [(m, PORTAL_WALL_FAR_MIN_M) for m in far]
 
 
 def portal_wall(z, at_end, step, cls=None):
@@ -1541,22 +1552,32 @@ def portal_wall(z, at_end, step, cls=None):
     the ground beyond PORTAL_WALL_M (PORTAL_WALL_BASE_M of it, even within PORTAL_WALL_FIT_M, no steeper than
     PORTAL_WALL_TREND): the samples nearer the portal are held no higher than that line carried on, the road graded
     through the wall from the ground before it. Otherwise z as it is (a road climbing into the hill, a mountainside's
-    slope reaching the road: the ground's own). Pure."""
+    slope reaching the road: the ground's own). A freeway's wall is looked for further out too (portal_wall_reaches).
+    Pure."""
+    for reach, least in portal_wall_reaches(cls):
+        got = _portal_wall(z, at_end, step, reach, least)
+        if got is not None:
+            return got
+    return np.asarray(z, np.float64)
+
+
+def _portal_wall(z, at_end, step, reach, least):
+    """portal_wall for a wall of least m or more within reach m of the portal; None without one."""
     z = np.asarray(z, np.float64)
     q = z[::-1] if at_end else z
     d = np.arange(len(q), dtype=np.float64) * step
-    near = d < PORTAL_WALL_M - 1e-9
-    base = ~near & (d <= PORTAL_WALL_M + PORTAL_WALL_BASE_M + 1e-9)
+    near = d < reach - 1e-9
+    base = ~near & (d <= reach + PORTAL_WALL_BASE_M + 1e-9)
     if int(base.sum()) < 3:
-        return z
+        return None
     db, zb = d[base], q[base]
     dm, zm = float(db.mean()), float(zb.mean())
     var = float(dnp.sq(db - dm).sum())
     sl = float(((db - dm) * (zb - zm)).sum()) / var
     ref = zm + sl * (d - dm)
     if (abs(sl) > PORTAL_WALL_TREND or float(np.abs(zb - ref[base]).max()) > PORTAL_WALL_FIT_M
-            or q[0] - ref[0] < portal_wall_min(cls)):
-        return z
+            or q[0] - ref[0] < least):
+        return None
     q = q.copy()
     q[near] = np.minimum(q[near], ref[near])
     return q[::-1].copy() if at_end else q

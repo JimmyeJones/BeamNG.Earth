@@ -1425,6 +1425,25 @@ class PortalWallTest(unittest.TestCase):
         even = 100.0 - 0.06 * np.arange(62)              # no hill at the mouth: nothing to lower
         np.testing.assert_array_equal(grading.portal_wall(even, True, 2.0, "motorway"), even)
 
+    def test_a_freeway_tunnel_mapped_short_of_its_face_keeps_its_road(self):
+        """I-395's northbound exit in Washington (38.89486, -77.01408): the tunnel's end on the street over it, its face
+        6 m high 5 m on. The road climbed to the street and fell off the face."""
+        road = 3.5 + 0.03 * 2.0 * np.arange(30)
+        for top in (3, 5):                               # the face 5 m, 9 m out
+            z = road.copy()
+            z[:top] = 9.7
+            for cls in ("motorway", "motorway_link"):
+                got = grading.portal_wall(z, False, 2.0, cls)
+                np.testing.assert_allclose(got, road, atol=1e-6)
+                np.testing.assert_allclose(grading.portal_wall(z[::-1], True, 2.0, cls), road[::-1], atol=1e-6)
+            np.testing.assert_array_equal(grading.portal_wall(z, False, 2.0, "primary"), z)     # a street's: as it was
+        low = road.copy()
+        low[:5] += 2.0                                   # 2 m of bank 9 m out: no face of a tunnel
+        np.testing.assert_array_equal(grading.portal_wall(low, False, 2.0, "motorway"), low)
+        far = road.copy()
+        far[:9] = 9.7                                    # the street still there 17 m out: not looked for
+        np.testing.assert_array_equal(grading.portal_wall(far, False, 2.0, "motorway"), far)
+
     def test_the_hump_before_a_freeways_mouth_is_gone(self):
         def last(cls, on):
             f = features([[(-150, 0), (0, 0)], [(0, 0), (300, 0)]], [cls] * 2, flags=[(1, "is_tunnel")])
