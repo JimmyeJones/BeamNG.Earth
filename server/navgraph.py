@@ -838,7 +838,10 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     elif AI_TUNNELS and _has_parts(tunnels, fid) and tunnel_fits(spec, w) and None not in (
                             stores := [_floor_store(tunnels, open_tunnels, fid, q_) for _, q_ in ends_in]):
                         for (nm_, _q), store in zip(ends_in, stores):   # (the AI's too: through the built tunnel; one
-                            (tunnel_node if store is tunnels else open_node)[nm_] = fid     # end where it is still open)
+                            if store is tunnels:                        # end where it is still open)
+                                tunnel_node[nm_] = fid
+                            else:
+                                open_node[nm_] = fid
                         for nm_ in ends_at:
                             tube_ends.setdefault(nm_, (tunnel_node, fid))
                         in_tunnel = True

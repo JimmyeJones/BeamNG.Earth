@@ -135,16 +135,16 @@ class MotorwaySeamTest(unittest.TestCase):
         from test_grading import FakeMD
         import mapcells
         ranges = ((128., 256.), (256., 384.))
-        for cls, want in (("primary", True), ("trunk", False)):
+        for cls, link, want in (("primary", True, True), ("trunk", True, False), ("primary", False, False)):
             f = features([self.xy(np.arange(a, b + 1, 2.)) for a, b in ranges], ["trunk", cls])
             f.lonlat = np.concatenate([self.ll(np.arange(a, b + 1, 2.)) for a, b in ranges])
-            specs = roads.road_specs(f)
+            specs = [s._replace(link=link) for s in roads.road_specs(f)]    # (a slip road goes on in links alone)
             parts = [(roads.ground_parts(f, i)[0], specs[i]) for i in range(2)]
             g, level = grading._Planner(FRAME, FakeMD(f), self.raw), []
             g._chain_cands(mapcells.cell_of(LAT, LON), f, specs)
             ext = g._extensions(parts, [str(fid) for fid in f.ids], level=level)
             self.assertIsNotNone(ext[0][1], cls)
-            self.assertEqual(level[0], (False, want), cls)
+            self.assertEqual(level[0], (False, want), (cls, link))
 
     def test_terrain_follow_overlap_keeps_collision_heights(self):
         parts, _ = self.plans()

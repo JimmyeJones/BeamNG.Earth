@@ -1629,8 +1629,9 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     obs and bank_through. portals: per part (start, end) flags, the ends at a tunnel's portal (_Planner._portal_ends):
     a wall in the ground there is graded through (portal_wall). beside: {(part, end): line} of short parts leading onto
     a bridge at their other end: the line the road goes on along beside that end (stub_beside), read for the fill alone.
-    level_ends: per part (start, end) flags, the ends where it goes on in a road that is never banked (_extensions): its
-    own bank is faded out there, as at a loose end."""
+    level_ends: per part (start, end) flags, a slip road's ends where it goes on in a road that is never banked
+    (_extensions): its own bank is faded out there, as at a loose end. Not a through road's, whose class changes in its
+    course: without the road ahead its curve was read wrong (4 % on a level trunk road at Paris's Porte Maillot)."""
     if not parts:
         return []
     ll = np.concatenate([lonlat for lonlat, _ in parts])
@@ -5221,7 +5222,8 @@ class _Planner:
                     out[i // 2][i % 2] = np.asarray(pts[off[j]:off[j + 1]])
                     if int(which[j]) >= 0:
                         sp = cands[int(which[j])][4]
-                        flat[i // 2][i % 2] = sp.cls not in BANK_DESIGN or sp.kind not in roadsmod.BUILT
+                        flat[i // 2][i % 2] = bool(getattr(parts[i // 2][1], "link", False)) and (
+                            sp.cls not in BANK_DESIGN or sp.kind not in roadsmod.BUILT)
                     if with_ids and int(which[j]) >= 0:
                         oid[i // 2][i % 2] = cands[int(which[j])][6]       # (the selector's own choice's piece)
         if level is not None:
