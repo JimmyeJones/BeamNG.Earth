@@ -12255,6 +12255,7 @@ DECK_CLEAR = 0.05       # m a deck stays above the ground under it (no z-fightin
 # modded vehicles and raised equipment cannot have a finite universal guarantee.
 MIN_BRIDGE_HEADROOM_M = 6.0
 BRIDGE_HEADROOM_MARGIN_M = 0.15   # mesh simplification/float and vehicle clearance tolerance
+TUBE_CLEAR_M = 4.5          # m over a covered tunnel's floor nothing beside the roads may stand in (build_tile's clearance)
 DECK_ROAD_CLEAR = MIN_BRIDGE_HEADROOM_M + BRIDGE_HEADROOM_MARGIN_M + roadmesh.DECK_DEPTH + roadmesh.GIRDER_D
 DECK_FULL_DEPTH = roadmesh.DECK_DEPTH + roadmesh.GIRDER_D    # m of slab and girders under a long span's road
 DECK_MIN_DEPTH = 0.9    # m: the thinnest deck (a short slab bridge)
@@ -23913,11 +23914,16 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         import furniture
         if getattr(tunnels, "open_parts", None) is not None:
             # (the tunnels' open sections, roads too but none of `roads`: a building site's fence stood twice across
-            # I-395's lanes in the 3rd Street Tunnel, Washington, 38.89628,-77.01394, 2027-01-01)
-            for _fid, spec, xy, z, _lon in tunnels.open_parts(
-                    cells, (own_box[0] - 20.0, own_box[1] - 20.0, own_box[2] + 20.0, own_box[3] + 20.0)):
-                if np.isfinite(z).all():
-                    traffic_lines.append((spec.width / 2, np.c_[np.asarray(xy, np.float64)[:, :2], z]))
+            # I-395's lanes in the 3rd Street Tunnel, Washington, 38.89628,-77.01394, 2027-01-01; and once more under
+            # the street over them, 38.89721,-77.01405, so the covered ones too, TUBE_CLEAR_M high: a shallow tube's
+            # street is less than the clearance's headroom over its floor, its lamps and signals stay)
+            near_box = (own_box[0] - 20.0, own_box[1] - 20.0, own_box[2] + 20.0, own_box[3] + 20.0)
+            low = MIN_BRIDGE_HEADROOM_M + BRIDGE_HEADROOM_MARGIN_M - TUBE_CLEAR_M
+            for drop, lanes in ((0.0, tunnels.open_parts(cells, near_box)), (low, tunnels.parts(cells, near_box))):
+                for _fid, spec, xy, z, _lon in lanes:
+                    if np.isfinite(z).all():
+                        traffic_lines.append((spec.width / 2, np.c_[np.asarray(xy, np.float64)[:, :2],
+                                                                    np.asarray(z, np.float64) - drop]))
         # (the curbless corners' asphalt too: signals, poles and lamps stood on it, roadcorners.corner_spokes)
         clearance = furniture.RoadClearance(traffic_lines + roadcorners.corner_spokes(corner_fills), traffic_decks,
                                             bounds=own_box)
