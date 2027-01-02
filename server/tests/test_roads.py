@@ -3194,6 +3194,21 @@ class DividedRoadTest(unittest.TestCase):
         self.assertGreaterEqual(got[0].width, 0.6 * 4 * roads.LANE_W["trunk"])
         self.assertEqual(got[1:], cramped[1:], "a side wide enough for its lanes stays")
 
+    def test_a_short_cramped_piece_beside_two_pieces_of_the_other_side(self):
+        """Washington Avenue at a ramp (38.88586,-77.01203): 45 m, four lanes drawn 5.6 m wide, the joint of the other
+        side's two pieces beside it: four of its five samples have a side."""
+        f = features([[(0.0, 0.0), (50.0, 0.0)], [(70.0, 15.0), (21.0, 15.0)], [(21.0, 15.0), (-20.0, 15.0)]], ["primary"] * 3)
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0), (2, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array(["4", "4", "4"], dtype=object)
+        f.attrs["name"] = np.array(["Washington Avenue"] * 3)
+        sp = roads.road_specs(f)
+        for width, wide in ((5.6, True), (9.0, False)):     # (not cramped: too few samples to change it, as before)
+            got = roads._divided_rooms(f, [sp[0]._replace(width=width, median=6.2), *sp[1:]])[0]
+            if wide:
+                self.assertGreaterEqual(got.width, 4 * roads.LANE_W["primary"] - 0.01)
+            else:
+                self.assertEqual(got.width, width)
+
     def test_each_cells_copy_decides_alike(self):
         """The kernel pairs a road with what its own cell holds: 9.2 m and 9.6 m (no median) in two cells."""
         import mapcells

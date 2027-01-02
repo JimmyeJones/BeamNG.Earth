@@ -6204,6 +6204,10 @@ DIVIDED_MEDIAN_M = 2.0      # m kept between the pavements while there are strip
 # junction (37.0388,-76.4015), four lanes and ~13.5 m on the aerials, was paired with the piece it meets: 3.5 m, no median.
 DIVIDED_TOWN_SHARE = 0.6    # of its lanes' width
 DIVIDED_TOWN_MAX_M = 7.0    # m
+# ... and one that narrow needs only DUAL_SHARE of its samples beside the other side, these at least: 45 m of Washington
+# Avenue at a ramp (38.88586,-77.01203), four lanes, has five, one at the gap between two pieces of the other side: it
+# stayed 5.6 m, paired with the piece it meets, and its lanes ran into the pavement of the 14.3 m after it (2027-01-01).
+DIVIDED_CRAMPED_MIN_N = 3
 
 
 def divided_lanes_m(cls, lanes):
@@ -6285,7 +6289,7 @@ def _divided_rooms(feats, out):
                 gaps[at_i[near]], side[at_i[near]] = g[near], len(others)
                 others.append(ix["ids"][k])
         hit = np.isfinite(gaps)
-        if int(hit.sum()) < max(MW_ROOM_MIN_N, DUAL_SHARE * len(pts)):
+        if int(hit.sum()) < max(DIVIDED_CRAMPED_MIN_N if cramped(sp, i) else MW_ROOM_MIN_N, DUAL_SHARE * len(pts)):
             continue
         near, gap = (float(v) for v in np.percentile(gaps[hit], (MW_ROOM_Q, 50.0)))
         count = {}
