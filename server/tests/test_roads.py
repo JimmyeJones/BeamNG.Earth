@@ -2156,6 +2156,31 @@ class TunnelReachTest(unittest.TestCase):
             self.assertAlmostEqual(b if flip else a, 1.0 if flip else 0.0, places=6)
             self.assertGreater(b - a, 0.06)
 
+    def test_a_freeways_gap_under_a_street_between_two_tunnels_is_tunnel(self):
+        """I-395 under Independence and Washington Avenues in Washington (38.88675, -77.01318): the tunnel's range
+        ended 19 m and 51 m before the next road's tunnel, the avenues over the gap."""
+        a, b = [(-200.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (200.0, 0.0)]
+        across, along = [(-8.0, -100.0), (-8.0, 100.0)], [(-45.0, 2.0), (90.0, 2.0)]
+
+        def end(lines, start, cls=("motorway", "motorway", "primary"), nxt=True, street=()):
+            flags = [(0, "is_tunnel", 0.25, start)] + ([(1, "is_tunnel", 0.0, 1.0)] if nxt else []) + list(street)
+            (_, got, kind), = self._ranges(lines, list(cls)[:len(lines)], flags)
+            self.assertEqual(kind, "tunnel")
+            return round(got, 2)
+        self.assertEqual(end([a, b, across], 0.9), 1.0)                     # 20 m, a street across it
+        self.assertEqual(end([a, b, along], 0.75), 1.0)                     # 50 m, a street along over it
+        (got, _, _), = self._ranges([a[::-1], b, across], ["motorway", "motorway", "primary"],
+                                    [(0, "is_tunnel", 0.1, 0.75), (1, "is_tunnel", 0.0, 1.0)])
+        self.assertAlmostEqual(got, 0.0, places=6)                          # drawn the other way
+        # open as mapped: no street over it, no tunnel going on, too long, a street on a bridge, the road a street itself
+        self.assertEqual(end([a, b], 0.9), 0.9)
+        self.assertLess(end([a, b, across], 0.9, nxt=False), 1.0)
+        self.assertLess(end([a, b, along], 0.6), 1.0)
+        self.assertLess(end([a, b, across], 0.9, street=[(2, "is_bridge", 0.3, 0.7)]), 1.0)
+        self.assertLess(end([a, b, across], 0.75), 1.0)                     # 50 m, a street over only some of it
+        for own in ("secondary", "trunk"):                                  # (Lower Wacker Drive: trunk, worse joined)
+            self.assertLess(end([a, b, along], 0.75, cls=(own, own, "primary")), 1.0)
+
     def test_the_portal_rule_makes_a_cell_s_specs_once(self):
         # (made while a download is short they are not kept: once a rule, not three times a tunnel)
         ramp, main = [(-200.0, 60.0), (-40.0, 7.0), (200.0, 0.0)], [(-200.0, 0.0), (200.0, 0.0)]

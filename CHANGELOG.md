@@ -41,6 +41,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places you have visited before are planned once more after this update, so the first visit to each is slower once.
 
 ### Fixed
+- A motorway tunnel that goes on as another road no longer comes up to street level between the two where streets run over it (I-395 under Independence and Washington Avenues)
 - A freeway leaves a tunnel level where the map ends the tunnel a few metres short of its face: it climbed to the street over it and fell 6 m into its cut (I-395 northbound, Washington).
 - No building site's fence stands across a tunnel's covered lanes (I-395 under Washington).
 - With AI in long tunnels on: one-lane ramps with shoulders are driven through their tunnels, and the road from a tunnel's open cut into its covered part is no longer cut in two (I-395, Washington).

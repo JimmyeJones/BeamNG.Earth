@@ -1158,6 +1158,7 @@ def _rule_many(feats, idx):
             raw = _raw_memo(feats)
             rows = _level_steps(feats, miss, [raw[i] for i in miss], _STEP_SKEW | _STEP_GAPS)
             rows = _portals_under_streets(feats, miss, raw, rows)
+            rows = _gaps_under_streets(feats, miss, raw, rows)
         made.update(_rows_put(st, snap, "rul", miss, rows, mk.reason))
     return [made[i] if i in made else memo[i] for i in idx]
 
@@ -2123,6 +2124,70 @@ def _portals_under_streets(feats, idx, raw, rows):
         out = list(out) if out is rows else out
         out[n] = [(float(a0), float(b0), kind) for a0, b0, kind in new]
     return out
+
+
+# A freeway's open piece between a tunnel's portal and its own end, where the tunnel goes on as another road, is tunnel
+# too where a street on the ground crosses it: no street crosses a freeway on its level. Both portals were held at the
+# street's height there, the floor came up under Independence and Washington Avenues and the avenues fell into it, or
+# the lanes into the ground (I-395 in Washington, 38.88675, -77.01318, 2027-01-01: tunnel to the road's end on the map,
+# its portals pulled in 19 m and 51 m by TUNNEL_PORTAL_SHRINK_M, the avenues' lanes running along over it). Up to
+# TUNNEL_GAP_M with a street's lanes over TUNNEL_GAP_OVER of it, or a short one (TUNNEL_GAP_SHORT_M) with any over it.
+TUNNEL_GAP_M = 60.0
+TUNNEL_GAP_SHORT_M = 30.0
+TUNNEL_GAP_OVER = 0.4
+
+
+def _gaps_under_streets(feats, idx, raw, rows):
+    """rows (the level ranges of features idx) with each freeway's tunnel range carried on to the feature's end over a
+    gap a street crosses, where another tunnel goes on from there (TUNNEL_GAP_*). Pure given feats."""
+    classes = feats.attrs.get("class")
+    if classes is None:
+        return rows
+    out, width = rows, None
+    for n, i in enumerate(idx):
+        if not rows[n] or str(classes[i]) != "motorway":
+            continue                    # (a trunk road may meet streets on its level: Chicago's Lower Wacker Drive)
+        new = [tuple(r) for r in rows[n]]
+        for end in (0, 1):
+            a0, b0, kind = new[-1] if end else new[0]
+            f = b0 if end else a0
+            if kind != "tunnel" or not 1e-6 < f < 1.0 - 1e-6 or not _tunnel_goes_on(feats, raw, i, float(end)):
+                continue
+            q = np.asarray(feats.parts(i)[0][0], np.float64)[:, :2]
+            k = np.array([111320.0 * dmath.cos(math.radians(float(q[0, 1]))), KY_M])
+            m = (q - q[0]) * k
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(m, axis=0).T))]
+            gap = abs(end - f) * s[-1]
+            if gap > TUNNEL_GAP_M:
+                continue
+            if width is None:
+                width = _spec_widths(feats, _road_specs_kept(feats))
+            t = np.linspace(f * s[-1], end * s[-1], max(2, int(gap) + 1))
+            p = np.stack([dnp.interp(t, s, m[:, c]) for c in (0, 1)], 1)
+            under = _gap_streets(feats, raw, i, p, q[0], k, width, classes)
+            if under.any() and (gap <= TUNNEL_GAP_SHORT_M or float(under.mean()) >= TUNNEL_GAP_OVER):
+                new[-1 if end else 0] = (a0, 1.0, kind) if end else (0.0, b0, kind)
+        if new != [tuple(r) for r in rows[n]]:
+            out = list(out) if out is rows else out
+            out[n] = new
+    return out
+
+
+def _gap_streets(feats, raw, i, p, at, k, width, classes):
+    """(len(p),) bool: the points p (m from at, k m a degree) of feature i under the lanes of a street, across it or
+    along it, that is on the ground all along, no freeway, and joined to neither of i's ends."""
+    _index, keys = _end_index(feats)
+    under = np.zeros(len(p), bool)
+    for j in range(len(feats)):
+        if (j == i or keys[j] is None or not np.isfinite(width[j]) or raw[j] or set(keys[j]) & set(keys[i])
+                or str(classes[j]) in ("motorway", "trunk") or str(classes[j]) not in LANE_CLASSES):
+            continue
+        q = (np.asarray(feats.parts(j)[0][0], np.float64)[:, :2] - at) * k
+        half = float(width[j]) / 2.0
+        if (q.min(0) > p.max(0) + half).any() or (q.max(0) < p.min(0) - half).any():
+            continue
+        under |= _seg_dist(p, q[:-1], q[1:]).min(axis=1) < half
+    return under
 
 
 def _tunnel_goes_on(feats, raw, i, f):
